@@ -1293,8 +1293,72 @@ pub struct User {
   `HandlerResponse::credentials_changed` (`SessionAction::CredentialsChanged`).
 - **Device recognition** ("Google-level"): remember known devices, email the user on a
   new-device login.
-- **OAuth2 server option**: Saltcorn can act as an identity provider (`sc-auth` exposes the
-  authorization-code/PKCE endpoints when enabled).
+- **OpenID Connect identity provider** (TODO IP1): an application can let other services sign
+  people in with its users. The storage is `sc_auth::oidc` and `sc_auth::oidc_keys`; the HTTP
+  half is `sc_server::oidc`. The tutorial is
+  [`tutorial-identity-provider.md`](tutorial-identity-provider.md).
+  - **Per application, off by default.** `Application::identity_provider` (a nullable column,
+    off when null) turns it on. The **issuer** is the application's own host as the request
+    named it (`https://staff.example.com`). Every endpoint answers 404 on an application that
+    has not turned it on, on a run's preview, and on the admin host, which is never an issuer.
+    F9's `min_role`, `max_role` and `access_if` decide who may sign in to a client through it,
+    at sign-in and again at every refresh and userinfo call.
+  - **Endpoints**, all raw routes with their own `RouteAuth`:
+    `/.well-known/openid-configuration` and `/.well-known/oauth-authorization-server` (one
+    document), `/_feldspar/oidc/jwks`, `authorize` (`AppSessionOrSignIn`), `token` and
+    `revoke` (`OAuthClient`), `userinfo` (`OAuthAccessToken`) and `logout` (`AppSessionEnd`).
+    `OAuthClient` and `OAuthAccessToken` **ignore cookies**: the CSRF middleware strips the
+    `Cookie` header and lets them through, so a client's own credentials are all they are judged
+    by.
+  - **Authorization code with PKCE `S256` only**, required of every client, confidential ones
+    included. The client and its **exact** redirect URI are checked before anything else, and a
+    bad one gets an error page, never a redirect. A sign-in on the authorize page goes through
+    the router's one session path (`apply_session`: throttle, second factor, F9). The consent
+    page is a CSRF-checked form, skipped when the user's grant already covers the scopes or the
+    client is first-party. `prompt=none|login|consent` are supported, and RFC 9207's `iss` comes
+    back with the code. Because the session cookie is `SameSite=Strict`, an authorize or logout
+    request that arrives cross-site with no cookie reloads itself once (`_fd_bounced`). Because
+    CSP has `form-action 'self'`, a form's last step is a page that goes on to the client, not a
+    redirect.
+  - **Tokens** are opaque bearer secrets with prefixes of their own (`fdac_` codes, `fdat_` access,
+    `fdrt_` refresh, `fdcs_` client secrets), stored as SHA-256 hashes in `_fd_oauth_codes` and
+    `_fd_oauth_tokens`. They are a separate kind that `/mcp`, the build host and the app API
+    never look up. A code lasts 60 s and is single-use. An access token lasts 10 minutes and is
+    good for `/userinfo` only, not the issuing application's API. A refresh token lasts 30 days
+    unused and rotates on every use. A code's or a refresh token's tokens form a **family**: a
+    code or refresh token used twice revokes the whole family. Codes and grants live in the
+    database, so the token request can land on any node.
+  - **Claims.** The `id_token` (RS256) and `/userinfo` give the same claims
+    (`sc_auth::oauth_user_claims`). `sub` is the user's id, not the email. `email` gives `email`
+    and `email_verified`. `profile` gives `name` (or `full_name`) and any standard profile claim
+    the users table has a column for. A client may map further claims, `claim = field`, onto
+    `role` (the role's name) or an admin-added users column, checked when saved; protocol
+    claims cannot be overridden.
+  - **What ends a token:** `/revoke` (RFC 7009; a refresh token ends its family, an access token
+    ends alone); the account's authentication epoch moving (`bump_auth_epoch` revokes the
+    account's tokens, and every code and token also records the epoch it was issued at, so one
+    minted during the change is refused too); the account deleted; the client or the application
+    deleted; an admin withdrawing the grant. RP-initiated logout ends the Feldspar session: at
+    once with a valid `id_token_hint`, after a confirmation form otherwise. It returns only to a
+    `post_logout_redirect_uri` registered for that client. It does not revoke the client's
+    tokens.
+  - **Signing keys** (`_fd_oidc_keys`): one RS256 and one ES256 key for the whole instance, made
+    on first use. The private key is stored sealed with the instance key, so a copy of the
+    database alone signs nothing. Rotation retires the live keys and makes new ones, and a
+    retired key stays in the JWKS for 24 hours. A key this instance cannot open (a database
+    restored under another instance key) is never served: it is retired and replaced, and the
+    log says so. Backups carry an application's clients and, for a provider, the sealed keys
+    together with `secrets.key`.
+  - **Admin:** the application's Identity provider tab (`getIdentityProvider`,
+    `createOAuthClient`, `updateOAuthClient`, `deleteOAuthClient`,
+    `regenerateOAuthClientSecret`, `revokeOAuthGrant`, `rotateOidcSigningKeys`). A secret is
+    shown once. MCP's `describe_applications` reports whether the provider is on and how many
+    clients it has. No tool reads or mints a secret.
+  - **Deliberately not supported:** the implicit and hybrid flows, the password and
+    client-credentials grants, dynamic client registration (an admin registers every client),
+    `plain` PKCE, encrypted or `none`-signed `id_token`s, pairwise subjects, `request` objects,
+    front- and back-channel logout, and using an access token on the issuing application's own
+    API.
 - **Session lifetime** (`session_ttl_hours`, Settings → Authentication, default 24, 1 to 8760).
   Live: every sign-in reads it from `_fd_config` (`AppMounts::current_session_ttl`) where
   the router starts a session (`SessionStore::start`). So the next sign-in after a save
@@ -2711,6 +2775,72 @@ erDiagram
     timestamp expires_at "nullable: a token that does not lapse"
     timestamp last_used_at "throttled to one write a minute"
     timestamp revoked_at "nullable while it is live"
+  }
+  OAUTHCLIENTS["_fd_oauth_clients"] {
+    uuid id PK
+    text client_id UK "fdc_...: not a secret"
+    uuid app_id "deliberately NOT a foreign key"
+    text name
+    bool confidential
+    text secret_hash "SHA-256 of the fdcs_ secret; null for a public client"
+    json redirect_uris
+    json scopes
+    bool skip_consent
+    uuid created_by "nullable"
+    timestamp created_at
+    json claim_fields "nullable: further claims, [{claim, field}]"
+    json post_logout_redirect_uris "nullable: nowhere"
+  }
+  OAUTHCODES["_fd_oauth_codes"] {
+    text hash PK "SHA-256 of the fdac_ code"
+    text client_id "-> _fd_oauth_clients.client_id, unenforced"
+    uuid app_id
+    uuid user_id "deliberately NOT a foreign key"
+    text redirect_uri
+    text code_challenge "PKCE"
+    text nonce "nullable"
+    json scopes
+    timestamp auth_time "nullable"
+    text issuer
+    uuid family "the token family it starts"
+    timestamp expires_at
+    timestamp used_at "a code works once"
+    int auth_epoch "the account's epoch at sign-in; null = 0"
+  }
+  OAUTHGRANTS["_fd_oauth_grants"] {
+    uuid id PK
+    uuid user_id "deliberately NOT a foreign key"
+    text client_id
+    uuid app_id
+    json scopes "what the user consented to"
+    timestamp created_at
+    timestamp updated_at
+  }
+  OAUTHTOKENS["_fd_oauth_tokens"] {
+    text hash PK "SHA-256 of the fdat_ / fdrt_ token"
+    uuid id UK
+    text kind "access | refresh"
+    uuid family "every token one code led to"
+    uuid grant_id "-> _fd_oauth_grants.id, unenforced"
+    text client_id
+    uuid app_id
+    uuid user_id "deliberately NOT a foreign key"
+    json scopes
+    timestamp auth_time "nullable"
+    text issuer
+    timestamp created_at
+    timestamp expires_at
+    timestamp used_at "a refresh token's one use"
+    timestamp revoked_at "nullable while it is live"
+    int auth_epoch "null = 0"
+  }
+  OIDCKEYS["_fd_oidc_keys"] {
+    text kid PK "RFC 7638 thumbprint of the public key"
+    text alg "RS256 | ES256"
+    json public_jwk "as the JWKS publishes it"
+    text private_key "PKCS#8 PEM, sealed with the instance key"
+    timestamp created_at
+    timestamp retired_at "null while it signs"
   }
   PASSWORDTOKENS["_fd_password_tokens"] {
     text token_hash PK "SHA-256 of the emailed token"
@@ -8290,6 +8420,75 @@ import { Optimise, Variant, Goal } from "feldspar:components";
   and variant, and conversions by goal. Made once and found by name afterwards, so the admin's
   changes stand; a failure is logged and does not fail the build. No new admin screen.
 
+##### Interactive pages: fragments, live fragments and signing in
+
+What a website has is enough for a wiki and not for a Twitter-style application, where a like,
+a reply, "load more" and a new post must appear without a reload (TODO W4, tutorial
+[`docs/tutorial-astro-chirp.md`](./tutorial-astro-chirp.md)). The obvious answer, `client:*`
+islands of React components, is refused here on purpose: once the timeline is a React island,
+the site is the React framework with extra steps, two render paths for one card, and a page that
+is empty until a bundle runs. Instead a page **re-renders parts of itself on the server, from
+the same components**, and the live socket (§14.10) says when.
+
+- **The generated client from a `<script>`** (W4.1). `client.ts` and `helper.ts` were already
+  written into `src/feldspar/` before every build; the scaffold now also writes `src/lib/api.ts`
+  (`export const api = createClient()`). A processed `<script>` is bundled for the browser like
+  any other, so it calls the REST API as the signed-in visitor, with the CSRF header the client
+  reads from the cookie, and subscribes over `{mount}/live`. The framework's CSP needs nothing
+  more: `connect-src 'self'` covers the same host's `ws:`/`wss:`.
+- **Fragments** (W4.3). A component in `src/fragments/` is bundled into the body beside the
+  pages and answered at `/_fragment/<Name>` by `mode: "render"` as any page is: the query is its
+  `Astro.props`, a `POST` body is `Astro.request.formData()`, and the bindings, authority, render
+  cache rules and CSRF check are a page's. The answer is the component's HTML alone (no doctype,
+  no stylesheet link: the page has the site's one stylesheet, which holds every component's
+  styles), with `X-Fragment: <Name>` and `X-Robots-Tag: noindex`. Fragments are not routes, are
+  never in the sitemap, and the build fails for one that says `prerender = true`. `fragmentUrl()`
+  builds the address; `paginate(query, { after, limit })` is a keyset page of a table query
+  (`{ rows, next }`), so "load more" neither repeats nor skips a row written meanwhile.
+- **`enhance`**, the browser half: a small script in the module (`files/enhance.js`), built into
+  `/_astro/enhance.<hash>.js` by every build and added by the runtime to a page whose HTML has a
+  `data-fragment` attribute, and to no other page. A marked form or link becomes a fetch of
+  `/_fragment/<name>` (`X-Requested-With: feldspar-fragment`, the CSRF header from the cookie for a
+  write), and the answer replaces `data-target` (or the element) per `data-swap`. Progressive
+  enhancement is the rule: the element's own `href` or `action` is what a browser with no
+  JavaScript follows, and a form posted to a fragment without the header does the fragment's work
+  and is answered with a `303` back to its `_back` field or the referring page. An answer that is
+  not a fragment's (a redirect to a sign-in page) is followed as a page.
+- **`<Live>`** (W4.4): `<Live stream fragment where swap notice>` renders a container with the
+  rows the page already rendered, and the `live` script (`files/live.js`, which imports
+  `enhance`; one build with a shared chunk) subscribes it to the `table_changes` stream with
+  `where` as the filter, over the generated helper's own `LiveConnection`, so the protocol and
+  reconnection are the React client's. For each change the socket delivers, the script fetches
+  that row's fragment as the visitor (`?<param>=<key>`): insert/enter at the top or bottom, update
+  in place (found by `data-key`), delete/leave removed, an empty answer removed. The read checks
+  stay the socket's (L3: a row the subscriber may not read is never delivered) and the fragment's
+  (`asUser()`), so a fragment is never rendered with more authority than the visitor has. Changes
+  are gathered for 50 ms, the last word per row wins, and at most four fragments are fetched at
+  once. `notice` holds new rows behind a button. After a reconnect the container says `stale`,
+  because the changes made meanwhile are not replayed. The host binds `request.live` (the
+  application's socket path, when it exposes a stream), and `<Live>` without one is refused by
+  name.
+- **Signing in** (W4.2). `<SignIn />`, `<SignUp />` and `<SignOut />` render forms that post
+  to `/_auth/sign-in`, `/_auth/sign-up` and `/_auth/sign-out`, which **the host** answers
+  (`server_render::auth`), before the admission check and before the body: they are the
+  application's sign-in surface, and a caller it does not admit reaches them as nobody. A sign-in
+  is `sc_auth::authenticate` under the same throttle as every login, answered as a
+  `SessionAction` on a `303` to `next`, exactly as the Saltcorn UI framework's `/auth/login` is.
+  The router then applies it through the one session path: F9 admission, the second factor (a
+  redirect to `/_feldspar/second-factor/sign-in` that comes back to `next`), "Remember me" and
+  the cookie's scope. Nothing is checked a second time, and a page never sees or sets the session
+  cookie. `next` and `back` are `RedirectTarget`s, so an off-site value is `/`. A failure is a
+  `303` back to the form's page with `?sign_in=failed` or `?sign_in=throttled`, which the
+  component reads, so the forms work with no JavaScript. Sign-up follows the REST API's
+  settings (`rest_signup_role`, and its per-address throttle, now `sc_api::throttle::signup_attempt`
+  for both), and the host binds `request.signUp` so the component can show its `closed` slot. An
+  application that requires email verification is refused (`?sign_up=verify`), because the
+  verification email is the REST API's to send. `GET /_auth/sign-in` is a plain page of the same
+  form, which the 403 a members-only site shows a signed-out visitor links to.
+
+Signed-in renders are never kept by the render cache (the key requires an anonymous `GET`), and
+a page with a sign-in form renders the CSRF token, so it is not kept either.
+
 #### Saltcorn UI: v1's views, hosted rather than reimplemented
 
 The third framework is what GOALS means by "applications can also be built in the saltcorn1
@@ -9168,7 +9367,12 @@ silently dropped filter answers with rows the caller did not ask for, which is t
 this API can have. `select`, `order`, `limit` and `offset` are therefore reserved words a column
 of the same name cannot be filtered on — the same trade PostgREST makes. `limit` is clamped to
 the application's `row_cap` (default 500) rather than trusted, and an absent one *becomes* the
-cap, exactly as a GraphQL list field's does.
+cap, exactly as a GraphQL list field's does. The clamp is **not silent**: every list response
+carries `x-row-cap: <cap>`, and a read the cap bounded (no `limit`, or one above the cap) asks for
+one row more than it returns, so when rows were held back it carries `x-truncated: true`. A
+caller's own `limit` at or under the cap is never flagged — reaching it is what they asked for.
+A 400 for a `limit` above the cap was the alternative, and is not taken: running applications
+send such limits today and get the first page.
 
 The list endpoints **declare** all of this as query parameters (§13.1), so `listBooks` takes a
 typed options object rather than leaving a hand-written `fetch` as the only way to ask.
@@ -10107,6 +10311,74 @@ agent. Its prompt carries the playbook and its session header lists the coding a
 so it can delegate to one it did not create in this conversation. The builder agent's own prompt
 says that, handed a whole application, its tables are already connected, it cannot change the
 schema, and it reports what is missing rather than inventing it.
+
+### 13.7 API tokens for an application's users (TODO AT1)
+
+A Saltcorn 1 user could generate an API token and call the REST API with it as themselves. The
+§13.6 token cannot do that: only an admin mints one, it must stay an admin's, and it reaches
+`/mcp` and module routes only. An application's own API read the session cookie and nothing
+else, and the identity provider's access tokens (§7.2) are for `/userinfo` only. So this is a
+second kind of token, built on the first.
+
+**The same table, a different kind.** `_fd_api_tokens` gains a nullable `application_id`
+(additive: the bootstrap adds it, and the rows already there are administration tokens). An
+application token is minted with `sc_auth::mint_app_api_token`, carries no grants, and has a
+prefix of its own, `fsat_`. The prefix is the first lock and the column the second:
+`authenticate_api_token` and `authenticate_route_token` take only `fspk_` and refuse a row
+with an application, and `authenticate_app_token` takes only `fsat_`, and only for the
+application the row names. An older Feldspar, which knows only `fspk_`, refuses an application
+token outright, so a downgrade cannot turn one into an MCP credential. `list_api_tokens`, what the
+MCP panel and `mcp-token list` show, leaves application tokens out.
+
+**It names a user, of any role.** §13.6's decision holds unchanged: a token resolves to a
+`User`, read on every call (so disabled, deleted, revoked and expired stop it at the next
+request), and from there nothing is different. Unlike the MCP kind the user need not be an
+admin. What the token can do is what the application admits that user to do.
+
+**Where it is read: `router::app_caller`**, the one function an application authenticates with
+for its REST and GraphQL providers, its pages, its static directories, its uploads and its
+exposed agents. So no surface takes a token more loosely than another. The live socket passes no
+`Bearer` source and takes sessions only. Three rules:
+
+- **The bearer header is read before the cookie and instead of it.** A bearer request is exempt
+  from the CSRF check (`security::is_bearer_authenticated`). If a cookie beside the header still
+  counted, the exemption would be a way round the check. The exemption was safe before only
+  because no CORS layer answers a cross-origin preflight; now it does not depend on that.
+- **Only a Feldspar credential is one.** A value without either prefix is left alone and the
+  request is served by its cookie, as it was before: an application behind oauth2-proxy
+  receives the proxy's own bearer token, and that must not start answering `401`.
+- **A token that does not authenticate is a `401`**, with RFC 6750's `WWW-Authenticate:
+  Bearer … error="invalid_token"` and the specific reason, and never the public. An application
+  whose `api_tokens` attribute is off says so without reading the token table. A token that does
+  authenticate then goes through `admit_caller` (`min_role`, `max_role`, `access_if`) exactly
+  as a session's user does.
+
+Every request under a token writes one `Info` line: the label, the token id, the user, the
+application, the method and the path. Every refusal writes one too.
+
+**Minting: the user's own, by session only.** `/_feldspar/api-tokens` (`GET` list, `POST`
+create, `POST …/{id}/revoke`, and a server-rendered page at `…/page` whose forms post to them)
+takes a `Session<AppScope>`, a session **this application** issued. A visiting session (the
+admin host's, or another application's, carried by a shared sign-in cookie) is refused for the
+second-factor routes' reason: the application's script, which that account's owner did not
+necessarily write, must not mint a credential for whoever visits it. A request carrying any
+`Authorization` header is refused before its cookie is read: a token cannot mint tokens, and the
+header would otherwise lift the CSRF check from the cookie. Creating needs the attribute on, the
+caller admitted, and their role to meet `api_token_min_role` (absent: any signed-in user;
+malformed: admins only). Listing and revoking need none of that, so a user can still take back
+what they handed out after the switch goes off. The generated client gets `apiTokenList`,
+`apiTokenCreate` and `apiTokenRevoke`. These are not `listApiTokens`, which a table called
+`api_tokens` would project, and the row type is `ApiTokenInfo`, not `ApiToken`.
+
+**An admin lists and revokes** an application's tokens (`listApplicationApiTokens`,
+`revokeApplicationApiToken`, on the Security tab's `api_tokens` group) but does not mint as
+somebody else there, §13.6's rule. The operator's CLI does (`feldspar api-token create --app …
+--email …`), as `add-user` and `auth token` act for somebody: it holds the database, which is
+more authority than any session. Neither admin endpoint is an MCP tool (tier 3).
+
+**Not done, deliberately:** `?access_token=` in the query string, which v1 took and which ends
+up in access logs; importing Saltcorn 1 tokens, which v1 stored in plain text and which have no
+prefix; and the live socket.
 
 ---
 
@@ -13978,6 +14250,16 @@ so the GUCs reach the trigger.
 `sc.change_log = 'off'` skips recording. Only a backup restore sets it: the log is backed up and
 restored as itself, and devices notice a restore by the database identity (S2.7).
 
+`sc.import` is `'1'` for a write whose changeset's source is `import` (a CSV import, or a code
+body's `db.asImport()`), and `''` for any other write; it is set with the rest of the caller
+context on every statement. Feldspar reads nothing from it. It is for an application's own audit
+triggers, which can then leave an imported row's `updated_at` alone, as they do for a `psql` load
+that says `SET LOCAL sc.import = '1'`. An import is still recorded: switching the log off would
+hide the imported rows from synced devices. `db.sql()` still refuses `set_config`, because each
+call is its own transaction and a guard that told a harmless setting from `sc.role` would have to
+parse the name out of arbitrary SQL. All of one code-body run's `asImport()` writes are one
+changeset, caused by the run's own.
+
 #### The trigger function, and the merge
 
 `_fd_record_change` is `SECURITY DEFINER` with a pinned `search_path` and is `CREATE OR
@@ -14468,7 +14750,9 @@ has a sandbox:
   empty list means nothing, never everything**, and a module installed with nothing declared
   gets the closed set. A fifth entry, `roles`, is not the worker's at all: the most privileged
   role the module may grant users (§15.1e), checked by the server when the module asks, and
-  left out of the set the pool pins by (`ModulePermissions::sandbox`). A container belongs to an isolate and there is no fence inside one, so
+  left out of the set the pool pins by (`ModulePermissions::sandbox`). A sixth, `schema`, is the
+  schema edits it may make (§15.1m), and is the server's in the same way. A container belongs
+  to an isolate and there is no fence inside one, so
   the pool pins **by permission set**: two modules share a worker only when they may reach the
   same things, and editing a module's permissions moves it to a worker that grants what it now
   has, losing its sockets as a restart would. A denial is rewritten into the module's name, what
@@ -15199,6 +15483,93 @@ nobody's request is waiting on what the module kept for it. Its `ctx` has `agent
 a service's, so a module can delete an agent it made for the application. Every module with the
 hook is told in turn. One that fails is logged and stops neither the others nor the deletion,
 which has already happened; what it failed to delete stays until it is deleted by hand.
+
+### 15.1m The schema module (`plugins/schema`, `sc_module::schema`, TODO ST1)
+
+An application whose users define their own tables (the Structured Social Wiki design: every
+user table is a real table, made by any signed-in user) has to change the schema from a custom
+query, on behalf of an ordinary user. The admin API and the copilot's `edit_schema` were the only
+callers of `sc_api::schema_edit`, and v1's `Table.create` in a code body is a named stub
+(`v1_api.js`). So schema editing is put behind a module **action**:
+
+```
+custom query ──trigger("make table").asAdmin().run(payload)──▶ an admin-only trigger
+   (checks the app's own rules:          │ action: @feldspar/schema's create_table
+    owner, members, quota)               ▼
+                                   schema.apply([...])  ── the `schema` ask ──▶ schema_edit::apply
+```
+
+**Actions, not functions.** A module function is called with nobody's authority
+(`CallHosts::default()`), because a formula hoists it. Only an action carries its caller's
+context and ask surfaces.
+
+**A granted permission, not an unsafe module.** "Unsafe" means *no permission set bounds it*
+(`sc_module::unsafe_modules`). Schema editing is bounded: `schema_edit` validates, applies in one transaction and refuses
+a batch whole by `Grants`. So it is a sixth entry of `_fd_modules.permissions`, beside `roles`
+and like it the server's to check rather than the worker's (`ModulePermissions::sandbox` leaves
+it out, so it does not split the pool):
+
+```json
+{ "schema": { "create": true, "edit": true, "drop": false, "prefix": "ut_" } }
+```
+
+Absent, `null`, `{}` or every switch off is none. Any switch on needs a `prefix`: a lowercase
+letter, then lowercase letters, digits or `_`, **ending in `_`** (so `u` cannot reach `users`).
+The Modules tab shows it as "may create and change tables whose names start with `ut_`; may not
+drop them" and edits it as three checkboxes and a prefix ("Tables it may change"). A bundled
+manifest may request it, granted on a first install only (§15.1a).
+
+**The application decides who may; the server bounds what can.** The custom query checks the
+application's rules. The `schema` ask (`AskSurface::Schema`, a `sc_module::schema::ModuleSchema`)
+enforces, before anything is applied:
+
+- **the grant**: `create` for `create_table`; `edit` for `alter_table`, `add_field`,
+  `alter_field`, `rename_table` and `add_constraint`; `drop` for `drop_field`, `drop_table`,
+  `drop_constraint` and an `alter_field` that takes a unique rule away. These are also the
+  `Grants` the batch is applied with;
+- **the prefix**: the table every operation creates, alters, renames (both names) or drops must
+  start with it. A key may *point at* a table outside it (`users`, the application's own tables),
+  because only the table the key is on changes;
+- **by name, whatever the prefix**: this server's own tables (`_*`, `users`, `role_grants`, the
+  credit tables), a table a module declares (§15.1b), a table a provider serves and a table in a
+  connected database;
+- **who ran the action**: the ask is served only when the trigger running the action is one only
+  an admin may run (no `min_role`, or the admin's). Then what reached it was configuration: a
+  code body's `asAdmin()`, another trigger, an event. A trigger an application exposes and opens
+  to role 80 is refused, because its caller chose to run it. The event still records the user,
+  and the log line every applied batch writes (`MODULE_SCHEMA_EDIT`) names the module, its grant
+  and that user.
+
+The operations are MCP `edit_schema`'s JSON (`sc_api::mcp::parse_operations`, shared), the
+editor is `Editor::Delegated` (on a table with row-level security only a person changes its
+access settings, disables RLS or drops it), and the answer is `edit_schema`'s
+(`sc_api::mcp::applied_json`) plus `connected` and the catalog's `generation` after the reload.
+
+**Connected to the calling application.** When the event carries an application (a custom
+query's, or a trigger it ran), a table the batch creates is added to that application's `tables`
+and a table it drops is removed (`sc_app::change_stored_app_tables`). Then the catalog's
+`ApplicationHook` (`sc-server`'s `AppMounts`) mounts the application again from the stored
+record, so the live socket, the analytics scope and the next re-projection see the table. The row
+API is not opened (`api_tables` is unchanged). With no application in the event nothing is
+connected, and the answer says so.
+
+**The rest of the run.** A code body's `db.<table>` and `db.table(name)` are plans resolved by the
+host against the live catalog, so the custom query that ran the trigger can insert into the table
+it just created, in the same run. v1's synchronous `Table.findOne` and `Table.find` answer from the
+schema snapshot the run started with (§15.1): refreshing a snapshot already defined in another
+isolate, across the trigger boundary, is not done. They see the table from the next run, and the
+answer's notes say so.
+
+**The module** (`@feldspar/schema`, bundled, not unsafe) requests `create` and `edit` on `ut_`.
+`schema_apply` passes a batch through. `create_table`, `add_field`, `alter_field`,
+`rename_table`, `drop_field` and `drop_table` take v1-shaped arguments (`Table.create(name,
+opts)`, `Field.create({ name, type, required, is_unique, reftable_name })`; `String` is `text`,
+`Key to users` is a reference) and lower each to one operation. Its settings are defaults for
+every created table, unless the operation states them: row history (`history_enabled`,
+`history_keep_days`), `min_role_read` and `min_role_write` (default the admin's), and `rls`
+(default off, because the application's queries reach these tables with `asAdmin()`, which is
+refused on a table with row-level security). There is no check in the module's JavaScript: every
+bound is the server's.
 
 ### 15.2 Python: one interpreter, code bodies and plugin modules (`sc-python`)
 

@@ -118,11 +118,25 @@ pub enum AskSurface {
     /// changes and builds (TODO-app-constructor AC12.3), held to the `apps`
     /// permission. Answered by the server.
     Apps,
+    /// `shell`: `{ op: "bash", script, cwd, env, timeout_seconds }`, a script
+    /// run on the server, or `{ op: "ssh", script, host, user, port, … }`, one
+    /// run on another machine over SSH — only for an action of a module that
+    /// declared itself unsafe, or one of its agent skills in an administrator's
+    /// run at the console, on a server started with
+    /// `FELDSPAR_ALLOW_UNSAFE_MODULES=1` (a
+    /// [`crate::unsafe_modules::ModuleShell`]).
+    Shell,
+    /// `schema`: `{ op: "apply", operations: [...], dry_run }`, a batch of
+    /// schema edits in MCP `edit_schema`'s operation JSON (TODO ST1.2) — only
+    /// for an action of a module an admin granted the `schema` permission,
+    /// run by a trigger only an admin may run (a
+    /// [`crate::schema::ModuleSchema`]).
+    Schema,
 }
 
 impl AskSurface {
     /// Every surface, in [`Asks`]' slot order.
-    pub const ALL: [AskSurface; 8] = [
+    pub const ALL: [AskSurface; 10] = [
         AskSurface::Service,
         AskSurface::Roles,
         AskSurface::Credits,
@@ -131,6 +145,8 @@ impl AskSurface {
         AskSurface::Check,
         AskSurface::Agents,
         AskSurface::Apps,
+        AskSurface::Shell,
+        AskSurface::Schema,
     ];
 
     /// The name the host script asks it by.
@@ -144,6 +160,8 @@ impl AskSurface {
             AskSurface::Check => "check",
             AskSurface::Agents => "agents",
             AskSurface::Apps => "apps",
+            AskSurface::Shell => "shell",
+            AskSurface::Schema => "schema",
         }
     }
 
@@ -185,6 +203,17 @@ impl AskSurface {
                 "this module call cannot reach applications: `apps` is there in a route \
                  (`req.feldspar.apps`) and a service (`ctx.apps`)"
             }
+            AskSurface::Shell => {
+                "this module cannot run scripts: only an action of a module that declares \
+                 itself unsafe (`\"feldspar\": { \"unsafe\": … }` in its package.json) can, \
+                 or one of its agent skills used by an administrator at the admin console, \
+                 on a server started with FELDSPAR_ALLOW_UNSAFE_MODULES=1"
+            }
+            AskSurface::Schema => {
+                "this module call cannot change the schema: only an action of a module an \
+                 admin has granted the `schema` permission can (Settings → Modules → \
+                 Permissions, \"Tables it may change\")"
+            }
         }
     }
 
@@ -196,7 +225,7 @@ impl AskSurface {
 /// The ask surfaces one call carries, one slot per [`AskSurface`]. Empty by
 /// default: a call carries only what it was given.
 #[derive(Clone, Copy, Default)]
-pub struct Asks<'a>([Option<&'a dyn Ask>; 8]);
+pub struct Asks<'a>([Option<&'a dyn Ask>; AskSurface::ALL.len()]);
 
 impl<'a> Asks<'a> {
     /// The same, answering `surface` with `ask`.
@@ -478,6 +507,57 @@ pub struct StreamProviderManifest {
     /// never interpreted here.
     #[serde(default)]
     pub config_fields: Vec<Json>,
+}
+
+/// One **agent skill** a module supplies: an agent trait, in Saltcorn v1's
+/// shape.
+///
+/// v1's agents plugin collects skills from every plugin's
+/// `exchange.agent_skills`, and a module here may say the same — or
+/// `agent_skills` at the top level:
+///
+/// ```js
+/// class BashSkill {
+///   static skill_name = "Run Bash command";
+///   static trait_name = "run_bash";             // what an agent stores; else from skill_name
+///   static configFields = () => [{ name: "timeout", type: "Integer" }];
+///   constructor(cfg) { Object.assign(this, cfg); }
+///   systemPrompt() { return "If you would like to run a shell command, …"; }
+///   provideTools() {
+///     return { type: "function",
+///              function: { name: "run_bash", description: "…", parameters: { … } },
+///              process: async (args, { shell, user }) => … };
+///   }
+/// }
+/// module.exports = { exchange: { agent_skills: [BashSkill] } };
+/// ```
+///
+/// What crosses is the declaration and, for the configuration it was loaded
+/// with (none), its tools and prompt; the class stays in the worker, and a
+/// configured instance is described and called again through
+/// [`ModuleHost::agent_skill_describe`] and [`ModuleHost::agent_skill_call`].
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct AgentSkillManifest {
+    /// The name the trait is registered and an agent stores — `run_bash`.
+    /// Shares one namespace with the built-in traits and every other module's,
+    /// so a duplicate is refused by the registry.
+    pub name: String,
+    /// What the trait picker calls it: v1's `skill_label`, or `skill_name`.
+    #[serde(default)]
+    pub label: String,
+    /// One line for the trait picker.
+    #[serde(default)]
+    pub description: String,
+    /// Its settings, as v1 `configFields`.
+    #[serde(default)]
+    pub config_fields: Vec<Json>,
+    /// The tools an instance with no settings provides: `{ name, description,
+    /// parameters }` each.
+    #[serde(default)]
+    pub tools: Vec<Json>,
+    /// What an instance with no settings adds to the system prompt.
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 /// One **application framework** a module supplies (§13.3, §15.1).
@@ -881,6 +961,16 @@ pub struct ModuleManifest {
     /// form offers beside `react` and `code`.
     #[serde(default)]
     pub frameworks: Vec<FrameworkManifest>,
+    /// The agent skills it supplies — v1's `exchange.agent_skills`, which
+    /// become agent traits beside the built-in ones ([`crate::agent_skills`]).
+    #[serde(default)]
+    pub agent_skills: Vec<AgentSkillManifest>,
+    /// Why the module declares itself unsafe, when it does
+    /// ([`crate::unsafe_modules`]): set on this side by the load, which only
+    /// gets this far for such a module on a server that allows them. Its
+    /// actions and agent skills then carry the `shell` ask.
+    #[serde(default)]
+    pub unsafe_reason: Option<String>,
     /// The view patterns it supplies (TODO "Saltcorn UI" §6) — v1's
     /// `viewtemplates`, described as data. The functions stay in the worker, in
     /// the view runtime's registry. After [`ModuleSet::load`](crate::ModuleSet)
@@ -1668,6 +1758,64 @@ impl ModuleHost {
         }
     }
 
+    /// Describe one of a module's **agent skills** as configured with
+    /// `configuration`: `{ tools: [{ name, description, parameters }], prompt }`
+    /// — what an agent with that skill is offered, which v1 computes from a
+    /// configured instance.
+    pub async fn agent_skill_describe(
+        &self,
+        module: &str,
+        skill: &str,
+        configuration: &Json,
+    ) -> Result<Json> {
+        #[cfg(feature = "deno-host")]
+        {
+            self.pool
+                .agent_skill(
+                    module,
+                    serde_json::json!({
+                        "op": "agent_skill_describe",
+                        "skill": skill,
+                        "configuration": configuration,
+                    }),
+                    CallHosts::default(),
+                )
+                .await
+        }
+        #[cfg(not(feature = "deno-host"))]
+        {
+            let _ = (module, skill, configuration);
+            Err(no_runtime())
+        }
+    }
+
+    /// Call one tool of one of a module's agent skills: `request` is `{
+    /// configuration, tool, args, user }`, answered with what the tool's
+    /// `process` returned. Over `call`, which carries the `shell` ask for an
+    /// unsafe module's skill used by an administrator at the console.
+    pub async fn agent_skill_call(
+        &self,
+        module: &str,
+        skill: &str,
+        request: Json,
+        call: CallHosts<'_>,
+    ) -> Result<Json> {
+        #[cfg(feature = "deno-host")]
+        {
+            let mut message = request;
+            if let Json::Object(map) = &mut message {
+                map.insert("op".to_owned(), Json::from("agent_skill_call"));
+                map.insert("skill".to_owned(), Json::from(skill));
+            }
+            self.pool.agent_skill(module, message, call).await
+        }
+        #[cfg(not(feature = "deno-host"))]
+        {
+            let _ = (module, skill, request, call);
+            Err(no_runtime())
+        }
+    }
+
     /// One call into Saltcorn UI's view runtime (TODO "Saltcorn UI" §3): `op` is
     /// the host script's `view_*` operation and `request` its fields.
     ///
@@ -1866,7 +2014,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "service", "roles", "credits", "oauth", "system", "check", "agents", "apps"
+                "service", "roles", "credits", "oauth", "system", "check", "agents", "apps",
+                "shell", "schema"
             ]
         );
         for surface in AskSurface::ALL {
@@ -1899,6 +2048,7 @@ mod tests {
             AskSurface::Credits,
             AskSurface::OAuth,
             AskSurface::System,
+            AskSurface::Shell,
         ] {
             assert!(call.asks.get(absent).is_none(), "{absent:?}");
         }

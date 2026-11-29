@@ -2124,5 +2124,6 @@
   "No phases yet.": "Aún no hay fases.",
   "Plan the phases again?": "¿Planificar las fases de nuevo?",
   "The construction agent plans the phases anew from the specification, the answers and the chosen mockup, and they replace the current ones.": "El agente de construcción planifica las fases de nuevo a partir de la especificación, las respuestas y la maqueta elegida, y estas reemplazan a las actuales.",
-  "{n} phases have tasks and are kept as they are.": "{n} fases tienen tareas y se conservan tal como están."
+  "{n} phases have tasks and are kept as they are.": "{n} fases tienen tareas y se conservan tal como están.",
+  "Unsafe": "Inseguro"
 }

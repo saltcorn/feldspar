@@ -38,6 +38,11 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 // `_fd_views.application` is not a foreign key (the schema layer
                 // renders no `ON DELETE`), so the views, pages and library go here.
                 sc_viewpattern::delete_application_views_pages_and_library(&catalog, id).await?;
+                // Nor are its identity provider's clients: they go, and with
+                // them what they were given (TODO IP1.7).
+                for client in sc_auth::list_oauth_clients(&catalog, id.0).await? {
+                    sc_auth::delete_oauth_client(&catalog, id.0, &client.client_id).await?;
+                }
                 if let Some(app) = &existing {
                     apps.unmount(&app.subdomain);
                 }
@@ -725,7 +730,7 @@ async fn create_builder_agent(
     }
     // The same save the Agents screen makes, so the same validation applies: a
     // builder agent this server would refuse to run is not one it quietly stores.
-    sc_agent::save_agent(catalog, services.registry(), &agent).await?;
+    sc_agent::save_agent(catalog, &services.registry(), &agent).await?;
     Ok(Some(agent.name))
 }
 
@@ -875,7 +880,7 @@ async fn retarget_builder_agent(
     {
         agent.name = new_name;
     }
-    sc_agent::save_agent(catalog, services.registry(), &agent).await?;
+    sc_agent::save_agent(catalog, &services.registry(), &agent).await?;
     Ok(Some(agent.name))
 }
 
@@ -1456,6 +1461,11 @@ pub(crate) async fn update_application(
     // The id is the path's, not the body's — the row's identity is not
     // something a payload gets to reassign.
     let mut updated = application_from_body(id, &body)?;
+    // A client that does not send the identity-provider switch (one that
+    // predates it) leaves it as it is, rather than turning it off (TODO IP1).
+    if body.get("identity_provider").is_none() {
+        updated.identity_provider = stored.identity_provider;
+    }
     // A slot not naming its readers keeps the stored ones, so a client that
     // predates `read_role` does not widen a slot it sends back (UP1).
     if let Some(Json::Array(sent)) = body.get("uploads") {

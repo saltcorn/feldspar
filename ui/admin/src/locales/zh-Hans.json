@@ -2072,5 +2072,6 @@
   "No phases yet.": "还没有阶段。",
   "Plan the phases again?": "重新规划阶段？",
   "The construction agent plans the phases anew from the specification, the answers and the chosen mockup, and they replace the current ones.": "构建代理会根据规格说明、回答和所选模型重新规划阶段，并替换当前的阶段。",
-  "{n} phases have tasks and are kept as they are.": "{n} 个阶段已有任务，将保持不变。"
+  "{n} phases have tasks and are kept as they are.": "{n} 个阶段已有任务，将保持不变。",
+  "Unsafe": "不安全"
 }

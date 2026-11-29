@@ -16,6 +16,7 @@ use std::process::ExitCode;
 
 use commands::agent::{agent_command, build_agent_command};
 use commands::api::{api_command, build_app_command};
+use commands::api_token::api_token_command;
 use commands::app::app_command;
 use commands::auth::auth_command;
 use commands::backup::{backup_command, restore_command};
@@ -92,6 +93,7 @@ async fn run(args: &[String]) -> Result<()> {
         Some("set-cfg") => set_cfg_command(&args[1..]).await,
         Some("auth") => auth_command(&args[1..]).await,
         Some("mcp-token") => mcp_token_command(&args[1..]).await,
+        Some("api-token") => api_token_command(&args[1..]).await,
         Some("build-agent") => build_agent_command(&args[1..]).await,
         Some("add-user") => add_user_command(&args[1..]).await,
         Some("modify-user") => modify_user_command(&args[1..]).await,
@@ -205,6 +207,10 @@ fn print_usage() {
     eprintln!("                      [--insecure-http] [--once]");
     eprintln!("                      (or the token in FELDSPAR_BUILD_TOKEN)");
     eprintln!("  feldspar mcp-token revoke ID [database flags]");
+    eprintln!("  feldspar api-token create --app SUBDOMAIN --label TEXT (--email EMAIL | --admin)");
+    eprintln!("                      [--expires-in-days N] [--url ORIGIN] [database flags]");
+    eprintln!("  feldspar api-token list [--app SUBDOMAIN] [--json] [database flags]");
+    eprintln!("  feldspar api-token revoke ID [database flags]");
     eprintln!(
         "  feldspar add-user EMAIL --role ROLE [--password [VALUE] | --random-password] \
          [database flags]"
@@ -335,7 +341,7 @@ fn print_usage() {
        browser would have got, so a script can screenshot the screens behind the
        sign-in page. It asks no password: this command already holds the
        database, which is more authority than any password buys. Say who the
-       session is for with --email EMAIL, with --admin (the first admin user) or
+       session is for with --email EMAIL, with --admin (the first enabled admin user) or
        with --role NAME (the first user holding that role — the error lists the
        roles when the name is not one). It forges nothing: the session is minted
        by the server, from a one-time grant, and can do exactly what that account
@@ -346,12 +352,20 @@ fn print_usage() {
   mcp-token: mints, lists and revokes the bearer tokens the administration MCP
        server (POST /mcp) accepts — the same tokens Settings → Development
        mints. A token runs as an administrator: name one with --email, or
-       --admin for the first. Each of the seven grants has a flag and its --no-
+       --admin for the first enabled one. Each of the seven grants has a flag and its --no-
        form; one left out is granted. --allow-all also grants every grant a
        later version adds, stored on the token, and --no-allow-… still takes
        single ones out (--allow-all --no-allow-drop). The secret is printed
        once, alone on stdout; the id to revoke it by and the `claude mcp add`
        line go to stderr. Turn the server on with `set-cfg mcp_enabled true`.
+
+  api-token: mints, lists and revokes the API tokens an application's users
+       call its API with (Authorization: Bearer fsat_…), as themselves. A user
+       mints their own on the application; this mints one for somebody: any
+       role will do, since the application's access settings and its tables'
+       rules decide what the token may do. The application must have API tokens
+       turned on in its Security settings. The secret is printed once, alone on
+       stdout; the id to revoke it by goes to stderr.
 
   add-user / modify-user: create an account, or change one's role or password,
        straight in the database — the way back in for an admin who has forgotten

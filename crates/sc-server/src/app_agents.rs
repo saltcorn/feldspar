@@ -209,13 +209,14 @@ pub(crate) async fn handle(
     request: AgentRequest,
     method: &Method,
     uri: &Uri,
+    headers: &axum::http::HeaderMap,
     jar: &CookieJar,
     anonymous: bool,
     client_ip: Option<std::net::IpAddr>,
     body: &Bytes,
 ) -> Response {
     match answer(
-        state, app, request, method, uri, jar, anonymous, client_ip, body,
+        state, app, request, method, uri, headers, jar, anonymous, client_ip, body,
     )
     .await
     {
@@ -256,6 +257,7 @@ async fn answer(
     request: AgentRequest,
     method: &Method,
     uri: &Uri,
+    headers: &axum::http::HeaderMap,
     jar: &CookieJar,
     anonymous: bool,
     client_ip: Option<std::net::IpAddr>,
@@ -272,9 +274,20 @@ async fn answer(
             "this server has no agents installed",
         ));
     };
-    let caller = app_caller(state, &app.app, jar, anonymous)
-        .await
-        .map_err(|_| Error::msg("session lookup failed"))?;
+    let caller = match app_caller(
+        state,
+        &app.app,
+        jar,
+        Some(crate::router::Bearer::of(headers, method.as_str(), uri)),
+        anonymous,
+    )
+    .await
+    {
+        Ok(caller) => caller,
+        // A token that did not authenticate is told why (a 401), as on every
+        // other surface of the application.
+        Err(rejection) => return Ok(*rejection),
+    };
     // An agent is not part of anybody's sign-in (TODO F9).
     if let Some(refused) = caller.refused {
         return Ok(refused.response());
@@ -284,7 +297,7 @@ async fn answer(
 
     // The agent as it is now, and the agent's own floor: the one rule about who
     // may talk to an agent, wherever it is reached from.
-    let agents = Agents::load(&catalog, services.registry()).await?;
+    let agents = Agents::load(&catalog, &services.registry()).await?;
     let mut agent = agents
         .require(&exposure.name)
         .map_err(|e| Error::invalid(format!("agent `{}` is not available: {e}", exposure.name)))?
@@ -328,7 +341,7 @@ async fn answer(
             let controls = sc_agent::composer_controls_for(
                 &ctx.catalog,
                 &ctx.asker.caller,
-                ctx.services.registry(),
+                &ctx.services.registry(),
                 &ctx.agent,
             )
             .await?;
@@ -612,9 +625,10 @@ async fn drive_turn(
         tx: tx.clone(),
         tools: ctx.exposure.tools,
     };
+    let registry = ctx.services.registry();
     let mut runner = Runner::new(
         &ctx.catalog,
-        ctx.services.registry(),
+        &registry,
         agent,
         executor,
         ctx.asker.caller.clone(),

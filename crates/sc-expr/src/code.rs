@@ -836,7 +836,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
   // its first `await` would otherwise be sent one by one, outside the batch,
   // after the batch was refused. While it runs, a write through the outer `db`
   // is recorded too.
-  const atomically = (authority, build, sender) => {
+  const atomically = (authority, imp, build, sender) => {
     if (typeof build !== "function") {
       throw new Error(
         "atomically() takes a function that makes the writes, e.g. db.atomically((db) => { db.a.insert({ x: 1 }); })"
@@ -859,7 +859,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
     recording = plans;
     let listed;
     try {
-      listed = build(handle(authority, record));
+      listed = build(handle(authority, imp, record));
     } finally {
       recording = null;
       open = false;
@@ -933,6 +933,10 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       if (state.limit !== null) p.limit = state.limit;
       if (state.offset !== null) p.offset = state.offset;
       if (state.request !== null) p.request = state.request;
+      // `asImport()`: only a write is one, so a read's plan is as it was.
+      if (state.import && (op === "insert" || op === "update" || op === "delete")) {
+        p.import = true;
+      }
       return Object.assign(p, extra || {});
     };
     // A whole table rewritten or emptied is not something an omitted call
@@ -1086,6 +1090,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       offset: (n) => derive({ offset: n }),
       asUser: (who) => derive({ authority: userAuthority(who) }),
       asAdmin: () => derive({ authority: "admin" }),
+      asImport: () => derive({ import: true }),
       // The values this query presents to the table's ownership formula as
       // `_request` (TODO-type-hardening H7.6): `{ token }` reaches the row
       // whose `token === _request.token`. Strings only; the host checks the
@@ -1157,11 +1162,11 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       delete: (...args) => { byWhere("delete", args); bounded("delete"); return state.send(plan("delete")); },
     };
   };
-  const table = (authority, name, sender) =>
+  const table = (authority, name, imp, sender) =>
     query({
       send: sender, table: name, authority: authority,
       where: [], select: [], order: [], group: [], having: [], aggregate: [],
-      limit: null, offset: null, request: null,
+      limit: null, offset: null, request: null, import: !!imp,
     });
   // `db.sql(text, params, options)`: the body's own SQL. The authority is the
   // handle's, unless the options object says otherwise — `{ asUser: true }` is
@@ -1169,7 +1174,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
   // fluently. Unknown option keys are refused rather than ignored, because an
   // option that silently does nothing is the worst way to learn it was spelled
   // wrong.
-  const sql = (authority, text, params, options, sender) => {
+  const sql = (authority, imp, text, params, options, sender) => {
     if (typeof text !== "string") {
       throw new Error('sql() takes the SQL text, e.g. db.sql("select 1 as n")');
     }
@@ -1190,23 +1195,31 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       });
       if (options.asUser !== undefined) asUser = !!options.asUser;
     }
-    return sender({
+    const p = {
       op: "sql",
       authority: asUser === null ? authority : (asUser ? "user" : "admin"),
       sql: text,
       params: params === undefined || params === null ? [] : params,
-    });
+    };
+    if (imp) p.import = true;
+    return sender(p);
   };
   // `db.table("x")` is the general form; `db.x` is a Proxy over the same call.
   // `sender` is where its calls go: the run's `send`, or the recorder of the
   // `atomically()` whose function it was handed.
-  const handle = (authority, sender = send) => {
+  //
+  // `db.asImport()` is a handle whose writes are **an import**: made in the
+  // run's import changeset, which sets `sc.import = '1'` for each statement, so
+  // an application's audit trigger can keep an imported row's own `updated_at`.
+  // It composes with the authority either way round.
+  const handle = (authority, imp, sender = send) => {
     const base = {
-      table: (name) => table(authority, name, sender),
-      sql: (text, params, options) => sql(authority, text, params, options, sender),
-      atomically: (build) => atomically(authority, build, sender),
-      asUser: (who) => handle(userAuthority(who), sender),
-      asAdmin: () => handle("admin", sender),
+      table: (name) => table(authority, name, imp, sender),
+      sql: (text, params, options) => sql(authority, imp, text, params, options, sender),
+      atomically: (build) => atomically(authority, imp, build, sender),
+      asUser: (who) => handle(userAuthority(who), imp, sender),
+      asAdmin: () => handle("admin", imp, sender),
+      asImport: () => handle(authority, true, sender),
       // The plan seam itself, and the one thing on this handle that is not the
       // fluent surface: one plan in, a promise of its answer out, over this
       // run's own token.
@@ -1224,7 +1237,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       get: (target, prop) => {
         if (typeof prop !== "string") return undefined;
         if (Object.prototype.hasOwnProperty.call(target, prop)) return target[prop];
-        return table(authority, prop, sender);
+        return table(authority, prop, imp, sender);
       },
     });
   };

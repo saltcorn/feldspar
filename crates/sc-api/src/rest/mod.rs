@@ -116,6 +116,16 @@ pub const REST_PROVIDER: &str = "rest";
 /// somebody states otherwise.
 pub const DEFAULT_ROW_CAP: u64 = 500;
 
+/// The response header every list read carries: the application's row cap, so
+/// a client can page in steps it knows will be honoured.
+pub const HEADER_ROW_CAP: &str = "x-row-cap";
+
+/// The response header a list read carries, set to `true`, when the row cap cut
+/// it short: there are more rows than were returned, and the next ones are at
+/// `offset` + the cap. Absent when the rows are all there are, or when the
+/// caller's own `limit` (at or under the cap) was the bound.
+pub const HEADER_TRUNCATED: &str = "x-truncated";
+
 /// The setting behind [`RestProvider::with_row_cap`].
 pub const CFG_ROW_CAP: &str = "row_cap";
 
@@ -308,12 +318,6 @@ const RESEND_VERIFICATION: &str = "resendVerification";
 const GUEST_SESSION_RATE: sc_ratelimit::Rate = sc_ratelimit::Rate {
     max: 20,
     window: std::time::Duration::from_secs(60),
-};
-
-/// How many accounts one address may make an hour.
-const SIGNUP_RATE: sc_ratelimit::Rate = sc_ratelimit::Rate {
-    max: 5,
-    window: std::time::Duration::from_secs(60 * 60),
 };
 
 /// The endpoints that make up an application's **sign-in**: how a caller who
@@ -1319,9 +1323,7 @@ impl RestProvider {
         // An account is a password hash to compute and, where an agent is
         // exposed to signed-in users, a way to its provider budget: a person
         // signs up once, a script a thousand times (security review #22).
-        if let Some(ip) = req.client_ip
-            && let Err(limited) = sc_ratelimit::global().hit(&format!("signup:{ip}"), SIGNUP_RATE)
-        {
+        if let Err(limited) = crate::throttle::signup_attempt(req.client_ip) {
             return Ok(ApiResponse::too_many_requests(limited));
         }
         if sc_auth::load_user_by_email(cat, &email).await?.is_some() {
@@ -1553,8 +1555,20 @@ impl RestProvider {
         user: Option<&User>,
     ) -> Result<ApiResponse> {
         let role = sc_auth::role_of(user);
-        let plan = query::parse(cat, table, req, role, self.row_cap)?;
-        let rows = ownership::read_row_values_as(
+        let mut plan = query::parse(cat, table, req, role, self.row_cap)?;
+        // A read the cap bounds — no `limit`, or one above the cap — asks for
+        // one row more than it returns, so a list cut short can say so rather
+        // than pass for the whole table. A `limit` at or under the cap is the
+        // caller's own bound, and reaching it is not news.
+        let asked = req
+            .query_get(crate::query_string::KEY_LIMIT)
+            .and_then(|n| n.parse::<u64>().ok());
+        let bounded_by_cap =
+            plan.query.limit == Some(self.row_cap) && asked.is_none_or(|n| n > self.row_cap);
+        if bounded_by_cap {
+            plan.query.limit = Some(self.row_cap.saturating_add(1));
+        }
+        let mut rows = ownership::read_row_values_as(
             cat,
             table,
             &plan.query,
@@ -1563,7 +1577,16 @@ impl RestProvider {
             self.evaluator.as_ref(),
         )
         .await?;
-        Ok(ApiResponse::ok(plan.render(table, &rows)))
+        let truncated = bounded_by_cap && rows.len() as u64 > self.row_cap;
+        rows.truncate(self.row_cap as usize);
+        let mut resp = ApiResponse::ok(plan.render(table, &rows));
+        resp.headers
+            .push((HEADER_ROW_CAP.to_owned(), self.row_cap.to_string()));
+        if truncated {
+            resp.headers
+                .push((HEADER_TRUNCATED.to_owned(), "true".to_owned()));
+        }
+        Ok(resp)
     }
 
     /// The existing row `id`, granted to the caller by the formula for `op` —
@@ -3163,6 +3186,25 @@ mod tests {
             "{helper}"
         );
         assert!(helper.contains("/_feldspar/second-factor/sign-in?return_to="));
+    }
+
+    #[test]
+    fn a_client_that_signs_in_can_manage_its_users_api_tokens() {
+        // TODO AT1: beside the second factor, over `/_feldspar/api-tokens`,
+        // under names no table's operations can take.
+        let tables = [table("api_tokens", AccessRules::default())];
+        let ts = crate::generate_client(RestProvider::project("/api", &tables).endpoints());
+        for wanted in [
+            "apiTokenList(): Promise<ApiTokenList>;",
+            "apiTokenCreate(token: { label: string; expires_in_days?: number })",
+            "apiTokenRevoke(id: string)",
+            "`${baseUrl}/_feldspar/api-tokens`",
+            "export type ApiTokenInfo = {",
+        ] {
+            assert!(ts.contains(wanted), "{wanted} in {ts}");
+        }
+        // The table keeps its own operations.
+        assert!(ts.contains("listApiTokens"), "{ts}");
     }
 
     #[test]

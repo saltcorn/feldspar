@@ -66,9 +66,39 @@ pub enum RouteAuth {
     /// ([`HostSession`](crate::session::HostSession)), which must be the user
     /// whose call began it.
     HostSession,
+    /// The identity provider's authorization endpoint (TODO IP1.4): the
+    /// application's session ([`AppSession`](crate::session::AppSession)), or
+    /// a sign-in made on the page it serves to somebody without one. Its form
+    /// posts are CSRF-checked like any other.
+    AppSessionOrSignIn,
+    /// The identity provider's token endpoint (TODO IP1.5): the client's own
+    /// credentials — its secret, or for a public client the PKCE verifier —
+    /// and **no cookie**. [`ignores_cookies`](RouteAuth::ignores_cookies):
+    /// the CSRF middleware strips the request's cookies and lets it through.
+    /// The revocation endpoint (TODO IP1.7) too.
+    OAuthClient,
+    /// The identity provider's UserInfo endpoint (TODO IP1.6): one of its own
+    /// access tokens in `Authorization: Bearer`, and **no cookie**
+    /// ([`ignores_cookies`](RouteAuth::ignores_cookies)).
+    OAuthAccessToken,
+    /// The identity provider's end-session endpoint (TODO IP1.7): the
+    /// application's session ([`AppSession`](crate::session::AppSession)),
+    /// which the request ends — at once for a valid `id_token_hint`, after a
+    /// CSRF-checked confirmation form otherwise.
+    AppSessionEnd,
 }
 
 impl RouteAuth {
+    /// Whether a route of this kind is judged by **no cookie at all**: the
+    /// CSRF middleware removes the request's `Cookie` header before the
+    /// handler sees it, and so has nothing to defend (design §13.6's rule,
+    /// written as a property of the route's authentication, not as a path).
+    /// The bearer-token kinds are exempt from the check by their header
+    /// instead.
+    pub fn ignores_cookies(self) -> bool {
+        matches!(self, RouteAuth::OAuthClient | RouteAuth::OAuthAccessToken)
+    }
+
     /// Whether an anonymous request is refused before anything is done: the
     /// kinds that need a caller in hand.
     pub fn refuses_anonymous(self) -> bool {
@@ -396,6 +426,28 @@ pub const RAW_ROUTES: &[RawRoute] = &[
         auth: RouteAuth::Challenge,
         route: || get(crate::second_factor::page),
     },
+    // An application's users' own API tokens (TODO AT1): a session the
+    // application issued, never a token (`crate::api_tokens`). The page's
+    // path is listed before the revoke route's pattern, which it does not
+    // overlap.
+    RawRoute {
+        path: crate::api_tokens::ROUTE,
+        methods: GET_POST,
+        auth: RouteAuth::OwnSession,
+        route: || get(crate::api_tokens::list).post(crate::api_tokens::create),
+    },
+    RawRoute {
+        path: crate::api_tokens::PAGE_ROUTE,
+        methods: GET,
+        auth: RouteAuth::OwnSession,
+        route: || get(crate::api_tokens::page_route),
+    },
+    RawRoute {
+        path: crate::api_tokens::REVOKE_ROUTE,
+        methods: POST,
+        auth: RouteAuth::OwnSession,
+        route: || post(crate::api_tokens::revoke),
+    },
     // Module webhooks (TODO-payments P1.1): a provider's events, on every
     // host as the OAuth routes are. A route of their own because the
     // answer is whatever the module says, bytes and all, and with a body
@@ -426,7 +478,77 @@ pub const RAW_ROUTES: &[RawRoute] = &[
         auth: RouteAuth::HostSession,
         route: || get(crate::oauth::consent),
     },
+    // An application as an OpenID Connect identity provider (TODO IP1,
+    // `crate::oidc`): answered on an application's host when it has turned
+    // the provider on, 404 everywhere else. The metadata and the keys are
+    // public; the authorization endpoint signs people in with a page; the
+    // token endpoint is the relying party's server, by its own credentials.
+    RawRoute {
+        path: crate::oidc::DISCOVERY_ROUTE,
+        methods: GET,
+        auth: RouteAuth::Public,
+        route: || get(crate::oidc::discovery),
+    },
+    RawRoute {
+        path: crate::oidc::AS_METADATA_ROUTE,
+        methods: GET,
+        auth: RouteAuth::Public,
+        route: || get(crate::oidc::discovery),
+    },
+    RawRoute {
+        path: crate::oidc::JWKS_ROUTE,
+        methods: GET,
+        auth: RouteAuth::Public,
+        route: || get(crate::oidc::jwks),
+    },
+    RawRoute {
+        path: crate::oidc::AUTHORIZE_ROUTE,
+        methods: GET_POST,
+        auth: RouteAuth::AppSessionOrSignIn,
+        route: || get(crate::oidc::authorize).post(crate::oidc::authorize_form),
+    },
+    RawRoute {
+        path: crate::oidc::TOKEN_ROUTE,
+        methods: POST,
+        auth: RouteAuth::OAuthClient,
+        route: || post(crate::oidc::token),
+    },
+    RawRoute {
+        path: crate::oidc::USERINFO_ROUTE,
+        methods: GET_POST,
+        auth: RouteAuth::OAuthAccessToken,
+        route: || get(crate::oidc::userinfo).post(crate::oidc::userinfo),
+    },
+    RawRoute {
+        path: crate::oidc::REVOKE_ROUTE,
+        methods: POST,
+        auth: RouteAuth::OAuthClient,
+        route: || post(crate::oidc::revoke),
+    },
+    RawRoute {
+        path: crate::oidc::LOGOUT_ROUTE,
+        methods: GET_POST,
+        auth: RouteAuth::AppSessionEnd,
+        route: || get(crate::oidc::logout).post(crate::oidc::logout_form),
+    },
 ];
+
+/// Whether `path` is a raw route whose authentication ignores cookies
+/// ([`RouteAuth::ignores_cookies`]).
+pub(crate) fn ignores_cookies(path: &str) -> bool {
+    static COOKIELESS: std::sync::OnceLock<matchit::Router<()>> = std::sync::OnceLock::new();
+    COOKIELESS
+        .get_or_init(|| {
+            let mut router = matchit::Router::new();
+            for raw in RAW_ROUTES.iter().filter(|r| r.auth.ignores_cookies()) {
+                // A path listed twice is already in.
+                let _ = router.insert(raw.path, ());
+            }
+            router
+        })
+        .at(path)
+        .is_ok()
+}
 
 /// `router` with every route of [`RAW_ROUTES`] added: the only place a raw
 /// route is mounted.

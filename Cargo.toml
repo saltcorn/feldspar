@@ -173,7 +173,7 @@ members = [
 
 # Shared package metadata inherited by every member crate via `field.workspace = true`.
 [workspace.package]
-version = "0.1.4-dev"
+version = "0.1.6-dev"
 edition = "2024"
 license = "MIT"
 authors = ["Saltcorn contributors"]
@@ -326,6 +326,15 @@ hmac = "0.12"
 # secret is written in base32, and the setup screen shows it as a QR code.
 sha1 = "0.10"
 data-encoding = "2"
+# The OpenID Connect provider (`sc_auth::oidc`, TODO IP1): its signing keys are
+# made with `aws-lc-rs`, the crypto provider the `rustls` pin below already
+# compiles in, and its `id_token`s are JWTs written by `jsonwebtoken` over that
+# same provider, so no second implementation of RSA or ECDSA joins the tree.
+aws-lc-rs = "1"
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+# A relying party in the identity provider's end-to-end test (TODO IP1.9).
+# No default features: the test gives it the tree's own `reqwest`.
+openidconnect = { version = "4", default-features = false }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 # Line and character diffs for the coding trait (TODO §6): the run's unified
 # diff and diffstat from the change ledger, and the similarity ratio the edit
@@ -454,6 +463,10 @@ regex-lite = "0.1"
 # Extension → MIME mapping for a `File` field's MIME allow-list (§3.5). Already in
 # the tree (tower-http's `fs` feature), pinned here as a first-class dependency.
 mime_guess = "2"
+# NFC/NFD-equivalent file names in a local file store: a name written on macOS
+# arrives decomposed while the row naming it is usually precomposed. Already in
+# the tree (`url` via `idna`).
+unicode-normalization = "0.1"
 # RFC 4180 CSV reader/writer for a table's bulk import/export (§13.1). A
 # hand-rolled splitter is a line of code until the first quoted field with an
 # embedded comma, newline or doubled quote in it — which is precisely what a

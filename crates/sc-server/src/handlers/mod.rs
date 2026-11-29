@@ -106,6 +106,7 @@ mod connections;
 mod fields;
 pub(crate) mod file_stores;
 mod files;
+mod identity_provider;
 mod llm;
 mod models;
 mod modules;
@@ -175,6 +176,10 @@ pub fn admin_handlers_with(
     // and other definitions that name the table (`table_rename`), for the same
     // reason: the editor that renames it cannot name the crates that own them.
     catalog.set_table_rename_hook(Arc::clone(&apps) as Arc<dyn sc_catalog::TableRenameHook>);
+    // And what serves an application again when a module's `schema` ask
+    // connected a table to it (TODO ST1.3): the record changed below these
+    // handlers, so the mount has to be read again from what is stored.
+    catalog.set_application_hook(Arc::clone(&apps) as Arc<dyn sc_catalog::ApplicationHook>);
     // And the same for the trigger set, installed on the dispatcher rather than
     // the catalog because that is what holds it: a saved, renamed or deleted
     // trigger re-projects every app exposing one, whether the save came from
@@ -209,6 +214,7 @@ pub fn admin_handlers_with(
     registry::register(&mut reg, &state);
     source_control::register(&mut reg, &state);
     applications::register(&mut reg, &state);
+    identity_provider::register(&mut reg, &state);
     views::register(&mut reg, &state);
     translations::register(&mut reg, &state);
     users::register(&mut reg, &state);
@@ -375,6 +381,9 @@ pub(crate) async fn list_modules_json(services: &crate::ModuleServices, locale: 
             None => Json::Null,
         },
         "bundled": bundled,
+        // Whether an unsafe module may be installed and loaded here, asked
+        // once per listing: the switch is the process's environment.
+        "unsafe_allowed": sc_module::unsafe_modules_allowed(),
     })
 }
 
@@ -670,6 +679,9 @@ fn bundled_json(entry: &sc_module::BundledModule, installed: bool) -> Json {
         // permissions are reported in — so the card and the module's card draw
         // the same object with the same code.
         "permissions": Json::Object(entry.permissions.to_json()),
+        // Why it is unsafe, or null: the card marks it, and disables Install
+        // on a server not started with `FELDSPAR_ALLOW_UNSAFE_MODULES=1`.
+        "unsafe": entry.unsafe_reason,
         "installed": installed,
     })
 }

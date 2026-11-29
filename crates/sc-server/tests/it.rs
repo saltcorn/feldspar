@@ -54,6 +54,10 @@ mod api_token_admin_api;
 mod app_access;
 #[path = "app_agents.rs"]
 mod app_agents;
+#[path = "app_api_tokens.rs"]
+mod app_api_tokens;
+#[path = "app_astro_interactive.rs"]
+mod app_astro_interactive;
 #[path = "app_builder_agent.rs"]
 mod app_builder_agent;
 #[path = "app_constructor_module.rs"]
@@ -154,6 +158,8 @@ mod ide_route;
 mod ide_terminal;
 #[path = "ide_typecheck.rs"]
 mod ide_typecheck;
+#[path = "identity_provider.rs"]
+mod identity_provider;
 #[path = "live_mounting.rs"]
 mod live_mounting;
 #[path = "llm_credits.rs"]
@@ -256,6 +262,8 @@ pub(crate) fn logging_switches() -> &'static tokio::sync::Mutex<()> {
     &LOCK
 }
 
+#[path = "bundled_schema.rs"]
+mod bundled_schema;
 #[path = "app_none_framework.rs"]
 mod app_none_framework;
 #[path = "app_oauth.rs"]
@@ -268,6 +276,8 @@ mod app_public_endpoints;
 mod catalog_teardown;
 #[path = "oauth_sign_in.rs"]
 mod oauth_sign_in;
+#[path = "oidc_provider.rs"]
+mod oidc_provider;
 #[path = "saltcorn_ui_admin_api.rs"]
 mod saltcorn_ui_admin_api;
 #[path = "saltcorn_ui_configure.rs"]

@@ -238,7 +238,7 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     green_build(&project);
     sc_agent::save_agent(
         &catalog,
-        agents.registry(),
+        &agents.registry(),
         &Agent::new(sc_app::builder_agent_name(&app), "house"),
     )
     .await?;

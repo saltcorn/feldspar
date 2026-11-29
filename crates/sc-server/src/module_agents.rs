@@ -299,7 +299,7 @@ impl AgentsAsk {
         agent
             .attributes
             .insert(MODULE_ATTR.to_owned(), json!(self.module));
-        sc_agent::save_agent(self.catalog(), self.shared.agents.registry(), &agent).await?;
+        sc_agent::save_agent(self.catalog(), &self.shared.agents.registry(), &agent).await?;
         let saved = sc_agent::load_agent_by_name(self.catalog(), name)
             .await?
             .ok_or_else(|| Error::not_found(format!("the agent `{name}` was not saved")))?;
@@ -360,7 +360,7 @@ impl AgentsAsk {
             .await?;
         let mut run = Runner::new(
             self.catalog(),
-            self.shared.agents.registry(),
+            &self.shared.agents.registry(),
             &agent,
             executor,
             caller.clone(),
@@ -604,7 +604,8 @@ impl SharedAgentState {
             }
         };
         let evaluator = self.evaluator.read().ok().and_then(|e| e.clone());
-        let mut runner = Runner::new(catalog, self.agents.registry(), agent, executor, caller)
+        let registry = self.agents.registry();
+        let mut runner = Runner::new(catalog, &registry, agent, executor, caller)
             .with_connector(self.agents.providers())
             .with_triggers(&self.dispatcher);
         if let Some(evaluator) = &evaluator {

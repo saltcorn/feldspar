@@ -47,6 +47,7 @@ pub(crate) const ADMIN_TASKS: sc_catalog::Unchecked<'static> = sc_catalog::Unche
 mod admin_host;
 mod admin_session;
 mod agents;
+mod api_tokens;
 // An application's exposed agents: chat, prompts and history (§11.7).
 mod analytics;
 mod analytics_app;
@@ -84,10 +85,12 @@ mod mcp_proxy;
 mod mcp_servers;
 mod models;
 mod module_routes;
+mod module_traits;
 mod modules;
 mod notices;
 mod oauth;
 mod observe;
+mod oidc;
 mod posterior;
 mod raw_routes;
 mod reload;

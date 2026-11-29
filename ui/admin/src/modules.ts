@@ -59,6 +59,11 @@ export type Toolchains = {
   node: boolean;
   python: boolean;
   pip: boolean;
+  /** Whether the server was started with `FELDSPAR_ALLOW_UNSAFE_MODULES=1`,
+   * without which a module that declares itself unsafe is refused at install.
+   * Not a toolchain, but the same kind of answer: something about the server
+   * that decides whether an Install button can work. */
+  unsafeAllowed: boolean;
 };
 
 /** Everything present, which is what a form assumes until `listModules` has
@@ -69,6 +74,7 @@ export const ALL_TOOLCHAINS: Toolchains = {
   node: true,
   python: true,
   pip: true,
+  unsafeAllowed: true,
 };
 
 /** A blank install form. JavaScript from npm first, because that is where a
@@ -405,8 +411,65 @@ export const PYTHON_RELOAD =
  * asks. */
 export type PermissionKind = "net" | "read" | "write" | "env" | "roles" | "agents" | "apps";
 
-/** A module's permission set as the API sends it. */
-export type ModulePermissionSet = Record<PermissionKind, string[]>;
+/** The schema edits a module may make (TODO ST1.1): which of create, edit and
+ * drop, on the tables whose names start with `prefix`. Checked by the server
+ * when the module asks, like `roles`. */
+export type SchemaGrant = { create: boolean; edit: boolean; drop: boolean; prefix: string };
+
+/** A module's permission set as the API sends it. `schema` is absent when the
+ * module may change no table. */
+export type ModulePermissionSet = Record<PermissionKind, string[]> & { schema?: SchemaGrant };
+
+/** The prefix a new schema grant is offered with — the bundled schema
+ * module's. */
+export const DEFAULT_SCHEMA_PREFIX = "ut_";
+
+/** A schema grant off the wire, or `undefined` when nothing is granted: absent,
+ * unreadable, or every switch off. */
+export function schemaGrant(raw: unknown): SchemaGrant | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  const grant = {
+    create: source.create === true,
+    edit: source.edit === true,
+    drop: source.drop === true,
+    prefix: typeof source.prefix === "string" ? source.prefix : "",
+  };
+  return grant.create || grant.edit || grant.drop ? grant : undefined;
+}
+
+/** A list of verbs as one phrase: "create", "create and change", "create,
+ * change and drop". */
+function verbs(list: string[], joiner: string): string {
+  if (list.length <= 1) return list.join("");
+  return `${list.slice(0, -1).join(", ")} ${joiner} ${list[list.length - 1]}`;
+}
+
+/** A schema grant in words, as the server says it: "may create and change
+ * tables whose names start with ut_; may not drop them". */
+export function schemaSentence(grant: SchemaGrant): string {
+  const all: [boolean, string][] = [
+    [grant.create, "create"],
+    [grant.edit, "change"],
+    [grant.drop, "drop"],
+  ];
+  const may = all.filter(([on]) => on).map(([, verb]) => verb);
+  const not = all.filter(([on]) => !on).map(([, verb]) => verb);
+  const tail = not.length > 0 ? `; may not ${verbs(not, "or")} them` : "";
+  return `may ${verbs(may, "and")} tables whose names start with ${grant.prefix}${tail}`;
+}
+
+/** Why a schema grant's prefix will be refused, or `null` — the server's rule:
+ * a lowercase letter, then lowercase letters, digits or `_`, ending in `_`. */
+export function schemaPrefixProblem(prefix: string): string | null {
+  if (prefix.trim() === "") {
+    return "Tables it may change needs a prefix, the start of every table name it may change, like ut_.";
+  }
+  if (!/^[a-z][a-z0-9_]*_$/.test(prefix) || prefix.length > 30) {
+    return `${prefix} is not a table-name prefix: a lowercase letter, then lowercase letters, digits or _, ending in _ (like ut_).`;
+  }
+  return null;
+}
 
 /** Nothing granted. */
 export const CLOSED_PERMISSIONS: ModulePermissionSet = {
@@ -492,6 +555,8 @@ export function permissionSet(raw: unknown): ModulePermissionSet {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return CLOSED_PERMISSIONS;
   const source = raw as Record<string, unknown>;
   const set: ModulePermissionSet = { net: [], read: [], write: [], env: [], roles: [], agents: [], apps: [] };
+  const schema = schemaGrant(source.schema);
+  if (schema) set.schema = schema;
   for (const { key } of PERMISSION_KINDS) {
     const list = source[key];
     if (Array.isArray(list)) {
@@ -507,7 +572,7 @@ export function permissionSet(raw: unknown): ModulePermissionSet {
 
 /** Whether nothing at all is granted. */
 export function isClosed(set: ModulePermissionSet): boolean {
-  return PERMISSION_KINDS.every(({ key }) => set[key].length === 0);
+  return PERMISSION_KINDS.every(({ key }) => set[key].length === 0) && !set.schema;
 }
 
 /** The `net` entry that means *any host* — the server's `ANY_HOST`. */
@@ -542,6 +607,7 @@ export function permissionSummary(set: ModulePermissionSet): string {
       set.apps[0] === "build" ? "reads, changes and builds applications' projects" : "reads applications",
     );
   }
+  if (set.schema) parts.push(schemaSentence(set.schema).replace(/; may not /, ", and may not "));
   return `Reaches only these: ${parts.join("; ")}.`;
 }
 
@@ -615,6 +681,10 @@ export function permissionProblems(set: ModulePermissionSet): string[] {
   }
   if (set.agents.length > 1) problems.push("Agents is one entry: run or console.");
   if (set.apps.length > 1) problems.push("Applications is one entry: read or build.");
+  if (set.schema) {
+    const problem = schemaPrefixProblem(set.schema.prefix);
+    if (problem !== null) problems.push(problem);
+  }
   return problems;
 }
 
@@ -636,7 +706,22 @@ export function permissionProblems(set: ModulePermissionSet): string[] {
  * per language: on a server with npm and no pip, the JavaScript entries have
  * buttons and the Python ones say why they do not. */
 export function bundledBlocked(entry: BundledModule, tools: Toolchains): string | null {
-  return toolchainMissing(entry.language === "python" ? "python" : "javascript", tools);
+  const missing = toolchainMissing(entry.language === "python" ? "python" : "javascript", tools);
+  if (missing !== null) return missing;
+  if (entry.unsafe && !tools.unsafeAllowed) {
+    return "This module is unsafe, and this server was not started with FELDSPAR_ALLOW_UNSAFE_MODULES=1, so it cannot be installed here.";
+  }
+  return null;
+}
+
+/** Why an entry is unsafe, as the card's warning — or `null` for every module
+ * whose permissions say all it can do.
+ *
+ * Its own sentence rather than one more line of the grant, because what an
+ * unsafe module does is exactly what the grant cannot describe. */
+export function unsafeSentence(entry: BundledModule): string | null {
+  if (!entry.unsafe) return null;
+  return `Unsafe: ${entry.unsafe}. No permission limits it; install it only if every admin of this server may do the same.`;
 }
 
 /** The line under a bundled entry's heading: its language, and its package. */
@@ -674,6 +759,9 @@ export function grantSentence(entry: BundledModule): string | null {
   if (set.read.length > 0) parts.push(`read ${set.read.join(", ")}`);
   if (set.write.length > 0) parts.push(`write ${set.write.join(", ")}`);
   if (set.env.length > 0) parts.push(`read ${set.env.join(", ")}`);
+  if (set.schema) {
+    parts.push(schemaSentence(set.schema).replace(/^may /, "").replace(/; may not /, ", but not "));
+  }
   return `Installing lets it ${parts.join("; ")}. You can change that afterwards.`;
 }
 

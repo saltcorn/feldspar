@@ -2202,5 +2202,6 @@
   "No phases yet.": "لا مراحل بعد.",
   "Plan the phases again?": "إعادة تخطيط المراحل؟",
   "The construction agent plans the phases anew from the specification, the answers and the chosen mockup, and they replace the current ones.": "يخطط وكيل البناء المراحل من جديد انطلاقًا من المواصفات والإجابات والنموذج المختار، وتحل محل المراحل الحالية.",
-  "{n} phases have tasks and are kept as they are.": "{n} من المراحل لها مهام وتبقى كما هي."
+  "{n} phases have tasks and are kept as they are.": "{n} من المراحل لها مهام وتبقى كما هي.",
+  "Unsafe": "غير آمن"
 }

@@ -352,7 +352,7 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     let agent = sc_agent::load_agent_by_name(&catalog, "helper").await?.unwrap();
     let mut left = sc_agent::Runner::new(
         &catalog,
-        agents.registry(),
+        &agents.registry(),
         &agent,
         ConnectedModel::unconfigured(model.clone()),
         RunCaller::user(admin.clone()),
@@ -392,10 +392,10 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     // A run whose model can't be reached fails with why, rather than staying live with nothing
     // driving it (which a service would drive on again and again).
     let unreachable = Agent::new("unreachable", "house");
-    sc_agent::save_agent(&catalog, agents.registry(), &unreachable).await?;
+    sc_agent::save_agent(&catalog, &agents.registry(), &unreachable).await?;
     let mut stuck = sc_agent::Runner::new(
         &catalog,
-        agents.registry(),
+        &agents.registry(),
         &unreachable,
         ConnectedModel::unconfigured(model.clone()),
         RunCaller::user(admin.clone()),
@@ -429,7 +429,7 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     );
 
     // An agent an admin made is not the module's to change or delete.
-    sc_agent::save_agent(&catalog, agents.registry(), &Agent::new("theirs", "house")).await?;
+    sc_agent::save_agent(&catalog, &agents.registry(), &Agent::new("theirs", "house")).await?;
     let refused = call(
         &modules,
         &as_admin,

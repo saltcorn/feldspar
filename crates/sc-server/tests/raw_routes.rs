@@ -45,6 +45,8 @@ const EXPECTED: &[(&str, &[&str], RouteAuth)] = &[
     ("/admin/agent-chat", &["GET"], AdminSession),
     ("/api/streams/{id}/observe", &["GET"], AdminSession),
     ("/api/model-instances/{id}/progress", &["GET"], AdminSession),
+    ("/api/checklists/{id}/run/live", &["GET"], AdminSession),
+    ("/api/checklist-runs/live", &["GET"], AdminSession),
     ("/mcp", &["POST"], McpToken),
     ("/ide/mcp-proxy/{server}", &["*"], TerminalToken),
     ("/build-agent/heartbeat", &["POST"], BuildHostToken),
@@ -81,6 +83,9 @@ const EXPECTED: &[(&str, &[&str], RouteAuth)] = &[
         SessionOrChallenge,
     ),
     ("/_feldspar/second-factor/sign-in", &["GET"], Challenge),
+    ("/_feldspar/api-tokens", &["GET", "POST"], OwnSession),
+    ("/_feldspar/api-tokens/page", &["GET"], OwnSession),
+    ("/_feldspar/api-tokens/{id}/revoke", &["POST"], OwnSession),
     (
         "/_feldspar/hooks/{module}/{name}",
         &["GET", "POST"],
@@ -97,6 +102,22 @@ const EXPECTED: &[(&str, &[&str], RouteAuth)] = &[
         ScopedSession,
     ),
     ("/_feldspar/oauth/consent/{id}", &["GET"], HostSession),
+    ("/.well-known/openid-configuration", &["GET"], Public),
+    ("/.well-known/oauth-authorization-server", &["GET"], Public),
+    ("/_feldspar/oidc/jwks", &["GET"], Public),
+    (
+        "/_feldspar/oidc/authorize",
+        &["GET", "POST"],
+        AppSessionOrSignIn,
+    ),
+    ("/_feldspar/oidc/token", &["POST"], OAuthClient),
+    (
+        "/_feldspar/oidc/userinfo",
+        &["GET", "POST"],
+        OAuthAccessToken,
+    ),
+    ("/_feldspar/oidc/revoke", &["POST"], OAuthClient),
+    ("/_feldspar/oidc/logout", &["GET", "POST"], AppSessionEnd),
 ];
 
 #[test]

@@ -96,6 +96,39 @@ fn a_manifests_name_is_the_package_s_own() {
     }
 }
 
+/// An unsafe module says so twice: in its manifest, which is what the catalog
+/// refuses an install by before anything is downloaded, and in its package,
+/// which is what the load refuses it by. The two must agree, or a module the
+/// card calls safe would be refused at load, or one it calls unsafe would load
+/// without the switch.
+#[test]
+fn a_manifest_and_its_package_agree_on_whether_it_is_unsafe() {
+    for module in catalog().modules() {
+        if module.language != ModuleLanguage::JavaScript {
+            assert!(module.unsafe_reason.is_none(), "{}", module.id);
+            continue;
+        }
+        assert_eq!(
+            module.unsafe_reason,
+            sc_module::declared_unsafe(&module.directory),
+            "{}: feldspar-module.json and package.json disagree about `unsafe`",
+            module.id
+        );
+    }
+    let bash = catalog();
+    let bash = bash.get("bash").expect("the bash module ships");
+    assert_eq!(bash.name, "@feldspar/bash");
+    assert!(bash.unsafe_reason.is_some(), "the bash module is unsafe");
+    assert!(
+        bash.permissions.is_closed(),
+        "and it asks for no worker permission"
+    );
+    assert!(
+        bash.description.contains(sc_module::ALLOW_UNSAFE_MODULES),
+        "its card names the switch"
+    );
+}
+
 #[test]
 fn a_bundled_module_is_a_package_its_manager_can_install() {
     for module in catalog().modules() {
@@ -247,6 +280,78 @@ fn node(script: &str, arg: &Path, what: &str) -> Option<String> {
         String::from_utf8_lossy(&output.stderr)
     );
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// TODO ST1.5: the schema module ships, requests `create` and `edit` on the
+/// `ut_` prefix and never `drop`, reaches nothing else, and exports the seven
+/// actions its card lists — and its own tests pass.
+#[test]
+fn the_schema_module_ships_and_requests_create_and_edit_on_a_prefix() {
+    let catalog = catalog();
+    let schema = catalog.get("schema").expect("the schema module ships");
+    assert_eq!(schema.name, "@feldspar/schema");
+    assert_eq!(schema.language, ModuleLanguage::JavaScript);
+    assert!(
+        schema.unsafe_reason.is_none(),
+        "it is bounded, so not unsafe"
+    );
+    assert!(schema.installs.is_empty());
+    let grant = schema
+        .permissions
+        .schema
+        .clone()
+        .expect("it requests schema edits");
+    assert!(grant.create && grant.edit && !grant.drop, "{grant:?}");
+    assert_eq!(grant.prefix, "ut_");
+    // Nothing a worker would be granted: the schema grant is the server's.
+    assert!(schema.permissions.sandbox().is_closed());
+    assert_eq!(
+        schema.permissions.sentences(),
+        ["may create and change tables whose names start with `ut_`; may not drop them"]
+    );
+
+    let script = "const m = require(process.argv[1]); \
+                  console.log(JSON.stringify(Object.keys(m.actions({})).sort()))";
+    let Some(out) = node(
+        script,
+        &schema.directory.join("index.js"),
+        "the schema module",
+    ) else {
+        return;
+    };
+    let actions: Vec<String> = serde_json::from_str(&out).expect("JSON");
+    assert_eq!(
+        actions,
+        [
+            "add_field",
+            "alter_field",
+            "create_table",
+            "drop_field",
+            "drop_table",
+            "rename_table",
+            "schema_apply"
+        ]
+    );
+    for action in &actions {
+        assert!(
+            schema
+                .supplies
+                .iter()
+                .any(|line| line.contains(action.as_str())),
+            "the card does not mention {action}"
+        );
+    }
+    let output = std::process::Command::new("node")
+        .args(["--test", "test/"])
+        .current_dir(&schema.directory)
+        .output()
+        .expect("node ran above");
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// TODO-payments P2.1: the payments module ships, declares the three tables
