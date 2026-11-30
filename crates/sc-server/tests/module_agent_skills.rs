@@ -1,17 +1,17 @@
-//! Agent traits a module supplies (TODO-app-constructor AC12.1), against a
-//! real module worker. Needs `npm`, which installs the fixture module.
+//! An agent skill a module supplies, with what this system adds to v1's skills
+//! (TODO-app-constructor AC12.1), against a real module worker. Needs `npm`,
+//! which installs the fixture module.
 //!
-//! - The trait joins the agent registry when the module is installed, with
-//!   its description, configuration, prompt and tools; a trait with a broken
-//!   tool is left out and is an issue on the card.
+//! - The skill joins the agent registry when the module is installed, with its
+//!   description, configuration, prompt and tools; a skill with no name is left
+//!   out and is an issue on the card.
 //! - An agent can be saved with it.
-//! - A tool call runs in the module's worker as the run's caller: an
-//!   administrator's write lands, an anonymous caller's is refused, and the
-//!   trait's state comes back to the run.
+//! - A tool call runs in the module's worker as the run's caller, with `db`: an
+//!   administrator's write lands, an anonymous caller's is refused.
 //! - A mutating tool is withheld from a run that plans, and an admin-only one
-//!   from every run but an administrator's at the console (AC12.7).
-//! - The session header is the module's.
-//! - Removing the module takes the trait out of the registry.
+//!   from every run but an administrator's at the console.
+//! - The session header is the skill's, read through `db`.
+//! - Removing the module takes the skill out of the registry.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #![allow(
@@ -23,8 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use sc_agent::{
-    Agent, EnabledTrait, RunCaller, RunId, RunMode, SessionContext, ToolsContext,
-    TraitContext,
+    Agent, EnabledTrait, RunCaller, RunId, RunMode, SessionContext, ToolsContext, TraitContext,
 };
 use sc_catalog::{Catalog, DataField};
 use sc_db::DatabaseDriver;
@@ -48,7 +47,7 @@ fn have_npm() -> bool {
 }
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sc-module/tests/fixtures/agent-trait-module")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sc-module/tests/fixtures/agent-skill-module")
 }
 
 fn context<'a>(
@@ -78,8 +77,11 @@ fn context<'a>(
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines, reason = "one module, followed from install to removal")]
-async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Result<()> {
+#[allow(
+    clippy::too_many_lines,
+    reason = "one module, followed from install to removal"
+)]
+async fn a_module_supplies_an_agent_skill_whose_tools_run_as_the_caller() -> Result<()> {
     if !have_npm() {
         eprintln!("skipping: npm is not on the PATH");
         return Ok(());
@@ -99,7 +101,7 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
     let models = install_models(&catalog, sc_model::DEFAULT_MAX_ROWS).await?;
     let dispatcher = install_triggers(&catalog, default_js_evaluator(), &agents, &models).await?;
     let root = std::env::temp_dir().join(format!(
-        "sc-module-agent-traits-{}-{}",
+        "sc-module-agent-skills-{}-{}",
         std::process::id(),
         uuid::Uuid::new_v4()
     ));
@@ -120,8 +122,7 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
         .create_table("notes", &[DataField::plain("text", BasicType::Text)])
         .await?;
 
-    let registry = agents.registry().clone();
-    assert!(registry.get("notes").is_none());
+    assert!(agents.registry().get("notes").is_none());
     let module = modules
         .install_module(
             sc_module::ModuleLanguage::JavaScript,
@@ -131,7 +132,7 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
         )
         .await?;
 
-    // The card says why `broken` is not there.
+    // The card says why the unnamed skill is not there.
     let set = modules.modules();
     let loaded = set
         .modules()
@@ -142,22 +143,30 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
         loaded
             .issues
             .iter()
-            .any(|i| i.contains("\"nothing\"") && i.contains("no run function")),
+            .any(|i| i.contains("neither a trait_name nor a skill_name")),
         "{:?}",
         loaded.issues
     );
-    assert!(registry.get("broken").is_none());
 
-    // The trait, as its declaration says.
-    let notes = registry.require("notes")?;
-    assert_eq!(notes.description(), "Keeps notes");
+    // The skill, as its class says.
+    let registry = agents.registry();
+    let notes = Arc::clone(registry.require("notes")?);
+    assert!(
+        notes.description().starts_with("Keeps notes"),
+        "{}",
+        notes.description()
+    );
     assert_eq!(notes.config_spec().len(), 1);
     let capabilities = ModelCapabilities::built_in("openai_chat", "gpt-4o");
     let act = ToolsContext::new(&catalog, RunMode::Act, &capabilities);
     let mut config = Attrs::new();
     config.insert("tag".to_owned(), json!("#"));
     let names = |cx: &ToolsContext<'_>| -> Vec<String> {
-        notes.tools(cx, &config).into_iter().map(|t| t.name).collect()
+        notes
+            .tools(cx, &config)
+            .into_iter()
+            .map(|t| t.name)
+            .collect()
     };
     assert_eq!(names(&act), ["save_note", "wipe_notes", "count_notes"]);
     let plan = ToolsContext::new(&catalog, RunMode::Plan, &capabilities);
@@ -170,7 +179,11 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
     let visitor = RunCaller::anonymous();
     let for_caller = |caller: &RunCaller| -> Vec<String> {
         let cx = ToolsContext::new(&catalog, RunMode::Act, &capabilities).for_caller(caller);
-        notes.tools(&cx, &config).into_iter().map(|t| t.name).collect()
+        notes
+            .tools(&cx, &config)
+            .into_iter()
+            .map(|t| t.name)
+            .collect()
     };
     assert!(for_caller(&console).contains(&"wipe_notes".to_owned()));
     assert!(!for_caller(&triggered).contains(&"wipe_notes".to_owned()));
@@ -192,12 +205,11 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
         &sc_llm::LlmModelDef::new(house.id, "claude-sonnet-4-5").default_model(),
     )
     .await?;
-    let agent = Agent::new("notetaker", "house")
-        .with_trait(EnabledTrait::new("notes").config("tag", "#"));
+    let agent =
+        Agent::new("notetaker", "house").with_trait(EnabledTrait::new("notes").config("tag", "#"));
     sc_agent::save_agent(&catalog, &registry, &agent).await?;
 
-    // A tool call, as an administrator: the write lands, and the trait's state
-    // comes back to the run.
+    // A tool call, as an administrator: the write lands.
     let admin = RunCaller::system();
     let mut state = Json::Null;
     let saved = notes
@@ -209,8 +221,6 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
         )
         .await?;
     assert_eq!(saved["saved"], json!("first"));
-    assert_eq!(saved["mode"], json!("act"));
-    assert_eq!(state, json!({ "calls": 1 }));
     let counted = notes
         .call(
             &config,
@@ -220,7 +230,6 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
         )
         .await?;
     assert_eq!(counted["count"], json!(1));
-    assert_eq!(state, json!({ "calls": 2 }));
     // A planning run may not call the tool that writes, even by name.
     let refused = notes
         .call(
@@ -243,7 +252,10 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
         )
         .await
         .unwrap_err();
-    assert!(refused.to_string().contains("administrator at the console"), "{refused}");
+    assert!(
+        refused.to_string().contains("administrator at the console"),
+        "{refused}"
+    );
     let wiped = notes
         .call(
             &config,
@@ -275,7 +287,7 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
         .await?;
     assert_eq!(counted["count"], json!(1), "refused: {refused}");
 
-    // The session header is the module's.
+    // The session header is the skill's, read through `db`.
     let mut state = Json::Null;
     let header = notes
         .session_header(
@@ -294,11 +306,12 @@ async fn a_module_supplies_an_agent_trait_whose_tools_run_as_the_caller() -> Res
             },
         )
         .await?;
-    assert_eq!(header.as_deref(), Some("Notes for notetaker: write it down"));
+    assert_eq!(header.as_deref(), Some("Notes tagged #: 1"));
 
-    // Removing the module takes the trait away; the agent then names a trait
+    // Removing the module takes the skill away; the agent then names a trait
     // nothing implements.
     modules.remove_module(&module).await?;
+    let registry = agents.registry();
     assert!(registry.get("notes").is_none());
     assert!(
         sc_agent::validate_agent(&catalog, &registry, &agent)

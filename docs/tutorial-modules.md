@@ -703,59 +703,73 @@ card. `csp` can also be a function of the module's configuration.
 
 ## Step 12 — Giving agents tools
 
-A module can supply **agent traits**: tools an agent is given, beside the built-in ones. A trait
-appears in the agent form's trait picker once the module is installed:
+A module can supply **agent skills**: tools an agent is given, beside the built-in traits. A
+skill is a class in the shape Saltcorn 1's agents plugin uses, and it appears in the agent form's
+trait picker once the module is installed:
 
 ```js
-const Table = require("@saltcorn/data/models/table");
+class NotesSkill {
+  static skill_name = "Notes";
+  static trait_name = "notes";             // what an agent stores; else made from skill_name
+  static description = "Keeps notes";
+  static configFields = () => [{ name: "tag", label: "Tag", type: "String" }];
 
-module.exports = {
-  agent_traits: {
-    notes: {
-      description: "Keeps notes",
-      config_fields: [{ name: "tag", label: "Tag", type: "String" }],
-      prompt: "Write a note whenever you learn something worth keeping.",
-      tools: {
-        save_note: {
+  constructor(cfg) {
+    Object.assign(this, cfg);              // the agent's settings: this.tag
+  }
+
+  systemPrompt() {
+    return "Write a note whenever you learn something worth keeping.";
+  }
+
+  provideTools() {
+    return [
+      {
+        type: "function",
+        function: {
+          name: "save_note",
           description: "Save one note",
-          parameters: {
-            type: "object",
-            properties: { text: { type: "string" } },
-            required: ["text"],
-          },
-          mutates: true,
-          run: async (args, ctx) => {
-            await Table.findOne("notes").insertRow({ text: `${ctx.config.tag || ""}${args.text}` });
-            return { saved: true };
-          },
+          parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+        },
+        mutates: true,
+        process: async (args, { db }) => {
+          await db.notes.insert({ text: `${this.tag || ""}${args.text}` });
+          return { saved: true };
         },
       },
-      session_header: async (ctx) => `You are helping with: ${ctx.brief}`,
-    },
-  },
-};
+    ];
+  }
+
+  async sessionHeader({ db }) {
+    return `There are ${await db.notes.count()} notes so far.`;
+  }
+}
+
+module.exports = { agent_skills: [NotesSkill] };
 ```
 
-The tools and the prompt are read once, when the module loads, so they can depend on the module's
-settings but not on the agent's. `config_fields` is what an agent sets when it is given the trait,
-and a tool reads it as `ctx.config`. A tool that changes something says `mutates: true`; an agent
-that is only planning or exploring is not offered it.
+The prompt and the tools are asked of an instance made with the agent's settings, when the agent
+is saved and when it loads, so they may depend on the settings. What `process` returns is what
+the model reads, and a throw is read as the tool's error, which the model can act on.
 
-A tool runs **as the person the agent is working for**. Its `Table` reads and writes are theirs,
-with their role and their ownership rules, so a tool cannot do more than the person chatting may.
-`ctx.run` is the run (`id`, `agent`, `mode`) and `ctx.user` the person. `ctx.state` is kept for
-the rest of the run: set it in one call and read it in the next. What `run` returns is what the
-model reads, and a throw is read as the tool's error, which the model can act on.
+This system adds four things to Saltcorn 1's skills, and a skill that uses none of them works as
+it did there:
 
-A tool that only an administrator should have says `admin_only: true`, and so can a whole trait.
-Such a tool is offered only to an administrator working at the admin console. It is withheld
-from everyone else, and from a run a trigger or an application's page started, because someone
-else wrote that run's prompt. It is refused if called anyway.
+- **`db`.** A tool runs **as the person the agent is working for**. `process` gets `db`, the same
+  tables a code body has, with their role and their ownership rules, so a tool cannot do more than
+  the person chatting may. It also gets `user`, the person.
+- **`mutates: true`** on a tool that changes something. An agent that is only planning or
+  exploring is not offered it.
+- **`admin_only`**, as `static admin_only = true` on the skill or `admin_only: true` on one tool.
+  Such a tool is offered only to an administrator working at the admin console. It is withheld
+  from everyone else, and from a run a trigger or an application's page started, because someone
+  else wrote that run's prompt. It is refused if called anyway.
+- **`sessionHeader({ db, user })`**, asked at the start of every session. The prompt is the same
+  for every session of an agent, so the header is where a skill says how things stand now.
 
-A trait whose name is already taken, by a built-in or by another module, is not installed, and the
-server says so. A tool with no `run` costs its whole trait, which is an issue on the card. Removing
-the module takes the trait away, and an agent that still names it says so instead of running
-without it.
+A skill whose name is already taken, by a built-in or by another module, is not installed, and
+the server says so. Removing the module takes the skill away, and an agent that still names it
+says so instead of running without it.
 
 ## Step 13 — Making agents and running them
 
@@ -894,7 +908,7 @@ Modules tab. The script is built however you like. It mounts into `element`, and
 
 The routes behind a screen read and write tables with `req.feldspar.db`, the same chain a code
 body's `db` is (`req.feldspar.db.notes.where({ app: id }).rows()`), as the signed-in caller. An
-agent tool has it as `ctx.db`, as the run's caller.
+agent skill's tool gets it as `db`, as the run's caller (Step 12).
 
 `mount` may return a function that unmounts it, or `{ unmount, update }`. `update(path)` is
 called when the URL moves within the screen, so the screen keeps its state.
@@ -1047,7 +1061,7 @@ ordinary tables from then on, and yours to drop.
 ## What this is not, yet
 
 - **Only actions, functions, table providers, view patterns, tables, services, webhooks, tables
-  read through its settings, content-security suggestions, agent traits, agents and their
+  read through its settings, content-security suggestions, agent skills, agents and their
   runs, and applications' projects and builds.** Types, field
   views and event types are named in the tab and not loaded. Only JavaScript modules have
   `files` (TODO-imap M6); a Python module cannot declare tables yet, so it has no file area.

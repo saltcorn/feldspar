@@ -6483,7 +6483,7 @@ feedback → self-heal). For users who prefer an external coding agent, the copi
 
 Plan: [TODO-app-constructor.md](../TODO-app-constructor.md). Plan & build is the bundled module
 `plugins/app-constructor` (`@feldspar/app-constructor`), not part of the server. It is built only
-on the module extension points — agent traits (§15.1h), agents and runs (§15.1i), applications
+on the module extension points — agent skills (§15.1h), agents and runs (§15.1i), applications
 (§15.1j), admin screens (§15.1l) and an application's deletion (§15.1k) — plus its own tables,
 routes, service and an application setting. An installation that does not install it has no
 Plan & build; the admin's "Application from a description" and the onboarding offer to install it
@@ -15355,40 +15355,37 @@ numbers and dates) and select options. Any other operator is refused by name.
 bytes for the signature, no session or credentials, the module's own authority over its own
 tables, and one stable URL on every host. A v1 route provides none of these.
 
-### 15.1h Agent traits from modules (TODO-app-constructor AC12.1)
+### 15.1h What a module's agent skills can do beyond v1 (TODO-app-constructor AC12.1)
 
-A module's `agent_traits` export adds traits to the agent registry (§11.2) beside the built-ins.
-Each trait has a description, settings on the agent, a prompt, its tools (each with a schema, a
-`mutates` flag and a `run`), and optionally a session header. This is the first of the extension
-points the App Constructor needs to move out of core into a module.
+A module adds agent traits by exporting Saltcorn v1 agent skills (`exchange.agent_skills` or
+`agent_skills`, TODO UM1.5; `crates/sc-module/src/agent_skills.rs`, the bridge in
+`crates/sc-server/src/module_traits.rs`). v1's shape is kept, and four additions let a skill hold
+what the App Constructor's planning tools need. A v1 skill sets none of them and works as before.
+This is the first of the extension points the App Constructor needs to move out of core.
 
-**The declaration is data.** A trait's tool list and prompt are read wherever a tool set is
-needed, including validation and the trait picker, where nothing can wait on a worker. So they
-are evaluated once, when the module loads, and cross in the manifest. They can depend on the
-module's settings, but not on an agent's. A broken tool costs its whole trait, which is an issue
-on the card, because a trait missing a tool would offer the model less than its prompt promises.
-A tool that mutates is offered only to a run that acts.
+**A tool reaches the tables as the run's caller.** A tool's `process(args, ctx)` gets `ctx.db`,
+the code bodies' `db`, served by a viewer-only table host for the run's caller, as a route's is.
+So a module's tool is no way around what the person chatting may do.
 
-**The registry has a module slot.** The module traits are swapped whole on every module change,
-like frameworks and step types. The slot is shared by every handle on the registry, so a runner
-built at boot sees a module installed later. Built-ins are looked up first and cannot be
-shadowed. A run already holding a trait keeps it until it finishes.
+**A tool that changes something says so.** `mutates: true` beside a tool's `process` offers it
+only to a run that acts, never to one that plans or explores, and a call from such a run is
+refused.
 
-**A call runs as the run's caller.** A tool's `Table` reads and writes are the caller's, as a
-route's are, so a module's tool is no way around what the person chatting may do. The trait's
-per-run state crosses with each call and is saved with the run. An agent naming a trait whose
-module is gone stops validating, like one naming any other unknown trait.
+**Some skills are an administrator's.** `static admin_only = true` on a skill, or `admin_only:
+true` on one tool, offers it only to an administrator at the console, and refuses a call from any
+other run. That excludes a run a trigger or an application's page started, whose prompt someone
+else wrote (AC12.7). It is how a module's tools that change an application's plan stay as closely
+held as the built-in constructor's were.
 
-**Some tools are an administrator's.** A tool, or a whole trait, marked `admin_only` is offered
-only to an administrator at the console, and refused if called anyway by any other run. That
-excludes a run a trigger or an application's page started, whose prompt someone else wrote
-(AC12.7). It is how a module's tools that change an application's plan or its schema stay as
-closely held as the built-in constructor's.
+**A session header says how things stand now.** A skill's prompt is described once per
+configuration and cached, so it cannot change from one session to the next. A skill with a
+`sessionHeader({ db, user })` is asked at the start of every session instead, and its answer
+starts the session, as a built-in trait's session header does.
 
-**Core tools stay core.** A module's trait cannot reach the server's own tool sets, so the twelve
+**Core tools stay core.** A module's skill cannot reach the server's own tool sets, so the twelve
 tools the constructor builds a data model with are a built-in trait of their own, `data_model`,
-held the same way. A module's agent is given that trait beside the module's own, rather than the
-module re-implementing schema editing over a weaker surface.
+held the same way. A module's agent is given that trait beside the module's own skill, rather than
+the module re-implementing schema editing over a weaker surface.
 
 ### 15.1i Agents and runs from modules (TODO-app-constructor AC12.2)
 

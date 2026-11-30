@@ -14,7 +14,7 @@
 //   - `model.js`: statuses, what may be saved, what the runner does next;
 //   - `messages.js`: what each run is told, and what a task made, read from its runs' transcripts.
 // - `agent/`: driving the agents.
-//   - `trait.js`: the agent trait `constructor`, the construction agent's planning tools;
+//   - `skill.js`: the agent skill `constructor`, the construction agent's planning tools;
 //   - `runner.js`: the service that follows the runs the routes start and runs the constructions;
 //   - `state.js`: what the routes and the runner share in this worker (who is busy, who drives).
 // - `http/`: the Plan & build screen's routes.
@@ -32,13 +32,13 @@
 
 const { tables } = require("./data/tables.js");
 const { routes, applicationDeleted, CONSTRUCTOR_PROVIDER } = require("./http/routes.js");
-const { constructor } = require("./agent/trait.js");
+const { ConstructorSkill } = require("./agent/skill.js");
 const runner = require("./agent/runner.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
   tables,
-  agent_traits: { constructor },
+  agent_skills: [ConstructorSkill],
   routes,
   services: {
     runner: {

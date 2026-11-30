@@ -11,13 +11,17 @@ import { world, call, STAFF, fakeRes } from "../helpers/fakes.mjs";
 
 const require = createRequire(import.meta.url);
 const store = require("../../data/store.js");
-const { constructor } = require("../../agent/trait.js");
+const { ConstructorSkill } = require("../../agent/skill.js");
 const routes = require("../../http/routes.js");
 const state = require("../../agent/state.js");
 
 const phase = (title) => ({ title, description: `${title}, described`, requirements: [{ text: `${title} works`, priority: "must" }] });
-/** The trait's tool `name`, called as the construction agent's model would. */
-const tool = (env, name, args) => constructor.tools[name].run(args, { config: { application: env.app.subdomain }, db: env.db });
+/** The skill's tool `name`, called as the construction agent's model would. */
+const tool = (env, name, args) =>
+  new ConstructorSkill({ application: env.app.subdomain })
+    .provideTools()
+    .find((t) => t.function.name === name)
+    .process(args, { db: env.db, user: null });
 
 async function created(env, body = {}) {
   const answer = await call(env, "POST", env.base, body);

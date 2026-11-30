@@ -627,9 +627,9 @@ fn module_json(
         // application's New view offers beside v1's six. One whose name was
         // taken is not here; its issue says so.
         "view_patterns": loaded.view_pattern_names(),
-        // And the agent traits (TODO-app-constructor AC12.1): what the agent
-        // form offers beside the built-in traits.
-        "agent_traits": loaded.agent_trait_names(),
+        // And the agent traits its agent skills become: what the agent form
+        // offers beside the built-in traits.
+        "agent_traits": loaded.agent_skill_names(),
         // What it adds to the admin: fields on an application's settings form
         // and screens (TODO-app-constructor AC12.4, AC12.9).
         "application_settings": application_settings_json(loaded),

@@ -526,11 +526,17 @@ pub struct StreamProviderManifest {
 ///   provideTools() {
 ///     return { type: "function",
 ///              function: { name: "run_bash", description: "…", parameters: { … } },
-///              process: async (args, { shell, user }) => … };
+///              process: async (args, { shell, user, db }) => … };
 ///   }
 /// }
 /// module.exports = { exchange: { agent_skills: [BashSkill] } };
 /// ```
+///
+/// Beyond v1 (TODO-app-constructor AC12.1), a skill may say `static admin_only
+/// = true` (its tools are only an administrator's at the console), a tool may
+/// say `mutates: true` (offered only to a run that acts) or `admin_only: true`
+/// beside its `process`, `process` gets `db`, the tables as the run's caller,
+/// and a `sessionHeader({ db, user })` adds to the start of every session.
 ///
 /// What crosses is the declaration and, for the configuration it was loaded
 /// with (none), its tools and prompt; the class stays in the worker, and a
@@ -558,6 +564,17 @@ pub struct AgentSkillManifest {
     /// What an instance with no settings adds to the system prompt.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Whether only an administrator at the console may have its tools: the
+    /// class's `static admin_only = true`. Withheld from every other run, and
+    /// from one a trigger or an application's page started, because someone
+    /// else wrote that run's prompt.
+    #[serde(default)]
+    pub admin_only: bool,
+    /// Whether it puts something in a run's session header: the class has a
+    /// `sessionHeader()`, asked at the start of every session
+    /// ([`ModuleHost::agent_skill_session_header`]).
+    #[serde(default)]
+    pub session_header: bool,
 }
 
 /// One **application framework** a module supplies (§13.3, §15.1).
@@ -704,76 +721,6 @@ pub struct CheckStepManifest {
     /// The least time, in seconds, a step of it is given.
     #[serde(default)]
     pub timeout: Option<f64>,
-}
-
-/// One **agent trait** a module supplies (TODO-app-constructor AC12.1).
-///
-/// A module exports `agent_traits` beside its `actions`:
-///
-/// ```js
-/// agent_traits: {
-///   shop_notes: {
-///     description: "Keeps notes on the shop's orders",
-///     config_fields: [],
-///     prompt: "Write a note whenever you learn something about an order.",
-///     tools: {
-///       save_note: {
-///         description: "Save one note",
-///         parameters: { type: "object", properties: { text: { type: "string" } } },
-///         mutates: true,
-///         run: async (args, ctx) => ({ saved: true }),
-///       },
-///     },
-///     session_header: async (ctx) => "Notes so far: …",
-///   },
-/// }
-/// ```
-///
-/// What crosses is the declaration, tools included, because an agent's tool
-/// list is read where nothing can wait on a worker. `run` and
-/// `session_header` stay in the worker, reached through
-/// [`ModuleHost::call_agent_trait`].
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct AgentTraitManifest {
-    /// The name an agent stores it under.
-    pub name: String,
-    /// One line for the trait picker.
-    #[serde(default)]
-    pub description: String,
-    /// Its configuration on an agent, as v1 `configFields`.
-    #[serde(default)]
-    pub config_fields: Vec<Json>,
-    /// What it adds to the system prompt, the same on every step.
-    #[serde(default)]
-    pub prompt: Option<String>,
-    /// Its tools.
-    #[serde(default)]
-    pub tools: Vec<AgentToolManifest>,
-    /// Whether it puts something in a run's session header.
-    #[serde(default)]
-    pub session_header: bool,
-}
-
-/// One tool of a module's [`AgentTraitManifest`].
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct AgentToolManifest {
-    /// The name the model calls.
-    pub name: String,
-    /// What it does, in the words the model is given.
-    #[serde(default)]
-    pub description: String,
-    /// JSON Schema for its arguments.
-    #[serde(default)]
-    pub parameters: Json,
-    /// Whether it changes anything: such a tool is offered only to a run that
-    /// acts, never to one that plans or explores.
-    #[serde(default)]
-    pub mutates: bool,
-    /// Whether only an administrator at the console may have it
-    /// (TODO-app-constructor AC12.7): withheld from every other run, and from
-    /// one a trigger or an application's page started.
-    #[serde(default)]
-    pub admin_only: bool,
 }
 
 /// One field a module adds to an application's settings form
@@ -1007,9 +954,6 @@ pub struct ModuleManifest {
     /// The checklist step types it declares (TODO-checklists C3.5).
     #[serde(default)]
     pub check_steps: Vec<CheckStepManifest>,
-    /// The agent traits it supplies (TODO-app-constructor AC12.1).
-    #[serde(default)]
-    pub agent_traits: Vec<AgentTraitManifest>,
     /// Whether it has an `on_application_deleted` hook (TODO-app-constructor
     /// AC12.5).
     #[serde(default)]
@@ -1399,31 +1343,6 @@ impl ModuleHost {
         }
     }
 
-    /// Call into one **agent trait** of one module (TODO-app-constructor
-    /// AC12.1): `request` is `{ call, tool, args, context }`, where `call` is
-    /// `tool` or `session_header`, and the answer is `{ result, state }`, the
-    /// trait's state in the run as the call left it. A `Table` read or write
-    /// inside is served from `call`. Bounded like an action.
-    pub async fn call_agent_trait(
-        &self,
-        module: &str,
-        trait_: &str,
-        request: Json,
-        call: CallHosts<'_>,
-    ) -> Result<Json> {
-        #[cfg(feature = "deno-host")]
-        {
-            self.pool
-                .call_agent_trait(module, trait_, request, call)
-                .await
-        }
-        #[cfg(not(feature = "deno-host"))]
-        {
-            let _ = (module, trait_, request, call);
-            Err(no_runtime())
-        }
-    }
-
     /// Stop one running service: call the `stop` its `start` answered, and
     /// settle its [`run_service`](ModuleHost::run_service) call. Answers
     /// `{ stopped: false }` for a service that was not running.
@@ -1805,6 +1724,33 @@ impl ModuleHost {
             let mut message = request;
             if let Json::Object(map) = &mut message {
                 map.insert("op".to_owned(), Json::from("agent_skill_call"));
+                map.insert("skill".to_owned(), Json::from(skill));
+            }
+            self.pool.agent_skill(module, message, call).await
+        }
+        #[cfg(not(feature = "deno-host"))]
+        {
+            let _ = (module, skill, request, call);
+            Err(no_runtime())
+        }
+    }
+
+    /// Ask one of a module's agent skills for its part of a run's session
+    /// header: `request` is `{ configuration, user }`, answered with what the
+    /// skill's `sessionHeader()` returned. A `db` read inside is served from
+    /// `call`.
+    pub async fn agent_skill_session_header(
+        &self,
+        module: &str,
+        skill: &str,
+        request: Json,
+        call: CallHosts<'_>,
+    ) -> Result<Json> {
+        #[cfg(feature = "deno-host")]
+        {
+            let mut message = request;
+            if let Json::Object(map) = &mut message {
+                map.insert("op".to_owned(), Json::from("agent_skill_session_header"));
                 map.insert("skill".to_owned(), Json::from(skill));
             }
             self.pool.agent_skill(module, message, call).await

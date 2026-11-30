@@ -1,4 +1,4 @@
-// The agent trait `constructor` (TODO-app-constructor AC13.2; ported from
+// The agent skill `constructor` (TODO-app-constructor AC13.2; ported from
 // crates/sc-agent-builtins/src/app_constructor.rs): the planning tools of one application's
 // construction, carried by its construction agent `constructor-<subdomain>`.
 //
@@ -18,14 +18,15 @@
 // The data-model tools (schema, queries, code libraries, the documentation) are not here: the
 // construction agent carries the built-in trait `data_model` beside this one.
 //
-// **Admins only** (`admin_only`): the plan decides what the agent later builds with the
+// **Admins only** (`static admin_only`): the plan decides what the agent later builds with the
 // console's authority, so the tools are offered only to an administrator at the console, never to
-// a run a trigger or an application's page started. A tool runs as the run's caller, and reaches
-// the construction tables through `ctx.db` as them.
+// a run a trigger or an application's page started. Every tool changes the plan (`mutates`), so a
+// run that only plans or explores is not offered them. A tool runs as the run's caller, and
+// reaches the construction tables through the `db` it is given, as them.
 //
-// One application per instance, named by its subdomain. The trait has no way to look an
-// application up, so it finds the construction by the agent name the routes gave it
-// (`constructor-<subdomain>`), and names the application by its subdomain.
+// One application per instance, named by its subdomain (the skill's `application` setting). The
+// skill has no way to look an application up, so it finds the construction by the agent name the
+// routes gave it (`constructor-<subdomain>`), and names the application by its subdomain.
 
 "use strict";
 
@@ -80,7 +81,7 @@ const PROMPT =
   "it changes and how. Plan only what the feedback asks, in as few tasks as the tasks " +
   "above.";
 
-/** The subdomain the trait's configuration names. */
+/** The subdomain the skill's `application` setting names. */
 function configured(config) {
   const subdomain =
     typeof (config && config.application) === "string"
@@ -223,99 +224,136 @@ async function sessionHeader(ctx) {
   }${mockup}\n\nPhases:\n${model.phaseList(phases)}`;
 }
 
-const constructor = {
-  description:
-    "Plans the construction of one application in phases (the App Constructor)",
-  admin_only: true,
-  config_fields: [
-    {
-      name: "application",
-      label: "Application (subdomain)",
-      type: "String",
-      required: true,
-    },
-  ],
-  prompt: PROMPT,
-  tools: {
-    save_phases: {
-      description:
-        "Save the construction's phases, in order, replacing the list there is. Name a " +
-        "phase you keep by its `id` to update it in place; leave `id` out for a new one. A " +
-        "phase left out is deleted, unless it already has tasks. Returns the phases as they " +
-        "now stand.",
-      parameters: {
-        type: "object",
-        properties: { phases: model.PHASES },
-        required: ["phases"],
-        additionalProperties: false,
-      },
-      mutates: true,
-      run: savePhases,
-    },
-    save_tasks: {
-      description:
-        "Save the tasks of one phase, in order, replacing the tasks it has. Only for a " +
-        "phase whose tasks have not started. Returns the tasks as saved.",
-      parameters: {
-        type: "object",
-        properties: {
-          phase: { type: "integer", description: "The phase's id" },
-          tasks: model.TASKS,
-        },
-        required: ["phase", "tasks"],
-        additionalProperties: false,
-      },
-      mutates: true,
-      run: saveTasks,
-    },
-    ask_questions: {
-      description:
-        "Ask the admin clarifying questions about the specification, for them to answer " +
-        "before the mockups are drawn. Replaces the questions still open; the answered ones " +
-        "stay. Discards the mockups there are.",
-      parameters: {
-        type: "object",
-        properties: { questions: model.QUESTIONS },
-        required: ["questions"],
-        additionalProperties: false,
-      },
-      mutates: true,
-      run: askQuestions,
-    },
-    save_mockups: {
-      description:
-        "Save a round of mockups for the admin to choose from: each a title, a one-sentence " +
-        "rationale, and its screens as self-contained HTML pages. A new round leaves the " +
-        "earlier ones as they are.",
-      parameters: {
-        type: "object",
-        properties: { mockups: model.MOCKUPS },
-        required: ["mockups"],
-        additionalProperties: false,
-      },
-      mutates: true,
-      run: saveMockups,
-    },
-    plan_feedback: {
-      description:
-        "Plan the admin's feedback on a built phase: the requirements it adds to the phase, " +
-        "and the follow-up tasks that meet them, which come after the phase's own tasks. " +
-        "Once per feedback. The tasks wait for the admin to review and run them.",
-      parameters: {
-        type: "object",
-        properties: {
-          feedback: { type: "integer", description: "The feedback's id" },
-          requirements: model.FEEDBACK_REQUIREMENTS,
-          tasks: model.FEEDBACK_TASKS,
-        },
-        required: ["feedback", "requirements", "tasks"],
-        additionalProperties: false,
-      },
-      mutates: true,
-      run: planFeedback,
-    },
+/** The skill's setting: the application it plans, by subdomain. */
+const CONFIG_FIELDS = [
+  {
+    name: "application",
+    label: "Application (subdomain)",
+    type: "String",
+    required: true,
   },
-  session_header: sessionHeader,
-};
+];
 
-module.exports = { constructor, PROMPT, sessionHeader };
+/** The planning tools, each run with the model's arguments and `{ db, config }`. */
+const TOOLS = [
+  {
+    name: "save_phases",
+    description:
+      "Save the construction's phases, in order, replacing the list there is. Name a " +
+      "phase you keep by its `id` to update it in place; leave `id` out for a new one. A " +
+      "phase left out is deleted, unless it already has tasks. Returns the phases as they " +
+      "now stand.",
+    parameters: {
+      type: "object",
+      properties: { phases: model.PHASES },
+      required: ["phases"],
+      additionalProperties: false,
+    },
+    run: savePhases,
+  },
+  {
+    name: "save_tasks",
+    description:
+      "Save the tasks of one phase, in order, replacing the tasks it has. Only for a " +
+      "phase whose tasks have not started. Returns the tasks as saved.",
+    parameters: {
+      type: "object",
+      properties: {
+        phase: { type: "integer", description: "The phase's id" },
+        tasks: model.TASKS,
+      },
+      required: ["phase", "tasks"],
+      additionalProperties: false,
+    },
+    run: saveTasks,
+  },
+  {
+    name: "ask_questions",
+    description:
+      "Ask the admin clarifying questions about the specification, for them to answer " +
+      "before the mockups are drawn. Replaces the questions still open; the answered ones " +
+      "stay. Discards the mockups there are.",
+    parameters: {
+      type: "object",
+      properties: { questions: model.QUESTIONS },
+      required: ["questions"],
+      additionalProperties: false,
+    },
+    run: askQuestions,
+  },
+  {
+    name: "save_mockups",
+    description:
+      "Save a round of mockups for the admin to choose from: each a title, a one-sentence " +
+      "rationale, and its screens as self-contained HTML pages. A new round leaves the " +
+      "earlier ones as they are.",
+    parameters: {
+      type: "object",
+      properties: { mockups: model.MOCKUPS },
+      required: ["mockups"],
+      additionalProperties: false,
+    },
+    run: saveMockups,
+  },
+  {
+    name: "plan_feedback",
+    description:
+      "Plan the admin's feedback on a built phase: the requirements it adds to the phase, " +
+      "and the follow-up tasks that meet them, which come after the phase's own tasks. " +
+      "Once per feedback. The tasks wait for the admin to review and run them.",
+    parameters: {
+      type: "object",
+      properties: {
+        feedback: { type: "integer", description: "The feedback's id" },
+        requirements: model.FEEDBACK_REQUIREMENTS,
+        tasks: model.FEEDBACK_TASKS,
+      },
+      required: ["feedback", "requirements", "tasks"],
+      additionalProperties: false,
+    },
+    run: planFeedback,
+  },
+];
+
+/** The agent skill, in the shape of Saltcorn v1's skills with what this system adds: an instance
+ * is made with the agent's settings, so `this.application` is the configured subdomain. */
+class ConstructorSkill {
+  static skill_name = "App Constructor";
+  static trait_name = "constructor";
+  static description =
+    "Plans the construction of one application in phases (the App Constructor)";
+  static admin_only = true;
+  static configFields = () => CONFIG_FIELDS;
+
+  constructor(cfg) {
+    Object.assign(this, cfg);
+  }
+
+  /** The settings, as the tools read them. */
+  get config() {
+    return { application: this.application };
+  }
+
+  systemPrompt() {
+    return PROMPT;
+  }
+
+  provideTools() {
+    return TOOLS.map((tool) => ({
+      type: "function",
+      function: {
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+      },
+      mutates: true,
+      process: (args, { db }) => tool.run(args, { db, config: this.config }),
+    }));
+  }
+
+  sessionHeader({ db }) {
+    return sessionHeader({ db, config: this.config });
+  }
+}
+
+module.exports = { ConstructorSkill, TOOLS, PROMPT, sessionHeader };

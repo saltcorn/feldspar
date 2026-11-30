@@ -817,8 +817,6 @@ const supportedKeys = new Set([
   "reads",
   // The content-security sources a module suggests (TODO-payments P1.4).
   "csp",
-  // Agent traits: tools an agent can be given (TODO-app-constructor AC12.1).
-  "agent_traits",
   "on_application_deleted",
   "application_settings",
   "admin_screens",
@@ -1133,6 +1131,10 @@ async function describeSkill(skill, configuration) {
     name: tool.function.name,
     description: tool.function.description || "",
     parameters: tool.function.parameters || { type: "object", properties: {} },
+    // Beyond v1 (TODO-app-constructor AC12.1): a tool that changes something,
+    // and one only an administrator at the console may have.
+    mutates: tool.mutates === true,
+    admin_only: tool.admin_only === true,
   }));
   let prompt = null;
   if (typeof instance.systemPrompt === "function") {
@@ -1153,7 +1155,8 @@ async function describeSkill(skill, configuration) {
 async function evalAgentSkills(plugin) {
   const issues = [];
   const skills = [];
-  const set = {};
+  // No prototype: a skill may be called `constructor` or `toString`.
+  const set = Object.create(null);
   for (const skill of exportedSkills(plugin)) {
     if (!skill || (typeof skill !== "function" && typeof skill !== "object")) {
       issues.push(`an agent skill it exports is ${JSON.stringify(skill)}, which is not a skill class`);
@@ -1200,16 +1203,28 @@ async function evalAgentSkills(plugin) {
       config_fields: configFields.map(fieldDeclaration),
       tools: described.tools,
       prompt: described.prompt,
+      // Beyond v1 (TODO-app-constructor AC12.1): every tool an administrator's
+      // at the console, and a part of each session's header.
+      admin_only: skill.admin_only === true,
+      session_header: typeof skillMember(skill, "sessionHeader") === "function",
     });
   }
   return { skills, set, issues };
+}
+
+/** What a skill's instances have as `member`: a class's prototype method, or a
+ * plain object's own. */
+function skillMember(skill, member) {
+  const holder = typeof skill === "function" ? skill.prototype : skill;
+  return holder ? holder[member] : undefined;
 }
 
 /** The loaded skill, or a sentence naming what is missing. */
 function requireSkill(name, skillName) {
   const entry = loaded.get(name);
   if (!entry) throw new Error(`the module ${name} is not loaded in this host`);
-  const skill = entry.agentSkills && entry.agentSkills[skillName];
+  const skill =
+    entry.agentSkills && Object.hasOwn(entry.agentSkills, skillName) ? entry.agentSkills[skillName] : undefined;
   if (!skill) throw new Error(`the module ${name} has no agent skill ${skillName}`);
   return skill;
 }
@@ -1247,8 +1262,22 @@ async function agentSkillCall({ module: name, skill: skillName, configuration, t
           ),
         );
   const caller = user || null;
-  const result = await tool.process(args || {}, { req: { user: caller }, user: caller, shell });
+  // `db`, beyond v1: the tables as the run's caller, as a code body's `db`.
+  const db = globalThis.__scMakeDb(callId);
+  const result = await tool.process(args || {}, { req: { user: caller }, user: caller, shell, db });
   return result === undefined ? null : result;
+}
+
+/** A skill's part of a run's session header (`agent_skill_session_header`),
+ * beyond v1: what its `sessionHeader({ db, user })` returns, asked at the start
+ * of every session, so it may say how things stand now. */
+async function agentSkillSessionHeader({ module: name, skill: skillName, configuration, user }) {
+  const instance = skillInstance(requireSkill(name, skillName), configuration);
+  if (typeof instance.sessionHeader !== "function") return null;
+  const store = running.getStore();
+  const db = globalThis.__scMakeDb(store && store.call);
+  const header = await instance.sessionHeader({ db, user: user || null });
+  return typeof header === "string" && header.trim() ? header : null;
 }
 
 /** v1 has no `streamproviders`; this is **this** system's key (TODO "Streams" §12).
@@ -1832,35 +1861,6 @@ async function runCheckStep({ module: name, step: stepName, params, context }) {
   return answer === undefined ? null : answer;
 }
 
-/** This system's `agent_traits` key (TODO-app-constructor AC12.1): traits an
- * agent can be given, beside the built-in ones.
- *
- * ```js
- * agent_traits: {
- *   shop_notes: {
- *     description: "Keeps notes on the shop's orders",
- *     config_fields: [{ name: "tag", label: "Tag", type: "String" }],
- *     prompt: "Write a note whenever you learn something about an order.",
- *     tools: {
- *       save_note: {
- *         description: "Save one note",
- *         parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
- *         mutates: true,
- *         run: async (args, ctx) => ({ saved: true }),
- *       },
- *     },
- *     session_header: async (ctx) => "Notes so far: …",
- *   },
- * }
- * ```
- *
- * An object, or a function of the module's configuration returning one; a
- * trait's `prompt` and `tools` may be functions of it too. The manifest carries
- * everything but the functions: the server lists an agent's tools where it
- * cannot wait on a worker, so they are data, read once at load. Each call of a
- * tool, and each session header, is one `agent_trait_call`. */
-const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
-
 /** `application_settings` (TODO-app-constructor AC12.9): fields the module adds
  * to an application's settings form, each stored as the application's attribute
  * of that name. `kind` is `text`, `switch` or `llm_provider` (a choice of the
@@ -1953,131 +1953,6 @@ async function evalApplicationSettings(plugin, configuration) {
     });
   }
   return { settings, issues };
-}
-
-async function evalAgentTraits(plugin, configuration) {
-  const exported = plugin.agent_traits;
-  let raw = {};
-  const issues = [];
-  const config = configuration || {};
-  if (typeof exported === "function") {
-    try {
-      raw = (await exported(config)) || {};
-    } catch (e) {
-      issues.push(`its agent traits could not be built: ${e.message}`);
-      raw = {};
-    }
-  } else if (exported && typeof exported === "object") {
-    raw = exported;
-  }
-  const traits = [];
-  // Per trait, the functions that answer `agent_trait_call`: they stay in
-  // this worker, while `traits` is the data the server is sent.
-  const handlers = {};
-  if (Array.isArray(raw)) {
-    issues.push("its `agent_traits` is a list; it should be an object of traits by name");
-    return { traits, handlers, issues };
-  }
-  for (const [name, impl] of Object.entries(raw)) {
-    if (!impl || typeof impl !== "object") {
-      issues.push(`the agent trait "${name}" is not an object`);
-      continue;
-    }
-    let built;
-    try {
-      const value = async (v) => (typeof v === "function" ? await v(config) : v);
-      built = {
-        configFields: (await value(impl.config_fields)) || [],
-        prompt: await value(impl.prompt),
-        tools: (await value(impl.tools)) || {},
-      };
-    } catch (e) {
-      issues.push(`the agent trait "${name}" could not be built: ${e.message}`);
-      continue;
-    }
-    if (Array.isArray(built.tools) || typeof built.tools !== "object") {
-      issues.push(`the tools of the agent trait "${name}" should be an object of tools by name`);
-      continue;
-    }
-    const tools = [];
-    const runs = {};
-    let broken = false;
-    for (const [tool, spec] of Object.entries(built.tools)) {
-      if (!TOOL_NAME.test(tool)) {
-        issues.push(
-          `the agent trait "${name}" has a tool "${tool}", and a tool's name is letters, digits, _ and - (at most 64)`,
-        );
-        broken = true;
-        continue;
-      }
-      if (!spec || typeof spec.run !== "function") {
-        issues.push(`the tool "${tool}" of the agent trait "${name}" has no run function`);
-        broken = true;
-        continue;
-      }
-      runs[tool] = spec.run;
-      tools.push({
-        name: tool,
-        description: typeof spec.description === "string" ? spec.description : "",
-        parameters:
-          spec.parameters && typeof spec.parameters === "object"
-            ? spec.parameters
-            : { type: "object", properties: {} },
-        mutates: spec.mutates === true,
-        // A trait's `admin_only` holds for each of its tools.
-        admin_only: spec.admin_only === true || impl.admin_only === true,
-      });
-    }
-    // A trait missing one of its tools would offer the model less than the
-    // prompt promises: it is left out whole, and the card says why.
-    if (broken) continue;
-    handlers[name] = {
-      runs,
-      sessionHeader: typeof impl.session_header === "function" ? impl.session_header : null,
-    };
-    traits.push({
-      name,
-      description: typeof impl.description === "string" ? impl.description : "",
-      config_fields: Array.isArray(built.configFields) ? built.configFields : [],
-      prompt: typeof built.prompt === "string" && built.prompt ? built.prompt : null,
-      tools,
-      session_header: typeof impl.session_header === "function",
-    });
-  }
-  return { traits, handlers, issues };
-}
-
-/** One call into a module's agent trait: a tool's `run(args, ctx)`, or its
- * `session_header(ctx)`. `ctx.state` is the trait's state in this run, `null`
- * until a call sets it; what the call leaves there is saved with the run. A
- * `Table` read or write inside runs as the run's caller. */
-async function runAgentTrait({ module: name, trait: traitName, call, tool, args, context }) {
-  const entry = loaded.get(name);
-  if (!entry) throw new Error(`the module ${name} is not loaded in this host`);
-  const impl = entry.agentTraitHandlers && entry.agentTraitHandlers[traitName];
-  if (!impl) throw new Error(`the module ${name} has no agent trait ${traitName}`);
-  const info = context || {};
-  const ctx = {
-    module: name,
-    trait: traitName,
-    configuration: entry.configuration || {},
-    config: info.config || {},
-    run: info.run || {},
-    user: info.user || null,
-    brief: info.brief ?? null,
-    state: info.state ?? null,
-    /** The tables, as a code body's `db`, as the run's caller. */
-    db: globalThis.__scMakeDb(running.getStore() && running.getStore().call),
-  };
-  if (call === "session_header") {
-    if (!impl.sessionHeader) return { result: null, state: ctx.state };
-    const header = await impl.sessionHeader(ctx);
-    return { result: typeof header === "string" && header ? header : null, state: ctx.state };
-  }
-  const run = impl.runs[tool];
-  if (!run) throw new Error(`the agent trait ${traitName} of ${name} has no tool ${tool}`);
-  const answer = await run(args || {}, ctx);
-  return { result: answer === undefined ? null : answer, state: ctx.state ?? null };
 }
 
 /** This system's `csp` key (TODO-payments P1.4): content-security sources the
@@ -3440,13 +3315,6 @@ async function loadModule({ module: name, dir, configuration }) {
   issues.push(...adminScreenIssues);
 
   const {
-    traits: agentTraits,
-    handlers: agentTraitHandlers,
-    issues: agentTraitIssues,
-  } = await evalAgentTraits(plugin, configuration);
-  issues.push(...agentTraitIssues);
-
-  const {
     frameworks,
     set: frameworkSet,
     issues: frameworkIssues,
@@ -3492,7 +3360,6 @@ async function loadModule({ module: name, dir, configuration }) {
     webhooks: webhookSet,
     routes: routeSet,
     checkSteps: checkStepSet,
-    agentTraitHandlers,
     agentSkills: agentSkillSet,
     configuration: configuration || {},
   });
@@ -3516,7 +3383,6 @@ async function loadModule({ module: name, dir, configuration }) {
     webhooks: webhookList,
     routes: routeList,
     check_steps: checkSteps,
-    agent_traits: agentTraits,
     application_deleted: typeof plugin.on_application_deleted === "function",
     application_settings: applicationSettings,
     admin_screens: adminScreens,
@@ -6202,15 +6068,15 @@ async function handle(request) {
       if (pending) await pending;
       return await agentSkillCall(request);
     }
+    case "agent_skill_session_header": {
+      const pending = loading.get(request.module);
+      if (pending) await pending;
+      return await agentSkillSessionHeader(request);
+    }
     case "check_step_run": {
       const pending = loading.get(request.module);
       if (pending) await pending;
       return await runCheckStep(request);
-    }
-    case "agent_trait_call": {
-      const pending = loading.get(request.module);
-      if (pending) await pending;
-      return await runAgentTrait(request);
     }
     // Saltcorn UI's view runtime (TODO "Saltcorn UI" §3). No module to wait
     // on: the runtime is not a module in `loaded`, and imports itself.

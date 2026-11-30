@@ -729,29 +729,8 @@ impl DenoModuleHost {
             .map_err(|e| denial(module, e))
     }
 
-    /// One call into one of a module's agent traits; `request` carries the
-    /// call, the tool, its arguments and the run's context.
-    pub async fn call_agent_trait(
-        &self,
-        module: &str,
-        trait_: &str,
-        request: Json,
-        call: CallHosts<'_>,
-    ) -> Result<Json> {
-        let index = self.worker_for(module).await;
-        let mut message = request;
-        if let Json::Object(map) = &mut message {
-            map.insert("op".to_owned(), json!("agent_trait_call"));
-            map.insert("module".to_owned(), json!(module));
-            map.insert("trait".to_owned(), json!(trait_));
-        }
-        self.send_with(index, message, None, call)
-            .await
-            .map_err(|e| denial(module, e))
-    }
-
     /// One request to one of a module's agent skills (`agent_skill_describe`,
-    /// `agent_skill_call`), on the worker the module is loaded on — the skill
+    /// `agent_skill_call`, `agent_skill_session_header`), on the worker the module is loaded on — the skill
     /// is a class the module defined there.
     pub async fn agent_skill(
         &self,

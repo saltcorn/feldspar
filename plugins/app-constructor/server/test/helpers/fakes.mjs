@@ -1,5 +1,5 @@
 // Stand-ins for what the server lends the module — `agents`, `apps`, a route's `req` and `res` —
-// so the routes, the trait and the runner are tested without a server. They keep the shapes
+// so the routes, the skill and the runner are tested without a server. They keep the shapes
 // crates/sc-module/src/js/module-host.mjs documents: a run is `{ id, agent, state, live, driven,
 // conclusion, answer, error, authority, … }`, an application `{ id, name, subdomain, framework,
 // settings, builder_agent }`.

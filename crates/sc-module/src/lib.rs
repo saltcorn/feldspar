@@ -118,11 +118,10 @@ pub use deno::{DenoModuleHost, PoolBounds};
 pub use frameworks::ModuleFrameworks;
 pub use functions::ModuleFunctions;
 pub use host::{
-    ActionManifest, AdminScreenManifest, AgentSkillManifest, AgentToolManifest, AgentTraitManifest,
-    AppSettingManifest, Ask, AskSurface, Asks, CallHosts, CheckStepManifest, FrameworkManifest,
-    FunctionArg, FunctionManifest, ModelProviderManifest, ModuleHost, ModuleManifest,
-    RouteManifest, ServiceManifest, TableProviderManifest, UnsupportedEntity, WebhookManifest,
-    prime_v8,
+    ActionManifest, AdminScreenManifest, AgentSkillManifest, AppSettingManifest, Ask, AskSurface,
+    Asks, CallHosts, CheckStepManifest, FrameworkManifest, FunctionArg, FunctionManifest,
+    ModelProviderManifest, ModuleHost, ModuleManifest, RouteManifest, ServiceManifest,
+    TableProviderManifest, UnsupportedEntity, WebhookManifest, prime_v8,
 };
 pub use install::{
     InstalledPackage, Installer, MIN_NPM_VERSION, have_node, have_npm, npm_too_old, npm_version,
@@ -140,11 +139,11 @@ pub use permissions::{
     check_schema_prefix,
 };
 pub use roles::ModuleRoles;
-pub use schema::{MODULE_SCHEMA_EDIT, ModuleSchema};
 pub use routes::{
     MatchedRoute, ROUTES_PREFIX, RouteRequest, allowed_methods, match_route, route_module,
     route_path, run_route,
 };
+pub use schema::{MODULE_SCHEMA_EDIT, ModuleSchema};
 pub use server_asks::ServerAsks;
 pub use services::{Backoff, SERVICE_EVENTS, ServiceState, ServiceStatus, ServiceSupervisor};
 pub use spec::config_fields_to_form_fields;

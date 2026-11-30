@@ -59,7 +59,6 @@ mod build_archive;
 mod builder;
 mod change_log_cleanup;
 mod chat;
-mod agent_traits;
 mod module_agents;
 mod module_apps;
 mod check_steps;

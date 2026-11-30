@@ -307,12 +307,10 @@ agent tools, agent runs, builds, an admin screen and the application's lifecycle
 extension points, each useful to other modules too; the port itself comes after them, and drops
 the existing constructions (no migration of `_fd_construction*`).
 
-- [x] AC12.1 Agent traits from modules: a module exports `agent_traits`, each with a
-  description, `config_fields`, a static `prompt`, its `tools` (name, description, JSON
-  schema, as data, since the tool list is read where nothing can wait on a worker), `call`
-  and optionally `session_header`. They join the agent registry beside the built-ins, rebuilt
-  on every module change; a name a built-in or another module has is an issue on the card. A
-  tool call runs as the run's caller: `Table` reads and writes with its authority.
+- [x] AC12.1 Agent skills, extended: what a module's agent skills (v1's `exchange.agent_skills`,
+  TODO UM1.5) can do beyond v1. A tool's `process` gets `db`, the tables as the run's caller.
+  A tool may say `mutates: true`, and is then offered only to a run that acts. A skill with a
+  `sessionHeader({ db, user })` adds to the start of every session.
 - [x] AC12.2 Agent runs from modules: create or update an agent, start a run of it with a
   prompt, read how it stands and how it ended, abort it, drive a stopped run on by its id.
 - [x] AC12.3 An application's builds and project files from modules: the result of its last
@@ -323,9 +321,10 @@ the existing constructions (no migration of `_fd_construction*`).
 - [x] AC12.6 Atomic writes from modules: a batch of inserts, updates and deletes on the
   module's tables applied in one transaction, all or nothing (the constructor replaces a plan's
   phases and tasks together).
-- [x] AC12.7 Module agent tools held back by caller: a trait or tool marked for admins only is
-  withheld from a run whose caller is not an admin, and from a run a trigger or an
-  application's page started, and refused if called anyway.
+- [x] AC12.7 Agent skills held back by caller: a skill with `static admin_only = true`, or a
+  tool with `admin_only: true`, is withheld from a run whose caller is not an administrator at
+  the console, and from a run a trigger or an application's page started, and refused if
+  called anyway.
 - [x] AC12.8 Waiting on runs, and work after a restart: a module waits for a run to end (or
   for a time limit) and reads how it ended; a module's service is how it picks up its own
   unfinished work when the server starts.
@@ -342,7 +341,7 @@ then it is removed. Existing constructions are dropped, not migrated.
 - [x] AC13.1 The module and its tables: constructions, phases, tasks, runs, questions,
   mockups, feedback and errors, with the store's rules (positions, a phase's status from its
   tasks, what may be edited when), tested in JS.
-- [x] AC13.2 The planning tools as the module's agent trait, for admins only.
+- [x] AC13.2 The planning tools as the module's agent skill `constructor`, for admins only.
 - [x] AC13.3 The admin API as module routes: create, specification, plan, questions, mockups,
   feedback, phases, run, stop, retry, skip, plan a phase's tasks, delete.
 - [x] AC13.4 The runner as the module's service: plans each phase's tasks when it reaches

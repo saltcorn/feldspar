@@ -119,8 +119,15 @@ The agent screen offers it beside the built-in traits once the module is
 installed. The tools and the prompt are asked of an instance configured as the
 agent is (when the agent is saved, and when it loads), so they may depend on the
 settings; the prompt is asked without a row or a user. `process` gets the
-model's arguments and `{ req: { user }, user, shell }`; what it returns is the
-tool result.
+model's arguments and `{ req: { user }, user, shell, db }`; what it returns is
+the tool result.
+
+Beyond v1: `db` is the tables as the run's caller; a tool that changes something
+says `mutates: true` (offered only to a run that acts); `static admin_only =
+true` on the skill, or `admin_only: true` on a tool, keeps it for an
+administrator at the admin console; and a `sessionHeader({ db, user })` is asked
+at the start of every session. `plugins/app-constructor/server/agent/skill.js`
+uses all four.
 
 ## Adding one
 

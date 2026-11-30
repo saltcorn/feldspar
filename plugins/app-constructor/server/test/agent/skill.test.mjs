@@ -1,4 +1,4 @@
-// The agent trait `constructor` (ported from app_constructor.rs): admins only, one application
+// The agent skill `constructor` (ported from app_constructor.rs): admins only, one application
 // named by subdomain, its tools saving through the store with the answers the Rust gave, and a
 // session header with the specification, the answers, the mockup and the phases.
 
@@ -9,7 +9,7 @@ import { fakeDb } from "../helpers/fake-db.mjs";
 
 const require = createRequire(import.meta.url);
 const store = require("../../data/store.js");
-const { constructor } = require("../../agent/trait.js");
+const { ConstructorSkill } = require("../../agent/skill.js");
 const plugin = require("../../index.js");
 const m = require("../../rules/model.js");
 
@@ -23,18 +23,31 @@ async function made() {
   return { db, app, ctx };
 }
 
-const tool = (name) => constructor.tools[name].run;
+/** The tool `name` of the skill configured as `ctx.config`, called as the agent loop calls it. */
+const tool = (name) => (args, ctx) =>
+  new ConstructorSkill(ctx.config)
+    .provideTools()
+    .find((t) => t.function.name === name)
+    .process(args, { db: ctx.db, user: null });
+/** The skill's session header, configured as `ctx.config`. */
+const headerOf = (ctx) => new ConstructorSkill(ctx.config).sessionHeader({ db: ctx.db, user: null });
 const phase = (title) => ({ title, description: `${title}, described`, requirements: [{ text: `${title} works`, priority: "must" }] });
 
-test("the trait is an admin's, configured with a subdomain, and offers the planning tools only", () => {
-  assert.equal(plugin.agent_traits.constructor, constructor);
-  assert.equal(constructor.admin_only, true);
-  assert.deepEqual(constructor.config_fields, [{ name: "application", label: "Application (subdomain)", type: "String", required: true }]);
-  assert.deepEqual(Object.keys(constructor.tools).sort(), ["ask_questions", "plan_feedback", "save_mockups", "save_phases", "save_tasks"]);
-  for (const t of Object.values(constructor.tools)) assert.equal(t.mutates, true);
+test("the skill is an admin's, configured with a subdomain, and offers the planning tools only", () => {
+  assert.deepEqual(plugin.agent_skills, [ConstructorSkill]);
+  assert.equal(ConstructorSkill.trait_name, "constructor");
+  assert.equal(ConstructorSkill.admin_only, true);
+  assert.deepEqual(ConstructorSkill.configFields(), [{ name: "application", label: "Application (subdomain)", type: "String", required: true }]);
+  const tools = new ConstructorSkill({ application: "crm" }).provideTools();
+  assert.deepEqual(tools.map((t) => t.function.name).sort(), ["ask_questions", "plan_feedback", "save_mockups", "save_phases", "save_tasks"]);
+  // Every tool changes the plan, so a run that only plans or explores is not offered it.
+  for (const t of tools) {
+    assert.equal(t.type, "function");
+    assert.equal(t.mutates, true);
+  }
   // The data-model tools are the built-in `data_model` trait's.
-  assert.equal(constructor.tools.describe_schema, undefined);
-  assert.match(constructor.prompt, /`save_phases`/);
+  assert.equal(tools.find((t) => t.function.name === "describe_schema"), undefined);
+  assert.match(new ConstructorSkill({}).systemPrompt(), /`save_phases`/);
 });
 
 test("phases and tasks are saved with the lists the agent reads back", async () => {
@@ -95,28 +108,30 @@ test("the session header carries the plan, and an application without a construc
   await store.answerQuestions(db, app, [{ question: q.id, text: "Euro" }]);
   await tool("save_mockups")({ mockups: [{ title: "Cards", rationale: "", screens: [{ name: "Home", html: "<p>x</p>" }] }] }, ctx);
   await tool("save_phases")({ phases: [phase("Data model")] }, ctx);
-  let header = await constructor.session_header(ctx);
+  let header = await headerOf(ctx);
   assert.match(header, /^## The construction of `crm`\n\nSpecification:\nA CRM for a small team\./);
   assert.match(header, /Question: Which currency\?\nAnswer: Euro/);
   assert.match(header, /Mockups proposed; none chosen yet\./);
   assert.match(header, /Phases:\n1\. Data model \[unplanned\]/);
   const [mockup] = await store.mockupsOf(db, c.id);
   await store.chooseMockup(db, app, mockup.id);
-  header = await constructor.session_header(ctx);
+  header = await headerOf(ctx);
   assert.match(header, /Chosen mockup: Cards/);
 
   const other = { ...ctx, config: { application: "shop" } };
-  assert.equal(await constructor.session_header(other), "`shop` has no construction yet.");
+  assert.equal(await headerOf(other), "`shop` has no construction yet.");
   await assert.rejects(tool("save_phases")({ phases: [phase("x")] }, other), /this application has no construction/);
   await assert.rejects(tool("save_phases")({ phases: [phase("x")] }, { ...ctx, config: {} }), /`application` must name an application by its subdomain/);
 });
 
 test("the tools declare the shapes the routes check, not copies of them", () => {
-  const { tools } = constructor;
-  assert.equal(tools.save_phases.parameters.properties.phases, m.PHASES);
-  assert.equal(tools.save_tasks.parameters.properties.tasks, m.TASKS);
-  assert.equal(tools.ask_questions.parameters.properties.questions, m.QUESTIONS);
-  assert.equal(tools.save_mockups.parameters.properties.mockups, m.MOCKUPS);
-  assert.equal(tools.plan_feedback.parameters.properties.requirements, m.FEEDBACK_REQUIREMENTS);
-  assert.equal(tools.plan_feedback.parameters.properties.tasks, m.FEEDBACK_TASKS);
+  const parameters = Object.fromEntries(
+    new ConstructorSkill({}).provideTools().map((t) => [t.function.name, t.function.parameters.properties]),
+  );
+  assert.equal(parameters.save_phases.phases, m.PHASES);
+  assert.equal(parameters.save_tasks.tasks, m.TASKS);
+  assert.equal(parameters.ask_questions.questions, m.QUESTIONS);
+  assert.equal(parameters.save_mockups.mockups, m.MOCKUPS);
+  assert.equal(parameters.plan_feedback.requirements, m.FEEDBACK_REQUIREMENTS);
+  assert.equal(parameters.plan_feedback.tasks, m.FEEDBACK_TASKS);
 });

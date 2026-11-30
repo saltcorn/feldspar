@@ -192,8 +192,8 @@ mod models_without_actions;
 mod module_consent;
 #[path = "module_agent_runs.rs"]
 mod module_agent_runs;
-#[path = "module_agent_traits.rs"]
-mod module_agent_traits;
+#[path = "module_agent_skills.rs"]
+mod module_agent_skills;
 #[path = "module_apps.rs"]
 mod module_apps;
 #[path = "module_routes.rs"]

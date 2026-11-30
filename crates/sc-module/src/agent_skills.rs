@@ -57,6 +57,12 @@ pub struct SkillTool {
     pub description: String,
     /// JSON Schema for its arguments.
     pub parameters: Json,
+    /// Whether it changes anything (`mutates: true` beside its `process`):
+    /// offered only to a run that acts, never to one that plans or explores.
+    pub mutates: bool,
+    /// Whether only an administrator at the console may have it
+    /// (`admin_only: true` beside its `process`, or on the whole skill).
+    pub admin_only: bool,
 }
 
 /// What a configured skill offers an agent.
@@ -101,6 +107,14 @@ fn tool_of(value: &Json) -> Option<SkillTool> {
             Some(p @ Json::Object(_)) => p.clone(),
             _ => json!({ "type": "object", "properties": {} }),
         },
+        mutates: value
+            .get("mutates")
+            .and_then(Json::as_bool)
+            .unwrap_or(false),
+        admin_only: value
+            .get("admin_only")
+            .and_then(Json::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -217,6 +231,17 @@ impl ModuleAgentSkill {
         self.unsafe_module
     }
 
+    /// Whether the skill says `static admin_only = true`: all its tools are
+    /// then only an administrator's at the console.
+    pub fn is_admin_only(&self) -> bool {
+        self.manifest.admin_only
+    }
+
+    /// Whether the skill has a `sessionHeader()`.
+    pub fn has_session_header(&self) -> bool {
+        self.manifest.session_header
+    }
+
     /// What `config` offers, as last described: the worker's answer for this
     /// configuration if [`describe`](Self::describe) has asked, or else what
     /// the skill offered with no settings.
@@ -253,13 +278,15 @@ impl ModuleAgentSkill {
     }
 
     /// Call `tool` of this skill configured with `config`, with the model's
-    /// `args`, for `caller`. Answers what the tool's `process` returned.
+    /// `args`, for `caller`. Answers what the tool's `process` returned. Its
+    /// `db` reads and writes are served from `hosts`, the caller's.
     pub async fn call(
         &self,
         config: &Attrs,
         tool: &str,
         args: &Json,
         caller: &SkillCaller,
+        hosts: CallHosts<'_>,
     ) -> Result<Json> {
         let shell = match (&caller.admin, self.unsafe_module) {
             (Some(proof), true) => Some(
@@ -275,7 +302,7 @@ impl ModuleAgentSkill {
             }
             (_, false) => None,
         };
-        let mut call = CallHosts::default();
+        let mut call = hosts;
         if let Some(shell) = &shell {
             call = call.with_ask(AskSurface::Shell, shell);
         }
@@ -292,6 +319,36 @@ impl ModuleAgentSkill {
                 call,
             )
             .await
+    }
+
+    /// The skill's part of a run's session header, configured with `config`,
+    /// for `caller`: what its `sessionHeader()` returned, or `None` for a skill
+    /// without one or an empty answer. Its `db` reads are served from `hosts`.
+    pub async fn session_header(
+        &self,
+        config: &Attrs,
+        caller: &SkillCaller,
+        hosts: CallHosts<'_>,
+    ) -> Result<Option<String>> {
+        if !self.manifest.session_header {
+            return Ok(None);
+        }
+        let answer = self
+            .host
+            .agent_skill_session_header(
+                &self.module,
+                &self.manifest.name,
+                json!({
+                    "configuration": Json::Object(config.clone()),
+                    "user": caller.user.clone().unwrap_or(Json::Null),
+                }),
+                hosts,
+            )
+            .await?;
+        Ok(answer
+            .as_str()
+            .filter(|h| !h.trim().is_empty())
+            .map(str::to_owned))
     }
 }
 
@@ -332,7 +389,33 @@ mod tests {
                 json!({ "description": "no name, so not a tool" }),
             ],
             prompt: Some("use run_bash".into()),
+            admin_only: false,
+            session_header: false,
         }
+    }
+
+    #[test]
+    fn a_tool_says_whether_it_changes_things_and_whether_it_is_an_administrators() {
+        let described = SkillDescription::from_json(&json!({
+            "tools": [
+                { "name": "look" },
+                { "name": "save", "mutates": true },
+                { "name": "wipe", "mutates": true, "admin_only": true },
+            ],
+        }));
+        let flags: Vec<(&str, bool, bool)> = described
+            .tools
+            .iter()
+            .map(|t| (t.name.as_str(), t.mutates, t.admin_only))
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                ("look", false, false),
+                ("save", true, false),
+                ("wipe", true, true)
+            ]
+        );
     }
 
     fn skill(unsafe_module: bool) -> ModuleAgentSkill {
@@ -384,6 +467,7 @@ mod tests {
                 "run_bash",
                 &json!({ "command": "true" }),
                 &SkillCaller::default(),
+                CallHosts::default(),
             )
             .await
             .unwrap_err();

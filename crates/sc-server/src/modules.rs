@@ -333,11 +333,6 @@ impl ModuleServices {
         // step of an uninstalled module's type errors naming why instead of
         // half-running.
         crate::check_steps::install_module_step_types(&self.host, &set);
-        // And the **agent traits** (TODO-app-constructor AC12.1), into the
-        // agent registry every runner and the admin API share — whole, so an
-        // uninstalled module's trait leaves the picker, and an agent naming it
-        // stops validating with the reason, at once.
-        crate::agent_traits::install_module_traits(&self.host, &set, &self.agents.registry());
         // And the **view patterns** (TODO "Saltcorn UI" 11.1): into
         // `sc-viewpattern`'s registry, which a view's save is checked against,
         // and into the view runtime's, which renders them — both whole, so an

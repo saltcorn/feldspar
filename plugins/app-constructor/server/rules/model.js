@@ -98,7 +98,7 @@ const notFound = (message) => new ConstructError("not_found", message);
 // --- input shapes and parsing -------------------------------------------------------------
 //
 // The JSON Schemas of what the agent's tools and the admin's edits save. The tools declare them
-// as their parameters (`trait.js`), and the agent loop checks a call against them before the
+// as their parameters (`skill.js`), and the agent loop checks a call against them before the
 // tool runs; a route checks the same input with `check` (`check.js`). What a schema cannot say
 // (no blank titles, ids that exist, limits in characters) the `parse…` and `validate…`
 // functions below check after it.

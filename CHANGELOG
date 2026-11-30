@@ -39,11 +39,10 @@ A module can now add a screen to the admin. The screen renders in the admin's ow
 header and sidebar. An application's screen is a link in the sidebar of the applications on the
 frameworks it names. An admin-wide screen opens from the module's card on the Modules tab, which
 also lists a module's screens. The screen talks to the module's own routes as the signed-in
-admin. A module's routes and its agent tools can also use the `db` chain code bodies use
-(`req.feldspar.db`, `ctx.db`), as their caller. See Step 15 of the modules tutorial.
+admin. A module's routes can also use the `db` chain code bodies use (`req.feldspar.db`), as
+their caller. See Step 15 of the modules tutorial.
 
-Tests: `ui/admin/src/moduleScreens.test.ts`, `crates/sc-server/tests/module_apps.rs`,
-`crates/sc-server/tests/module_agent_traits.rs`.
+Tests: `ui/admin/src/moduleScreens.test.ts`, `crates/sc-server/tests/module_apps.rs`.
 
 ## Writes that land together in code
 
@@ -88,21 +87,21 @@ the modules tutorial.
 Tests: `crates/sc-server/tests/module_agent_runs.rs`, `crates/sc-module/src/permissions.rs`,
 `crates/sc-server/src/module_agents.rs`, `ui/admin/src/modules.test.ts`.
 
-## Modules can give agents tools
+## Modules' agent skills can reach the tables, hold back tools and add a session header
 
-A module can now supply agent traits, which appear in the agent form's trait picker beside the
-built-in ones. Each trait brings its tools, a paragraph of system prompt, its own settings on the
-agent, and optionally a session header. A tool runs as the person the agent works for: what it
-reads and writes is theirs, under their role and ownership rules. A tool that changes something
-is offered only to an agent that acts, not to one that plans or explores. The module card counts
-the agent traits a module supplies. A trait whose name is taken, or whose tool is missing its
-code, is left out and says why. Removing the module takes its traits away, and an agent that
-still names one says so. A tool, or a whole trait, marked `admin_only` is offered only to an
-administrator at the admin console, never to a run a trigger or an application's page started,
-and is refused if called anyway. This is the first step in moving the App Constructor out of the
-core into a module of its own. See Step 12 of the modules tutorial.
+A module's agent skills (Saltcorn 1's skill classes) can now do four things Saltcorn 1's could
+not. A tool gets `db`, the tables as the person the agent works for, under their role and
+ownership rules. A tool that says `mutates: true` is offered only to an agent that acts, not to
+one that plans or explores. A skill with `static admin_only = true`, or a tool with `admin_only:
+true`, is offered only to an administrator at the admin console, never to a run a trigger or an
+application's page started, and is refused if called anyway. A skill with a `sessionHeader()`
+says at the start of every session how things stand. A skill that uses none of them works as
+before. A skill named `constructor` now loads; it was refused as a duplicate. This is the first
+step in moving the App Constructor out of the core into a module of its own. See Step 12 of the
+modules tutorial.
 
-Tests: `crates/sc-server/tests/module_agent_traits.rs`, `crates/sc-server/src/agent_traits.rs`.
+Tests: `crates/sc-server/tests/module_agent_skills.rs`, `crates/sc-server/src/module_traits.rs`,
+`crates/sc-module/src/agent_skills.rs`.
 
 ## Plan & build: an Activity tab with every error
 
