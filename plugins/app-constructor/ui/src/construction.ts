@@ -478,7 +478,7 @@ export function researchEditable(construction: Construction): boolean {
 }
 
 /** The phases feedback can be given on, as the server's
- * `giveConstructionFeedback` allows: those that built something (a task
+ * `model.feedbackPhases` allows: those that built something (a task
  * done) and have no failed task, which would stop the runner before the
  * follow-up tasks. */
 export function feedbackPhases(
@@ -650,8 +650,9 @@ export function constructionCalls(request: RouteRequest, appId: string) {
     },
     answerQuestions: (answers: { question: Id; text: string }[]) =>
       post("/questions/answer", { answers }),
-    /** Give feedback on a built phase; it waits for approval. */
-    giveFeedback: (phase: Id, title: string, description: string) =>
+    /** Give feedback on a built phase, or with `phase` `null` on the whole
+     * application; it waits for approval. */
+    giveFeedback: (phase: Id | null, title: string, description: string) =>
       post("/feedback", { phase, title, description }),
     /** Approve a feedback, which has the agent plan its follow-up tasks; or
      * plan it again when its planning left it without tasks. */

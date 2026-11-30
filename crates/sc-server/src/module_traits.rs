@@ -25,9 +25,10 @@
 //! such a tool is offered only to an administrator at the console, like an
 //! unsafe module's, but in every mode. A tool that says `mutates: true` is
 //! offered only to a run that acts, never to one that plans or explores. A
-//! tool's `process` gets `db`, the tables as the run's caller (a
-//! [`TableHost`] for the caller's principal, viewer-only, as a route's), and a
-//! skill with a `sessionHeader()` adds to the start of every session
+//! tool's `process` gets `db`, the tables as the run's caller: it reads and
+//! writes what the caller's role may, and never with anyone else's authority
+//! (a [`TableHost`] for the caller's principal, `viewer_only`, as a route's).
+//! A skill with a `sessionHeader()` adds to the start of every session
 //! (TODO-app-constructor AC12.1).
 //!
 //! [`AgentServices::install_module_traits`]: crate::agents::AgentServices::install_module_traits
@@ -79,7 +80,8 @@ impl ModuleAgentTrait {
     }
 
     /// The hosts a call into the skill is served from: the tables as `caller`,
-    /// viewer-only, and the triggers they may set off, as a route's call.
+    /// with only the caller's authority (reads and writes their role allows),
+    /// and the triggers they may set off, as a route's call.
     async fn with_caller_hosts<T>(
         &self,
         catalog: &Catalog,

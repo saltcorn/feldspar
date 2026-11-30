@@ -349,6 +349,8 @@ function parseMockupFeedback(value) {
  * is wrong: one to `MAX_FEEDBACK_REQUIREMENTS` requirements with text, and one to
  * `MAX_FEEDBACK_TASKS` tasks. */
 function parseFeedbackPlan(args) {
+  const phase = args?.phase ?? null;
+  checkShape(ROW_ID, phase ?? 0, "`phase`");
   checkShape(
     FEEDBACK_REQUIREMENTS,
     args?.requirements ?? null,
@@ -360,7 +362,7 @@ function parseFeedbackPlan(args) {
     return { text: t, priority: r.priority };
   });
   checkShape(FEEDBACK_TASKS, args.tasks ?? null, "`tasks`");
-  return { requirements, tasks: parseTasks(args.tasks) };
+  return { phase, requirements, tasks: parseTasks(args.tasks) };
 }
 
 /** The length of `s` in characters, not UTF-16 units. */
@@ -664,6 +666,34 @@ function requireFeedbackPhase(phases, phaseId) {
   return forFeedback;
 }
 
+/** The phases that can take feedback (`requireFeedbackPhase`), in order. */
+function feedbackPhases(phases) {
+  return phases.filter(
+    (p) =>
+      p.tasks.some((t) => t.status === "done") &&
+      !p.tasks.some((t) => t.status === "failed")
+  );
+}
+
+/** The phase feedback on the whole application is filed under: the last one that can take it. */
+function requireApplicationFeedbackPhase(phases) {
+  const last = feedbackPhases(phases).at(-1);
+  if (!last)
+    throw invalid(
+      "nothing has been built yet, or a phase has a failed task; feedback is on what was built"
+    );
+  return last;
+}
+
+/** The phases planning `feedback` looks at: every one that can take it when the feedback is on
+ * the whole application, else its own phase. */
+function feedbackScope(phases, feedback) {
+  if (!feedback.whole_application)
+    return [requireFeedbackPhase(phases, feedback.phase)];
+  requireApplicationFeedbackPhase(phases);
+  return feedbackPhases(phases);
+}
+
 /** The tasks planned for feedback `feedback` (an id), in order. */
 function feedbackTasks(phases, feedback) {
   return phases
@@ -761,6 +791,9 @@ module.exports = {
   parseQuestions,
   answersText,
   requireFeedbackPhase,
+  feedbackPhases,
+  requireApplicationFeedbackPhase,
+  feedbackScope,
   feedbackTasks,
   parseFeedbackPlan,
   failure,

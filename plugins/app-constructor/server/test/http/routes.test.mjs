@@ -384,6 +384,37 @@ test("feedback on a built phase is planned as follow-up tasks, which run when as
   assert.match((await call(env, "POST", `${env.base}/feedback/${feedback.id}/delete`, {})).body.error, /has started/);
 });
 
+test("feedback on the whole application is planned on the phase the agent picks", async () => {
+  const env = await world();
+  const [first, second] = await ready(env, ["Contacts", "Reports"]);
+  env.script = planner(env, () => [task("feature", "Build it")]);
+  await call(env, "POST", `${env.base}/run`, {});
+  await env.work();
+  // No phase: filed under the last built one until it is planned.
+  const given = await call(env, "POST", `${env.base}/feedback`, { title: "Durations", description: "Typing hh:mm:ss by hand is awkward" });
+  assert.equal(given.status, 201, JSON.stringify(given.body));
+  const feedback = given.body.feedback[0];
+  assert.equal(feedback.whole_application, true);
+  assert.equal(feedback.phase, second);
+  env.script = (opts) => {
+    // The run sees every built phase, and is asked to pick one.
+    assert.match(opts.prompt, /as a whole, not on one phase/);
+    assert.match(opts.prompt, /### Phase `Contacts`[\s\S]*### Phase `Reports`/);
+    return tool(env, "plan_feedback", {
+      feedback: feedback.id,
+      phase: first,
+      requirements: [{ text: "Durations have their own inputs", priority: "must" }],
+      tasks: [task("feature", "Split the duration input")],
+    }).then(() => ({ answer: "Planned." }));
+  };
+  await call(env, "POST", `${env.base}/feedback/${feedback.id}/plan`, {});
+  await env.work();
+  const read = (await call(env, "GET", env.base)).body;
+  assert.equal(read.feedback[0].status, "planned");
+  assert.equal(read.feedback[0].phase, first);
+  assert.equal(read.phases[0].tasks.at(-1).feedback, feedback.id);
+});
+
 test("a phase is planned on its own, then again with a note, and stops before it runs", async () => {
   const env = await world();
   const [first] = await ready(env, ["Data model"]);

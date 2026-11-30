@@ -1121,9 +1121,10 @@ export function QuestionsCard({
   );
 }
 
-/** The feedback step (AC9): give feedback on a phase that built something,
- * recorded until approved; approving it has the construction agent plan it as
- * requirements and follow-up tasks on the phase. Below, the feedback given,
+/** The feedback step (AC9): give feedback on the whole application or on a
+ * phase that built something, recorded until approved; approving it has the
+ * construction agent plan it as requirements and follow-up tasks on the phase
+ * (for the whole application, the phase the agent finds it is about). Below, the feedback given,
  * newest first, each with its plan and the state of its tasks. The tasks wait
  * for the admin to run them. */
 export function FeedbackCard({
@@ -1137,28 +1138,30 @@ export function FeedbackCard({
 }: {
   construction: Construction;
   busy: boolean;
-  /** The phase picked when the form opens, if it can take feedback. */
+  /** The phase picked when the form opens, if it can take feedback; else the
+   * whole application. */
   initialPhase: Id | null;
-  /** Give it; answers whether the server took it, so the form clears. */
-  onGive: (phase: Id, title: string, description: string) => Promise<boolean>;
+  /** Give it, with `phase` `null` on the whole application; answers whether
+   * the server took it, so the form clears. */
+  onGive: (
+    phase: Id | null,
+    title: string,
+    description: string
+  ) => Promise<boolean>;
   onPlan: (feedback: ConstructionFeedback) => void;
   onDelete: (feedback: ConstructionFeedback) => void;
   onRun: (phase: ConstructionPhase) => void;
 }) {
   const { t } = useT();
   const phases = feedbackPhases(construction);
-  const [phase, setPhase] = useState<Id>(
-    phases.find((p) => sameId(p.id, initialPhase))?.id ??
-      phases[phases.length - 1]?.id ??
-      ""
+  const [phase, setPhase] = useState<Id | null>(
+    phases.find((p) => sameId(p.id, initialPhase))?.id ?? null
   );
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const editable = feedbackEditable(construction);
-  const chosen: Id =
-    phases.find((p) => sameId(p.id, phase))?.id ??
-    phases[phases.length - 1]?.id ??
-    "";
+  // A phase that can no longer take feedback falls back to the whole application.
+  const chosen: Id | null = phases.find((p) => sameId(p.id, phase))?.id ?? null;
   const give = () =>
     void onGive(chosen, title.trim(), description.trim()).then((given) => {
       if (given) {
@@ -1173,7 +1176,7 @@ export function FeedbackCard({
         <StepHeader title={t("Give feedback")} />
         <Card.Body>
           <p className="text-secondary">
-            <T text="Say what should change in what a phase built. Once approved, the construction agent turns it into requirements and follow-up tasks on that phase, which wait for you to review and run them." />
+            <T text="Say what should change in what was built. Once approved, the construction agent turns it into requirements and follow-up tasks on the phase it is about, which wait for you to review and run them. Not sure which phase? Leave it on the whole application." />
           </p>
           {phases.length === 0 ? (
             <div className="text-secondary">
@@ -1186,17 +1189,20 @@ export function FeedbackCard({
                   <T text="Phase" />
                 </Form.Label>
                 <Form.Select
-                  value={String(chosen)}
+                  value={chosen === null ? "" : String(chosen)}
                   disabled={busy}
                   onChange={(e) => {
-                    // The option's value is the id as text; the phase's own
-                    // id is what is sent.
+                    // The option's value is the id as text, or empty for the
+                    // whole application; the phase's own id is what is sent.
                     const value = e.target.value;
                     setPhase(
-                      phases.find((p) => sameId(p.id, value))?.id ?? value
+                      value === ""
+                        ? null
+                        : phases.find((p) => sameId(p.id, value))?.id ?? value
                     );
                   }}
                 >
+                  <option value="">{t("The whole application")}</option>
                   {phases.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.title}
@@ -1313,7 +1319,11 @@ function FeedbackItem({
         ) : (
           <Status status={feedback.status} />
         )}
-        {phase && (
+        {feedback.whole_application && tasks.length === 0 ? (
+          <span className="text-secondary small">
+            <T text="The whole application" />
+          </span>
+        ) : phase && (
           <a className="text-secondary small" href={href(phasePath(phase.id))}>
             {t("Phase “{phase}”", { phase: phase.title })}
           </a>

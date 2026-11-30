@@ -518,6 +518,7 @@ describe("what the buttons call", () => {
     ];
     await buttons.savePhases(phases);
     await buttons.giveFeedback(1, "Sorting", "By title");
+    await buttons.giveFeedback(null, "Durations", "Awkward");
     await buttons.planFeedback(7);
     await buttons.deleteFeedback(7);
     expect(calls).toEqual([
@@ -526,6 +527,11 @@ describe("what the buttons call", () => {
         "POST",
         `${base}/feedback`,
         { phase: 1, title: "Sorting", description: "By title" },
+      ],
+      [
+        "POST",
+        `${base}/feedback`,
+        { phase: null, title: "Durations", description: "Awkward" },
       ],
       ["POST", `${base}/feedback/7/plan`, {}],
       ["POST", `${base}/feedback/7/delete`, {}],

@@ -247,6 +247,11 @@ that phase.
   reached by the runner first, deleted until one has run); the API flow with a scripted model
   (given without a run, declined, approved, an empty run leaves it open with the error,
   planned again, deleted); the screen's rules and the card.
+- [x] AC9.6 Feedback on the whole application, for when the admin does not know which phase built
+  what they mean: the form's phase defaults to "The whole application". It is filed under the
+  last phase that can take feedback (`ac_feedback.whole_application`); its planning run is told
+  every built phase, and `plan_feedback`'s `phase` moves it, its requirements and its tasks to the
+  phase it is about.
 
 ## AC10 — Activity: what is happening and every error
 

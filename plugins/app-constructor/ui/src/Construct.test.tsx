@@ -862,7 +862,7 @@ describe("the feedback", () => {
     expect(html).toMatch(/>Give feedback<\/button>/);
   });
 
-  it("picks the phase a path names, though another is the default", () => {
+  it("picks the phase a path names, else the whole application", () => {
     const both = {
       ...built,
       phases: built.phases.map((p) => ({
@@ -878,10 +878,17 @@ describe("the feedback", () => {
       })),
     };
     expect(card(both)).toMatch(
-      /<option value="2" selected="">Checkout<\/option>/
+      /<option value="" selected="">The whole application<\/option>/
     );
     expect(card(both, "1")).toMatch(
       /<option value="1" selected="">Data model<\/option>/
+    );
+  });
+
+  it("on the whole application says so until it is planned on a phase", () => {
+    const whole = { ...feedback, whole_application: true, run: null, status: "given", requirements: [] };
+    expect(card({ ...built, feedback: [whole] })).toMatch(
+      /<span class="text-secondary small">The whole application<\/span>/
     );
   });
 

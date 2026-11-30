@@ -101,3 +101,17 @@ test("a mockup run proposes, or revises the last round when it was reviewed", ()
   assert.match(revised.text, /The admin's note on all of them: bigger/);
   assert.match(revised.text, /The admin's feedback: Too dense/);
 });
+
+test("a feedback run is told its phase, or every built phase for the whole application", () => {
+  const phase = (id, title) => ({
+    phase: { id, title, description: `${title}, described`, requirements: [{ text: `${title} works`, priority: "must" }] },
+    tasks: [{ title: `Build ${title}`, kind: "feature", status: "done", brief: "Do it", summary: "Done", created: [] }],
+  });
+  const one = messages.feedbackMessage(app, [phase(1, "Contacts")], { id: 7, title: "Sort", description: "By name", whole_application: false });
+  assert.match(one, /feedback on phase `Contacts`/);
+  assert.doesNotMatch(one, /`phase`, the id/);
+  const whole = messages.feedbackMessage(app, [phase(1, "Contacts"), phase(2, "Reports")], { id: 8, title: "Durations", description: "Awkward", whole_application: true });
+  assert.match(whole, /as a whole, not on one phase/);
+  assert.match(whole, /### Phase `Contacts` \(id 1\)[\s\S]*### Phase `Reports` \(id 2\)/);
+  assert.match(whole, /`phase`, the id of the phase/);
+});

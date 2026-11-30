@@ -9,8 +9,8 @@
 // - `save_mockups` saves a round of mockups for the admin to choose from before the phases.
 // - `save_tasks` plans the tasks of one phase, when the runner reaches it, so they are written
 //   against what the earlier phases actually made.
-// - `plan_feedback` turns the admin's feedback on a built phase into requirements and follow-up
-//   tasks after the phase's own.
+// - `plan_feedback` turns the admin's feedback on a built phase, or on the whole application,
+//   into requirements and follow-up tasks after the phase's own.
 //
 // The session header carries the specification and the phases as they stand, so a conversation
 // with the agent starts from the plan.
@@ -74,8 +74,9 @@ const PROMPT =
   "mockups differ in layout and navigation, not only in colour, and say in each one's " +
   "rationale what sets it apart. When a mockup has been chosen, the phases and their tasks " +
   "follow it: its screens are the features, and its fields are the data model.\n\n" +
-  "Once a phase is built, the admin may give feedback on it, and you are asked to plan it " +
-  "with `plan_feedback`: the requirements the feedback adds to the phase, each one sentence " +
+  "Once a phase is built, the admin may give feedback on it, or on the whole application, and " +
+  "you are asked to plan it with `plan_feedback`: for feedback on the whole application, the " +
+  "phase that built what it is about; the requirements the feedback adds to the phase, each one sentence " +
   "on what must change, and the follow-up tasks that meet them, after the phase's own. A " +
   "follow-up task changes what exists: its brief names the tables, queries, screens or code " +
   "it changes and how. Plan only what the feedback asks, in as few tasks as the tasks " +
@@ -298,13 +299,19 @@ const TOOLS = [
   {
     name: "plan_feedback",
     description:
-      "Plan the admin's feedback on a built phase: the requirements it adds to the phase, " +
+      "Plan the admin's feedback on a built phase or the whole application: for the whole " +
+      "application, the phase it is about; the requirements it adds to the phase, " +
       "and the follow-up tasks that meet them, which come after the phase's own tasks. " +
       "Once per feedback. The tasks wait for the admin to review and run them.",
     parameters: {
       type: "object",
       properties: {
         feedback: { type: "integer", description: "The feedback's id" },
+        phase: {
+          type: "integer",
+          description:
+            "For feedback on the whole application: the id of the phase that built what it is about. Leave it out for feedback on one phase",
+        },
         requirements: model.FEEDBACK_REQUIREMENTS,
         tasks: model.FEEDBACK_TASKS,
       },

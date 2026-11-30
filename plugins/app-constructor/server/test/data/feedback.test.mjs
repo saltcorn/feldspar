@@ -108,3 +108,33 @@ test("feedback is deleted with its tasks until one has started", async () => {
   phases = await store.phasesWithTasks(db, construction.id);
   assert.deepEqual(phases, []);
 });
+
+test("feedback on the whole application is filed under the last built phase and may move once", async () => {
+  const { db, app, first, second } = await built();
+  const construction = await store.requireConstruction(db, app);
+  // The second phase builds something too, so it is the last one that takes feedback.
+  const task = await store.insertTask(db, m.newTask(second, 1, "feature", "Report", "Sum them"));
+  await store.updateTask(db, { ...task, status: "done" });
+
+  const whole = await store.addFeedback(db, app, null, "Durations", "Typing hh:mm:ss is awkward");
+  assert.equal(whole.whole_application, true);
+  assert.equal(whole.phase, second);
+  // Its plan names the phase it is about, which it moves to.
+  await store.planFeedback(db, app, whole.id, { ...plan(), phase: first });
+  const moved = await store.requireFeedback(db, construction.id, whole.id);
+  assert.equal(moved.phase, first);
+  const phases = await store.phasesWithTasks(db, construction.id);
+  assert.equal(m.feedbackTasks(phases, whole.id)[0].phase, first);
+
+  // Feedback on one phase stays there.
+  const one = await store.addFeedback(db, app, second, "Totals", "Show a total");
+  assert.equal(one.whole_application, false);
+  await assert.rejects(store.planFeedback(db, app, one.id, { ...plan(), phase: first }), /leave `phase` out/);
+});
+
+test("feedback on the whole application needs something built", async () => {
+  const { db } = fakeDb();
+  const app = globalThis.crypto.randomUUID();
+  await store.createConstruction(db, app);
+  await assert.rejects(store.addFeedback(db, app, null, "Durations", "Awkward"), /nothing has been built yet/);
+});

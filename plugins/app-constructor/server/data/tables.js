@@ -145,6 +145,13 @@ const tables = [
         label: "Requirements",
         description: "What the feedback asks of the phase, once planned",
       },
+      {
+        name: "whole_application",
+        type: "bool",
+        label: "On the whole application",
+        description:
+          "Given on the application, not one phase: its phase is where it is filed until its planning picks one",
+      },
     ],
     indexes: [["phase"]],
     min_role_read: 1,

@@ -340,9 +340,10 @@ async function giveFeedback(env, req) {
   // not approved alone.
   const construction = await store.requireConstruction(env.db, app.id);
   const body = bodyOf(req);
-  const phase = body.phase;
-  if (!Number.isInteger(phase) && typeof phase !== "string")
-    throw invalid("`phase` must be text");
+  // No phase is feedback on the whole application.
+  const phase = body.phase ?? null;
+  if (phase !== null && !Number.isInteger(phase) && typeof phase !== "string")
+    throw invalid("`phase` must be a phase's id, or null for the whole application");
   await store.addFeedback(
     env.db,
     app.id,
@@ -373,8 +374,11 @@ async function planFeedback(env, req) {
   });
   let message;
   try {
-    const phase = model.requireFeedbackPhase(phases, feedback.phase);
-    message = messages.feedbackMessage(app, phase, feedback);
+    message = messages.feedbackMessage(
+      app,
+      model.feedbackScope(phases, feedback),
+      feedback
+    );
   } catch (e) {
     unclaim(entry);
     throw e;

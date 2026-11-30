@@ -107,9 +107,8 @@ function questionsMessage(app, specification, questions) {
   );
 }
 
-/** What the feedback run is asked: the phase as planned and as built (each task with what its
- * run said and made), the admin's feedback on it, and to plan it with `plan_feedback`. */
-function feedbackMessage(app, phase, feedback) {
+/** One phase as planned and as built, each task with what its run said and made. */
+function builtPhase(phase) {
   let built = "";
   phase.tasks.forEach((task, i) => {
     built += `${i + 1}. ${task.title} [${task.kind}, ${
@@ -120,18 +119,38 @@ function feedbackMessage(app, phase, feedback) {
       built += `   It created: ${JSON.stringify(task.created)}\n`;
   });
   return (
-    `The admin gave feedback on phase \`${phase.phase.title}\` of the \`${
-      app.name
-    }\` application (subdomain \`${trim(
-      app.subdomain
-    )}\`), which has been built.\n\n` +
-    `## The phase\n\n${trim(
-      phase.phase.description
-    )}\n\nRequirements:\n${requirementLines(phase.phase.requirements)}\n` +
-    `Tasks:\n${built}\n## The feedback (id ${feedback.id})\n\n${
-      feedback.title
-    }\n\n${trim(feedback.description)}\n\n` +
-    `Look at what exists with \`${TOOL_DESCRIBE}\` and the application's code where you need to. Then plan the feedback with \`plan_feedback\`, in one call: the requirements it adds to the phase, and the follow-up tasks that meet them. Only plan in this conversation: the tasks run when the admin starts them.`
+    `${trim(phase.phase.description)}\n\n` +
+    `Requirements:\n${requirementLines(phase.phase.requirements)}\n` +
+    `Tasks:\n${built}`
+  );
+}
+
+/** What the feedback run is asked: the phases it may be about as planned and as built
+ * (`model.feedbackScope`: its own, or every built one for feedback on the whole application),
+ * the admin's feedback, and to plan it with `plan_feedback`. */
+function feedbackMessage(app, phases, feedback) {
+  const where = `the \`${app.name}\` application (subdomain \`${trim(app.subdomain)}\`)`;
+  const said = `## The feedback (id ${feedback.id})\n\n${feedback.title}\n\n${trim(
+    feedback.description
+  )}\n\n`;
+  const look = `Look at what exists with \`${TOOL_DESCRIBE}\` and the application's code where you need to. `;
+  const only =
+    "Only plan in this conversation: the tasks run when the admin starts them.";
+  if (!feedback.whole_application) {
+    const [phase] = phases;
+    return (
+      `The admin gave feedback on phase \`${phase.phase.title}\` of ${where}, which has been built.\n\n` +
+      `## The phase\n\n${builtPhase(phase)}\n${said}${look}` +
+      `Then plan the feedback with \`plan_feedback\`, in one call: the requirements it adds to the phase, and the follow-up tasks that meet them. ${only}`
+    );
+  }
+  const built = phases
+    .map((p) => `### Phase \`${p.phase.title}\` (id ${p.phase.id})\n\n${builtPhase(p)}`)
+    .join("\n");
+  return (
+    `The admin gave feedback on ${where} as a whole, not on one phase.\n\n` +
+    `## The phases built so far\n\n${built}\n${said}${look}` +
+    `Then plan the feedback with \`plan_feedback\`, in one call: \`phase\`, the id of the phase that built what the feedback is about (one of the phases above), the requirements the feedback adds to that phase, and the follow-up tasks that meet them. ${only}`
   );
 }
 

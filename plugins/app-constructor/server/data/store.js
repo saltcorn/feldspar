@@ -115,6 +115,7 @@ function feedbackFromRow(row) {
     title: row.title,
     description: row.description,
     requirements: row.requirements || [],
+    whole_application: row.whole_application === true,
     // From its construction runs (`feedbackOf`).
     run: null,
   };
@@ -773,7 +774,9 @@ async function answerQuestions(db, application, answers) {
 // --- feedback -----------------------------------------------------------------------------
 
 /** Record feedback on `phase` (an id) of `application`'s construction, which must be able to
- * take it (`model.requireFeedbackPhase`); not approved yet. Giving it starts nothing. */
+ * take it (`model.requireFeedbackPhase`), or with `phase` `null` on the whole application, filed
+ * under the last phase that can take it until its planning picks one. Not approved yet; giving
+ * it starts nothing. */
 async function addFeedback(db, application, phase, title, description) {
   title = (title || "").trim();
   if (!title) throw invalid("the feedback has no title");
@@ -787,7 +790,10 @@ async function addFeedback(db, application, phase, title, description) {
     throw invalid("the feedback has no description; say what should change");
   return withConstruction(db, application, async (construction) => {
     const phases = await phasesWithTasks(db, construction.id);
-    const target = model.requireFeedbackPhase(phases, phase);
+    const whole = phase === null || phase === undefined;
+    const target = whole
+      ? model.requireApplicationFeedbackPhase(phases)
+      : model.requireFeedbackPhase(phases, phase);
     const given = await feedbackRows(
       db,
       phases.map((p) => p.phase.id)
@@ -799,6 +805,7 @@ async function addFeedback(db, application, phase, title, description) {
       title,
       description,
       requirements: [],
+      whole_application: whole,
     });
     return feedbackFromRow(row);
   });
@@ -844,8 +851,10 @@ async function requireFeedback(db, construction, id) {
 /** Save the plan (`model.parseFeedbackPlan`) for `feedback` (an id) of `application`'s
  * construction: its requirements, and its tasks after the phase's last one, as `todo`, naming
  * the feedback; the runner reaches them first, as they belong to the earliest unfinished phase.
- * Answers the tasks as stored. Refused when the feedback is planned already or its phase can no
- * longer take feedback. One write, so an invalid plan changes nothing. */
+ * Feedback on the whole application moves to the plan's `phase` when it names one. Answers the
+ * tasks as stored. Refused when the feedback is planned already, its phase can no longer take
+ * feedback, or the plan names another phase for feedback on one phase. One write, so an invalid
+ * plan changes nothing. */
 async function planFeedback(db, application, feedback, plan) {
   const construction = await requireConstruction(db, application);
   const found = await requireFeedback(db, construction.id, feedback);
@@ -853,7 +862,15 @@ async function planFeedback(db, application, feedback, plan) {
     const phases = await phasesWithTasks(db, construction.id);
     if (model.feedbackTasks(phases, found.id).length)
       throw invalid(`the feedback \`${found.title}\` is planned already`);
-    const target = model.requireFeedbackPhase(phases, found.phase);
+    const moved = plan.phase !== null && !sameId(plan.phase, found.phase);
+    if (moved && !found.whole_application)
+      throw invalid(
+        `the feedback \`${found.title}\` is on phase ${found.phase}; leave \`phase\` out`
+      );
+    const target = model.requireFeedbackPhase(
+      phases,
+      moved ? plan.phase : found.phase
+    );
     const last = target.tasks.reduce((m, t) => Math.max(m, t.position), 0);
     const tasks = model.buildTasks(target.phase.id, plan.tasks);
     const answers = await db.atomically((db) => {
@@ -863,7 +880,7 @@ async function planFeedback(db, application, feedback, plan) {
         );
       db.ac_feedback
         .where({ id: found.id })
-        .update({ requirements: plan.requirements });
+        .update({ phase: target.phase.id, requirements: plan.requirements });
     });
     return answers.slice(0, tasks.length).map(taskFromRow);
   });

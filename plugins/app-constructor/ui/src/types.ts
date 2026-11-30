@@ -66,7 +66,10 @@ export type ConstructionMockup = {
 
 export type ConstructionFeedback = {
   id: Id;
+  /** The phase it is on; for feedback on the whole application, where it is
+   * filed until its planning picks the phase. */
   phase: Id;
+  whole_application?: boolean;
   title: string;
   description: string;
   requirements: Array<Requirement>;

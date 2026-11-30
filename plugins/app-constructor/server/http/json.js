@@ -95,6 +95,7 @@ async function constructionJson(env, construction) {
         title: f.title,
         description: f.description,
         requirements: f.requirements,
+        whole_application: f.whole_application,
         run: f.run,
         planning: busy?.activity === "feedback" && sameId(busy.feedback, f.id),
         status,
