@@ -6,6 +6,8 @@
 //! key: the body's `llm.generate` reaches the default provider's default model
 //! with the system prompt and the turns it was given, `llm.embed` reaches its
 //! embedding model, and a viewer-only host refuses both before anything is sent.
+//! `/audio/transcriptions` answers 90 seconds of "hello there", and
+//! `/audio/speech` a few bytes of MP3 (TODO TR1.3).
 #![allow(
     clippy::disallowed_methods,
     reason = "test code: it drives its own servers, tasks and channels; the replacements are for production paths"
@@ -26,7 +28,8 @@ use sc_types::Role;
 use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// What the stub was asked: each request's path and JSON body.
+/// What the stub was asked: each request's path and JSON body (a body that is
+/// not JSON, a multipart upload, as a string).
 type Seen = Arc<Mutex<Vec<(String, Json)>>>;
 
 /// An OpenAI-compatible stub: `/chat/completions` streams `Hello` and
@@ -53,10 +56,11 @@ async fn stub() -> (String, Seen) {
                         return;
                     }
                     raw.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&raw).to_string();
-                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    // Measured in bytes: an upload's audio is not UTF-8.
+                    let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
                         continue;
                     };
+                    let head = String::from_utf8_lossy(&raw[..end]).to_string();
                     let length = head
                         .lines()
                         .find_map(|l| {
@@ -65,8 +69,8 @@ async fn stub() -> (String, Seen) {
                                 .map(|v| v.trim().parse::<usize>().unwrap_or(0))
                         })
                         .unwrap_or(0);
-                    if body.len() >= length {
-                        break (head.to_owned(), body.to_owned());
+                    if raw.len() - end - 4 >= length {
+                        break (head, String::from_utf8_lossy(&raw[end + 4..]).to_string());
                     }
                 };
                 let path = head
@@ -74,9 +78,19 @@ async fn stub() -> (String, Seen) {
                     .nth(1)
                     .unwrap_or_default()
                     .to_owned();
-                let request: Json = serde_json::from_str(&body).unwrap_or(Json::Null);
+                let request: Json =
+                    serde_json::from_str(&body).unwrap_or_else(|_| Json::String(body.clone()));
                 record.lock().unwrap().push((path.clone(), request.clone()));
-                let (content_type, reply) = if path.ends_with("/embeddings") {
+                let (content_type, reply) = if path.ends_with("/audio/transcriptions") {
+                    (
+                        "application/json",
+                        json!({ "text": " hello there ",
+                                "usage": { "type": "duration", "seconds": 90 } })
+                        .to_string(),
+                    )
+                } else if path.ends_with("/audio/speech") {
+                    ("audio/mpeg", "ID3fake".to_owned())
+                } else if path.ends_with("/embeddings") {
                     let data: Vec<Json> = request["input"]
                         .as_array()
                         .cloned()
@@ -142,9 +156,10 @@ async fn catalog(teardown: &Teardown) -> Result<(Arc<Catalog>, Seen)> {
     Ok((catalog, seen))
 }
 
-/// The `stub` provider on `catalog`, its two default models priced when
-/// `priced`: the chat model at 1 and 4 per million tokens, the embedding model
-/// at 2.
+/// The `stub` provider on `catalog`, its default models priced when `priced`:
+/// the chat model at 1 and 4 per million tokens, the embedding model at 2, the
+/// transcription model at 0.006 a minute and the speech model at 15 per million
+/// characters.
 async fn with_stub(catalog: &Catalog, priced: bool) -> Result<Seen> {
     sc_llm::bootstrap_llm_providers(catalog).await?;
     sc_llm::bootstrap_llm_models(catalog).await?;
@@ -156,14 +171,24 @@ async fn with_stub(catalog: &Catalog, priced: bool) -> Result<Seen> {
     let mut embed = LlmModelDef::new(provider.id, "stub-embed")
         .kind(ModelKind::Embedding)
         .default_model();
+    let mut whisper = LlmModelDef::new(provider.id, "stub-whisper")
+        .kind(ModelKind::Transcription)
+        .default_model();
+    let mut tts = LlmModelDef::new(provider.id, "stub-tts")
+        .kind(ModelKind::Speech)
+        .default_model();
     if priced {
         chat = chat
             .with(sc_llm::CFG_PRICE_INPUT, 1.0)
             .with(sc_llm::CFG_PRICE_OUTPUT, 4.0);
         embed = embed.with(sc_llm::CFG_PRICE_INPUT, 2.0);
+        whisper = whisper.with(sc_llm::CFG_PRICE_PER_MINUTE, 0.006);
+        tts = tts.with(sc_llm::CFG_PRICE_PER_MILLION_CHARACTERS, 15.0);
     }
     sc_llm::save_llm_model(catalog, &chat).await?;
     sc_llm::save_llm_model(catalog, &embed).await?;
+    sc_llm::save_llm_model(catalog, &whisper).await?;
+    sc_llm::save_llm_model(catalog, &tts).await?;
     Ok(seen)
 }
 
@@ -273,7 +298,52 @@ async fn an_llm_request_is_refused_by_name_and_on_a_viewer_only_host() -> Result
     .await;
     assert!(err.contains("needs something to answer"), "{err}");
     let err = refused(&host, json!({ "op": "llm", "what": "chat" })).await;
-    assert!(err.contains("it has generate and embed"), "{err}");
+    assert!(
+        err.contains("it has generate, embed, transcribe, speak"),
+        "{err}"
+    );
+    // One call's option sent to another is refused by name.
+    let err = refused(
+        &host,
+        json!({ "op": "llm", "what": "speak", "text": "x", "language": "en" }),
+    )
+    .await;
+    assert!(
+        err.contains("`language` is not an option of llm.speak()"),
+        "{err}"
+    );
+    let err = refused(
+        &host,
+        json!({ "op": "llm", "what": "generate", "input": ["x"],
+                "messages": [{ "role": "user", "content": "x" }] }),
+    )
+    .await;
+    assert!(
+        err.contains("`input` is not an option of llm.generate()"),
+        "{err}"
+    );
+    // Audio that cannot be sent.
+    let err = refused(&host, json!({ "op": "llm", "what": "transcribe" })).await;
+    assert!(err.contains("needs audio"), "{err}");
+    let err = refused(
+        &host,
+        json!({ "op": "llm", "what": "transcribe", "audio": { "base64": "AQID" },
+                "file": { "store": "s", "path": "a.webm" } }),
+    )
+    .await;
+    assert!(err.contains("not both"), "{err}");
+    let err = refused(
+        &host,
+        json!({ "op": "llm", "what": "transcribe", "audio": { "base64": "!!" } }),
+    )
+    .await;
+    assert!(err.contains("not base64"), "{err}");
+    let err = refused(
+        &host,
+        json!({ "op": "llm", "what": "speak", "text": "x", "format": "ogg" }),
+    )
+    .await;
+    assert!(err.contains("`ogg`"), "{err}");
 
     // An agent's sandbox, a view's code: the viewer's authority is the ceiling,
     // and a model call is not theirs to make.
@@ -405,5 +475,239 @@ async fn a_charged_call_is_debited_from_the_callers_llm_credits() -> Result<()> 
         calls_before,
         "no refused call reached the provider"
     );
+    Ok(())
+}
+
+/// The audio a WebM recording starts with: enough for its format to be known
+/// from its bytes alone.
+const WEBM: [u8; 8] = [0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81];
+
+/// A local file store `uploads` in a fresh directory, holding `files`.
+fn uploads(catalog: &Catalog, files: &[(&str, &[u8])]) -> Result<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("sc-llm-audio-{}", uuid::Uuid::new_v4()));
+    for (path, bytes) in files {
+        let at = dir.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    catalog.connect_file_store(Arc::new(sc_files::LocalFileStore::new("uploads", &dir)?))?;
+    Ok(dir)
+}
+
+/// The multipart uploads the stub was sent.
+fn uploads_sent(seen: &Seen) -> Vec<String> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.ends_with("/audio/transcriptions"))
+        .map(|(_, body)| body.as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// `llm.transcribe` of bytes and of a file handle (read by the host, the file's
+/// name naming its format), and `llm.speak`'s bytes and detail.
+#[tokio::test]
+async fn a_body_transcribes_bytes_and_files_and_speaks() -> Result<()> {
+    let teardown = Teardown::new();
+    let (catalog, seen) = catalog(&teardown).await?;
+    let dir = uploads(&catalog, &[("voice/memo.ogg", b"OggS-not-really")])?;
+    let host = TableHost::new(&catalog);
+    let files = sc_api::code_host::FileStoreHost::new(&catalog);
+    let out = CodeRuntime::new()
+        .run(CodeCall {
+            code: format!(
+                r#"const bytes = new Uint8Array({WEBM:?});
+                   const full = await llm.transcribe(bytes, {{ language: "en", detail: true }});
+                   const spoken = await llm.speak("Hello", {{ voice: "nova", detail: true }});
+                   return {{
+                     text: full.text, seconds: full.seconds, model: full.model,
+                     cost: full.cost, credits: full.credits,
+                     file: await llm.transcribe(fs("uploads").open("voice/memo.ogg"),
+                                                {{ prompt: "Feldspar" }}),
+                     audio: new TextDecoder().decode(await llm.speak("Hi")),
+                     spoken: {{ mime: spoken.mime, format: spoken.format,
+                                characters: spoken.characters, model: spoken.model,
+                                n: spoken.bytes.length }},
+                   }};"#
+            ),
+            host: Some(&host),
+            files: Some(&files),
+            ..CodeCall::default()
+        })
+        .await?;
+    assert_eq!(
+        out,
+        json!({
+            "text": "hello there", "seconds": 90, "model": "stub-whisper",
+            "cost": null, "credits": null,
+            "file": "hello there",
+            "audio": "ID3fake",
+            "spoken": { "mime": "audio/mpeg", "format": "mp3", "characters": 5,
+                        "model": "stub-tts", "n": 7 },
+        })
+    );
+    let sent = uploads_sent(&seen);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    // The bytes, named for the format they were sniffed as.
+    assert!(sent[0].contains(r#"filename="audio.webm""#), "{}", sent[0]);
+    assert!(
+        sent[0].contains("name=\"language\"\r\n\r\nen"),
+        "{}",
+        sent[0]
+    );
+    // The file, read by the host and named by its extension.
+    assert!(sent[1].contains(r#"filename="audio.ogg""#), "{}", sent[1]);
+    assert!(sent[1].contains("OggS-not-really"), "{}", sent[1]);
+    assert!(
+        sent[1].contains("name=\"prompt\"\r\n\r\nFeldspar"),
+        "{}",
+        sent[1]
+    );
+    let speech: Vec<Json> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.ends_with("/audio/speech"))
+        .map(|(_, body)| body.clone())
+        .collect();
+    assert_eq!(
+        speech[0],
+        json!({ "model": "stub-tts", "input": "Hello", "voice": "nova" })
+    );
+
+    // A file that is not there is a sentence before anything is sent.
+    let err = refused(
+        &host,
+        json!({ "op": "llm", "what": "transcribe",
+                "file": { "store": "uploads", "path": "voice/gone.webm", "authority": "admin" } }),
+    )
+    .await;
+    assert!(err.contains("there is no file"), "{err}");
+    assert_eq!(uploads_sent(&seen).len(), 2);
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+/// A file handle is read at its own authority: `asUser()` cannot transcribe a
+/// file its caller may not read. A transcription is charged by the minute or by
+/// the dollar; a rate per minute charges nothing else, and an unpriced model
+/// charged by the dollar is refused before it is called.
+#[tokio::test]
+async fn a_transcription_is_read_as_its_handle_and_charged_by_the_minute() -> Result<()> {
+    let db = TestDb::new().await?;
+    let catalog = TestServer::builder().build_on(&db).await?;
+    sc_auth::bootstrap(&catalog).await?;
+    sc_auth::save_role(&catalog, &sc_auth::RoleDef::new(Role::of(80), "Member")).await?;
+    let seen = with_stub(&catalog, true).await?;
+    // A store only staff may read.
+    let dir = std::env::temp_dir().join(format!("sc-llm-staff-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("voice")).unwrap();
+    std::fs::write(dir.join("voice/a.webm"), WEBM).unwrap();
+    sc_catalog::bootstrap_file_stores(&catalog).await?;
+    sc_catalog::save_file_store(
+        &catalog,
+        &sc_files::FileStoreDef::local("staff", dir.to_string_lossy().as_ref())
+            .min_role(Role::of(40)),
+    )
+    .await?;
+    sc_catalog::connect_all_file_stores(&catalog).await?;
+    let user =
+        sc_auth::create_user(&catalog, "ada@example.com", "a-long-password", Role::of(80)).await?;
+    sc_auth::grant_credits(
+        &catalog,
+        sc_auth::NewCreditGrant {
+            user_id: user.id(),
+            amount: Decimal::from(20),
+            source: "test".into(),
+            key: "start".into(),
+            kind: String::new(),
+            expires_at: None,
+            note: None,
+            rollover: None,
+        },
+        sc_catalog::Authority::system("test"),
+    )
+    .await?;
+    let as_ada = TableHost::new(&catalog).caused_by(Role::of(80), Some(user.fields_json()));
+    let files = sc_api::code_host::FileStoreHost::new(&catalog)
+        .caused_by(Role::of(80), Some(&user.fields_json()));
+    let runtime = CodeRuntime::new();
+    let run = |code: &str| {
+        runtime.run(CodeCall {
+            code: code.to_owned(),
+            host: Some(&as_ada),
+            files: Some(&files),
+            ..CodeCall::default()
+        })
+    };
+
+    // As the caller, the store's floor refuses; as the admin, it is read.
+    let err = run(r#"return await llm.transcribe(fs("staff").asUser().open("voice/a.webm"));"#)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not permitted"), "{err}");
+    assert!(uploads_sent(&seen).is_empty(), "refused before sending");
+    let out = run(r#"const file = fs("staff").asAdmin().open("voice/a.webm");
+           const by_minute = await llm.transcribe(file, {
+             detail: true, charge: { credits_per_minute: 2 },
+           });
+           const by_dollar = await llm.transcribe(file, {
+             detail: true, charge: { credits_per_dollar: 1000 },
+           });
+           const spoken = await llm.speak("Hello", {
+             detail: true, charge: { credits_per_dollar: 100000 },
+           });
+           return { minute: by_minute.credits, dollar: by_dollar.credits,
+                    cost: by_dollar.cost, speech: spoken.credits };"#)
+    .await?;
+    // 90 seconds at 2 a minute is 3; at 0.006 a minute 0.009 dollars, × 1000
+    // is 9; 5 characters at 15 per million is 0.000075 dollars, × 100 000 is 7.5.
+    let cost = out["cost"].as_f64().unwrap();
+    assert!((cost - 0.009).abs() < 1e-12, "{cost}");
+    assert_eq!(
+        out,
+        json!({
+            "minute": { "charged": "3", "balance": "17" },
+            "dollar": { "charged": "9", "balance": "8" },
+            "cost": cost,
+            "speech": { "charged": "7.5", "balance": "0.5" },
+        })
+    );
+    assert_eq!(uploads_sent(&seen).len(), 2);
+
+    let calls_before = seen.lock().unwrap().len();
+    // A rate per minute charges a transcription and nothing else.
+    let err = refused(
+        &as_ada,
+        json!({ "op": "llm", "what": "speak", "text": "x",
+                "charge": { "credits_per_minute": 1 } }),
+    )
+    .await;
+    assert!(
+        err.contains("`credits_per_minute` charges llm.transcribe() only"),
+        "{err}"
+    );
+    // An unpriced transcription model charged by the dollar cannot be priced.
+    let stub = sc_llm::require_llm_provider(&catalog, "stub").await?;
+    sc_llm::save_llm_model(
+        &catalog,
+        &LlmModelDef::new(stub.id, "stub-unpriced-whisper").kind(ModelKind::Transcription),
+    )
+    .await?;
+    let err = refused(
+        &as_ada,
+        json!({ "op": "llm", "what": "transcribe", "model": "stub-unpriced-whisper",
+                "audio": { "base64": "GkXfo5+ChoE=" },
+                "charge": { "credits_per_dollar": 1 } }),
+    )
+    .await;
+    assert!(err.contains("has no prices"), "{err}");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        calls_before,
+        "no refused call reached the provider"
+    );
+    let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }

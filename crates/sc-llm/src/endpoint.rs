@@ -1,4 +1,4 @@
-//! What the three non-chat calls share (TODO-agent-skills AS3): which URL a
+//! What the non-chat calls share (TODO-agent-skills AS3): which URL a
 //! provider's endpoint is at, one authenticated POST, the error a refusal
 //! becomes, and the [`ModelCall`] each call reports for the call log and the
 //! meter.
@@ -31,9 +31,12 @@ pub struct ModelCall {
     pub provider: String,
     /// The model's name, as sent on the wire.
     pub model: String,
-    /// The tokens the provider reported; zero where it reports none (speech).
+    /// The tokens the provider reported; zero where it reports none (speech,
+    /// a transcription billed by the minute).
     pub usage: Usage,
-    /// What was made: texts embedded, images generated, characters spoken.
+    /// What was made: texts embedded, images generated, characters spoken,
+    /// seconds of audio transcribed (rounded up; zero when the host did not
+    /// say).
     pub units: u64,
     /// What it cost at the model row's prices, or `None` when they are unknown.
     pub cost: Option<f64>,
@@ -49,6 +52,7 @@ impl ModelCall {
             ModelKind::Embedding => "texts embedded",
             ModelKind::Image => "images",
             ModelKind::Speech => "characters spoken",
+            ModelKind::Transcription => "seconds transcribed",
         };
         let tokens = if self.usage.input_tokens + self.usage.output_tokens > 0 {
             format!(
@@ -172,13 +176,36 @@ impl<'a> Endpoint<'a> {
         body: &Json,
         doing: &str,
     ) -> Result<(Vec<u8>, Option<String>)> {
-        let mut request = self
-            .client
-            .post(format!("{}{path}", self.base_url))
-            .json(body);
-        if !self.api_key.is_empty() {
-            request = request.bearer_auth(self.api_key.expose());
+        self.send(self.request(path).json(body), doing).await
+    }
+
+    /// POST `form` as `multipart/form-data` to `{base_url}{path}`, answered
+    /// as [`post`](Self::post) is: the shape `/audio/transcriptions` takes,
+    /// since the audio is a file part rather than a JSON field.
+    pub(crate) async fn post_multipart(
+        &self,
+        path: &str,
+        form: reqwest::multipart::Form,
+        doing: &str,
+    ) -> Result<(Vec<u8>, Option<String>)> {
+        self.send(self.request(path).multipart(form), doing).await
+    }
+
+    /// An authenticated POST to `{base_url}{path}`, with no body yet.
+    fn request(&self, path: &str) -> reqwest::RequestBuilder {
+        let request = self.client.post(format!("{}{path}", self.base_url));
+        if self.api_key.is_empty() {
+            request
+        } else {
+            request.bearer_auth(self.api_key.expose())
         }
+    }
+
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        doing: &str,
+    ) -> Result<(Vec<u8>, Option<String>)> {
         let response = request.send().await.map_err(|e| self.failed(doing, &e))?;
         self.read(response, doing).await
     }
@@ -259,6 +286,7 @@ fn what(kind: ModelKind) -> &'static str {
         ModelKind::Embedding => "an embedding",
         ModelKind::Image => "an image",
         ModelKind::Speech => "speech",
+        ModelKind::Transcription => "a transcription",
     }
 }
 
@@ -268,5 +296,6 @@ fn endpoint_name(kind: ModelKind) -> &'static str {
         ModelKind::Embedding => "embedding",
         ModelKind::Image => "image generation",
         ModelKind::Speech => "speech",
+        ModelKind::Transcription => "transcription",
     }
 }

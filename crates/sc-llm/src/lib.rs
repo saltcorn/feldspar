@@ -29,10 +29,11 @@
 //!   `_fd_llm_providers` and `_fd_llm_models`, and [`connect_model`] — a
 //!   provider and its models are named records an admin fills in, exactly as a
 //!   file store is.
-//! - The **non-chat calls** ([`embed`](mod@embed), [`image`], [`speech`], sharing
-//!   `endpoint.rs`): embeddings, image generation and text to speech against a
-//!   model row of that [`ModelKind`], each returning a [`ModelCall`] to log and
-//!   charge (TODO-agent-skills AS3).
+//! - The **non-chat calls** ([`embed`](mod@embed), [`image`], [`speech`],
+//!   [`transcribe`](mod@transcribe), sharing `endpoint.rs`): embeddings, image
+//!   generation, text to speech and speech to text against a model row of that
+//!   [`ModelKind`], each returning a [`ModelCall`] to log and charge
+//!   (TODO-agent-skills AS3, TODO TR1).
 //! - The **host's provider** and the **default provider** ([`host`]): one
 //!   provider may come from `feldspar.toml` instead of a row — usable, listed,
 //!   never editable here — and the admin picks which provider is used when
@@ -82,6 +83,7 @@ pub mod request_options;
 mod rig_bridge;
 pub mod speech;
 pub mod storage;
+pub mod transcribe;
 
 pub use capabilities::{
     CFG_CONTEXT_WINDOW, CFG_EDIT_FORMAT, CFG_NATIVE_APPLY_PATCH, CFG_PARALLEL_TOOL_CALLS,
@@ -112,7 +114,7 @@ pub use message::{
 };
 pub use meter::{
     ATTR_CREDITS_MIN_BALANCE, ATTR_CREDITS_PER_1K_INPUT, ATTR_CREDITS_PER_1K_OUTPUT,
-    ATTR_CREDITS_PER_DOLLAR, Meter,
+    ATTR_CREDITS_PER_DOLLAR, ATTR_CREDITS_PER_MINUTE, Meter,
 };
 pub use model::{
     ConnectedModel, LlmModelDef, LlmModelDefId, ModelKind, model_config_spec,
@@ -120,7 +122,7 @@ pub use model::{
 };
 pub use pricing::{
     CFG_PRICE_CACHE_WRITE, CFG_PRICE_CACHED_INPUT, CFG_PRICE_INPUT, CFG_PRICE_OUTPUT,
-    CFG_PRICE_PER_IMAGE, CFG_PRICE_PER_MILLION_CHARACTERS, Prices,
+    CFG_PRICE_PER_IMAGE, CFG_PRICE_PER_MILLION_CHARACTERS, CFG_PRICE_PER_MINUTE, Prices,
 };
 pub use provider::{DeltaStream, LlmProvider, LlmStream};
 pub use request_options::{
@@ -135,3 +137,4 @@ pub use storage::{
     load_llm_provider_by_name, require_llm_model, require_llm_provider, require_model_of_kind,
     save_llm_model, save_llm_provider,
 };
+pub use transcribe::{MAX_TRANSCRIPTION_BYTES, Transcript, TranscriptionRequest, transcribe};

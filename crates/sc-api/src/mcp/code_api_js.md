@@ -417,7 +417,8 @@ variable the fit did not draw, or whose draws it did not keep, throws naming why
 
 `llm` calls the LLM providers configured on this server (the LLM providers screen, the
 `llm_providers` MCP tool, or `feldspar llm`), with their keys. Do not call a provider's API
-with `fetch` and a key of your own.
+with `fetch` and a key of your own, for audio either: `llm.transcribe` and `llm.speak` below
+are speech to text and text to speech.
 
 ```js
 const summary = await llm.generate("Summarise in one line: " + row.body);   // the text
@@ -434,11 +435,51 @@ const vectors = await llm.embed(["a", "b"]);             // one per text, in ord
 ```
 
 A provider left out is the default provider, and a model left out is that provider's default
-chat model (for `generate`) or default embedding model (for `embed`). A chat model has to be one
-of the provider's models. An embedding model can be any name the provider serves. Each call is
+chat model (for `generate`), default embedding model (for `embed`), default transcription model
+(for `transcribe`) or default speech model (for `speak`). A chat model has to be one of the
+provider's models. An embedding model can be any name the provider serves. Each call is
 one database call and waits for the model, so give the trigger a `timeout_ms` that leaves time
 for it (the default is 5 s, the maximum 60 s). `llm` is not available where code runs at its
-viewer's authority (an agent's sandbox), and it throws saying so.
+viewer's authority (an agent's sandbox), and it throws saying so. An option another call takes
+(`language` on `speak`, say) throws naming the options this one takes.
+
+**Audio.** `llm.transcribe(audio, options)` turns speech into text; `audio` is a `Uint8Array`, an
+`ArrayBuffer` or a **file handle**. Pass the handle, not its bytes: the server reads the file at
+the handle's own authority (so a handle opened as the caller cannot transcribe a file the caller
+may not read), the audio never enters the code, and the bound is the provider's 25 MB, not the 8 MB
+file read. webm, ogg, wav, mp3, m4a, mp4 and flac are accepted, known by the file's name or
+`mime`. A dictation box: the page uploads a recording to an upload slot, then posts the path the
+upload answered with (`Feldspar-File-Path`) to a query:
+
+```js
+// POST /dictate, params path (text); "voice_notes" is the slot's store
+const file = fs("voice_notes").open(body.path);   // as the caller: the uploader may read it
+const text = await llm.transcribe(file, { language: "en" });  // the text
+const full = await llm.transcribe(file, { detail: true, prompt: "Feldspar, Saltcorn" });
+// { text, seconds, provider, model, usage: { input_tokens, output_tokens }, cost, credits }
+```
+
+`language` (ISO 639-1, as "en") and `prompt` (spellings and names to expect) help the model;
+`mime` and `filename` name the format of bare bytes. `seconds` is `null` when the provider does
+not report the length.
+
+`llm.speak(text, options)` reads text aloud and answers the audio as a `Uint8Array`, at most
+4096 characters a call. `voice` (default `"alloy"`), `format` (`mp3`, the default, `opus`, `aac`,
+`flac`, `wav` or `pcm`), `speed` (0.25 to 4) and `instructions` (a tone, for models that take one).
+A read-aloud button, a query saved with `response_type: "bytes"` whose `<name>Url(params)`
+is an `<audio src>`:
+
+```js
+// GET /read-aloud, params id (integer), response_type bytes
+const note = await db.notes.where({ id: query.id }).first();   // as the caller
+if (!note) throw httpError(404, "no such note");
+const audio = await llm.speak(note.body, { voice: "nova", format: "mp3" });
+return response({ body: audio, headers: { "content-type": "audio/mpeg" } });
+// { detail: true } answers { bytes, mime, format, characters, provider, model, cost, credits }
+```
+
+Keep audio you will play again in a file (`fs(s).open(path).write(audio)`) rather than paying to
+speak it twice.
 
 A call is charged to nobody unless it says so. `charge` charges it to the **run's caller** (the
 user whose request or write the code is answering) in LLM credits, at a metered agent's rates:
@@ -450,7 +491,9 @@ await llm.embed(row.body, { charge: { credits_per_1k_input: 0.01 } });
 ```
 
 The rates are `credits_per_dollar` (of the model's priced cost), `credits_per_1k_input`,
-`credits_per_1k_output` and `credits_min_balance`. An admin caller is not charged. The call is
+`credits_per_1k_output`, `credits_per_minute` (of audio transcribed; `transcribe` only) and
+`credits_min_balance`. A transcription whose provider reports no length is charged by the other
+rates given, and throws after the call when `credits_per_minute` is the only one. An admin caller is not charged. The call is
 refused before the model is called when there is nobody to charge (an anonymous request, a
 scheduled trigger), when the balance is at or below zero or under `credits_min_balance`, and when
 only `credits_per_dollar` is given and the model has no prices. The debit is made after the call,

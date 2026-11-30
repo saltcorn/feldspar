@@ -25,9 +25,12 @@ pub const CFG_PRICE_OUTPUT: &str = "price_output";
 pub const CFG_PRICE_PER_IMAGE: &str = "price_per_image";
 /// Model setting: the price of a million characters spoken (a speech model).
 pub const CFG_PRICE_PER_MILLION_CHARACTERS: &str = "price_per_million_characters";
+/// Model setting: the price of a minute of audio transcribed (a transcription
+/// model priced by the minute, as `whisper-1` is).
+pub const CFG_PRICE_PER_MINUTE: &str = "price_per_minute";
 
-/// A model's prices, in currency units per million tokens (or per image, or
-/// per million characters). `None` is unknown.
+/// A model's prices, in currency units per million tokens (or per image, per
+/// million characters, or per minute of audio). `None` is unknown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Prices {
     /// Uncached input.
@@ -44,6 +47,9 @@ pub struct Prices {
     /// A million characters spoken, for a speech model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_million_characters: Option<f64>,
+    /// A minute of audio transcribed, for a transcription model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_minute: Option<f64>,
 }
 
 impl Prices {
@@ -63,6 +69,7 @@ impl Prices {
             output: price(CFG_PRICE_OUTPUT),
             per_image: price(CFG_PRICE_PER_IMAGE),
             per_million_characters: price(CFG_PRICE_PER_MILLION_CHARACTERS),
+            per_minute: price(CFG_PRICE_PER_MINUTE),
         }
     }
 
@@ -88,6 +95,21 @@ impl Prices {
     pub fn speech_cost(&self, characters: u64) -> Option<f64> {
         self.per_million_characters
             .map(|p| characters as f64 * p / 1_000_000.0)
+    }
+
+    /// What transcribing `seconds` of audio that used `usage` cost: per minute
+    /// when that price is set and the provider said how long the audio was,
+    /// else by the tokens it reported (audio in, text out), when it reported
+    /// any and their prices are known. A host that reports neither has an
+    /// unknown cost.
+    pub fn transcription_cost(&self, seconds: Option<f64>, usage: &Usage) -> Option<f64> {
+        if let (Some(p), Some(seconds)) = (self.per_minute, seconds) {
+            return Some(seconds / 60.0 * p);
+        }
+        if usage.input_tokens == 0 && usage.output_tokens == 0 {
+            return None;
+        }
+        usage.cost(self)
     }
 
     /// Whether a cost can be computed at all: the input and output prices are
@@ -236,5 +258,48 @@ mod tests {
         assert!(close(by_tokens.image_cost(1, &usage), 0.5 + 0.4));
         // No tokens reported and no price per image: unknown.
         assert_eq!(by_tokens.image_cost(1, &Usage::default()), None);
+    }
+
+    #[test]
+    fn a_transcription_is_costed_by_the_minute_else_by_its_tokens() {
+        let config = json!({ CFG_PRICE_PER_MINUTE: 0.006 });
+        let per_minute = Prices::from_config(config.as_object().unwrap());
+        // 90 seconds at 0.006 a minute.
+        assert!(close(
+            per_minute.transcription_cost(Some(90.0), &Usage::default()),
+            0.009
+        ));
+        // Priced by the minute, but the host did not say how long: unknown.
+        assert_eq!(per_minute.transcription_cost(None, &Usage::default()), None);
+
+        // Token-billed (gpt-4o-transcribe): audio tokens in, text tokens out.
+        let by_tokens = Prices {
+            input: Some(6.0),
+            output: Some(10.0),
+            ..Prices::default()
+        };
+        let usage = Usage {
+            input_tokens: 1_000,
+            output_tokens: 100,
+            ..Usage::default()
+        };
+        assert!(close(
+            by_tokens.transcription_cost(Some(12.0), &usage),
+            0.006 + 0.001
+        ));
+        // A per-minute price wins when the seconds are known.
+        let both = Prices {
+            per_minute: Some(0.006),
+            ..by_tokens
+        };
+        assert!(close(both.transcription_cost(Some(60.0), &usage), 0.006));
+        // …and the tokens decide when they are not.
+        assert!(close(both.transcription_cost(None, &usage), 0.007));
+        // Nothing reported: unknown, never zero.
+        assert_eq!(by_tokens.transcription_cost(None, &Usage::default()), None);
+        assert_eq!(
+            Prices::default().transcription_cost(Some(5.0), &usage),
+            None
+        );
     }
 }

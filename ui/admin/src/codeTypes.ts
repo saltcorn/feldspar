@@ -782,6 +782,8 @@ interface ScLlmCharge {
   credits_per_1k_input?: number;
   /** Credits per thousand output tokens. */
   credits_per_1k_output?: number;
+  /** Credits per minute of audio: charges \`llm.transcribe()\` only. */
+  credits_per_minute?: number;
   /** The balance the caller needs for the call to be made. */
   credits_min_balance?: number;
 }
@@ -820,6 +822,55 @@ interface ScLlmAnswer {
   credits: { charged: string; balance: string } | null;
 }
 
+/** How to transcribe. */
+interface ScLlmTranscribe extends ScLlmChoice {
+  /** The spoken language, as ISO-639-1 (\`"en"\`); left out, it is detected. */
+  language?: string;
+  /** Text to guide the model: spellings, names, the previous segment. */
+  prompt?: string;
+  /** The audio's media type (\`"audio/webm"\`), when its name does not say. */
+  mime?: string;
+  /** The audio's file name, whose extension names its format. */
+  filename?: string;
+}
+
+/** A transcription, with what it took. */
+interface ScLlmTranscript {
+  text: string;
+  /** How long the audio was; null when the provider does not say. */
+  seconds: number | null;
+  provider: string;
+  model: string;
+  usage: { input_tokens: number; output_tokens: number };
+  /** In dollars; null when it cannot be worked out. */
+  cost: number | null;
+  credits: { charged: string; balance: string } | null;
+}
+
+/** How to speak. */
+interface ScLlmSpeak extends ScLlmChoice {
+  /** The provider's name for a voice; \`"alloy"\` when left out. */
+  voice?: string;
+  format?: "mp3" | "opus" | "aac" | "flac" | "wav" | "pcm";
+  /** From 0.25 to 4; 1 is normal. */
+  speed?: number;
+  /** How to say it — tone, accent, pace — for the models that take it. */
+  instructions?: string;
+}
+
+/** Spoken text, with what it took. */
+interface ScLlmSpeech {
+  bytes: Uint8Array;
+  /** Its media type, as a response or a file store wants it. */
+  mime: string;
+  format: string;
+  characters: number;
+  provider: string;
+  model: string;
+  cost: number | null;
+  credits: { charged: string; balance: string } | null;
+}
+
 /** The configured LLM providers. */
 interface ScLlm {
   /** A chat model's answer: its text, or with \`detail\` everything. */
@@ -831,6 +882,20 @@ interface ScLlm {
   embed(text: string, options?: ScLlmChoice): Promise<number[]>;
   /** One vector per text, in order. */
   embed(texts: string[], options?: ScLlmChoice): Promise<number[][]>;
+  /** Speech to text: the text, or with \`detail\` everything. A file handle is
+   * read by the server at the handle's authority, so the audio need not fit
+   * a read; at most 25 MB either way. */
+  transcribe(
+    audio: Uint8Array | ArrayBuffer | ScFile,
+    options: ScLlmTranscribe & { detail: true },
+  ): Promise<ScLlmTranscript>;
+  transcribe(
+    audio: Uint8Array | ArrayBuffer | ScFile,
+    options?: ScLlmTranscribe & { detail?: false },
+  ): Promise<string>;
+  /** Text to speech: the audio, or with \`detail\` everything. */
+  speak(text: string, options: ScLlmSpeak & { detail: true }): Promise<ScLlmSpeech>;
+  speak(text: string, options?: ScLlmSpeak & { detail?: false }): Promise<Uint8Array>;
 }
 `;
 }
@@ -1186,6 +1251,8 @@ export function scopeDeclarations(
       ` * const summary = await llm.generate("Summarise: " + row.body);\n` +
       ` * const reply = await llm.generate({ system: "Be brief.", messages, model: "gpt-5-mini" });\n` +
       ` * const vector = await llm.embed(row.title);\n` +
+      ` * const said = await llm.transcribe(fs("uploads").asUser().open(path));\n` +
+      ` * const mp3 = await llm.speak("Hello", { voice: "nova" });\n` +
       ` * \`\`\`\n` +
       ` *\n` +
       ` * Each call is a database call of this run, on its budget, and waits for\n` +

@@ -19,6 +19,12 @@
 //!
 //! [`ATTR_CREDITS_MIN_BALANCE`] is what a run (or a call) needs to start.
 //!
+//! A code body's `charge` takes one more rate, [`ATTR_CREDITS_PER_MINUTE`]:
+//! credits per minute of audio transcribed (TODO TR1.3), so an app can charge
+//! for dictation without setting dollar prices. It is a `charge`'s only —
+//! an agent does not transcribe, and [`Meter::of`] does not read it — and it
+//! charges `llm.transcribe()` only.
+//!
 //! A metered agent run (the driver's half, `sc_agent::Runner`):
 //!
 //! 1. refuses to start when the caller's balance is at or below zero, or below
@@ -53,6 +59,8 @@ pub const ATTR_CREDITS_PER_1K_OUTPUT: &str = "credits_per_1k_output";
 /// Agent attribute: the balance a metered run needs to start. Absent is any
 /// balance above zero.
 pub const ATTR_CREDITS_MIN_BALANCE: &str = "credits_min_balance";
+/// A code body's `charge` rate: credits per minute of audio transcribed.
+pub const ATTR_CREDITS_PER_MINUTE: &str = "credits_per_minute";
 
 /// How many decimal places a credit amount is kept to: the ledger's
 /// (`sc_auth::CREDIT_DECIMALS`, which a test in `sc-agent` holds this to).
@@ -73,6 +81,9 @@ pub struct Meter {
     pub per_1k_input: Option<Decimal>,
     /// Credits per thousand output tokens.
     pub per_1k_output: Option<Decimal>,
+    /// Credits per minute of audio transcribed: a code body's `charge` only
+    /// ([`Meter::of_charge`]).
+    pub per_minute: Option<Decimal>,
     /// What a run needs to start.
     pub min_balance: Decimal,
 }
@@ -87,11 +98,39 @@ impl Meter {
             per_dollar: rate(ATTR_CREDITS_PER_DOLLAR),
             per_1k_input: rate(ATTR_CREDITS_PER_1K_INPUT),
             per_1k_output: rate(ATTR_CREDITS_PER_1K_OUTPUT),
+            per_minute: None,
             min_balance: attr_decimal(attributes, ATTR_CREDITS_MIN_BALANCE)
                 .filter(|m| *m > Decimal::ZERO)
                 .unwrap_or(Decimal::ZERO),
         };
         (meter.per_dollar.is_some() || meter.charges_tokens()).then_some(meter)
+    }
+
+    /// The meter a code body's `charge` option sets: [`Meter::of`]'s rates and
+    /// [`ATTR_CREDITS_PER_MINUTE`], or `None` when it sets no rate.
+    pub fn of_charge(charge: &Attrs) -> Option<Meter> {
+        let per_minute =
+            attr_decimal(charge, ATTR_CREDITS_PER_MINUTE).filter(|r| *r > Decimal::ZERO);
+        match Meter::of(charge) {
+            Some(meter) => Some(Meter {
+                per_minute,
+                ..meter
+            }),
+            None => per_minute.map(|per_minute| Meter {
+                per_minute: Some(per_minute),
+                min_balance: attr_decimal(charge, ATTR_CREDITS_MIN_BALANCE)
+                    .filter(|m| *m > Decimal::ZERO)
+                    .unwrap_or(Decimal::ZERO),
+                ..Meter::default()
+            }),
+        }
+    }
+
+    /// Whether this meter has a rate for a call that is not a transcription:
+    /// one per dollar or per token. A meter of minutes only charges nothing
+    /// else.
+    pub fn charges_other_than_minutes(&self) -> bool {
+        self.per_dollar.is_some() || self.charges_tokens()
     }
 
     /// Whether a call can be charged by the token.
@@ -162,6 +201,25 @@ impl Meter {
             return self.charge(&call.usage, &Prices::default());
         }
         None
+    }
+}
+
+impl Meter {
+    /// What a transcription costs in credits: its `seconds` at the rate per
+    /// minute when both are known, else as any non-chat call
+    /// ([`charge_call`](Meter::charge_call)).
+    pub fn charge_transcription(
+        &self,
+        seconds: Option<f64>,
+        call: &crate::ModelCall,
+    ) -> Option<Decimal> {
+        if let (Some(rate), Some(seconds)) = (
+            self.per_minute,
+            seconds.and_then(|s| Decimal::try_from(s).ok()),
+        ) {
+            return Some(credits(seconds * rate / Decimal::from(60)));
+        }
+        self.charge_call(call)
     }
 }
 
@@ -288,5 +346,51 @@ mod tests {
         .unwrap();
         // Unpriced: its 2,000 tokens at 1 credit per thousand.
         assert_eq!(both.charge_call(&call(None, 2_000)), Some(Decimal::from(2)));
+    }
+
+    #[test]
+    fn a_charge_by_the_minute_is_a_charges_own_and_charges_transcription() {
+        let minutes = json!({ ATTR_CREDITS_PER_MINUTE: 2, ATTR_CREDITS_MIN_BALANCE: 1 });
+        assert_eq!(
+            Meter::of(&attrs(minutes.clone())),
+            None,
+            "not an agent's rate"
+        );
+        let m = Meter::of_charge(&attrs(minutes)).unwrap();
+        assert_eq!(m.per_minute, Some(Decimal::from(2)));
+        assert_eq!(m.min_balance, Decimal::ONE);
+        assert!(!m.charges_other_than_minutes());
+        assert_eq!(
+            Meter::of_charge(&attrs(json!({ ATTR_CREDITS_PER_MINUTE: 0 }))),
+            None
+        );
+
+        let call = crate::ModelCall {
+            kind: crate::ModelKind::Transcription,
+            provider: "openai".into(),
+            model: "whisper-1".into(),
+            usage: Usage::default(),
+            units: 90,
+            cost: Some(0.009),
+            elapsed_ms: 0,
+        };
+        // 90 seconds at 2 a minute.
+        assert_eq!(
+            m.charge_transcription(Some(90.0), &call),
+            Some(Decimal::from(3))
+        );
+        // No seconds and no other rate: nothing can be charged.
+        assert_eq!(m.charge_transcription(None, &call), None);
+        let both = Meter::of_charge(&attrs(json!({
+            ATTR_CREDITS_PER_MINUTE: 2,
+            ATTR_CREDITS_PER_DOLLAR: 100,
+        })))
+        .unwrap();
+        assert!(both.charges_other_than_minutes());
+        // No seconds: by the dollar, 0.009 × 100.
+        assert_eq!(
+            both.charge_transcription(None, &call),
+            Some(Decimal::new(9, 1))
+        );
     }
 }

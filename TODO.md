@@ -1527,3 +1527,87 @@ Decisions (from the design discussion):
     the next start.
   - **`max_role`** was checked: it caps the user's role, not the query's `asAdmin()` (an app
     capped at 90 still creates a table).
+
+## TR1 — `llm.transcribe()` and `llm.speak()` (user request)
+
+An application (PaddiSSH) lets the user dictate into a terminal: record audio in the browser,
+get text back. `llm` in a code body has only `generate` and `embed`, and there is no model kind
+for transcription, so `gpt-4o-transcribe` and `whisper-1` (which *Fetch models* lists) cannot be
+added meaningfully or called. The app kept a second copy of the OpenAI key in a file store and
+built the multipart request to `/v1/audio/transcriptions` by hand. Reading answers aloud has the
+same gap: `sc_llm::speak` exists, but only the agents' `speech` trait reaches it.
+
+Decisions (from the design discussion):
+
+- **A new model kind, `transcription`**, beside chat, embedding, image and speech. The `kind`
+  column is nullable text, so this is additive: no migration. Anthropic serves chat only and is
+  refused by name, as for the other non-chat kinds.
+- **Priced per minute of audio, or by tokens.** `price_per_minute` for the per-minute models
+  (`whisper-1`), and the input/output prices per million tokens for the token-billed ones
+  (`gpt-4o-transcribe` bills audio tokens in and text tokens out). The cost follows from what the
+  reply reports.
+- **A host that reports no duration gives `seconds: null` and an unknown cost.** No audio-parsing
+  dependency to measure it ourselves. An unknown cost is handled as for any unpriced call: charging
+  it by the dollar is refused.
+- **A file handle is read by the host**, at the handle's own authority, so audio from an upload
+  slot reaches the provider without crossing into the isolate (the 8 MB read limit does not
+  apply; the provider's 25 MB limit does).
+- **`charge` gains `credits_per_minute`**, so an app can charge for dictation without setting
+  dollar prices.
+- **`llm.speak` ships in the same milestone**, over the existing `speech` kind and `sc_llm::speak`.
+- **Usage**: both calls produce a `ModelCall` and go through its log as `embed` does, so whatever
+  records LLM usage for code bodies picks up the new kind with no extra work.
+
+- [x] **TR1.1** `sc-llm`: `ModelKind::Transcription` (`"transcription"`, in `ALL`, `with_article`,
+  `served_by`), `CFG_PRICE_PER_MINUTE` in `Prices`, and `model_config_spec` for the kind (per
+  minute, input and output per million tokens). `Prices::transcription_cost(usage, seconds)`: per
+  minute when that price and the seconds are known, else by tokens when they are reported, else
+  unknown. Tests: the spec for the kind and its Anthropic refusal, `parse("transcription")`, each
+  cost case.
+- [x] **TR1.2** `sc-llm/src/transcribe.rs`: `TranscriptionRequest { audio, filename, mime,
+  language, prompt }` with `check()` (refuses empty audio, audio over 25 MB, a mime type that is
+  not audio), and `transcribe(provider, model, request) -> Transcript { text, seconds, call }`.
+  It sends a multipart `POST {base_url}/audio/transcriptions` (`file`, `model`, `language`,
+  `prompt`, `response_format=json`) through a new `Endpoint::post_multipart`. The reply's `text`
+  and its `usage` are read in either shape: `{ type: "duration", seconds }` or
+  `{ type: "tokens", input_tokens, output_tokens, … }`. Add `multipart` to the workspace
+  `reqwest` features. Tests: the multipart fields, both usage shapes and none, the refusals, and
+  a round trip against a stub host.
+- [x] **TR1.3** Code host (`sc-api/src/code_host/llm.rs`):
+  - `what: "transcribe"` with `audio: { base64 }` or `file: { store, path, authority }`. A file is
+    read host-side through `FileStoreHost`'s access check at the handle's authority, so a
+    handle from `fs(s).asUser()` cannot transcribe a file the caller may not read. The host
+    answers `{ text, seconds, provider, model, usage, cost, credits }`; the guest returns the
+    text unless `detail` is set (as for `generate`).
+  - `what: "speak"` (`text`, `voice`, `format`, `speed`, `instructions`), answering
+    `{ base64, mime, format, characters, provider, model, cost, credits }`; the guest returns
+    the bytes, or with `detail` that object with `bytes` in place of `base64`.
+  - Both take `model`, `provider`, `charge` and `detail` as `generate` does, and are charged
+    through the same `meter_of` / `payer` / `debit`. `credits_per_minute` is a new meter option
+    (`ATTR_CREDITS_PER_MINUTE` in `sc_llm::meter`).
+
+  Tests in `code_host_llm.rs`: transcribing bytes and a file handle; the `asUser` refusal; a
+  charge by the dollar and by the minute; an unpriced call charged by the dollar refused; `speak`
+  returning bytes and `detail`.
+- [x] **TR1.4** The guest APIs:
+  - JavaScript (`sc-expr/src/code.rs`):
+    `llm.transcribe(Uint8Array | ArrayBuffer | fileHandle, { model, provider, language, prompt,
+    mime, filename, charge, detail })` and `llm.speak(text, { model, provider, voice, format,
+    speed, instructions, charge, detail })`, which returns a `Uint8Array`. An unknown option is
+    refused naming the options there are.
+  - Python (`saltcorn.py`): `llm.transcribe(audio, *, …)` and `llm.speak(text, *, …)`, taking
+    `bytes` or a file handle.
+  - Typings in `ui/admin/src/codeTypes.ts`.
+
+  Tests: the requests each builds (sc-expr code tests and `python_llm.rs`), and `codeTypes.test.ts`.
+- [x] **TR1.5** The Models card and the docs.
+  - `ui/admin/src/llmModels.ts`: the `transcription` kind with the heading "Transcription
+    models". `guessKind` checks `transcribe` and `whisper` before `tts`. `priceSummary` shows
+    `x/min`. If the admin API's schema types `kind` as an enum, regenerate `client.ts` in all four
+    UI copies.
+  - Docs: `code_api_js.md`, with a dictation example passing an upload slot's file handle and a
+    read-aloud example; the `llm` comment block in `code.rs`; and a short note in TECHNICAL_DESIGN
+    beside the speech and embedding calls. The doc line that says not to call a provider with
+    `fetch` and a key of your own stays, and now has an alternative for audio.
+
+  Tests: `llmModels.test.ts` (grouping, guessing, the price summary).

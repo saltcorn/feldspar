@@ -310,6 +310,119 @@ async fn llm_generate_and_embed_are_llm_requests_on_the_db_host() {
     assert!(err.contains("llm"), "{err}");
 }
 
+/// `llm.transcribe` sends bytes as base64 and a file handle as where the file
+/// is, never its bytes; `llm.speak` answers the audio as a `Uint8Array`
+/// (TODO TR1.4).
+#[tokio::test]
+async fn llm_transcribe_and_speak_are_llm_requests_on_the_db_host() {
+    let rt = CodeRuntime::new();
+    let host = FakeHost::new(|plan| {
+        Ok(match plan["what"].as_str().unwrap_or_default() {
+            "transcribe" => json!({ "text": "hello there", "seconds": 1.5, "provider": "stub",
+                                    "model": "whisper-1", "usage": {}, "cost": 0.00015,
+                                    "credits": null }),
+            _ => json!({ "base64": "SUQz", "mime": "audio/mpeg", "format": "mp3",
+                         "characters": 5, "provider": "stub", "model": "tts-1",
+                         "cost": null, "credits": null }),
+        })
+    });
+    let files = FakeFiles::new(&["uploads"]).put("uploads", "voice/a.webm", "not read");
+    let out = rt
+        .run(CodeCall {
+            code: r#"const file = fs("uploads").asUser().open("voice/a.webm");
+               const detail = await llm.speak("Hello", { voice: "nova", detail: true });
+               return {
+                 bytes: await llm.transcribe(new Uint8Array([1, 2, 3]), { language: "en" }),
+                 buffer: (await llm.transcribe(new Uint8Array([4]).buffer, {
+                   detail: true, charge: { credits_per_minute: 2 },
+                 })).seconds,
+                 file: await llm.transcribe(file, { prompt: "Feldspar" }),
+                 audio: Array.from(await llm.speak("Hello")),
+                 detail: { bytes: Array.from(detail.bytes), mime: detail.mime,
+                           base64: detail.base64 },
+               };"#
+            .to_owned(),
+            host: Some(&*host),
+            files: Some(&*files),
+            ..CodeCall::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        json!({
+            "bytes": "hello there",
+            "buffer": 1.5,
+            "file": "hello there",
+            "audio": [0x49, 0x44, 0x33],
+            "detail": { "bytes": [0x49, 0x44, 0x33], "mime": "audio/mpeg" },
+        })
+    );
+    let plans = host.plans();
+    assert_eq!(plans.len(), 5, "{plans:?}");
+    assert_eq!(
+        plans[0],
+        json!({ "op": "llm", "what": "speak", "text": "Hello", "voice": "nova" })
+    );
+    assert_eq!(
+        plans[1],
+        json!({ "op": "llm", "what": "transcribe", "language": "en",
+                "audio": { "base64": "AQID" } })
+    );
+    assert_eq!(plans[2]["charge"], json!({ "credits_per_minute": 2 }));
+    assert!(plans[2].get("detail").is_none(), "{}", plans[2]);
+    assert_eq!(
+        plans[3],
+        json!({ "op": "llm", "what": "transcribe", "prompt": "Feldspar",
+                "file": { "store": "uploads", "path": "voice/a.webm", "authority": "user" } })
+    );
+    assert!(
+        files.asked().is_empty(),
+        "the file is the host's to read: {:?}",
+        files.asked()
+    );
+
+    // A mistake is a sentence at the call, before anything is sent.
+    let host = FakeHost::rows(json!(null));
+    let out = rt
+        .run(with_host(
+            r#"const said = [];
+               for (const f of [() => llm.transcribe("audio.webm"),
+                                () => llm.transcribe(new Uint8Array(1), { voice: "x" }),
+                                () => llm.speak(new Uint8Array(1)),
+                                () => llm.speak("x", { language: "en" })]) {
+                 try { await f(); } catch (e) { said.push(e.message); }
+               }
+               return said;"#,
+            &*host,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        out[0]
+            .as_str()
+            .unwrap()
+            .starts_with("llm.transcribe() takes audio"),
+        "{out}"
+    );
+    assert!(
+        out[1]
+            .as_str()
+            .unwrap()
+            .starts_with("`voice` is not an option of llm.transcribe()"),
+        "{out}"
+    );
+    assert_eq!(out[2], json!("llm.speak() takes text, not object"));
+    assert!(
+        out[3]
+            .as_str()
+            .unwrap()
+            .starts_with("`language` is not an option of llm.speak()"),
+        "{out}"
+    );
+    assert!(host.plans().is_empty());
+}
+
 #[tokio::test]
 async fn a_posterior_only_method_on_another_model_throws_a_sentence_saying_what_it_is() {
     let rt = CodeRuntime::new();

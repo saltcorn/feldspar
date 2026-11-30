@@ -561,6 +561,29 @@ describe("the types the code editor loads", () => {
     expect(check(`return (await llm.generate("Hi")).usage;`).join(" ")).toMatch(/usage/);
   });
 
+  it("type `llm.transcribe` as text and `llm.speak` as bytes, or answers with `detail`", () => {
+    expect(
+      check(
+        `const file = fs("uploads").asUser().open("voice/a.webm");\n` +
+          `const said = (await llm.transcribe(file, { language: "en" })).trim();\n` +
+          `const full = await llm.transcribe(new Uint8Array(4), { detail: true, charge: { credits_per_minute: 2 } });\n` +
+          `const secs = (full.seconds ?? 0) + 1;\n` +
+          `const audio = await llm.speak("Hello", { voice: "nova", format: "wav" });\n` +
+          `const spoken = await llm.speak("Hello", { detail: true });\n` +
+          `return { said, secs, n: audio.byteLength + spoken.bytes.length, mime: spoken.mime };`,
+      ),
+    ).toEqual([]);
+    expect(check(`return await llm.transcribe("a.webm");`).join(" ")).toMatch(/string/);
+    expect(check(`return await llm.speak("x", { format: "ogg" });`).join(" ")).toMatch(/ogg/);
+    expect(check(`return await llm.transcribe(new Uint8Array(1), { voice: "x" });`).join(" ")).toMatch(
+      /voice/,
+    );
+    // Without `detail` the answer is text, which has no `seconds`.
+    expect(check(`return (await llm.transcribe(new Uint8Array(1))).seconds;`).join(" ")).toMatch(
+      /seconds/,
+    );
+  });
+
   it("type `oauth.begin` as a url and `oauth.accessToken` as a token, or one with `detail`", () => {
     const store = `{ table: "connections", id: 1, fields: { access_token: "a", refresh_token: "r" } }`;
     expect(

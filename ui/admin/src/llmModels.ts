@@ -21,8 +21,9 @@ export type Capabilities = {
   vision: boolean;
 };
 
-/** A model's prices per million tokens (or per image, or per million
- * characters). `null` or absent is unknown, never zero. */
+/** A model's prices per million tokens (or per image, per million
+ * characters, or per minute of audio). `null` or absent is unknown, never
+ * zero. */
 export type Prices = {
   input: number | null;
   cached_input: number | null;
@@ -30,13 +31,14 @@ export type Prices = {
   output: number | null;
   per_image?: number | null;
   per_million_characters?: number | null;
+  per_minute?: number | null;
 };
 
 /** What a model is called for (TODO-agent-skills AS3.1). */
-export type ModelKind = "chat" | "embedding" | "image" | "speech";
+export type ModelKind = "chat" | "embedding" | "image" | "speech" | "transcription";
 
 /** Every kind, in the order the Models card lists them. */
-export const MODEL_KINDS: ModelKind[] = ["chat", "embedding", "image", "speech"];
+export const MODEL_KINDS: ModelKind[] = ["chat", "embedding", "image", "speech", "transcription"];
 
 /** The heading a kind's models are listed under, in the screen's language
  * when it passes its `t`. */
@@ -50,6 +52,8 @@ export function kindHeading(kind: ModelKind, t: Translator["t"] = format): strin
       return t("Image models");
     case "speech":
       return t("Speech models");
+    case "transcription":
+      return t("Transcription models");
   }
 }
 
@@ -61,10 +65,13 @@ export function kindOf(m: Pick<ModelItem, "kind">): ModelKind {
 
 /** The kind a model's name suggests, for a name *Fetch models* offers:
  * "text-embedding-3-small" is an embedding model, "tts-1" a speech one,
- * "dall-e-3" and "gpt-image-1" image ones. Anything else is chat. */
+ * "whisper-1" and "gpt-4o-transcribe" transcription ones, "dall-e-3" and
+ * "gpt-image-1" image ones. Anything else is chat. Transcription is checked
+ * before speech, so "gpt-4o-mini-transcribe" is not taken for speech. */
 export function guessKind(name: string): ModelKind {
   const n = name.toLowerCase();
   if (n.includes("embed")) return "embedding";
+  if (n.includes("transcribe") || n.includes("whisper")) return "transcription";
   if (n.includes("tts") || n.includes("speech")) return "speech";
   if (n.includes("dall-e") || n.includes("image")) return "image";
   return "chat";
@@ -95,6 +102,10 @@ export function priceSummary(kind: ModelKind, prices: Prices): string {
         : `${formatPrice(prices.input)} / ${formatPrice(prices.output)}`;
     case "speech":
       return `${formatPrice(prices.per_million_characters)} characters`;
+    case "transcription":
+      return prices.per_minute !== null && prices.per_minute !== undefined
+        ? `${prices.per_minute}/min`
+        : `${formatPrice(prices.input)} / ${formatPrice(prices.output)}`;
     default:
       return `${formatPrice(prices.input)} / ${formatPrice(prices.output)}`;
   }

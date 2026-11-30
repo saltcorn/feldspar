@@ -117,13 +117,18 @@ impl Requests {
         Ok(self.next_request().await?.1)
     }
 
-    /// The next request's **path** and body, the body parsed as JSON.
-    pub async fn next_request(&mut self) -> Result<(String, serde_json::Value)> {
-        let raw = self
-            .rx
+    /// The next request as it was sent: the request line, the headers and the
+    /// body, for a body that is not JSON (a multipart upload).
+    pub async fn next_raw(&mut self) -> Result<String> {
+        self.rx
             .recv()
             .await
-            .ok_or_else(|| Error::msg("the client sent no request"))?;
+            .ok_or_else(|| Error::msg("the client sent no request"))
+    }
+
+    /// The next request's **path** and body, the body parsed as JSON.
+    pub async fn next_request(&mut self) -> Result<(String, serde_json::Value)> {
+        let raw = self.next_raw().await?;
         let path = raw.split_whitespace().nth(1).unwrap_or_default().to_owned();
         let body = raw
             .split_once("\r\n\r\n")
@@ -132,6 +137,41 @@ impl Requests {
         let body = serde_json::from_str(body)
             .map_err(|e| Error::msg(format!("request body was not JSON: {e}\n{raw}")))?;
         Ok((path, body))
+    }
+}
+
+/// One request off `socket`: its head, then as much body as `Content-Length`
+/// says (or none), stopping at whatever arrived if the client goes quiet.
+async fn read_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
+    let mut request = Vec::new();
+    let mut buf = vec![0u8; 65536];
+    loop {
+        let read =
+            match tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut buf))
+                .await
+            {
+                Ok(Ok(n)) if n > 0 => n,
+                _ => return request,
+            };
+        request.extend_from_slice(&buf[..read]);
+        let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+        if head.contains("transfer-encoding: chunked") {
+            if request.ends_with(b"0\r\n\r\n") {
+                return request;
+            }
+            continue;
+        }
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if request.len() >= end + 4 + length {
+            return request;
+        }
     }
 }
 
@@ -180,13 +220,12 @@ async fn serve_inner(
             let captured = captured.clone();
             tokio::spawn(async move {
                 // What was asked for does not change what this replays, but a
-                // capturing stub hands it to the test. One read is enough for
-                // the request sizes here — the point is to consume enough that
-                // the client is not blocked writing it.
-                let mut buf = vec![0u8; 65536];
-                let read = socket.read(&mut buf).await.unwrap_or(0);
+                // capturing stub hands it to the test. Read until the body its
+                // `Content-Length` announces is in: a multipart upload's head
+                // and body can arrive in separate reads.
+                let request = read_request(&mut socket).await;
                 if let Some(captured) = captured {
-                    let _ = captured.send(String::from_utf8_lossy(&buf[..read]).into_owned());
+                    let _ = captured.send(String::from_utf8_lossy(&request).into_owned());
                 }
                 let _ = socket.write_all(head.as_bytes()).await;
                 let _ = socket.write_all(body.as_bytes()).await;

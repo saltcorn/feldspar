@@ -456,7 +456,8 @@ async fn require_provider_by_id(catalog: &Catalog, raw: &str) -> Result<LlmProvi
 
 /// *Test* for a non-chat model (TODO-agent-skills AS3.1): embed or speak one
 /// word, and say what came back. An image model is not tested, since every
-/// test would generate (and bill) an image.
+/// test would generate (and bill) an image, nor a transcription model, which
+/// would need audio to send.
 async fn test_non_chat_model(provider: &LlmProviderDef, model: &LlmModelDef) -> Json {
     let prices = serde_json::to_value(model.prices()).unwrap_or(Json::Null);
     let outcome = match model.kind {
@@ -473,6 +474,10 @@ async fn test_non_chat_model(provider: &LlmProviderDef, model: &LlmModelDef) -> 
                 .await
                 .map(|s| format!("{} bytes of {} audio", s.bytes.len(), s.format))
         }
+        sc_llm::ModelKind::Transcription => Err(Error::invalid(
+            "a transcription model is not tested here, since a test needs audio to send; it \
+             is checked the first time it is used",
+        )),
         _ => Err(Error::invalid(
             "an image model is not tested here, since each test would generate (and bill) \
              an image; it is checked the first time it is used",

@@ -4266,6 +4266,8 @@ const reply = await llm.generate({ system, messages, model, provider,  // messag
                                    temperature, max_tokens });
 const full = await llm.generate("Hi", { detail: true });  // { text, provider, model, usage, cost }
 const vector = await llm.embed(row.title);                // one vector; an array gives one each
+const text = await llm.transcribe(fs("notes").open(path), { language: "en" });  // speech to text
+const audio = await llm.speak(text, { voice: "nova", format: "mp3" });          // a Uint8Array
 ```
 
 - **Not a surface.** Like `models`, it is a `const` over the run's own `db` handle
@@ -4295,6 +4297,23 @@ const vector = await llm.embed(row.title);                // one vector; an arra
   user's credits. A view pattern's code and a module route are viewer-only too, and do not get it.
 - **Time.** A call holds the run until the model answers, inside the trigger's `timeout_ms`
   (default 5 s, at most 60 s), which a body that calls a model should raise.
+- **Audio** (TODO TR1, a user report: a dictation box called Whisper with `fetch` and a key of
+  its own). `transcribe` and `speak` are the same plan with `what: "transcribe" | "speak"`, over
+  two more model kinds, `transcription` and `speech` (`sc_llm::transcribe`, `sc_llm::speak`; both
+  OpenAI-shaped, `/audio/transcriptions` and `/audio/speech`, so any OpenAI-compatible backend
+  serves them and Anthropic none). Each `what` takes only its own options, and another call's is
+  refused by name. Audio crosses the seam as base64 — except a **file handle**, which goes as
+  `{ store, path, authority }` and is read by the host through `FileHost::files` (a `stat`, then
+  a `read`) at the handle's own authority, as every other file operation is checked. So
+  `fs(s).asUser()` cannot transcribe a file its caller may not read, and the bound is the
+  provider's 25 MB (`MAX_TRANSCRIPTION_BYTES`, checked on the `stat`) rather than a body's 8 MB
+  read. A transcription model is priced `price_per_minute` (whisper) or per token
+  (gpt-4o-transcribe); `charge` adds `credits_per_minute`, which is a code-body rate only
+  (`Meter::of_charge`; an agent's `Meter::of` never reads it) and charges `transcribe` only. A
+  host that reports no duration leaves the per-minute charge unknown: the call is then charged
+  by its other rates, and with none it fails after the call, the transcript lost and nothing
+  debited — the cost of not refusing up front a per-minute charge on a model that might report
+  tokens.
 
 Providers can be set up without the admin UI as well. The provider and model endpoints are
 tagged for MCP (§13.6): `createLlmProvider`, `updateLlmProvider`, `deleteLlmProvider`,
