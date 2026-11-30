@@ -324,6 +324,62 @@ pub(super) fn register(set: &mut EndpointSet) {
             .needs(Grant::Create),
         ),
     );
+
+    // **Usage** (TODO LU1.6): the usage log (`_fd_llm_usage`) read back as
+    // totals — every provider call, from agents, code bodies, triggers, vector
+    // fields, the translator and the tests above. Filtered by the query, grouped
+    // by `group_by` (a comma-separated list), one total when it names none.
+    set.register(
+        Endpoint::new(ids::LIST_LLM_USAGE, Method::Get, api().lit("llm-usage"))
+            .query([
+                // RFC 3339 instants, or dates (`2026-11-01`, midnight UTC).
+                QueryParam::new("from", ValueType::Text),
+                QueryParam::new("to", ValueType::Text),
+                // An application's id.
+                QueryParam::new("application", ValueType::Text),
+                // A user's id.
+                QueryParam::new("user", ValueType::Text),
+                QueryParam::new("model", ValueType::Text),
+                QueryParam::new("kind", ValueType::Text),
+                QueryParam::new("source_kind", ValueType::Text),
+                QueryParam::new("group_by", ValueType::Text),
+            ])
+            .output(TypeSchema::array(llm_usage_group_schema()))
+            .mcp(
+                "LLM usage and cost: every call to an LLM provider (agents, code bodies' \
+                 `llm.*`, triggers, vector fields, translation, model tests), totalled. \
+                 Filter by `from` and `to` (dates or RFC 3339 instants; `to` is \
+                 exclusive), `application` and `user` (ids), `model`, `kind` (chat, \
+                 embedding, image, speech, transcription) and `source_kind` (agent, \
+                 code, trigger, vector, translation, admin); group by a comma-separated \
+                 `group_by` of day, model, provider, application, user, kind, \
+                 source_kind. Each group has its `key`, `calls`, `failed`, tokens, \
+                 `units`, `cost` in the price's currency (null when a call's model has \
+                 no price, with `unpriced` counting those) and `credits_charged`.",
+            ),
+    );
+}
+
+/// One group of `listLlmUsage`'s answer.
+fn llm_usage_group_schema() -> TypeSchema {
+    TypeSchema::struct_of([
+        // The group's key: an entry per grouping asked for. An application
+        // or user is its id, null for a call made for none.
+        StructField::new("key", TypeSchema::json()),
+        StructField::new("calls", TypeSchema::int()),
+        StructField::new("failed", TypeSchema::int()),
+        StructField::new("input_tokens", TypeSchema::int()),
+        StructField::new("cached_tokens", TypeSchema::int()),
+        StructField::new("output_tokens", TypeSchema::int()),
+        StructField::new("units", TypeSchema::int()),
+        StructField::new(
+            "cost",
+            TypeSchema::optional(TypeSchema::Value(ValueType::Float)),
+        ),
+        StructField::new("unpriced", TypeSchema::int()),
+        // A decimal, as a string: credits are exact.
+        StructField::new("credits_charged", TypeSchema::Value(ValueType::Decimal)),
+    ])
 }
 
 /// The fields of an LLM provider's definition that an admin sets.

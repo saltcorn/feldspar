@@ -1611,3 +1611,71 @@ Decisions (from the design discussion):
     `fetch` and a key of your own stays, and now has an alternative for audio.
 
   Tests: `llmModels.test.ts` (grouping, guessing, the price summary).
+
+## LU1 — One usage log for every LLM provider call (user request)
+
+An application's admin "Usage" page (PaddiAI) sums costs from `_fd_runs.context->'ledger'->'steps'`,
+which covers agent runs only. Calls from code bodies (`llm.generate`, `llm.embed`,
+`llm.transcribe`, `llm.speak`) leave no stored trace: `detail: true` returns the cost to the
+caller, and the credit ledger has a row only when the call is charged. The app kept its own
+`ai_extra_usage` table to show dictation costs. What exists today, none of it queryable by app,
+user and model together: the info-level `llm ← provider/model …` line in the server log
+(`ModelCall::log`, `LoggedProvider`), the agent ledger in the run's context, and the credit
+ledger (`sc_auth::debit_credits`) for charged calls.
+
+Decisions (from the design discussion):
+
+- **A system table, `_fd_llm_usage`**: one row per provider call, append-only, a runtime stream
+  like `_fd_errors` (not cached). Additive, so the bootstrap creates it: no migration. Columns:
+  `at`, `provider`, `model`, `kind` (chat/embedding/image/speech/transcription),
+  `application_id` (nullable), `user_id` (nullable), `source_kind` (`agent` | `code` |
+  `trigger` | `vector` | `translation` | `admin`), `source` (run id, trigger chain, name),
+  `input_tokens`, `cached_tokens`, `output_tokens`, `units` (texts, images, characters, seconds,
+  as `ModelCall` counts them), `cost` (nullable: an unknown cost is NULL, never 0),
+  `credits_charged` (nullable), `elapsed_ms`, `ok`, `error`, plus `id`, `name`, `description`
+  and `attributes`. Indexes on `(at)`, `(application_id, at)`, `(user_id, at)`, `(model, at)`.
+- **Recording never slows or fails the call.** A `UsageLog` service on the catalog (a
+  `Services` field, so teardown clears it) takes entries on a bounded channel and inserts them in
+  batches, **outside the caller's transaction** (a rolled-back trigger still spent the money).
+  A full queue drops the entry with a warning. A catalog with no `UsageLog` installed (the CLI,
+  plain tests) records nothing.
+- **Who and where come from what is already there**: the app from `current_origin().app`, the
+  user from the caller/principal, an agent step's from the run's own `user_id`; an agent row's
+  `source` is the run id, so it joins to `_fd_runs`.
+- **Every call site with a catalog records, through one helper**
+  (`sc_llm::usage::record(catalog, entry)`), charged or not, and a failed call with `ok = false`
+  and its error.
+- **Delegation is not double counted**: each child run records its own calls; the parent's
+  rolled-up `ChildLedger` writes no rows.
+- **Retention**: a declared config key `llm_usage_retention_days` (default 365, 0 = keep
+  forever), pruned by the periodic housekeeping.
+- **Reading it**: plain SQL (real columns, no JSON digging), and an admin API operation
+  `listLlmUsage`, which is also an MCP tool through the operation-id mapping. Filters `from`,
+  `to`, `application`, `user`, `model`, `kind`, `source_kind`; `group_by` any of day, model,
+  provider, app, user, kind; it answers call count and sums of tokens, units and cost. A cost
+  total including an unknown cost is `null`, with the count of unpriced calls beside it (as the
+  agent ledger treats an unknown cost). No admin UI screen in this milestone, and no backfill
+  from old run ledgers: rows exist from the upgrade on.
+
+- [x] **LU1.1** `sc-llm/src/usage.rs`: `UsageEntry` (from a `ModelCall`, or from a chat call's
+  `Usage`, prices and timing) and the `UsageLog` service: the bounded queue, the batched writer,
+  the bootstrap of `_fd_llm_usage` and its indexes, and its teardown. Tests: entries round-trip
+  on Postgres and SQLite; a full queue drops without blocking; teardown frees the writer (extend
+  `crates/sc-server/tests/catalog_teardown.rs`).
+- [x] **LU1.2** Code host (`sc-api/src/code_host/llm.rs`): record `generate`, `embed`,
+  `transcribe` and `speak`, uncharged and failed calls included, with app, user, the trigger
+  chain as `source` and `credits_charged`. Tests in `code_host_llm.rs`.
+- [x] **LU1.3** Agents: one row per `LedgerStep` in the driver, the media traits
+  (`sc-agent-builtins/src/media.rs`: image, speech), and delegation without double counting.
+  Tests in `sc-agent`, including a run with a delegated child.
+- [x] **LU1.4** The other callers: vector auto-embedding (`sc-access/src/vector.rs`), the LLM
+  translator (`sc-server/src/translations.rs`) and the admin "test connection" calls
+  (`source_kind = admin`). A test for each.
+- [x] **LU1.5** Retention: the `llm_usage_retention_days` key in `sc-config` and the pruning
+  in housekeeping. Test: old rows go, recent rows and 0 = forever stay.
+- [x] **LU1.6** `listLlmUsage` in the admin API and as an MCP tool; regenerate `client.ts` in
+  `ui/admin`, `ui/ide`, `ui/builder` and `ui/analytics`. Tests: each grouping, the filters, the
+  unknown-cost total, and refusal for a non-admin.
+- [x] **LU1.7** Docs: the `_fd_llm_usage` row in TECHNICAL_DESIGN §9 and a short usage section
+  beside the LLM calls; `code_api_js.md` says code-body calls are logged; an example SQL query
+  for a dashboard (cost per day per app and model) that replaces reading the run JSON.

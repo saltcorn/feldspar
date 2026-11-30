@@ -65,7 +65,9 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
             async move {
                 let app = require_app(&catalog, ctx.path_param("id")?).await?;
                 let locale = sc_i18n::Locale::parse(ctx.path_param("locale")?)?;
-                let translator = crate::translations::configured_translator(&catalog, None).await?;
+                let translator = crate::translations::configured_translator(&catalog, None)
+                    .await?
+                    .logged(catalog.clone(), Some(app.id.0), ctx.user().map(User::id));
                 Ok(HandlerResponse::ok(
                     crate::translations::fill_missing(&catalog, &apps, &app, &locale, &translator)
                         .await?,
@@ -96,7 +98,9 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
             let apps = apps.clone();
             async move {
                 let locale = sc_i18n::Locale::parse(ctx.path_param("locale")?)?;
-                let translator = crate::translations::configured_translator(&catalog, None).await?;
+                let translator = crate::translations::configured_translator(&catalog, None)
+                    .await?
+                    .logged(catalog.clone(), None, ctx.user().map(User::id));
                 Ok(HandlerResponse::ok(
                     crate::translations::fill_instance_missing(
                         &catalog,

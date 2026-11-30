@@ -226,6 +226,7 @@ pub const DELETE_LLM_MODEL: HandlerId<AdminOnly> = HandlerId::new("deleteLlmMode
 pub const LIST_LLM_MODEL_SETTINGS: HandlerId<AdminOnly> = HandlerId::new("listLlmModelSettings");
 pub const FETCH_LLM_MODELS: HandlerId<AdminOnly> = HandlerId::new("fetchLlmModels");
 pub const TEST_LLM_MODEL: HandlerId<AdminOnly> = HandlerId::new("testLlmModel");
+pub const LIST_LLM_USAGE: HandlerId<AdminOnly> = HandlerId::new("listLlmUsage");
 
 // --- `admin::mcp_servers` ---
 

@@ -51,6 +51,9 @@ rig-core = { workspace = true }
 # Where its HTTP clients start (`sc_net::client_builder`: a connect timeout).
 sc-net.workspace = true
 reqwest.workspace = true
+# The usage log's writer: a bounded queue drained by one task (TODO LU1).
+tokio = { workspace = true, features = ["sync", "rt"] }
+chrono.workspace = true
 
 [dev-dependencies]
 # The adapters are tested against a **stub HTTP server** replaying a recorded SSE
@@ -63,6 +66,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
 sc-log = { workspace = true, features = ["capture"] }
 sc-db.workspace = true
 sc-db-postgres.workspace = true
+sc-db-sqlite.workspace = true
 sc-test-harness.workspace = true
 
 [lints]

@@ -610,3 +610,105 @@ async fn each_budget_ends_a_run_as_over_budget() -> Result<()> {
     assert_eq!(state.context().compactions().len(), 1);
     Ok(())
 }
+
+/// The usage log (TODO LU1.3): one row per model call of a run — its steps,
+/// a tool's aside, and a delegated session's steps under the session's own
+/// run id, so the parent's rolled-up ledger is not counted again — and a step
+/// the provider failed, recorded as failed.
+#[tokio::test]
+async fn every_model_call_of_a_run_and_its_sessions_is_in_the_usage_log() -> Result<()> {
+    let db = TestDb::new().await?;
+    let catalog = Arc::new(catalog(&db).await?);
+    db.on_teardown(catalog.teardown_hook());
+    sc_llm::install_usage_log(&catalog).await?;
+    let registry = registry(Counter::new())?;
+    let agent = Agent::new("builder", "main")
+        .with_trait(EnabledTrait::new("tally").config("starts", "plan"))
+        .role(
+            ModelRole::Cheap,
+            ModelRef::new("main", Some("claude-opus-5")),
+        );
+    save_agent(&catalog, &registry, &agent).await?;
+
+    let executor = Arc::new(FakeProvider::new([
+        Reply::calls("aside", json!({})),
+        Reply::calls("start_session", json!({"mode": "act"})),
+        Reply::calls("tally", json!({})),
+        Reply::says("counted"),
+        Reply::says("planned"),
+    ]));
+    let cheap = Arc::new(FakeProvider::new([Reply::says("hi there")]).as_model("small"));
+    let models: Arc<dyn ProviderConnector> = Arc::new(
+        FakeModels::new()
+            .role(ModelRole::Executor, executor.clone())
+            .role(ModelRole::Cheap, cheap),
+    );
+    let runner = Runner::new(
+        &catalog,
+        &registry,
+        &agent,
+        common::model(executor.clone()),
+        RunCaller::system(),
+    )
+    .with_connector(&models);
+    let (run, _) = runner.start("plan it").await?;
+    sc_llm::flush_usage(&catalog).await;
+
+    let usage = sc_llm::recent_llm_usage(&catalog, 50).await?;
+    let ledger = load_run(&catalog, run.id)
+        .await?
+        .expect("run")
+        .agent_loop()?;
+    // Every call the parent's ledger counts — its own steps, the aside and
+    // its session's steps, rolled up: one row each, and no more.
+    assert_eq!(ledger.ledger().total().steps, 6);
+    assert_eq!(usage.len(), 6, "{usage:#?}");
+    assert!(usage.iter().all(|u| u.ok()
+        && u.source_kind == sc_llm::SourceKind::Agent
+        && u.name.as_deref() == Some("builder")));
+    let parent = run.id.to_string();
+    let (own, session): (Vec<_>, Vec<_>) = usage
+        .iter()
+        .partition(|u| u.source.as_deref() == Some(parent.as_str()));
+    assert_eq!(own.len(), 4, "three steps and the aside: {own:#?}");
+    assert_eq!(own.iter().filter(|u| u.model == "small").count(), 1);
+    assert_eq!(session.len(), 2, "the session's two steps: {session:#?}");
+    let child_id = session[0].source.clone().expect("a source");
+    assert!(
+        session
+            .iter()
+            .all(|u| u.source.as_deref() == Some(child_id.as_str()))
+    );
+    let child = load_run(
+        &catalog,
+        sc_agent::RunId(uuid::Uuid::parse_str(&child_id).expect("a run id")),
+    )
+    .await?
+    .expect("the session's run");
+    assert_eq!(child.attributes[ATTR_PARENT_RUN], json!(parent));
+
+    // A step the provider fails is a failed row, under its run.
+    let failing = Arc::new(FakeProvider::new([Reply::fails("overloaded")]));
+    let plain = tally_agent();
+    let runner = Runner::new(
+        &catalog,
+        &registry,
+        &plain,
+        common::model(failing),
+        RunCaller::system(),
+    );
+    assert!(runner.start("count").await.is_err());
+    sc_llm::flush_usage(&catalog).await;
+    let usage = sc_llm::recent_llm_usage(&catalog, 50).await?;
+    assert_eq!(usage.len(), 7);
+    let failed: Vec<_> = usage.iter().filter(|u| !u.ok()).collect();
+    assert_eq!(failed.len(), 1, "{usage:#?}");
+    assert!(
+        failed[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("overloaded")),
+        "{failed:?}"
+    );
+    Ok(())
+}

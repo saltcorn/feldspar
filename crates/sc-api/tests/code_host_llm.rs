@@ -372,6 +372,7 @@ async fn a_charged_call_is_debited_from_the_callers_llm_credits() -> Result<()> 
     sc_auth::bootstrap(&catalog).await?;
     sc_auth::save_role(&catalog, &sc_auth::RoleDef::new(Role::of(80), "Member")).await?;
     let seen = with_stub(&catalog, true).await?;
+    sc_llm::install_usage_log(&catalog).await?;
     let user =
         sc_auth::create_user(&catalog, "ada@example.com", "a-long-password", Role::of(80)).await?;
     sc_auth::grant_credits(
@@ -475,6 +476,30 @@ async fn a_charged_call_is_debited_from_the_callers_llm_credits() -> Result<()> 
         calls_before,
         "no refused call reached the provider"
     );
+    // The usage log (TODO LU1.2): every call that reached the provider, the
+    // charged ones with what they were charged, and none of the refused ones.
+    sc_llm::flush_usage(&catalog).await;
+    let usage = sc_llm::recent_llm_usage(&catalog, 50).await?;
+    assert_eq!(usage.len(), 4, "{usage:#?}");
+    let charged: Vec<_> = usage
+        .iter()
+        .filter_map(|u| u.credits_charged.map(|c| (u.model.as_str(), c)))
+        .collect();
+    assert_eq!(charged.len(), 2, "{usage:#?}");
+    assert!(
+        charged.contains(&("stub-chat", Decimal::from(4))),
+        "{charged:?}"
+    );
+    assert!(
+        charged.contains(&("stub-embed", Decimal::from(2))),
+        "{charged:?}"
+    );
+    assert!(usage.iter().all(|u| u.user_id == Some(user.id())));
+    let paid = usage
+        .iter()
+        .find(|u| u.credits_charged == Some(Decimal::from(4)))
+        .unwrap();
+    assert_eq!(paid.cost, Some(0.004));
     Ok(())
 }
 
@@ -709,5 +734,104 @@ async fn a_transcription_is_read_as_its_handle_and_charged_by_the_minute() -> Re
         "no refused call reached the provider"
     );
     let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+/// Every `llm` call that reaches the provider is in the usage log (TODO
+/// LU1.2): free and failed ones too, with the application, the user, the kind
+/// and what each made; a triggered body's with its chain as the source.
+#[tokio::test]
+async fn every_call_a_body_makes_is_in_the_usage_log() -> Result<()> {
+    let teardown = Teardown::new();
+    let (catalog, _seen) = catalog(&teardown).await?;
+    sc_llm::install_usage_log(&catalog).await?;
+    // A provider nobody is listening for: its call fails at the provider.
+    let dead = LlmProviderDef::new("dead", sc_llm::OPENAI_CHAT_BACKEND)
+        .with(sc_llm::CFG_BASE_URL, "http://127.0.0.1:1/v1");
+    sc_llm::save_llm_provider(&catalog, &dead).await?;
+    sc_llm::save_llm_model(
+        &catalog,
+        &LlmModelDef::new(dead.id, "dead-chat").default_model(),
+    )
+    .await?;
+
+    let app = uuid::Uuid::new_v4();
+    let user = uuid::Uuid::new_v4();
+    let as_ada = TableHost::new(&catalog).caused_by(Role::of(80), Some(json!({ "id": user })));
+    let origin = sc_catalog::Origin {
+        app: Some(sc_catalog::CallingApp {
+            id: app,
+            url: "https://paddi.example.com".into(),
+            scheme: None,
+        }),
+        ..sc_catalog::Origin::default()
+    };
+    let generate = json!({ "op": "llm", "what": "generate", "provider": "stub",
+                           "messages": [{ "role": "user", "content": "Hi" }] });
+    sc_catalog::with_origin(origin, async {
+        as_ada.call(generate.clone()).await?;
+        as_ada
+            .call(json!({ "op": "llm", "what": "transcribe",
+                          "provider": "stub", "audio": { "base64": "GkXfo59ChoE=" } }))
+            .await?;
+        as_ada
+            .call(json!({ "op": "llm", "what": "speak", "provider": "stub", "text": "Hello" }))
+            .await?;
+        let mut failing = generate.clone();
+        failing["provider"] = json!("dead");
+        assert!(as_ada.call(failing).await.is_err());
+        Ok::<_, sc_error::Error>(())
+    })
+    .await?;
+    // A scheduled trigger's body: nobody, outside any application.
+    let nightly = TableHost::new(&catalog).chained(vec!["nightly".into()]);
+    nightly
+        .call(json!({ "op": "llm", "what": "embed", "provider": "stub", "input": ["a", "bb"] }))
+        .await?;
+    // Refused before the provider: not a provider call, not recorded.
+    let mut unknown = generate.clone();
+    unknown["model"] = json!("no-such-model");
+    assert!(as_ada.call(unknown).await.is_err());
+
+    sc_llm::flush_usage(&catalog).await;
+    let usage = sc_llm::recent_llm_usage(&catalog, 50).await?;
+    assert_eq!(usage.len(), 5, "{usage:#?}");
+    let by_model = |m: &str| usage.iter().find(|u| u.model == m).unwrap();
+
+    let chat = by_model("stub-chat");
+    assert_eq!(chat.kind, ModelKind::Chat);
+    assert_eq!(
+        (chat.provider.as_str(), chat.source_kind),
+        ("stub", sc_llm::SourceKind::Code)
+    );
+    assert_eq!((chat.application_id, chat.user_id), (Some(app), Some(user)));
+    assert_eq!(
+        (chat.usage.input_tokens, chat.usage.output_tokens),
+        (2000, 500)
+    );
+    assert_eq!(chat.cost, None, "unpriced: unknown, not 0");
+    assert_eq!(chat.credits_charged, None, "not charged");
+    assert!(chat.ok());
+
+    let whisper = by_model("stub-whisper");
+    assert_eq!(
+        (whisper.kind, whisper.units),
+        (ModelKind::Transcription, 90)
+    );
+    let tts = by_model("stub-tts");
+    assert_eq!((tts.kind, tts.units), (ModelKind::Speech, 5));
+
+    let failed = by_model("dead-chat");
+    assert!(!failed.ok());
+    assert_eq!(failed.provider, "dead");
+    assert_eq!(failed.application_id, Some(app));
+    assert!(failed.error.is_some());
+
+    let embed = by_model("stub-embed");
+    assert_eq!((embed.kind, embed.units), (ModelKind::Embedding, 2));
+    assert_eq!(embed.source_kind, sc_llm::SourceKind::Trigger);
+    assert_eq!(embed.source.as_deref(), Some("nightly"));
+    assert_eq!(embed.name.as_deref(), Some("nightly"));
+    assert_eq!((embed.application_id, embed.user_id), (None, None));
     Ok(())
 }

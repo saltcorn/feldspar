@@ -132,6 +132,11 @@ export function returnsError(text: string): string | null {
   }
 }
 
+/** The wall clock a code query gets unless it states one, and the most it may
+ * state — the engine's, the same as a trigger's. */
+export const DEFAULT_QUERY_TIMEOUT_MS = 5000;
+export const MAX_QUERY_TIMEOUT_MS = 60000;
+
 /** How a query's rate limit is chosen (TODO F4.3): the default (60/min per
  * IP for a public code query, nothing otherwise), stated rates, or none. */
 export type RateLimitMode = "default" | "custom" | "none";
@@ -162,6 +167,9 @@ export type QueryRow = {
   /** Rates such as `20/min`, used when `rateLimit` is `custom`. */
   ratePerIp: string;
   ratePerUser: string;
+  /** A code query's wall clock in milliseconds, as typed; empty for the
+   * engine's default (5 s). */
+  timeoutMs: string;
   /** The columns last described — from the stored query when the form opened,
    * or from the check button. Shown as the preview of what the generated client
    * method will return. */
@@ -226,6 +234,7 @@ export function blankQueryRow(): QueryRow {
     rateLimit: "default",
     ratePerIp: "",
     ratePerUser: "",
+    timeoutMs: "",
     columns: [],
   };
 }
@@ -269,6 +278,7 @@ function queryRowFrom(stored: unknown): QueryRow {
     responseType: responseFrom(q.response_type),
     returns: q.returns === undefined || q.returns === null ? "" : JSON.stringify(q.returns, null, 2),
     ...rateLimitFrom(q.rate_limit),
+    timeoutMs: typeof q.timeout_ms === "number" ? String(q.timeout_ms) : "",
     params: params.map((p) => {
       const o = (p ?? {}) as Record<string, unknown>;
       return {
@@ -319,6 +329,8 @@ export type StoredQuery = {
   returns?: unknown;
   /** Absent for the default; `{}` for no limit. */
   rate_limit?: { per_ip?: string; per_user?: string };
+  /** A code query's wall clock; absent for the default. */
+  timeout_ms?: number;
 };
 
 /** The rows as the `queries` value of an API's config object.
@@ -357,6 +369,12 @@ export function queryRowsToConfig(rows: QueryRow[]): StoredQuery[] {
       if (row.ratePerIp.trim()) limit.per_ip = row.ratePerIp.trim();
       if (row.ratePerUser.trim()) limit.per_user = row.ratePerUser.trim();
       stored.rate_limit = limit;
+    }
+    // Something that is not a whole number goes as it is, and the server's
+    // refusal says what it should be.
+    const timeout = row.timeoutMs.trim();
+    if (timeout && isCode(row.language)) {
+      stored.timeout_ms = /^\d+$/.test(timeout) ? Number(timeout) : (timeout as unknown as number);
     }
     return stored;
   });

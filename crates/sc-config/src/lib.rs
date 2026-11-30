@@ -72,13 +72,13 @@ pub use defs::{
     known_keys, portable_sections,
 };
 pub use development::{
-    ADMIN_SUBDOMAIN, CLAUDE_CODE_PATH, DevelopmentSettings, IDE_TERMINAL_ENABLED, LOG_SQL,
-    LOG_VERBOSITY, MCP_ENABLED, MCP_LOOPBACK_ONLY, McpSettings, ROOT_SUBDOMAIN, admin_subdomain,
-    admin_subdomain_from, apply_development_settings, check_admin_subdomain,
-    check_claude_code_path, claude_code_path, claude_code_path_from, development_section,
-    development_settings, development_settings_from, ide_terminal_enabled,
-    ide_terminal_enabled_from, install_scripts_on_save, install_scripts_on_save_from, mcp_settings,
-    mcp_settings_from,
+    ADMIN_SUBDOMAIN, CLAUDE_CODE_PATH, DEFAULT_LLM_USAGE_RETENTION_DAYS, DevelopmentSettings,
+    IDE_TERMINAL_ENABLED, LLM_USAGE_RETENTION_DAYS, LOG_SQL, LOG_VERBOSITY, MCP_ENABLED,
+    MCP_LOOPBACK_ONLY, McpSettings, ROOT_SUBDOMAIN, admin_subdomain, admin_subdomain_from,
+    apply_development_settings, check_admin_subdomain, check_claude_code_path, claude_code_path,
+    claude_code_path_from, development_section, development_settings, development_settings_from,
+    ide_terminal_enabled, ide_terminal_enabled_from, install_scripts_on_save,
+    install_scripts_on_save_from, mcp_settings, mcp_settings_from,
 };
 pub use email::{
     CERTIFICATE_ACCEPT_ANY, CERTIFICATE_VERIFY, DEFAULT_SMTP_PORT, EMAIL_FROM, EmailSettings,

@@ -1438,6 +1438,10 @@ returns a `Blob`, and a GET also gets `api.<name>Url(params)` for `<img src>`, \
 so this is how to write a **custom download rule** — a password-protected or \
 expiring share: look the share up, `crypto.password.verify` the password, \
 `throw httpError(403)` or return the file. The check runs on every request.\n\
+- **Slow calls:** a query's body has 5 s; save it with `timeout_ms` (at most \
+60000) when it waits on something slow — `llm.transcribe` of a recording sent as \
+a `bytes` body, a long `llm.generate`. Past it the call is a 503 `{ \"error\": \
+\"timeout\" }`.\n\
 - **Type the answer:** save a JSON-answering code query with `returns` — \
 e.g. `{\"object\": {\"id\": \"uuid\", \"tags\": {\"array\": \"string\"}}}`, \
 with `{\"optional\": T}` and `{\"union\": [T, …]}` — and its client method \

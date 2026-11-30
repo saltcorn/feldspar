@@ -66,6 +66,8 @@ from `payload`, never `row`. `user` is in scope for every event.
   credentials removed). A query saved with `body_type: "bytes"` (JavaScript, POST/PUT/PATCH)
   gets `body` as a `Uint8Array` of the raw request body instead, and its declared params come
   from the query string; its client method takes a `Blob`, `ArrayBuffer` or `Uint8Array`.
+  A query's body has 5 s unless the query is saved with `timeout_ms` (at most 60000), as a
+  `run_js_code` trigger's is; past it the caller gets a 503 `{ "error": "timeout" }`.
 - `db`, `models`, `llm`, `oauth`, `fetch`, `fs`, `trigger`, `modfn`, `console`, `lib` — below.
 - `btoa`, `atob`, `TextEncoder`, `TextDecoder`, `crypto`, `httpError`, `response`,
   `ratelimit` — below.
@@ -448,11 +450,21 @@ viewer's authority (an agent's sandbox), and it throws saying so. An option anot
 the handle's own authority (so a handle opened as the caller cannot transcribe a file the caller
 may not read), the audio never enters the code, and the bound is the provider's 25 MB, not the 8 MB
 file read. webm, ogg, wav, mp3, m4a, mp4 and flac are accepted, known by the file's name or
-`mime`. A dictation box: the page uploads a recording to an upload slot, then posts the path the
-upload answered with (`Feldspar-File-Path`) to a query:
+`mime`. A transcription takes seconds, so save the query with `timeout_ms` (say 60000): the 5 s
+default cuts off a dictation of a minute or two. A dictation box that keeps nothing posts the
+recording itself, to a query saved with `body_type: "bytes"`:
 
 ```js
-// POST /dictate, params path (text); "voice_notes" is the slot's store
+// POST /transcribe, body_type bytes, timeout_ms 60000, params language (text)
+// client: await api.transcribe(recordingBlob, { language: "en" })
+return { text: await llm.transcribe(body, { mime: request.contentType, language: query.language }) };
+```
+
+One that keeps the recording uploads it to an upload slot first, then posts the path the upload
+answered with (`Feldspar-File-Path`) to a query:
+
+```js
+// POST /dictate, params path (text), timeout_ms 60000; "voice_notes" is the slot's store
 const file = fs("voice_notes").open(body.path);   // as the caller: the uploader may read it
 const text = await llm.transcribe(file, { language: "en" });  // the text
 const full = await llm.transcribe(file, { detail: true, prompt: "Feldspar, Saltcorn" });
@@ -498,6 +510,10 @@ refused before the model is called when there is nobody to charge (an anonymous 
 scheduled trigger), when the balance is at or below zero or under `credits_min_balance`, and when
 only `credits_per_dollar` is given and the model has no prices. The debit is made after the call,
 and stays even if the run's writes are rolled back.
+
+Every call that reaches a provider, charged or not and failed or not, is a row of the LLM usage
+log (`_fd_llm_usage`): its model, tokens, cost, the application and the caller, and the trigger
+chain. Read it with `listLlmUsage` or SQL; do not keep a usage table of your own.
 
 ## `oauth`: a user's tokens for an API
 

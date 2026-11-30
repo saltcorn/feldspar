@@ -1819,5 +1819,7 @@
   "Uploader and admins": "上传者和管理员",
   "Uploader and {role}": "上传者和 {role}",
   "The folder's readers": "文件夹的读者",
-  "Unsafe": "不安全"
+  "Unsafe": "不安全",
+  "Time limit (ms)": "时间限制（毫秒）",
+  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "一次调用最多可运行的时间，最多 {max}。若代码需要等待较慢的调用（例如转写录音），请调高此值。"
 }

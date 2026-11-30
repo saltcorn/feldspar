@@ -30,7 +30,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use sc_action::{EventKind, Trigger, save_trigger};
-use sc_api::{CustomParam, CustomQuery, Method, QueryLanguage, ValueType, set_custom_queries};
+use sc_api::{
+    BodyType, CustomParam, CustomQuery, Method, QueryLanguage, ValueType, set_custom_queries,
+};
 use sc_app::{ApiConfig, Application, AssetBundle, CodeFramework, FrameworkRef, TriggerRef};
 use sc_auth::{RoleDef, SessionStore, create_user, save_role};
 use sc_catalog::{TableMeta, bootstrap_table_meta, save_table_meta};
@@ -123,6 +125,25 @@ fn sign_trigger(name: &str, min_role: Role) -> Trigger {
         .min_role(min_role)
 }
 
+fn slow_upload(name: &str, path: &str, timeout_ms: Option<u64>) -> CustomQuery {
+    let query = CustomQuery::new(
+        name,
+        Method::Post,
+        path,
+        "const spin = (ms) => { const t = Date.now(); while (Date.now() - t < ms) {} };\n\
+         for (let i = 0; i < query.steps; i++) { spin(400); await db.guestbook.count(); }\n\
+         return { bytes: body.length };",
+    )
+    .language(QueryLanguage::Javascript)
+    .body_type(BodyType::Bytes)
+    .params([CustomParam::new("steps", ValueType::Int)])
+    .min_role(Role::PUBLIC);
+    match timeout_ms {
+        Some(ms) => query.timeout_ms(ms),
+        None => query,
+    }
+}
+
 fn guests_app() -> Application {
     let mut api = ApiConfig::new("rest", "/api");
     set_custom_queries(
@@ -204,6 +225,12 @@ fn guests_app() -> Application {
             CustomQuery::new("spin", Method::Get, "/js/spin", "while (true) {}")
                 .language(QueryLanguage::Javascript)
                 .min_role(Role::PUBLIC),
+            // A bytes body that takes `steps` × 400 ms, awaiting the database
+            // between slices as a body awaiting a provider does: once with the
+            // engine's 5 s, once with a minute, once with a fifth of a second.
+            slow_upload("slowUpload", "/js/slow", None),
+            slow_upload("slowUploadLong", "/js/slow-long", Some(60_000)),
+            slow_upload("slowUploadShort", "/js/slow-short", Some(200)),
             // A read of the admin-only table, run as an anonymous caller: the
             // refusal let through, and the same refusal caught and replaced.
             CustomQuery::new(
@@ -569,6 +596,56 @@ async fn a_code_body_chooses_its_status_and_never_shows_its_stack() -> sc_error:
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert!(!body.to_string().contains("kaboom"), "{body}");
+    Ok(())
+}
+
+/// POST `bytes` to `path`, answering the status and the JSON.
+async fn upload(router: &Router, path: &str, bytes: &'static [u8]) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::HOST, APP_HOST)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from(bytes))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// A code query states its own wall clock (`timeout_ms`): a bytes upload whose
+/// body outlasts the engine's 5 s — a recording being transcribed — is answered
+/// when the query allows a minute, and a stated clock shorter than the default
+/// is the one that applies.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_query_runs_for_as_long_as_its_timeout_allows() -> sc_error::Result<()> {
+    let Server { router, db: _db } = setup().await?;
+    let r = &router;
+    let audio: &'static [u8] = b"RIFF0000WAVE";
+
+    // Quick: the default clock is plenty, and the stated short one is not.
+    let (status, body) = upload(r, "/api/js/slow?steps=1", audio).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "bytes": 12 }));
+    let (status, body) = upload(r, "/api/js/slow-short?steps=1", audio).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body, json!({ "error": "timeout" }));
+
+    // About 5.6 s: past the default, inside a minute.
+    let (default, long) = tokio::join!(
+        upload(r, "/api/js/slow?steps=14", audio),
+        upload(r, "/api/js/slow-long?steps=14", audio),
+    );
+    assert_eq!(default.0, StatusCode::SERVICE_UNAVAILABLE, "{}", default.1);
+    assert_eq!(default.1, json!({ "error": "timeout" }));
+    assert_eq!(long.0, StatusCode::OK, "{}", long.1);
+    assert_eq!(long.1, json!({ "bytes": 12 }));
     Ok(())
 }
 

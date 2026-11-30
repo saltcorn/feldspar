@@ -5,7 +5,7 @@ use sc_cli::{
     connect_catalog, connect_file_stores, connect_stored_databases, connect_stored_file_stores,
     extract_file_stores,
 };
-use sc_error::Result;
+use sc_error::{Context, Result};
 
 /// `feldspar build-app SUBDOMAIN [database flags] [--file-store NAME=PATH]`.
 ///
@@ -78,6 +78,10 @@ pub(crate) async fn agent_eval_command(args: &[String]) -> Result<()> {
     }
     let agents =
         sc_server::install_agents_on(&catalog, sc_agent::HostCapabilities { browser }).await?;
+    // A suite's model calls are spent like a server's, so they are logged.
+    sc_llm::install_usage_log(&catalog)
+        .await
+        .context("ensuring the LLM usage log exists")?;
     let registry = agents.registry().clone();
     let host =
         sc_cli::eval::EvalHost::new(&catalog, &registry).with_connector(agents.providers().clone());

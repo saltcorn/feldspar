@@ -601,6 +601,10 @@ impl TriggerDispatcher {
     /// `asAdmin()`: the table's role rules and ownership formula decide every
     /// row exactly as they would on the row API, and the endpoint an agent
     /// writes without thinking about authority is the narrow one.
+    ///
+    /// `timeout` is the query's own wall clock (its `timeout_ms`), handed to the
+    /// action as a trigger's configured one is — bounded by the action the same
+    /// way, and the engine's default when `None`.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_query_code(
         &self,
@@ -612,6 +616,7 @@ impl TriggerDispatcher {
         caller: Authority<'_>,
         application: Option<uuid::Uuid>,
         file_urls: Option<Arc<dyn crate::FileUrls>>,
+        timeout: Option<std::time::Duration>,
     ) -> Result<Json> {
         self.run_code_as(
             catalog,
@@ -623,6 +628,7 @@ impl TriggerDispatcher {
             application,
             file_urls,
             None,
+            timeout,
             true,
             true,
         )
@@ -694,6 +700,7 @@ impl TriggerDispatcher {
             application,
             file_urls,
             trace,
+            None,
             false,
             true,
         )
@@ -730,13 +737,15 @@ impl TriggerDispatcher {
             application,
             None,
             None,
+            None,
             false,
             false,
         )
         .await
     }
 
-    /// The one implementation of the three above: `as_caller` is whose authority
+    /// The one implementation of the three above: `timeout` is the body's wall
+    /// clock when it states one, `as_caller` is whose authority
     /// the body's handles default to, and `counted` whether the body is a level
     /// of the cascade.
     #[allow(clippy::too_many_arguments)]
@@ -751,6 +760,7 @@ impl TriggerDispatcher {
         application: Option<uuid::Uuid>,
         file_urls: Option<Arc<dyn crate::FileUrls>>,
         trace: Option<sc_expr::TraceSink>,
+        timeout: Option<std::time::Duration>,
         as_caller: bool,
         counted: bool,
     ) -> Result<Json> {
@@ -765,9 +775,15 @@ impl TriggerDispatcher {
         } else {
             event.chain.clone()
         };
-        let config: Attrs = [("code".to_owned(), Json::String(code.to_owned()))]
+        let mut config: Attrs = [("code".to_owned(), Json::String(code.to_owned()))]
             .into_iter()
             .collect();
+        if let Some(timeout) = timeout {
+            // The same setting a trigger's body is configured with, so the action
+            // bounds it exactly as it bounds theirs.
+            let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+            config.insert("timeout_ms".to_owned(), Json::from(ms));
+        }
         let registry = self.registry();
         let action = registry.require(action)?;
         let mut ctx = with_services(ActionContext::new(catalog, &event, &config, name), self)

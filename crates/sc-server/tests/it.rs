@@ -164,6 +164,8 @@ mod live_mounting;
 mod llm_credits;
 #[path = "llm_provider_admin_api.rs"]
 mod llm_provider_admin_api;
+#[path = "llm_usage.rs"]
+mod llm_usage;
 #[path = "locale_negotiation.rs"]
 mod locale_negotiation;
 #[path = "mcp_client.rs"]
@@ -254,8 +256,6 @@ pub(crate) fn logging_switches() -> &'static tokio::sync::Mutex<()> {
     &LOCK
 }
 
-#[path = "bundled_schema.rs"]
-mod bundled_schema;
 #[path = "app_none_framework.rs"]
 mod app_none_framework;
 #[path = "app_oauth.rs"]
@@ -264,6 +264,8 @@ mod app_oauth;
 mod app_preview;
 #[path = "app_public_endpoints.rs"]
 mod app_public_endpoints;
+#[path = "bundled_schema.rs"]
+mod bundled_schema;
 #[path = "catalog_teardown.rs"]
 mod catalog_teardown;
 #[path = "oauth_sign_in.rs"]

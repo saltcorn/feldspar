@@ -19,13 +19,14 @@ use sc_types::Role;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use rust_decimal::Decimal;
 use sc_action::TriggerDispatcher;
 use sc_catalog::Catalog;
 use sc_error::{Error, Result};
 use sc_expr::JsEvaluator;
 use sc_llm::{
-    AssistantMessage, CachePlan, ConnectedModel, LlmDelta, LlmMessage, LlmRequest, ToolCall,
-    ToolSpec, estimate_tokens,
+    AssistantMessage, CachePlan, ConnectedModel, LlmDelta, LlmMessage, LlmRequest, SourceKind,
+    ToolCall, ToolSpec, UsageEntry, estimate_tokens,
 };
 use serde_json::Value as Json;
 
@@ -777,7 +778,9 @@ impl<'a> Runner<'a> {
                             // Charged once the answer is the run's, keyed by the
                             // step it now is.
                             let key = format!("{}:{}", run.id, state.step());
-                            if let Err(e) = self.charge(run.id, key, &model, usage, cost).await {
+                            if let Err(e) =
+                                self.charge(run.id, key, &model, usage, cost, elapsed).await
+                            {
                                 return self.fail(run, &state, state.step(), e).await;
                             }
                             // A turn's final answer: the traits that act on
@@ -789,7 +792,18 @@ impl<'a> Runner<'a> {
                                 self.final_answer(run.id, mode, &answer, &mut state).await;
                             }
                         }
-                        Err(e) => return self.fail(run, &state, step, e).await,
+                        Err(e) => {
+                            let failed = UsageEntry::failed(
+                                &model.provider_name,
+                                model.provider.model(),
+                                sc_llm::ModelKind::Chat,
+                                millis(elapsed),
+                                &e,
+                                SourceKind::Agent,
+                            );
+                            self.record_usage(run.id, failed, &Ok(None));
+                            return self.fail(run, &state, step, e).await;
+                        }
                     }
                 }
                 Step::CallTools { calls } => {
@@ -896,6 +910,15 @@ impl<'a> Runner<'a> {
     /// so a step is never charged twice. The call has happened, so the debit
     /// is made whatever the balance; an agent whose model cannot be priced is
     /// refused when it is saved, and fails here if its prices went since.
+    ///
+    /// Every model call of a run comes through here or [`charge_call`], so this
+    /// is also where it is recorded in the usage log (TODO LU1.3), charged or
+    /// not, under this run's id. A delegated run's calls are charged and
+    /// recorded by its own runner, under its own id; the parent's rolled-up
+    /// [`ChildLedger`](crate::ChildLedger) is neither, so nothing is counted twice.
+    ///
+    /// [`charge_call`]: Self::charge_call
+    #[allow(clippy::too_many_arguments)]
     async fn charge(
         &self,
         run: RunId,
@@ -903,24 +926,53 @@ impl<'a> Runner<'a> {
         model: &ConnectedModel,
         usage: sc_llm::Usage,
         cost: Option<f64>,
+        elapsed: std::time::Duration,
     ) -> Result<()> {
-        self.debit(run, key, model.provider.model(), usage, cost, |meter| {
-            meter.charge(&usage, &model.prices)
-        })
-        .await
+        let charged = self
+            .debit(run, key, model.provider.model(), usage, cost, |meter| {
+                meter.charge(&usage, &model.prices)
+            })
+            .await;
+        let entry = UsageEntry::of_chat(
+            &model.provider_name,
+            model.provider.model(),
+            usage,
+            cost,
+            millis(elapsed),
+            SourceKind::Agent,
+        );
+        self.record_usage(run, entry, &charged);
+        charged.map(|_| ())
     }
 
     /// Charge one non-chat call a tool made (TODO-agent-skills AS3.5) to the
-    /// payer, under `key`, at the call's own cost.
+    /// payer, under `key`, at the call's own cost, and record it in the usage
+    /// log as [`charge`](Self::charge) does.
     async fn charge_call(&self, run: RunId, key: String, call: &sc_llm::ModelCall) -> Result<()> {
-        self.debit(run, key, &call.model, call.usage, call.cost, |meter| {
-            meter.charge_call(call)
-        })
-        .await
+        let charged = self
+            .debit(run, key, &call.model, call.usage, call.cost, |meter| {
+                meter.charge_call(call)
+            })
+            .await;
+        self.record_usage(run, UsageEntry::of_call(call, SourceKind::Agent), &charged);
+        charged.map(|_| ())
+    }
+
+    /// Record one model call of `run` in the usage log: for the run's user,
+    /// through the application the request came through, with what `charged`
+    /// debited (nothing when the debit failed — the call was made either way).
+    fn record_usage(&self, run: RunId, entry: UsageEntry, charged: &Result<Option<Decimal>>) {
+        let entry = entry
+            .in_current_origin()
+            .user(self.caller.user_ref().map(|u| u.id()))
+            .source(Some(run.to_string()), Some(self.agent.name.clone()))
+            .charged(charged.as_ref().ok().copied().flatten());
+        sc_llm::usage::record(self.catalog, entry);
     }
 
     /// Debit what `amount` works out for the payer's meter, if the run has a
-    /// payer. A call that cannot be priced is refused, naming the model.
+    /// payer, answering the credits debited. A call that cannot be priced is
+    /// refused, naming the model.
     async fn debit(
         &self,
         run: RunId,
@@ -928,10 +980,10 @@ impl<'a> Runner<'a> {
         model: &str,
         usage: sc_llm::Usage,
         cost: Option<f64>,
-        amount: impl FnOnce(&crate::meter::Meter) -> Option<rust_decimal::Decimal>,
-    ) -> Result<()> {
+        amount: impl FnOnce(&crate::meter::Meter) -> Option<Decimal>,
+    ) -> Result<Option<Decimal>> {
         let Some((user, meter)) = self.payer()? else {
-            return Ok(());
+            return Ok(None);
         };
         let amount = amount(&meter).ok_or_else(|| {
             Error::config(format!(
@@ -966,7 +1018,7 @@ impl<'a> Runner<'a> {
             user.id(),
             debited.balance
         );
-        Ok(())
+        Ok(Some(amount))
     }
 
     /// Build one request: the system prompt with whatever the traits appended,
@@ -1270,6 +1322,7 @@ impl<'a> Runner<'a> {
             &model,
             answer.usage,
             cost,
+            elapsed,
         )
         .await?;
         let text = answer.content.trim();
@@ -2049,7 +2102,14 @@ impl Delegator for RunDelegation<'_, '_> {
             uuid::Uuid::new_v4()
         );
         self.runner
-            .charge(self.parent_run, key, &model, answer.usage, cost)
+            .charge(
+                self.parent_run,
+                key,
+                &model,
+                answer.usage,
+                cost,
+                began.elapsed(),
+            )
             .await?;
         Ok(answer.content.trim().to_owned())
     }
@@ -2237,4 +2297,9 @@ pub async fn connect(catalog: &Catalog, agent: &Agent, role: ModelRole) -> Resul
             _ => e,
         })?;
     sc_llm::connect_model(&def, &model)
+}
+
+/// `elapsed` in whole milliseconds, as the ledger and the usage log count it.
+fn millis(elapsed: std::time::Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }

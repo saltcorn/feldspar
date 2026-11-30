@@ -1096,6 +1096,7 @@ impl RestProvider {
                 Authority::Caller(&caller),
                 self.application,
                 self.file_urls.clone(),
+                query.timeout(),
             )
             .await;
         let answer = code_answer(result, cat, user).await;
@@ -2312,6 +2313,7 @@ impl ApiProvider for RestProvider {
                 Authority::Caller(&caller),
                 self.application,
                 self.file_urls.clone(),
+                query.timeout(),
             )
             .await;
         Some(match result {

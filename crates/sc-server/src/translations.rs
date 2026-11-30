@@ -31,6 +31,7 @@
 //! `sc_i18n::translate_missing` does whatever the prompt said.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use sc_app::{AppId, Application, CatalogStore, app_catalog_store, app_locales};
@@ -810,14 +811,55 @@ pub async fn fill_instance_missing(
 /// **the machine checks the answer anyway** — `translate_missing` rejects a
 /// message whose placeholders drifted, whatever the prompt said. That is the
 /// whole of D9: a prompt is a request and a check is a guarantee.
+///
+/// Each batch is one provider call; given [`LlmTranslator::logged`], each is a
+/// row of the usage log (`_fd_llm_usage`, TODO LU1.4), `source_kind`
+/// `translation`, its source the locales (`en → fr`).
 pub struct LlmTranslator {
     model: sc_llm::ConnectedModel,
+    log: Option<UsageTarget>,
+}
+
+/// Where and for whom an [`LlmTranslator`]'s calls are logged.
+struct UsageTarget {
+    catalog: Arc<Catalog>,
+    application: Option<uuid::Uuid>,
+    user: Option<uuid::Uuid>,
 }
 
 impl LlmTranslator {
     /// A translator over `model`.
     pub fn new(model: sc_llm::ConnectedModel) -> LlmTranslator {
-        LlmTranslator { model }
+        LlmTranslator { model, log: None }
+    }
+
+    /// This translator, recording each call in `catalog`'s usage log as made
+    /// for `application` (none for the instance's catalogue) by `user`.
+    #[must_use]
+    pub fn logged(
+        mut self,
+        catalog: Arc<Catalog>,
+        application: Option<uuid::Uuid>,
+        user: Option<uuid::Uuid>,
+    ) -> LlmTranslator {
+        self.log = Some(UsageTarget {
+            catalog,
+            application,
+            user,
+        });
+        self
+    }
+
+    /// Record one call in the usage log, if this translator logs.
+    fn record(&self, entry: sc_llm::UsageEntry, source: &Locale, target: &Locale) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        let entry = entry.application(log.application).user(log.user).source(
+            Some(format!("{} → {}", source.as_str(), target.as_str())),
+            None,
+        );
+        sc_llm::usage::record(&log.catalog, entry);
     }
 
     /// What the model is called, for the line a command prints and the sentence
@@ -873,7 +915,26 @@ impl Translator for LlmTranslator {
         let request = sc_llm::LlmRequest::prompt(prompt)
             .system(system)
             .temperature(0.0);
-        let answer = self.model.provider.stream(request).await?.collect().await?;
+        let began = std::time::Instant::now();
+        let answered = async { self.model.provider.stream(request).await?.collect().await }.await;
+        let elapsed = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (provider, model) = (&self.model.provider_name, self.model.provider.model());
+        let kind = sc_llm::SourceKind::Translation;
+        let answer = match answered {
+            Ok(answer) => {
+                let cost = answer.usage.cost(&self.model.prices);
+                let entry =
+                    sc_llm::UsageEntry::of_chat(provider, model, answer.usage, cost, elapsed, kind);
+                self.record(entry, source, target);
+                answer
+            }
+            Err(e) => {
+                let chat = sc_llm::ModelKind::Chat;
+                let entry = sc_llm::UsageEntry::failed(provider, model, chat, elapsed, &e, kind);
+                self.record(entry, source, target);
+                return Err(e);
+            }
+        };
         parse_answer(&answer.content)
     }
 }

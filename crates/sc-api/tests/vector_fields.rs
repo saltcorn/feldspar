@@ -555,3 +555,63 @@ async fn rest_and_graphql_take_a_nearest() -> Result<()> {
     );
     Ok(())
 }
+
+/// Every embedding a vector field makes is a row of the usage log (TODO
+/// LU1.4): a back-fill batch, an insert, a nearest read given text — and a
+/// call the provider failed, with its error.
+#[tokio::test]
+async fn every_embedding_of_a_vector_field_is_in_the_usage_log() -> Result<()> {
+    use sc_llm::{ModelKind, SourceKind};
+    let catalog = catalog(Arc::new(SqliteDriver::open_in_memory()?)).await?;
+    let teardown = sc_test_harness::Teardown::new();
+    teardown.add(catalog.teardown_hook());
+    sc_llm::install_usage_log(&catalog).await?;
+    with_provider(&catalog).await?;
+    let table = catalog.require("docs")?;
+    for title in ["fruit salad", "car wash"] {
+        rows::create_row(
+            &catalog,
+            &table,
+            &json!({ "title": title }),
+            sc_catalog::Unchecked::system("test"),
+        )
+        .await?;
+    }
+    add_vector(&catalog, embedded()).await?;
+    let table = catalog.require("docs")?;
+    let system = || sc_catalog::Unchecked::system("test");
+    // One request for both rows: one row of the log, two texts.
+    vector::embed_rows(&catalog, &table, "embedding", None, system()).await?;
+    rows::create_row(&catalog, &table, &json!({ "title": "red car" }), system()).await?;
+    titles(&catalog, &[("nearest", "embedding.fresh fruit")]).await?;
+    // The provider goes away: the write fails, and the failed call is logged.
+    let stub = sc_llm::load_llm_provider_by_name(&catalog, "stub")
+        .await?
+        .expect("saved");
+    let dead = sc_llm::LlmProviderDef::new("stub", sc_llm::OPENAI_CHAT_BACKEND)
+        .id(stub.id)
+        .with(sc_llm::CFG_BASE_URL, "http://127.0.0.1:1/v1");
+    sc_llm::save_llm_provider(&catalog, &dead).await?;
+    assert!(
+        rows::create_row(&catalog, &table, &json!({ "title": "fruit" }), system())
+            .await
+            .is_err()
+    );
+    sc_llm::flush_usage(&catalog).await;
+
+    let mut logged = sc_llm::recent_llm_usage(&catalog, 10).await?;
+    logged.reverse();
+    assert_eq!(logged.len(), 4, "{logged:#?}");
+    for row in &logged {
+        assert_eq!(row.kind, ModelKind::Embedding);
+        assert_eq!(row.source_kind, SourceKind::Vector);
+        assert_eq!(row.source.as_deref(), Some("docs.embedding"));
+        assert_eq!(row.provider, "stub");
+        assert_eq!(row.model, "text-embedding-3-small");
+    }
+    let units: Vec<u64> = logged.iter().map(|r| r.units).collect();
+    assert_eq!(units, [2, 1, 1, 0]);
+    assert!(logged[..3].iter().all(sc_llm::UsageEntry::ok));
+    assert!(!logged[3].ok());
+    Ok(())
+}

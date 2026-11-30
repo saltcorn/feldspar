@@ -307,6 +307,16 @@ describe("returns and rate limits (TODO F4.1, F4.3)", () => {
     expect(rows[0].rateLimit).toBe("default");
   });
 
+  it("round-trips a code query's time limit and drops it from SQL", () => {
+    expect(queryRowsToConfig([js])[0].timeout_ms).toBeUndefined();
+    const [slow] = queryRowsToConfig([{ ...js, timeoutMs: " 60000 " }]);
+    expect(slow.timeout_ms).toBe(60000);
+    expect(queryRowsFromConfig({ queries: [slow] })[0].timeoutMs).toBe("60000");
+    expect(queryRowsFromConfig({ queries: [js] })[0].timeoutMs).toBe("");
+    const [sql] = queryRowsToConfig([{ ...js, language: "sql", timeoutMs: "60000" }]);
+    expect(sql.timeout_ms).toBeUndefined();
+  });
+
   it("reports a typed code query's check", () => {
     expect(statusSummary({ kind: "checked", typed: true })).toMatch(/declared type/);
   });

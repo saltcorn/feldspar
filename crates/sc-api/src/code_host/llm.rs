@@ -68,6 +68,15 @@
 //!   call has happened — and outside the run's transaction, so a workflow step
 //!   or a `run_code` rolled back still leaves it charged.
 //!
+//! ## The usage log
+//!
+//! Every call is recorded in `_fd_llm_usage` (TODO LU1.2) — charged or not,
+//! and a call the provider failed with `ok = false` and its error — with the
+//! application the request came through, the caller's user, and the trigger
+//! chain as its `source` (`source_kind` `trigger` when there is one, `code`
+//! when the body answers a request). A call refused before the provider was
+//! reached is not a provider call and is not recorded.
+//!
 //! Refused on a [`viewer_only`](super::TableHost::viewer_only) host: the body
 //! there is not the admin's to vouch for — an agent's sandbox runs code the
 //! model wrote, and a provider reached from it would be a model call outside
@@ -80,8 +89,8 @@ use sc_catalog::Authority;
 use sc_error::{Error, Result};
 use sc_expr::FileHost;
 use sc_llm::{
-    LlmMessage, LlmRequest, MAX_TRANSCRIPTION_BYTES, Meter, ModelKind, Prices, SpeechRequest,
-    TranscriptionRequest, Usage,
+    LlmMessage, LlmRequest, MAX_TRANSCRIPTION_BYTES, Meter, ModelKind, Prices, SourceKind,
+    SpeechRequest, TranscriptionRequest, Usage, UsageEntry,
 };
 use serde_json::{Value as Json, json};
 use uuid::Uuid;
@@ -296,7 +305,8 @@ fn require_priced(payer: Option<&Payer>, priced: bool, model: &str) -> Result<()
     }
 }
 
-/// Debit `amount` from the payer for one call, answering `{ charged, balance }`.
+/// Debit `amount` from the payer for one call, answering `{ charged, balance }`
+/// and the credits charged.
 async fn debit(
     host: &TableHost<'_>,
     payer: &Payer,
@@ -304,7 +314,7 @@ async fn debit(
     model: &str,
     usage: Usage,
     cost: Option<f64>,
-) -> Result<Json> {
+) -> Result<(Json, Decimal)> {
     // `require_priced` refused the calls that cannot be priced, so this is a
     // model whose prices went between the check and the answer.
     let amount = amount.ok_or_else(|| {
@@ -335,10 +345,95 @@ async fn debit(
         Authority::Caller(&host.caller),
     )
     .await?;
-    Ok(json!({
-        "charged": sc_auth::credits(amount).to_string(),
-        "balance": debited.balance.to_string(),
-    }))
+    let charged = sc_auth::credits(amount);
+    Ok((
+        json!({
+            "charged": charged.to_string(),
+            "balance": debited.balance.to_string(),
+        }),
+        charged,
+    ))
+}
+
+/// Record one call of `host`'s run in the usage log, with who and where: the
+/// application, the caller's user, and the trigger chain.
+fn record(host: &TableHost<'_>, entry: UsageEntry, charged: Option<Decimal>) {
+    let caller = &host.caller;
+    let chain = caller.chain();
+    let entry = UsageEntry {
+        source_kind: if chain.is_empty() {
+            entry.source_kind
+        } else {
+            SourceKind::Trigger
+        },
+        ..entry
+    };
+    let app = caller
+        .app()
+        .map(|a| a.id)
+        .or_else(|| sc_catalog::current_origin().app.map(|a| a.id));
+    let user = caller
+        .user()
+        .and_then(|u| u.get("id"))
+        .and_then(Json::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let entry = entry
+        .application(app)
+        .user(user)
+        .source(
+            (!chain.is_empty()).then(|| chain.join(" → ")),
+            chain.last().cloned(),
+        )
+        .charged(charged);
+    sc_llm::usage::record(host.catalog, entry);
+}
+
+/// Make the provider call `call`, timing it, and record it in the usage log
+/// when it fails. A call that answers is recorded by its caller, which knows
+/// what it cost and what it was charged.
+async fn provider_call<T>(
+    host: &TableHost<'_>,
+    kind: ModelKind,
+    provider: &str,
+    model: &str,
+    call: impl std::future::Future<Output = Result<T>>,
+) -> Result<(T, u64)> {
+    let began = std::time::Instant::now();
+    let result = call.await;
+    let elapsed = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match result {
+        Ok(answer) => Ok((answer, elapsed)),
+        Err(e) => {
+            let entry = UsageEntry::failed(provider, model, kind, elapsed, &e, SourceKind::Code);
+            record(host, entry, None);
+            Err(e)
+        }
+    }
+}
+
+/// Debit the payer for a call, if there is one, then record the call: what
+/// the debit charged, or nothing when it failed — the call happened either way.
+async fn charge_and_record(
+    host: &TableHost<'_>,
+    payer: Option<&Payer>,
+    amount: impl FnOnce(&Meter) -> Option<Decimal>,
+    entry: UsageEntry,
+) -> Result<Json> {
+    let Some(payer) = payer else {
+        record(host, entry, None);
+        return Ok(Json::Null);
+    };
+    let debited = debit(
+        host,
+        payer,
+        amount(&payer.meter),
+        &entry.model,
+        entry.usage,
+        entry.cost,
+    )
+    .await;
+    record(host, entry, debited.as_ref().ok().map(|(_, c)| *c));
+    debited.map(|(credits, _)| credits)
 }
 
 /// Refuse a request naming an option its `what` does not take: `audio` sent to
@@ -447,16 +542,30 @@ async fn generate(host: &TableHost<'_>, plan: LlmPlan) -> Result<Json> {
         priced(&connected.prices),
         connected.provider.model(),
     )?;
-    let answer = connected.provider.stream(request).await?.collect().await?;
+    let (answer, elapsed) = provider_call(
+        host,
+        ModelKind::Chat,
+        &provider.name,
+        connected.provider.model(),
+        async { connected.provider.stream(request).await?.collect().await },
+    )
+    .await?;
     let usage = answer.usage;
-    let credits = match &payer {
-        Some(payer) => {
-            let amount = payer.meter.charge(&usage, &connected.prices);
-            let cost = usage.cost(&connected.prices);
-            debit(host, payer, amount, connected.provider.model(), usage, cost).await?
-        }
-        None => Json::Null,
-    };
+    let entry = UsageEntry::of_chat(
+        &provider.name,
+        connected.provider.model(),
+        usage,
+        usage.cost(&connected.prices),
+        elapsed,
+        SourceKind::Code,
+    );
+    let credits = charge_and_record(
+        host,
+        payer.as_ref(),
+        |meter| meter.charge(&usage, &connected.prices),
+        entry,
+    )
+    .await?;
     Ok(json!({
         "text": answer.content,
         "provider": provider.name,
@@ -498,12 +607,22 @@ async fn embed(host: &TableHost<'_>, plan: LlmPlan) -> Result<Json> {
     .await?;
     let payer = payer(host, meter).await?;
     require_priced(payer.as_ref(), model.prices().input.is_some(), &model.name)?;
-    let embedded = sc_llm::embed(&provider, &model, &texts).await?;
-    if let Some(payer) = &payer {
-        let call = &embedded.call;
-        let amount = payer.meter.charge_call(call);
-        debit(host, payer, amount, &model.name, call.usage, call.cost).await?;
-    }
+    let (embedded, _) = provider_call(
+        host,
+        ModelKind::Embedding,
+        &provider.name,
+        &model.name,
+        sc_llm::embed(&provider, &model, &texts),
+    )
+    .await?;
+    let call = &embedded.call;
+    charge_and_record(
+        host,
+        payer.as_ref(),
+        |meter| meter.charge_call(call),
+        UsageEntry::of_call(call, SourceKind::Code),
+    )
+    .await?;
     serde_json::to_value(embedded.vectors).map_err(|e| Error::msg(format!("embed: {e}")))
 }
 
@@ -557,32 +676,31 @@ async fn transcribe(host: &TableHost<'_>, plan: LlmPlan) -> Result<Json> {
             &model.name,
         )?;
     }
-    let transcript = sc_llm::transcribe(&provider, &model, &request).await?;
+    let (transcript, _) = provider_call(
+        host,
+        ModelKind::Transcription,
+        &provider.name,
+        &model.name,
+        sc_llm::transcribe(&provider, &model, &request),
+    )
+    .await?;
     let call = &transcript.call;
+    let entry = UsageEntry::of_call(call, SourceKind::Code);
     let credits = match &payer {
         Some(payer) => {
-            let amount = payer
-                .meter
-                .charge_transcription(transcript.seconds, call)
-                .ok_or_else(|| {
-                    Error::config(format!(
-                        "`{}` reported no duration for this audio, so the transcription could \
-                         not be charged per minute; charge it per dollar or per 1,000 tokens \
-                         as well",
-                        provider.name
-                    ))
-                })?;
-            debit(
-                host,
-                payer,
-                Some(amount),
-                &model.name,
-                call.usage,
-                call.cost,
-            )
-            .await?
+            let Some(amount) = payer.meter.charge_transcription(transcript.seconds, call) else {
+                // Made, and not charged.
+                record(host, entry, None);
+                return Err(Error::config(format!(
+                    "`{}` reported no duration for this audio, so the transcription could \
+                     not be charged per minute; charge it per dollar or per 1,000 tokens \
+                     as well",
+                    provider.name
+                )));
+            };
+            charge_and_record(host, Some(payer), |_| Some(amount), entry).await?
         }
-        None => Json::Null,
+        None => charge_and_record(host, None, |_| None, entry).await?,
     };
     Ok(json!({
         "text": transcript.text,
@@ -694,15 +812,22 @@ async fn speak(host: &TableHost<'_>, plan: LlmPlan) -> Result<Json> {
         model.prices().per_million_characters.is_some(),
         &model.name,
     )?;
-    let speech = sc_llm::speak(&provider, &model, &request).await?;
+    let (speech, _) = provider_call(
+        host,
+        ModelKind::Speech,
+        &provider.name,
+        &model.name,
+        sc_llm::speak(&provider, &model, &request),
+    )
+    .await?;
     let call = &speech.call;
-    let credits = match &payer {
-        Some(payer) => {
-            let amount = payer.meter.charge_call(call);
-            debit(host, payer, amount, &model.name, call.usage, call.cost).await?
-        }
-        None => Json::Null,
-    };
+    let credits = charge_and_record(
+        host,
+        payer.as_ref(),
+        |meter| meter.charge_call(call),
+        UsageEntry::of_call(call, SourceKind::Code),
+    )
+    .await?;
     Ok(json!({
         "base64": BASE64.encode(&speech.bytes),
         "mime": speech.mime_type(),

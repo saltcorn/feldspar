@@ -2,6 +2,176 @@
 
 Changes in reverse chronological order.
 
+## Row API integrity violations: an end-to-end regression test
+
+A user re-reported, against build `bfa57a6` (2026-11-03), that `POST /api/<table>` with a Key to a
+missing row answers 500 with Postgres's German text. That build predates the fix ("Integrity
+violations are a 400 naming the field", commit `f2453e54`); no code change was needed. The fix
+was tested only at `rows::create_row`, so there is now a test through the real router as an
+ordinary user: a Key to a missing row and a duplicate of a field's `UNIQUE` are each a 400 naming
+the field, with no table name, constraint name, SQLSTATE or database text in the body.
+
+- Test: `sc-server` `ownership_enforcement::an_integrity_violation_on_the_row_api_is_a_400_naming_the_field`
+
+## A code query's own time limit (`timeout_ms`)
+
+A code query can now run for up to 60 s instead of a fixed 5 s, like a `run_js_code` trigger. A
+query can now take a recording as a `bytes` body and wait for `llm.transcribe`. Before, that took
+an upload slot, a stored file and an exposed trigger (whose input is JSON only).
+
+- **The setting.** `CustomQuery::timeout_ms` (`sc-api/src/rest/custom.rs`) is optional, and is
+  stored only when set, so queries saved earlier keep the 5 s default and need no migration. A
+  save refuses a value outside 1 to 60000 (`MAX_QUERY_TIMEOUT_MS`, which is
+  `sc_expr::MAX_CODE_TIMEOUT`) and refuses it on a SQL query.
+- **The run.** `TriggerDispatcher::run_query_code` takes the timeout and passes it to
+  `run_js_code` / `run_python_code` as the action's `timeout_ms` setting. `code_body::timeout`
+  bounds it the same way it bounds a trigger's, and the engine enforces it the same way. Both
+  REST paths pass `query.timeout()`: the HTTP call and the live-socket stream opening.
+- **Where it is set.**
+  - `save_api_query` takes `timeout_ms` (null clears it), and `describe_applications` reports it.
+  - The admin query editor has a *Time limit (ms)* field for code queries, translated into the
+    five locales. `customQueries.ts` now reads and writes the field, so saving from the editor
+    keeps a limit set through MCP.
+  - `describeCustomQuery`'s input schema accepts it. `client.ts` is regenerated in all four UIs.
+- **Docs.**
+  - `code_api_js.md` documents the limit and gives a bytes-body transcription query.
+  - The upload-slot dictation example now sets `timeout_ms`; without it, that example also hit
+    the 5 s limit.
+  - The app scaffold's guidance and TECHNICAL_DESIGN §13.4 ("A query's own wall clock") cover it.
+- **Tests.**
+  - `a_code_querys_timeout_is_optional_bounded_and_code_only` (sc-api): stored form, bounds,
+    refused on SQL.
+  - `timeout_ms_is_set_kept_cleared_and_reported` (sc-app MCP).
+  - `a_code_query_runs_for_as_long_as_its_timeout_allows` (sc-server `it`): a public `bytes`
+    POST whose body runs about 5.6 s gets a 503 with the default and a 200 with
+    `timeout_ms: 60000`, and a stated 200 ms limit cuts off a body the default lets finish.
+  - The editor round trip in `customQueries.test.ts`.
+
+## The usage log's other callers, retention and `listLlmUsage` (TODO LU1.4–LU1.7)
+
+LU1 is done. Every LLM provider call the server makes is now a row of `_fd_llm_usage`. Rows
+are kept for `llm_usage_retention_days`, and admins (and MCP clients) read totals with
+`listLlmUsage`.
+
+- **LU1.4 The other callers.**
+  - **Vector fields** (`sc-access/src/vector.rs`). `embed_texts` records each embedding as
+    `source_kind = vector`, with `table.field` as its source and the request's application. That
+    covers `embed_from` on insert and update, `embed_rows` (one row per batch), and a nearest
+    read given text. A failed embedding is recorded too. `embed_texts_metered` (the
+    `similar_rows` tool) does not record, because the run's ledger already does, so the call is
+    not counted twice. These rows have no user: `embed_texts` is not told who made the write or
+    read.
+  - **The translator** (`sc-server/src/translations.rs`). A new `LlmTranslator::logged(catalog,
+    application, user)` records each batch as `translation`, with `en → fr` as its source. The
+    two *Translate missing* handlers use it with the application (none for the instance's
+    catalogue) and the admin. `feldspar i18n translate` builds an unlogged translator and records
+    nothing, as other commands do.
+  - **`testLlmModel`.** The chat probe, and the embedding and speech probes, are recorded as
+    `admin` calls named `test model`, made by the testing admin, answered or failed.
+- **LU1.5 Retention.**
+  - **The setting.** `llm_usage_retention_days` is in the Development settings, default 365.
+    0 keeps every row.
+  - **The pruning.** `sc_llm::prune_llm_usage(catalog, now)` deletes the rows older than that,
+    and `serve` runs it every hour (`llm_usage_cleanup.rs`, alongside the change log cleanup).
+  - **Without settings.** A catalog with no settings table uses the default.
+- **LU1.6 `listLlmUsage`.**
+  - **The endpoint.** `GET /api/llm-usage` is admin-only, and a read-only MCP tool (added to
+    the tag census in `sc-api/src/admin/mod.rs`).
+  - **Filters.** `from` and `to` (a date or an RFC 3339 instant; `to` is exclusive),
+    `application`, `user`, `model`, `kind` and `source_kind`.
+  - **Grouping.** `group_by` takes a comma-separated list of day, model, provider, application
+    (or app), user, kind and source_kind. Groups come back in key order, and a query naming no
+    grouping gets one total.
+  - **What each group holds.** Its `key`, `calls`, `failed`, the tokens, `units`, `cost`,
+    `unpriced` and `credits_charged` (a decimal string).
+  - **Unknown cost.** A group's `cost` is `null` as soon as one call in it that answered had no
+    price, and `unpriced` counts those calls. A failed call counts in `calls` and `failed` but
+    not in the cost.
+  - **How it is computed** (`sc_llm::summarize_llm_usage`, `usage_report.rs`). The filter is
+    SQL. The grouping is done as the rows stream, so a day is the same UTC day on Postgres and on
+    SQLite.
+  - **Clients.** `client.ts` is regenerated in `ui/admin`, `ui/ide`, `ui/builder` and
+    `ui/analytics`.
+- **LU1.7 Docs.**
+  - **TECHNICAL_DESIGN.** §9 has the `_fd_llm_usage` row. §11.1 has a "usage log" section: who
+    records what, with which source; how a call is counted once; retention; `listLlmUsage`; and
+    a Postgres query for cost per day, application and model that replaces reading the run JSON.
+    The code-body `llm` section says each call is logged.
+  - **`code_api_js.md`** tells a body author that calls are logged, and not to keep a usage
+    table of their own.
+- Tests:
+  - `sc-llm`:
+    - `usage_log`: retention (unset is a year, 0 keeps everything, 7 days drops the older rows);
+    - unit tests: unknown cost, failures left out of the cost, the grouping names.
+  - `sc-api` `vector_fields`: a back-fill batch, an insert, a nearest read and a failed
+    embedding are four `vector` rows.
+  - `sc-server`:
+    - `llm_usage`: the translator's answered and failed batches, and nothing from an unlogged
+      translator; `listLlmUsage`'s single total, each grouping, every filter, the unknown-cost
+      total, refusal of bad parameters, and refusal for a non-admin and when signed out;
+    - `llm_provider_admin_api`: the testLlmModel tests also check their usage rows.
+
+## One usage log for every LLM provider call (TODO LU1.1–LU1.3)
+
+Agent steps and code-body `llm.*` calls are now logged together in `_fd_llm_usage`, one row per
+provider call. An admin "Usage" page can sum cost by app, user and model with plain SQL,
+instead of reading `_fd_runs.context->'ledger'`. That ledger only ever covered agents, so an
+application had to keep its own table for `llm.transcribe` and the other calls. The admin
+operation (`listLlmUsage`), retention and the remaining callers follow in LU1.4–LU1.6.
+
+- **LU1.1 The log** (`sc-llm/src/usage.rs`).
+  - **The table.** The bootstrap creates `_fd_llm_usage` and its four indexes: `(at)` and
+    `(application_id, at)`, `(user_id, at)`, `(model, at)`. Nothing else in the schema changes,
+    so there is no migration.
+    - Each row records the provider, model and kind, the `application_id` and `user_id`, and
+      `source_kind` with `source` (an agent row's source is its run id, so it joins to
+      `_fd_runs`).
+    - It also records the token counts, `units`, `cost`, `credits_charged`, `elapsed_ms`,
+      `ok` and `error`.
+    - `cost` is NULL when the model has no prices, never 0. `name` is the agent or trigger that
+      made the call.
+  - **`sc_llm::usage::record`.** It hands a `UsageEntry` to the catalog's `UsageLog` and
+    returns at once. One task drains a bounded queue (4096 entries) and inserts rows in batches
+    of up to 256, on its own connection. The rows therefore survive a rolled-back trigger.
+    When the queue is full the entry is dropped and a warning is logged; the call itself never
+    waits.
+  - **Where it is installed.** The log is a typed catalog extension, so `Catalog::teardown`
+    drops it. The writer holds the catalog only weakly and stops when the queue closes.
+    `feldspar serve` and `feldspar agent` install it with `install_usage_log`. A catalog
+    without it records nothing.
+  - **Reading it back.** `recent_llm_usage` reads rows back; it exists for tests until LU1.6.
+- **LU1.2 Code bodies** (`sc-api/src/code_host/llm.rs`).
+  - `generate`, `embed`, `transcribe` and `speak` each record a row, charged or not.
+  - A charged call's row carries the credits debited.
+  - A call the provider fails is recorded with `ok = false` and its error. A call refused
+    before it reaches the provider is not recorded.
+  - The app comes from the caller or the request's origin, and the user from the caller.
+  - A body run by a trigger is `source_kind = trigger`, with the trigger chain as `source`.
+- **LU1.3 Agents** (`sc-agent/src/driver.rs`, `sc-agent-builtins/src/media.rs`).
+  - Every agent model call already goes through the driver's `charge` or `charge_call`: steps,
+    summaries, a tool's aside, and the media tools' calls. Those two now record the row, with
+    the run id, the agent's name, the run's user and the credits debited. `charge` takes the
+    call's elapsed time for this.
+  - `debit` now returns the amount it charged.
+  - A chat step the provider fails is recorded as failed.
+  - `media.rs` records two cases that never reach the driver: an image or speech call the
+    provider failed, and an image generated outside a run that can charge for it.
+  - A delegated session records its calls under its own run id. The parent's rolled-up
+    `ChildLedger` writes nothing, so a call is never counted twice.
+- Tests:
+  - `sc-llm` unit tests: a full queue drops without waiting, a closed queue, every column
+    written, source kinds round-trip.
+  - `sc-llm` `usage_log`:
+    - entries round-trip on Postgres and on SQLite, with the four indexes present;
+    - a catalog without the log records nothing;
+    - teardown frees the catalog.
+  - `sc-api` `code_host_llm`: a new test records a free chat call, a transcription, a speech
+    call, a provider failure and a triggered embedding, and leaves out a refused call. The
+    charged-call test now also checks `credits_charged`.
+  - `sc-agent` `roles_modes_budgets`: one row per call of a run with an aside and a delegated
+    session, the session's rows under its own run id; a failed step is a failed row.
+  - `sc-server` `catalog_teardown` installs the log and checks that teardown drops it.
+
 ## Transcription models on the Models card, and the audio docs (TODO TR1.5)
 
 - The admin Models card lists a provider's transcription models under their own heading,

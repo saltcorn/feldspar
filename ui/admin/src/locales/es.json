@@ -1871,5 +1871,7 @@
   "Uploader and admins": "Quien sube y administradores",
   "Uploader and {role}": "Quien sube y {role}",
   "The folder's readers": "Los lectores de la carpeta",
-  "Unsafe": "Inseguro"
+  "Unsafe": "Inseguro",
+  "Time limit (ms)": "Límite de tiempo (ms)",
+  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "Cuánto tiempo puede durar una llamada, como máximo {max}. Auméntelo para un código que espera una llamada lenta, como transcribir una grabación."
 }

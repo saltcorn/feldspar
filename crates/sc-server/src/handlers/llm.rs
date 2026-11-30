@@ -1,6 +1,7 @@
 //! LLM providers and their models.
 
 use super::*;
+use sc_llm::{SourceKind, UsageEntry};
 
 /// Register this domain's admin handlers on `reg`.
 #[allow(clippy::too_many_lines)]
@@ -311,6 +312,26 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
     // refusing is the answer to the question that was asked — "does this work?"
     // — and an error response would make the UI show it as a broken request
     // rather than as the diagnostic it is.
+    // The usage log read back as totals (TODO LU1.6).
+    reg.handle(sc_api::handler_ids::LIST_LLM_USAGE, {
+        let catalog = catalog.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            async move {
+                let query = usage_query(|name| {
+                    ctx.query_get(name)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_owned)
+                })?;
+                let groups = sc_llm::summarize_llm_usage(&catalog, &query).await?;
+                Ok(HandlerResponse::ok(Json::Array(
+                    groups.iter().map(usage_group_json).collect(),
+                )))
+            }
+        }
+    });
+
     reg.handle(sc_api::handler_ids::TEST_LLM_MODEL, {
         let catalog = catalog.clone();
         move |ctx| {
@@ -365,10 +386,13 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     config: model_config,
                     ..LlmModelDef::new(provider.id, &name).kind(kind)
                 };
+                // Every probe that reaches the provider is a row of the usage
+                // log (TODO LU1.4): it is a call the provider may bill.
+                let tester = ctx.user().map(User::id);
                 if kind != sc_llm::ModelKind::Chat {
                     sc_llm::validate_model_config(&provider.backend, &model)?;
                     return Ok(HandlerResponse::ok(
-                        test_non_chat_model(&provider, &model).await,
+                        test_non_chat_model(&catalog, &provider, &model, tester).await,
                     ));
                 }
                 // A structurally wrong config is an ordinary `Err`: it is the
@@ -384,6 +408,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 // and a provider that takes it as an invitation to write an
                 // essay would bill the admin for asking.
                 let probe = LlmRequest::prompt("Reply with the single word: ok").max_tokens(16);
+                let began = std::time::Instant::now();
                 let outcome = match connected.provider.stream(probe).await {
                     Ok(stream) => stream.collect().await,
                     // Failing to *start* — a refused connection, a rejected key
@@ -391,6 +416,20 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     // the admin reads it the same way.
                     Err(e) => Err(e),
                 };
+                let elapsed = millis_since(began);
+                let (on, wire) = (&provider.name, connected.provider.model());
+                let entry = match &outcome {
+                    Ok(msg) => UsageEntry::of_chat(
+                        on,
+                        wire,
+                        msg.usage,
+                        msg.usage.cost(&connected.prices),
+                        elapsed,
+                        SourceKind::Admin,
+                    ),
+                    Err(e) => UsageEntry::failed(on, wire, kind, elapsed, e, SourceKind::Admin),
+                };
+                record_test(&catalog, entry, tester);
 
                 Ok(HandlerResponse::ok(match outcome {
                     Ok(msg) => json!({
@@ -458,21 +497,48 @@ async fn require_provider_by_id(catalog: &Catalog, raw: &str) -> Result<LlmProvi
 /// word, and say what came back. An image model is not tested, since every
 /// test would generate (and bill) an image, nor a transcription model, which
 /// would need audio to send.
-async fn test_non_chat_model(provider: &LlmProviderDef, model: &LlmModelDef) -> Json {
+async fn test_non_chat_model(
+    catalog: &Catalog,
+    provider: &LlmProviderDef,
+    model: &LlmModelDef,
+    tester: Option<uuid::Uuid>,
+) -> Json {
     let prices = serde_json::to_value(model.prices()).unwrap_or(Json::Null);
+    let began = std::time::Instant::now();
+    // Record what reached the provider, answered or failed.
+    let logged = |call: Result<&sc_llm::ModelCall, &Error>| {
+        let entry = match call {
+            Ok(call) => UsageEntry::of_call(call, SourceKind::Admin),
+            Err(e) => {
+                let elapsed = millis_since(began);
+                let wire = model.name.trim();
+                UsageEntry::failed(
+                    &provider.name,
+                    wire,
+                    model.kind,
+                    elapsed,
+                    e,
+                    SourceKind::Admin,
+                )
+            }
+        };
+        record_test(catalog, entry, tester);
+    };
     let outcome = match model.kind {
-        sc_llm::ModelKind::Embedding => sc_llm::embed(provider, model, &["ok".to_owned()])
-            .await
-            .map(|e| {
+        sc_llm::ModelKind::Embedding => {
+            let embedded = sc_llm::embed(provider, model, &["ok".to_owned()]).await;
+            logged(embedded.as_ref().map(|e| &e.call));
+            embedded.map(|e| {
                 format!(
                     "a vector of {} dimensions",
                     e.vectors.first().map_or(0, Vec::len)
                 )
-            }),
+            })
+        }
         sc_llm::ModelKind::Speech => {
-            sc_llm::speak(provider, model, &sc_llm::SpeechRequest::new("ok"))
-                .await
-                .map(|s| format!("{} bytes of {} audio", s.bytes.len(), s.format))
+            let spoken = sc_llm::speak(provider, model, &sc_llm::SpeechRequest::new("ok")).await;
+            logged(spoken.as_ref().map(|s| &s.call));
+            spoken.map(|s| format!("{} bytes of {} audio", s.bytes.len(), s.format))
         }
         sc_llm::ModelKind::Transcription => Err(Error::invalid(
             "a transcription model is not tested here, since a test needs audio to send; it \
@@ -499,6 +565,86 @@ async fn test_non_chat_model(provider: &LlmProviderDef, model: &LlmModelDef) -> 
             "prices": prices,
         }),
     }
+}
+
+/// `listLlmUsage`'s query, from its parameters as `param` answers them.
+fn usage_query(param: impl Fn(&str) -> Option<String>) -> Result<sc_llm::UsageQuery> {
+    let instant = |name: &str| -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+        let Some(raw) = param(name) else {
+            return Ok(None);
+        };
+        if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&raw) {
+            return Ok(Some(at.with_timezone(&chrono::Utc)));
+        }
+        chrono::NaiveDate::parse_from_str(&raw, "%Y-%m-%d")
+            .ok()
+            .and_then(|day| day.and_hms_opt(0, 0, 0))
+            .map(|midnight| Some(midnight.and_utc()))
+            .ok_or_else(|| {
+                Error::invalid(format!(
+                    "`{name}` `{raw}` is neither a date (2026-11-01) nor an RFC 3339 instant"
+                ))
+            })
+    };
+    let id = |name: &str| -> Result<Option<uuid::Uuid>> {
+        param(name)
+            .map(|raw| {
+                raw.parse()
+                    .map_err(|_| Error::invalid(format!("`{name}` `{raw}` is not an id")))
+            })
+            .transpose()
+    };
+    let group_by = match param("group_by") {
+        None => Vec::new(),
+        Some(raw) => raw
+            .split(',')
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(sc_llm::UsageGroupBy::parse)
+            .collect::<Result<_>>()?,
+    };
+    Ok(sc_llm::UsageQuery {
+        from: instant("from")?,
+        to: instant("to")?,
+        application: id("application")?,
+        user: id("user")?,
+        model: param("model"),
+        kind: param("kind")
+            .map(|k| sc_llm::ModelKind::parse(&k))
+            .transpose()?,
+        source_kind: param("source_kind")
+            .map(|k| SourceKind::parse(&k))
+            .transpose()?,
+        group_by,
+    })
+}
+
+/// One group of `listLlmUsage`'s answer.
+fn usage_group_json(group: &sc_llm::UsageGroup) -> Json {
+    json!({
+        "key": group.key,
+        "calls": group.calls,
+        "failed": group.failed,
+        "input_tokens": group.input_tokens,
+        "cached_tokens": group.cached_tokens,
+        "output_tokens": group.output_tokens,
+        "units": group.units,
+        "cost": group.cost,
+        "unpriced": group.unpriced,
+        "credits_charged": group.credits_charged.normalize().to_string(),
+    })
+}
+
+/// Record a model test in the usage log, as an `admin` call made by `tester`.
+fn record_test(catalog: &Catalog, entry: UsageEntry, tester: Option<uuid::Uuid>) {
+    let entry = entry
+        .user(tester)
+        .source(None, Some("test model".to_owned()));
+    sc_llm::usage::record(catalog, entry);
+}
+
+fn millis_since(began: std::time::Instant) -> u64 {
+    u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// The agents that call through the LLM provider `id`, by name — what a delete

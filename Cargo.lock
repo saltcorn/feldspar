@@ -9818,6 +9818,7 @@ version = "0.1.6-dev"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "chrono",
  "futures",
  "reqwest",
  "rig-core",
@@ -9826,6 +9827,7 @@ dependencies = [
  "sc-config",
  "sc-db",
  "sc-db-postgres",
+ "sc-db-sqlite",
  "sc-error",
  "sc-log",
  "sc-net",

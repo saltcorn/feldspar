@@ -171,6 +171,7 @@ async fn setup() -> sc_error::Result<(Client, Arc<Catalog>, TestDb)> {
     sc_catalog::bootstrap_file_stores(&catalog).await?;
     sc_llm::bootstrap_llm_providers(&catalog).await?;
     sc_agent::bootstrap_agents(&catalog).await?;
+    sc_llm::install_usage_log(&catalog).await?;
 
     let sessions = Arc::new(SessionStore::default());
     let apps = Arc::new(AppMounts::new(catalog.clone()));
@@ -742,7 +743,7 @@ async fn fetch_models_offers_the_names_that_have_no_row() -> sc_error::Result<()
 
 #[tokio::test]
 async fn testing_a_model_reports_what_it_said_and_what_it_resolved_to() -> sc_error::Result<()> {
-    let (mut client, _catalog, _db) = setup().await?;
+    let (mut client, catalog, _db) = setup().await?;
     let base = stub_provider(200, "text/event-stream", anthropic_answer("ok")).await;
 
     let (status, body) = client
@@ -770,12 +771,30 @@ async fn testing_a_model_reports_what_it_said_and_what_it_resolved_to() -> sc_er
         "{body}"
     );
     assert_eq!(body["prices"]["output"], json!(15.0), "{body}");
+
+    // The probe is a call the provider bills: a row of the usage log, made by
+    // the admin who tested (TODO LU1.4).
+    sc_llm::flush_usage(&catalog).await;
+    let rows = sc_llm::recent_llm_usage(&catalog, 10).await?;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert!(row.ok());
+    assert_eq!(row.source_kind, sc_llm::SourceKind::Admin);
+    assert_eq!(row.name.as_deref(), Some("test model"));
+    assert_eq!(
+        (row.provider.as_str(), row.model.as_str()),
+        ("test", "claude-sonnet-4-5")
+    );
+    assert_eq!((row.usage.input_tokens, row.usage.output_tokens), (8, 2));
+    assert_eq!(row.cost, Some((8.0 * 3.0 + 2.0 * 15.0) / 1_000_000.0));
+    let admin = sc_auth::load_user_by_email(&catalog, "admin@example.com").await?;
+    assert_eq!(row.user_id, admin.map(|u| u.id()));
     Ok(())
 }
 
 #[tokio::test]
 async fn a_rejected_key_is_a_reported_failure_not_a_broken_request() -> sc_error::Result<()> {
-    let (mut client, _catalog, _db) = setup().await?;
+    let (mut client, catalog, _db) = setup().await?;
     let base = stub_provider(
         401,
         "application/json",
@@ -806,6 +825,12 @@ async fn a_rejected_key_is_a_reported_failure_not_a_broken_request() -> sc_error
         message.contains("invalid x-api-key") || message.contains("401"),
         "the provider's own words are the actionable part: {message}"
     );
+    // A refused probe is logged as failed.
+    sc_llm::flush_usage(&catalog).await;
+    let rows = sc_llm::recent_llm_usage(&catalog, 10).await?;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert!(!rows[0].ok());
+    assert_eq!(rows[0].source_kind, sc_llm::SourceKind::Admin);
     Ok(())
 }
 

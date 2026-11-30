@@ -23,8 +23,8 @@ use sc_server::{
 use sc_test_harness::TestDb;
 use tower::ServiceExt;
 
-/// What one test would build — the agents, models and triggers, the workflow
-/// engine, the streams (whose registry is a typed extension on the catalog),
+/// What one test would build — the agents, the LLM usage log, models and
+/// triggers, the workflow engine, the streams (whose registry is a typed extension on the catalog),
 /// the mount registry, the router — exercised once, and the weak ends of the
 /// catalog and the evaluator handed back.
 async fn a_server_test(teardown: bool) -> Result<(Weak<Catalog>, Weak<dyn sc_expr::JsEvaluator>)> {
@@ -38,6 +38,9 @@ async fn a_server_test(teardown: bool) -> Result<(Weak<Catalog>, Weak<dyn sc_exp
     sc_catalog::bootstrap_table_meta(&catalog).await?;
     sc_catalog::bootstrap_field_meta(&catalog).await?;
     let agents = sc_server::install_agents(&catalog).await?;
+    // The LLM usage log (TODO LU1.1): a typed extension whose writer task
+    // holds the catalog weakly, ending when teardown drops the log.
+    sc_llm::install_usage_log(&catalog).await?;
     let models = sc_server::install_models(&catalog, sc_model::DEFAULT_MAX_ROWS).await?;
     let evaluator = default_js_evaluator();
     let weak_evaluator = Arc::downgrade(&evaluator);
@@ -77,6 +80,10 @@ async fn a_server_test(teardown: bool) -> Result<(Weak<Catalog>, Weak<dyn sc_exp
         assert!(
             catalog.extension::<sc_stream::StreamRegistry>().is_none(),
             "teardown empties the extensions with the other services"
+        );
+        assert!(
+            catalog.extension::<sc_llm::UsageLog>().is_none(),
+            "teardown drops the usage log"
         );
     }
     Ok((Arc::downgrade(&catalog), weak_evaluator))

@@ -55,6 +55,8 @@ import {
   returnsApplies,
   returnsError,
   DEFAULT_PUBLIC_RATE,
+  DEFAULT_QUERY_TIMEOUT_MS,
+  MAX_QUERY_TIMEOUT_MS,
   statusSummary,
   type CheckStatus,
   type PayloadType,
@@ -806,6 +808,31 @@ export function QueryEditor({
                   />
                 </Col>
               </Row>
+            )}
+            {isCode(query.language) && (
+              <>
+                <hr className="my-3" />
+                <Form.Group className="mb-0">
+                  <Form.Label className="small mb-1" htmlFor={`${id}-timeout`}>
+                    <T text="Time limit (ms)" />
+                  </Form.Label>
+                  <Form.Control
+                    id={`${id}-timeout`}
+                    type="number"
+                    min={1}
+                    max={MAX_QUERY_TIMEOUT_MS}
+                    value={query.timeoutMs}
+                    placeholder={String(DEFAULT_QUERY_TIMEOUT_MS)}
+                    onChange={(e) => update({ ...query, timeoutMs: e.target.value })}
+                  />
+                  <Form.Text className="small">
+                    {t(
+                      "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.",
+                      { max: MAX_QUERY_TIMEOUT_MS },
+                    )}
+                  </Form.Text>
+                </Form.Group>
+              </>
             )}
           </Panel>
         </Col>

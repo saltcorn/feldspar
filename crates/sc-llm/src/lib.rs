@@ -34,6 +34,9 @@
 //!   generation, text to speech and speech to text against a model row of that
 //!   [`ModelKind`], each returning a [`ModelCall`] to log and charge
 //!   (TODO-agent-skills AS3, TODO TR1).
+//! - The **usage log** ([`usage`]): one `_fd_llm_usage` row per provider call,
+//!   whoever made it, written in the background and pruned past its retention
+//!   (TODO LU1), and read back as totals by [`usage_report`].
 //! - The **host's provider** and the **default provider** ([`host`]): one
 //!   provider may come from `feldspar.toml` instead of a row — usable, listed,
 //!   never editable here — and the admin picks which provider is used when
@@ -84,6 +87,8 @@ mod rig_bridge;
 pub mod speech;
 pub mod storage;
 pub mod transcribe;
+pub mod usage;
+pub mod usage_report;
 
 pub use capabilities::{
     CFG_CONTEXT_WINDOW, CFG_EDIT_FORMAT, CFG_NATIVE_APPLY_PATCH, CFG_PARALLEL_TOOL_CALLS,
@@ -138,3 +143,8 @@ pub use storage::{
     save_llm_model, save_llm_provider,
 };
 pub use transcribe::{MAX_TRANSCRIPTION_BYTES, Transcript, TranscriptionRequest, transcribe};
+pub use usage::{
+    LLM_USAGE_TABLE, SourceKind, UsageEntry, UsageLog, bootstrap_llm_usage, flush_usage,
+    install_usage_log, prune_llm_usage, recent_llm_usage, usage_retention_days,
+};
+pub use usage_report::{UsageGroup, UsageGroupBy, UsageQuery, summarize_llm_usage};
