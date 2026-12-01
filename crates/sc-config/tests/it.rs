@@ -13,5 +13,7 @@
 
 #[path = "acme_cache.rs"]
 mod acme_cache;
+#[path = "branding.rs"]
+mod branding;
 #[path = "config_store.rs"]
 mod config_store;

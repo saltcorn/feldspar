@@ -350,15 +350,34 @@ fn the_logo_is_vendored_and_not_auto_darkened() {
     // brand image, which turns this three-colour logo into a white silhouette.
     // The class is on Tabler's own templates, so it is exactly the thing a
     // copy-paste from them would reintroduce.
+    //
+    // The sidebar and the sign-in page show the configured icon when there is
+    // one (Settings → System), through `<BrandIcon>`, which falls back to
+    // `<SaltcornLogo>`; the first-user page, before anybody could configure
+    // one, shows the logo directly.
     let app = read("src/App.tsx");
-    for (file, source) in [
-        ("App.tsx", &app),
-        ("screens/Login.tsx", &read("src/screens/Login.tsx")),
-        ("screens/FirstUser.tsx", &read("src/screens/FirstUser.tsx")),
+    let branding = read("src/branding.tsx");
+    assert!(
+        branding.contains("<SaltcornLogo"),
+        "branding.tsx's <BrandIcon> should fall back to <SaltcornLogo>"
+    );
+    for (file, source, logo) in [
+        ("App.tsx", &app, "<BrandIcon"),
+        (
+            "screens/Login.tsx",
+            &read("src/screens/Login.tsx"),
+            "<BrandIcon",
+        ),
+        (
+            "screens/FirstUser.tsx",
+            &read("src/screens/FirstUser.tsx"),
+            "SaltcornLogo",
+        ),
+        ("branding.tsx", &branding, "<SaltcornLogo"),
     ] {
         assert!(
-            source.contains("SaltcornLogo"),
-            "{file} should show the logo via <SaltcornLogo>"
+            source.contains(logo),
+            "{file} should show the logo via {logo}>"
         );
         // Only in a `className`: the class is named in prose in these files
         // (explaining why it is absent), and that mention is not a use of it.

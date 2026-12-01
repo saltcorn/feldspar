@@ -2,6 +2,40 @@
 
 Changes in reverse chronological order.
 
+## Admin UI branding: a name and icon for the sidebar and sign-in page
+
+An admin can now replace "Saltcorn Feldspar" and its mark at the top of the admin UI's sidebar and
+on its sign-in page with an installation's own name and icon. A **Branding** card at the top of
+Settings → System edits them. The browser tab's product name follows the name. With nothing set,
+the admin UI looks exactly as it did before.
+
+- **Where it is stored.** Two new internal keys in `_fd_config` (`sc-config/src/branding.rs`):
+  `admin_brand_name` (text, at most 60 characters) and `admin_brand_icon` (JSON
+  `{mime, data, version}`, the bytes base64). The branding belongs to the installation, not to an
+  application, and the sign-in page needs it before anyone is signed in, so it is a setting rather
+  than an application's `site_name` or a file in a file store. As a row, it is the same on every
+  node and travels in a backup.
+- **The icon.** A PNG, JPEG, GIF, WebP or SVG file of at most 256 KiB. Its type is read from its
+  bytes (`sniff_image`), not taken from the upload. `version` is a digest of the bytes.
+- **The API.** `authStatus` now carries `branding: {name, icon_url}`, each `null` for the default.
+  A branding it cannot read is the default rather than a failed status. Three admin-only
+  endpoints: `setBrandName` (`PUT /api/branding/name`), `setBrandIcon`
+  (`PUT /api/branding/icon`, base64) and `deleteBrandIcon` (`DELETE /api/branding/icon`).
+  `client.ts` is regenerated in all four UIs.
+- **Serving the icon.** A new public raw route, `GET /_feldspar/branding/icon`
+  (`sc-server/src/branding.rs`). Asked for at its current `?v=`, it is cached as `immutable`;
+  otherwise it answers `no-cache`. It is served with `nosniff` and a `sandbox` CSP, so an SVG
+  opened in a tab of its own runs nothing.
+- **The SPA.** `ui/admin/src/branding.tsx` holds a context, plus `BrandIcon` / `BrandName`, which
+  fall back to `SaltcornLogo` and the two-line wordmark. `App.tsx` uses them in the sidebar and
+  `screens/Login.tsx` on the sign-in page. `screens/BrandingPanel.tsx` is the card. The new
+  strings are translated in the five catalogues.
+- **Compatibility.** Additive only: new keys and a new response field, so no migration.
+- Tests: `sc-config` `branding::*` (unit, and against Postgres), `sc-server`
+  `admin_branding::an_admin_brands_the_admin_ui_and_the_sign_in_page_shows_it`, `ui/admin`
+  `branding.test.tsx`. `raw_routes`' pinned list gains the icon route, and `admin_theme` now
+  checks that the logo is reached through `BrandIcon`.
+
 ## Row API integrity violations: an end-to-end regression test
 
 A user re-reported, against build `bfa57a6` (2026-11-03), that `POST /api/<table>` with a Key to a

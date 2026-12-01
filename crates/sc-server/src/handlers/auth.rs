@@ -27,6 +27,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     _ => false,
                 };
                 let locales = sc_i18n::active();
+                let branding = crate::branding::branding_json_or_default(&catalog).await;
                 Ok(HandlerResponse::ok(json!({
                     "any_user_exists": exists,
                     "first_user_token_required": token_required,
@@ -41,6 +42,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                             .collect::<Vec<_>>(),
                     },
                     "onboarding_pending": onboarding_pending,
+                    "branding": branding,
                 })))
             }
         }

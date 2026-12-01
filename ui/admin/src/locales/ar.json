@@ -1951,5 +1951,12 @@
   "The folder's readers": "قرّاء المجلد",
   "Unsafe": "غير آمن",
   "Time limit (ms)": "المهلة الزمنية (مللي ثانية)",
-  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "المدة التي يمكن أن يستغرقها استدعاء واحد، بحد أقصى {max}. زِدها للشيفرة التي تنتظر استدعاءً بطيئًا، مثل تفريغ تسجيل صوتي."
+  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "المدة التي يمكن أن يستغرقها استدعاء واحد، بحد أقصى {max}. زِدها للشيفرة التي تنتظر استدعاءً بطيئًا، مثل تفريغ تسجيل صوتي.",
+  "Branding": "العلامة التجارية",
+  "The name and icon at the top of the sidebar and on the sign-in page. Leave them unset for Saltcorn Feldspar's.": "الاسم والأيقونة في أعلى الشريط الجانبي وفي صفحة تسجيل الدخول. اتركهما فارغين لاستخدام اسم وأيقونة Saltcorn Feldspar.",
+  "A PNG, JPEG, GIF, WebP or SVG image of at most 256 KiB; a square one fits best.": "صورة PNG أو JPEG أو GIF أو WebP أو SVG لا يتجاوز حجمها 256 كيلوبايت؛ والصورة المربعة هي الأنسب.",
+  "Could not save the branding.": "تعذّر حفظ العلامة التجارية.",
+  "The icon is empty.": "الأيقونة فارغة.",
+  "The icon is {size} KiB; the most an icon may be is {max} KiB.": "حجم الأيقونة {size} كيلوبايت؛ والحد الأقصى لحجم الأيقونة {max} كيلوبايت.",
+  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "يجب أن تكون الأيقونة صورة PNG أو JPEG أو GIF أو WebP أو SVG."
 }

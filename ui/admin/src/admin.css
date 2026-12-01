@@ -99,6 +99,37 @@ div.navbar-brand>a>div>div>div.feldspar-label {
   font-weight: 700;
 }
 
+/* A configured name (Settings → System) in place of the two-line wordmark:
+   one line, cut short rather than pushing the fold button out of the sidebar. */
+div.navbar-brand>a>div>div.sidebar-wide-only:has(> div.brand-name) {
+  align-self: center;
+}
+
+div.navbar-brand>a>div>div>div.brand-name {
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.25;
+  max-width: 9.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+div.login-logo div.brand-name {
+  font-weight: 700;
+  font-size: 24px;
+}
+
+.brand-icon-preview {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* An uploaded icon keeps its proportions in the space the mark had. */
+.navbar-brand-image[src^="/_feldspar/branding/"] {
+  object-fit: contain;
+}
+
 div.login-logo div.saltcorn-label {
   font-size: 14px;
   font-weight: 300;

@@ -1821,5 +1821,12 @@
   "The folder's readers": "文件夹的读者",
   "Unsafe": "不安全",
   "Time limit (ms)": "时间限制（毫秒）",
-  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "一次调用最多可运行的时间，最多 {max}。若代码需要等待较慢的调用（例如转写录音），请调高此值。"
+  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "一次调用最多可运行的时间，最多 {max}。若代码需要等待较慢的调用（例如转写录音），请调高此值。",
+  "Branding": "品牌",
+  "The name and icon at the top of the sidebar and on the sign-in page. Leave them unset for Saltcorn Feldspar's.": "侧边栏顶部和登录页面上显示的名称和图标。留空则使用 Saltcorn Feldspar 的名称和图标。",
+  "A PNG, JPEG, GIF, WebP or SVG image of at most 256 KiB; a square one fits best.": "PNG、JPEG、GIF、WebP 或 SVG 图像，最大 256 KiB；正方形图像效果最佳。",
+  "Could not save the branding.": "无法保存品牌设置。",
+  "The icon is empty.": "图标为空。",
+  "The icon is {size} KiB; the most an icon may be is {max} KiB.": "图标大小为 {size} KiB；图标最大为 {max} KiB。",
+  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "图标必须是 PNG、JPEG、GIF、WebP 或 SVG 图像。"
 }

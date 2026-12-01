@@ -30,6 +30,15 @@ import { AdminNotices } from "./AdminNotices";
 import { PoppedChats } from "./PoppedChats";
 import { useChatWindows } from "./chatWindows";
 import type { AuthStatusResponse } from "./client";
+import {
+  BrandIcon,
+  BrandName,
+  BrandingProvider,
+  applyBrandingTitle,
+  normaliseBranding,
+  useBranding,
+  type Branding,
+} from "./branding";
 import { showAppOutcome } from "./appActions";
 import { AppOutcomeToast, ApplicationsNav } from "./AppSidebar";
 import {
@@ -49,7 +58,6 @@ import {
   IconSun,
   IconTable,
   IconUsers,
-  SaltcornLogo,
 } from "./icons";
 import { I18nProvider } from "./i18n";
 import { useFoldedSidebar, useTheme } from "./layout";
@@ -148,12 +156,21 @@ export function claudeUrl(store: string, app: string): string {
 export function App() {
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The admin UI's name and icon: from `authStatus`, then from the Branding
+  // card when an admin changes them (Settings → System).
+  const [branding, setBrandingState] = useState<Branding>(normaliseBranding(null));
+  const setBranding = useCallback((next: Branding) => {
+    const branding = normaliseBranding(next);
+    applyBrandingTitle(branding);
+    setBrandingState(branding);
+  }, []);
 
   // Returns what it read (`null` when it could not), for the sign-in screen to
   // check that the session it just started is the one the server now sees.
   const refresh = useCallback(async (): Promise<AuthStatusResponse | null> => {
     try {
       const next = await api.authStatus();
+      setBranding(normaliseBranding(next.branding));
       setStatus(next);
       setError(null);
       return next;
@@ -161,7 +178,7 @@ export function App() {
       setError("Could not reach the server. Is it running?");
       return null;
     }
-  }, []);
+  }, [setBranding]);
 
   useEffect(() => {
     void refresh();
@@ -193,6 +210,7 @@ export function App() {
   // too, and it has a language.
   return (
     <I18nProvider locale={status.locales?.current ?? "en"}>
+      <BrandingProvider value={{ branding, setBranding }}>
       {!status.any_user_exists ? (
         <FirstUser
           tokenRequired={status.first_user_token_required}
@@ -208,6 +226,7 @@ export function App() {
           onLogout={refresh}
         />
       )}
+      </BrandingProvider>
     </I18nProvider>
   );
 }
@@ -429,6 +448,7 @@ function Shell({
   const [menuOpen, setMenuOpen] = useState(false);
   const [theme, toggleTheme] = useTheme();
   const [folded, toggleFolded] = useFoldedSidebar();
+  const { branding } = useBranding();
   // A docked chat covers the bottom-right corner of whatever is underneath it.
   // For most screens that is an overlay doing what an overlay does; for the
   // chat *screen* it would be a window sitting on the send button of the page's
@@ -533,17 +553,12 @@ function Shell({
               title={t("Home")}
             >
               <div className="d-flex">
-                <SaltcornLogo />
+                <BrandIcon branding={branding} />
                 {/* The wordmark is the widest thing in the sidebar; folded, the
                     rail is the logo mark's width and Tabler would crop this to
                     the stems of its first two letters. */}
                 <div className="ms-2 sidebar-wide-only">
-                  <div className="saltcorn-label">
-                    <T text="Saltcorn" />
-                  </div>
-                  <div className="feldspar-label">
-                    <T text="Feldspar" />
-                  </div>
+                  <BrandName branding={branding} />
                 </div>
               </div>
             </a>

@@ -1847,5 +1847,12 @@
   "The folder's readers": "Die Leser des Ordners",
   "Unsafe": "Unsicher",
   "Time limit (ms)": "Zeitlimit (ms)",
-  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "Wie lange ein Aufruf laufen darf, höchstens {max}. Erhöhen Sie es für Code, der auf einen langsamen Aufruf wartet, etwa das Transkribieren einer Aufnahme."
+  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "Wie lange ein Aufruf laufen darf, höchstens {max}. Erhöhen Sie es für Code, der auf einen langsamen Aufruf wartet, etwa das Transkribieren einer Aufnahme.",
+  "Branding": "Branding",
+  "The name and icon at the top of the sidebar and on the sign-in page. Leave them unset for Saltcorn Feldspar's.": "Der Name und das Symbol oben in der Seitenleiste und auf der Anmeldeseite. Leer lassen für die von Saltcorn Feldspar.",
+  "A PNG, JPEG, GIF, WebP or SVG image of at most 256 KiB; a square one fits best.": "Ein PNG-, JPEG-, GIF-, WebP- oder SVG-Bild von höchstens 256 KiB; ein quadratisches passt am besten.",
+  "Could not save the branding.": "Das Branding konnte nicht gespeichert werden.",
+  "The icon is empty.": "Das Symbol ist leer.",
+  "The icon is {size} KiB; the most an icon may be is {max} KiB.": "Das Symbol ist {size} KiB groß; ein Symbol darf höchstens {max} KiB groß sein.",
+  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "Das Symbol muss ein PNG-, JPEG-, GIF-, WebP- oder SVG-Bild sein."
 }
