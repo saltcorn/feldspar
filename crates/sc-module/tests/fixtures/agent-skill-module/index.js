@@ -3,7 +3,7 @@
 //
 // `notes` keeps notes in the `notes` table. `save_note` writes one and changes things,
 // `count_notes` reads them through `db` and only looks, and `wipe_notes` is for an administrator
-// at the console only. Its session header counts the notes. The second skill has no name, which
+// at the console only. `which_run` answers the run it was called in. Its session header counts the notes. The second skill has no name, which
 // is an issue on the card.
 const Table = require("@saltcorn/data/models/table");
 
@@ -48,6 +48,12 @@ class NotesSkill {
         function: { name: "count_notes", description: "Count the notes" },
         // `db`, the code bodies' chain, as the run's caller.
         process: async (_args, { db, user }) => ({ count: await db.notes.count(), user: user && user.email }),
+      },
+      {
+        type: "function",
+        function: { name: "which_run", description: "Say which run this is" },
+        // `run`: its id, and what this module started it with (`skill_context`).
+        process: async (_args, { run }) => run,
       },
     ];
   }

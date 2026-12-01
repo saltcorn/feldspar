@@ -32,6 +32,17 @@ module.exports = {
     },
     {
       method: "get",
+      url: "/agents",
+      callback: (req, res) => answer(res, req.feldspar.agents.list()),
+    },
+    {
+      method: "post",
+      url: "/agents/:name/traits",
+      callback: (req, res) =>
+        answer(res, req.feldspar.agents.addTraits(req.params.name, req.body.traits)),
+    },
+    {
+      method: "get",
       url: "/agents/:name",
       callback: (req, res) => answer(res, req.feldspar.agents.get(req.params.name)),
     },

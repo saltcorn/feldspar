@@ -127,7 +127,7 @@ export const onboardingEffects: OnboardingFx = {
     noteApplicationsChanged();
   },
 
-  async constructApplication({ name, provider }) {
+  async constructApplication({ name, agent }) {
     if (!constructorState(await api.listModules()).installed) {
       throw new Error(
         "Plan & build is the App Constructor module, which is not installed. Install it first (Settings → Modules → Bundled modules).",
@@ -135,7 +135,7 @@ export const onboardingEffects: OnboardingFx = {
     }
     const app = await onboardingEffects.createApplication({ name, framework: REACT });
     try {
-      await createConstruction(app.id, provider);
+      await createConstruction(app.id, agent);
     } catch (err) {
       // An application with no construction is not what was asked for, and
       // left behind it would be a second one after the corrected attempt.

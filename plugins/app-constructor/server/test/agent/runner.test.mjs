@@ -23,7 +23,7 @@ async function running(env, kind = "data_model") {
   const saved = await call(env, "POST", `${env.base}/phases`, { phases: [phase("Data model")] });
   const phaseId = saved.body.phases[0].id;
   const [t] = await store.saveTasks(env.db, env.app.id, phaseId, [{ kind, title: "Tables", brief: "Make them", depends_on: [] }]);
-  const authority = await env.agents.api.start({ agent: "constructor-crm", prompt: "plan", description: "the admin's" });
+  const authority = await env.agents.api.start({ agent: "planner", prompt: "plan", description: "the admin's" });
   await store.markRunning(env.db, env.app.id, "11111111-1111-4111-8111-111111111111", null, authority.id);
   return { task: t, authority };
 }
@@ -33,7 +33,7 @@ test("a restart resumes the running task, driving its run on, without starting a
   const { task, authority } = await running(env);
   // Its model never answers in this life: what it does once driven on is `leave`'s.
   env.script = () => new Promise(() => {});
-  const left = await env.agents.api.start({ agent: "constructor-crm", prompt: "the task", on_behalf_of: authority.id });
+  const left = await env.agents.api.start({ agent: "planner", prompt: "the task", on_behalf_of: authority.id });
   env.script = null;
   env.agents.leave(left.id, { answer: "Made the tables.", messages: [{ role: "tool_result", name: "edit_schema", content: JSON.stringify({ applied: true, tables_created: ["contacts"] }) }] });
   await store.updateTask(env.db, { ...task, status: "running", runs: [left.id] });
@@ -149,7 +149,7 @@ test("run on a construction whose task still runs follows that run, without star
   const { task, authority } = await running(env);
   // The task's run is still going, but the construction was marked failed meanwhile.
   env.script = () => new Promise(() => {});
-  const left = await env.agents.api.start({ agent: "constructor-crm", prompt: "the task", on_behalf_of: authority.id });
+  const left = await env.agents.api.start({ agent: "planner", prompt: "the task", on_behalf_of: authority.id });
   env.script = null;
   env.agents.leave(left.id, { answer: "Made the tables." });
   await store.updateTask(env.db, { ...task, status: "running", runs: [left.id] });
@@ -192,7 +192,7 @@ test("stop right after a restart puts the task back, even if the runner scans me
   const { task, authority } = await running(env);
   // A restart left the task's run live with nothing driving it, and no driver for the construction.
   env.script = () => new Promise(() => {});
-  const left = await env.agents.api.start({ agent: "constructor-crm", prompt: "the task", on_behalf_of: authority.id });
+  const left = await env.agents.api.start({ agent: "planner", prompt: "the task", on_behalf_of: authority.id });
   env.agents.runs.get(left.id).driven = false;
   await store.updateTask(env.db, { ...task, status: "running", runs: [left.id] });
   // The runner scans while the stop is under way: just as the stop reads the task's run.
@@ -219,7 +219,7 @@ test("stop just as a driver takes up a restarted task puts the task back and abo
   const { task, authority } = await running(env);
   // A restart left the task's run live with nothing driving it.
   env.script = () => new Promise(() => {});
-  const left = await env.agents.api.start({ agent: "constructor-crm", prompt: "the task", on_behalf_of: authority.id });
+  const left = await env.agents.api.start({ agent: "planner", prompt: "the task", on_behalf_of: authority.id });
   env.agents.runs.get(left.id).driven = false;
   await store.updateTask(env.db, { ...task, status: "running", runs: [left.id] });
   // The driver starts, and the stop comes before it has taken up the task's run.

@@ -752,7 +752,7 @@ The prompt and the tools are asked of an instance made with the agent's settings
 is saved and when it loads, so they may depend on the settings. What `process` returns is what
 the model reads, and a throw is read as the tool's error, which the model can act on.
 
-This system adds four things to Saltcorn 1's skills, and a skill that uses none of them works as
+This system adds five things to Saltcorn 1's skills, and a skill that uses none of them works as
 it did there:
 
 - **`db`.** A tool runs **as the person the agent is working for**. `process` gets `db`, the same
@@ -764,8 +764,19 @@ it did there:
   Such a tool is offered only to an administrator working at the admin console. It is withheld
   from everyone else, and from a run a trigger or an application's page started, because someone
   else wrote that run's prompt. It is refused if called anyway.
-- **`sessionHeader({ db, user })`**, asked at the start of every session. The prompt is the same
-  for every session of an agent, so the header is where a skill says how things stand now.
+- **`sessionHeader({ db, user, run })`**, asked at the start of every session. The prompt is the
+  same for every session of an agent, so the header is where a skill says how things stand now.
+- **`run`**, beside `db` in `process` and the session header: `{ id, context }`. `context` is what
+  your module passed as `skill_context` when it started the run (Step 13), and `null` for any other
+  run, such as a person's chat. A skill finds what the run works on from there, rather than from
+  its settings, so one agent can serve many records:
+
+  ```js
+  process: async (args, { db, run }) => {
+    if (!run.context) throw new Error("this tool works only in the runs the notes screen starts");
+    await db.notes.insert({ topic: run.context.topic, text: args.text });
+  },
+  ```
 
 A skill whose name is already taken, by a built-in or by another module, is not installed, and
 the server says so. Removing the module takes the skill away, and an agent that still names it
@@ -804,9 +815,18 @@ module.exports = {
 
 A run is `{ id, agent, state, live, driven, conclusion, answer, error, … }`. `wait` returns
 after at most a minute, ended or not, so long work waits in a loop. `messages(id)` is the run's
-transcript, `abort(id)` stops it, and `remove(name)` deletes an agent the module made. A module
-may change and delete only the agents it made, and read only the runs it started. Making and
-changing agents takes an administrator.
+transcript, `abort(id)` stops it, and `remove(name)` deletes an agent the module made. `list()`
+answers every agent. A module may change and delete only the agents it made, and read only the
+runs it started. Making and changing agents takes an administrator.
+
+`start` also takes `skill_context`, any JSON your module's own agent skills read as
+`run.context` (Step 12), such as which record the run works on:
+`agents.start({ agent, prompt, skill_context: { topic: 7 } })`.
+
+`addTraits(name, [{ trait, config }])` gives any agent, the admin's too, the traits it does not
+have yet. It is for a button an administrator presses, saying what it adds; a service may not
+call it. That is how a module lets the admin pick their own agent and then equips it, instead of
+making one behind their back.
 
 A service reaches the same thing as `ctx.agents`, but it has no caller of its own, so it starts
 a run **on behalf of** an earlier one the module started: `ctx.agents.start({ agent, prompt,
@@ -846,13 +866,18 @@ application's attributes, and `apps.get(...)` reads it back in `settings`:
 ```js
 application_settings: [
   { name: "notes_provider", label: "Notes provider", kind: "llm_provider", frameworks: ["react"] },
+  { name: "notes_agent", label: "Notes agent", kind: "agent", traits: ["bash"] },
   { name: "notes_on", label: "Keep notes", kind: "switch" },
 ],
 ```
 
-`kind` is `text`, `switch` or `llm_provider` (a choice of the LLM providers; `agents.providers()`
-lists them with their default chat model). `frameworks` limits a field to applications on
-those frameworks. The fields appear on the application's Development settings.
+`kind` is `text`, `switch`, `llm_provider` (a choice of the LLM providers; `agents.providers()`
+lists them with their default chat model) or `agent` (a choice of the agents, stored by name; `traits` offers only the agents that have
+all of them).
+`frameworks` limits a field to applications on those frameworks. The fields appear on the
+application's Development settings. A module changes one of its own settings with
+`apps.setSetting(app, name, value)` (`null` clears it), so its own screen can offer the same
+choice; it may not set another module's.
 
 A module that keeps something for each application cleans it up when the application is
 deleted, with a hook:

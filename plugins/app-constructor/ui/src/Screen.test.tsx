@@ -87,6 +87,13 @@ function fakeHost(loaded: Construction | number, path = "") {
       if (p.endsWith("/stop"))
         return construction({ status: "stopped", error: "stopped by you" });
       if (p.endsWith("/retry")) throw new Error("The construction is running");
+      if (p.endsWith("/agent"))
+        return {
+          agent: "planner",
+          agents: [
+            { id: "1", name: "planner", description: "", provider: "house", model: null, missing: [] },
+          ],
+        };
       return typeof loaded === "number" ? construction() : loaded;
     }),
   };
@@ -220,6 +227,44 @@ describe("the mounted screen", () => {
     expect(element.textContent).toContain(
       "This phase is not part of the plan any more."
     );
+  });
+
+  it("disables Run while the agent lacks the tools, and adds them from the warning", async () => {
+    const { host, requests } = fakeHost(construction(), "/phases/4");
+    const answer = host.json;
+    let missing = ["constructor"];
+    host.json = vi.fn(async (p: string, init?: RequestInit) => {
+      if (p.endsWith("/agent/tools")) missing = [];
+      const answered = await answer(p, init);
+      return p.includes("/agent")
+        ? {
+            agent: "planner",
+            agents: [{ id: "1", name: "planner", description: "", provider: "house", model: null, missing }],
+          }
+        : answered;
+    }) as Host["json"];
+    await show(host);
+    expect(element.textContent).toContain("The agent planner lacks the Plan & build tools.");
+    expect(button("Run").disabled).toBe(true);
+    await act(async () => button("Add the Plan & build tools").click());
+    await settle();
+    expect(requests[requests.length - 1]).toEqual({
+      path: "/applications/a1/construction/agent/tools",
+      method: "POST",
+      body: {},
+    });
+    expect(element.textContent).not.toContain("lacks the Plan & build tools");
+    expect(button("Run").disabled).toBe(false);
+  });
+
+  it("disables Run on a built phase, as running it again changes nothing", async () => {
+    const built = construction();
+    built.phases[0].status = "done";
+    built.phases[0].tasks[0].status = "done";
+    const { host } = fakeHost(built, "/phases/4");
+    await show(host);
+    expect(button("Run").disabled).toBe(true);
+    expect(button("Run").title).toBe("This phase is built; running it again changes nothing.");
   });
 
   it("says so for a path it does not have", async () => {

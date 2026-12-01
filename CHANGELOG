@@ -2,6 +2,23 @@
 
 Changes in reverse chronological order.
 
+## Runs: each tool call's time, and a token profile
+
+A run's page now shows how long its tool calls took. In "What it did", each tool badge shows the
+time of its call, or of its calls together when the agent called the tool several times in a row,
+and each call's details show its own time.
+
+A new **Token profile** page, opened from a run's page, shows where the run's tokens went: by
+tool, its heaviest tool calls, and each model call as the provider reported it. A tool call costs
+tokens twice: the arguments the model writes, and its result, which every later model call reads
+again as input until it is elided or summarised. The profile estimates both, since providers
+report tokens per model call only, and shows how much of the run's input was tool results. Runs
+from before this change show no times and only the model calls.
+
+Tests: `crates/sc-agent/src/machine.rs` (unit), `crates/sc-agent/tests/agent_loop.rs`,
+`ui/admin/src/tokenProfile.test.ts`, `ui/admin/src/runStory.test.ts`,
+`ui/admin/src/agentChat.test.ts`, `ui/admin/src/screens/RunPanel.test.tsx`.
+
 ## Plan & build as a bundled module
 
 The App Constructor is now a bundled module, **App Constructor (Plan & build)**, installed
@@ -11,13 +28,20 @@ and the runner plans each phase's tasks and builds them one by one with the cons
 and the application's builder agent, building the application after each feature. Stop, retry,
 skip, planning one phase and feedback on a built phase work as before, and a construction that
 was running when the server stopped carries on when it starts. Its screen is in the
-application's sidebar, and the LLM provider it uses is on the application's settings. Deleting
-an application deletes its construction and the agent made for it. Installing it grants the
-module the right to run agents with the admin's console tools and to build applications.
+application's sidebar. You choose the agent that plans and builds, on the application's
+Development tab or in Plan & build's new Settings tab, so its provider and its model for each use
+are the agent's own. The Development tab offers only agents with the Plan & build tools; Settings
+lists every agent, shows which tools it lacks and adds them at the press of a button, and Plan &
+build never makes or deletes an agent itself. Until a usable agent is chosen, the buttons that
+start it are disabled and a warning says why, with the button to add the tools where that is all
+that is missing. A phase that is already built has its Run disabled, since nothing finished runs
+again. One agent can plan and build any
+number of applications. Deleting an application deletes its construction. Installing it grants
+the module the right to run agents with the admin's console tools and to build applications.
 
 The built-in Plan & build is gone, so Plan & build needs the module. Creating an application
-from a description offers to install it when it is missing, and the home page reads the
-constructions from it.
+from a description offers to install it when it is missing and asks for the agent, and the home
+page reads the constructions from it.
 
 Tests: `plugins/app-constructor/server/test/`, `plugins/app-constructor/ui/src/*.test.ts(x)`,
 `crates/sc-server/tests/app_constructor_module.rs`,
@@ -65,12 +89,14 @@ tutorial.
 
 A module can also clean up after a deleted application: its `on_application_deleted` hook is
 called with the application as it was, and deletes what the module kept for it. A module can add
-fields to an application's settings form (a text, a switch or a choice of LLM provider), which
-the form shows with its development settings, and list the LLM providers with their default
-models.
+fields to an application's settings form (a text, a switch, a choice of LLM provider or a choice
+of agent, optionally only agents with the traits it names), which the form shows with its
+development settings, change its own fields, and list
+the LLM providers with their default models.
 
 Tests: `crates/sc-server/tests/module_apps.rs`, `crates/sc-server/tests/module_agent_runs.rs`,
-`crates/sc-module/src/permissions.rs`, `ui/admin/src/modules.test.ts`.
+`crates/sc-module/src/permissions.rs`, `ui/admin/src/modules.test.ts`,
+`ui/admin/src/screens/ModuleSettingField.test.tsx`.
 
 ## Modules can make agents and run them
 
@@ -81,8 +107,10 @@ the module started earlier, and picks up a run a restart left behind. This needs
 permission, which an admin grants on the module's card. With `run`, each run acts for whoever
 asked. With `console`, a run an administrator starts also gets the admin console's tools, which
 an agent that builds an application needs. A module may change and delete only the agents it
-made, and read only the runs it started. Making agents takes an administrator. See Step 13 of
-the modules tutorial.
+made, and read only the runs it started. Making agents takes an administrator. A module can
+also list the agents, start a run with a context its own agent skills read, and, when an
+administrator presses a button for it, add the traits an agent lacks to any agent. See Step 13
+of the modules tutorial.
 
 Tests: `crates/sc-server/tests/module_agent_runs.rs`, `crates/sc-module/src/permissions.rs`,
 `crates/sc-server/src/module_agents.rs`, `ui/admin/src/modules.test.ts`.
@@ -95,8 +123,9 @@ ownership rules. A tool that says `mutates: true` is offered only to an agent th
 one that plans or explores. A skill with `static admin_only = true`, or a tool with `admin_only:
 true`, is offered only to an administrator at the admin console, never to a run a trigger or an
 application's page started, and is refused if called anyway. A skill with a `sessionHeader()`
-says at the start of every session how things stand. A skill that uses none of them works as
-before. A skill named `constructor` now loads; it was refused as a duplicate. This is the first
+says at the start of every session how things stand. A tool knows its run, and what its module
+started the run with, so one agent can work for many records. A skill that uses none of them
+works as before. A skill named `constructor` now loads; it was refused as a duplicate. This is the first
 step in moving the App Constructor out of the core into a module of its own. See Step 12 of the
 modules tutorial.
 

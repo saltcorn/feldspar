@@ -189,6 +189,7 @@ async fn the_bundled_bash_module_supplies_the_run_bash_agent_skill() {
     let admin = SkillCaller {
         user: Some(json!({ "id": "u-1", "role": 1 })),
         admin: Some(sc_proc::AdminProof::vouched(Some("u-1".into()), "a test")),
+        run: serde_json::Value::Null,
     };
     let answer = skill
         .call(&config, "run_bash", &args, &admin, CallHosts::default())

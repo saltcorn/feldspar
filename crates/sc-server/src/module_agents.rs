@@ -34,8 +34,7 @@ use std::time::Duration;
 
 use sc_action::TriggerDispatcher;
 use sc_agent::{
-    Agent, ModelRole, Run, RunCaller, RunId, RunMode, Runner, abort_run, load_run,
-    save_run,
+    Agent, ModelRole, Run, RunCaller, RunId, RunMode, Runner, abort_run, load_run, save_run,
 };
 use sc_catalog::{Catalog, Principal};
 use sc_error::{Error, Result};
@@ -52,6 +51,23 @@ pub const MODULE_ATTR: &str = "module";
 /// The attribute a module's run carries saying whose authority it acts with:
 /// `console` or `user`.
 const AUTHORITY_ATTR: &str = "module_authority";
+/// The attribute a module's run carries with what the module told its own
+/// agent skills about it (`skill_context` at `start`), such as which record the
+/// run works on. Only that module's skills are given it ([`skill_context`]).
+pub const SKILL_CONTEXT_ATTR: &str = "skill_context";
+
+/// What module `module` started the run with `attributes` to tell its own
+/// skills (`skill_context` at `start`), or `null`: for a run another module
+/// started, or none did, a skill learns nothing.
+pub fn skill_context(attributes: &sc_types::Attrs, module: &str) -> Json {
+    match attributes.get(MODULE_ATTR) {
+        Some(Json::String(started_by)) if started_by == module => attributes
+            .get(SKILL_CONTEXT_ATTR)
+            .cloned()
+            .unwrap_or(Json::Null),
+        _ => Json::Null,
+    }
+}
 
 /// The longest a `wait` holds its call: well inside a module call's own time
 /// limit, so a module waits in a loop rather than in one call.
@@ -164,7 +180,9 @@ impl Ask for AgentsAsk {
         let op = plan.get("op").and_then(Json::as_str).unwrap_or_default();
         match op {
             "get" => self.get(&plan).await,
+            "list" => self.list().await,
             "save" => self.save(&plan).await,
+            "add_traits" => self.add_traits(&plan).await,
             "delete" => self.delete(&plan).await,
             "start" => self.start(grant, &plan).await,
             // The run, as it stands now.
@@ -179,8 +197,8 @@ impl Ask for AgentsAsk {
             "drive" => self.drive(grant, &plan).await,
             "providers" => self.providers().await,
             other => Err(Error::invalid(format!(
-                "`{other}` is not something `agents` does; it does get, save, delete, start, \
-                 run, messages, wait, abort, drive and providers"
+                "`{other}` is not something `agents` does; it does get, list, save, \
+                 add_traits, delete, start, run, messages, wait, abort, drive and providers"
             ))),
         }
     }
@@ -207,10 +225,64 @@ impl AgentsAsk {
     async fn get(&self, plan: &Json) -> Result<Json> {
         self.require_manager("read an agent")?;
         let name = text(plan, "name")?;
-        Ok(match sc_agent::load_agent_by_name(self.catalog(), name).await? {
-            Some(agent) => agent_json(&agent),
-            None => Json::Null,
-        })
+        Ok(
+            match sc_agent::load_agent_by_name(self.catalog(), name).await? {
+                Some(agent) => agent_json(&agent),
+                None => Json::Null,
+            },
+        )
+    }
+
+    /// `list`: every agent, as `get` answers one, by name. Admins and the
+    /// service only.
+    async fn list(&self) -> Result<Json> {
+        self.require_manager("list the agents")?;
+        let agents = sc_agent::list_agents(self.catalog()).await?;
+        Ok(Json::Array(agents.iter().map(agent_json).collect()))
+    }
+
+    /// `add_traits` gives an agent the traits it is missing. The plan names the
+    /// agent in `name` and lists the traits in `traits`, each as
+    /// `{ trait, config }`. A trait the agent already has is left as it is,
+    /// with its config. The answer is the agent as saved.
+    ///
+    /// Unlike `save`, this works on any agent, including one an admin made.
+    /// That is why only an administrator may call it, at a route, after pressing
+    /// a button that says what it adds. A background service may not, because
+    /// nobody would see the change happen.
+    async fn add_traits(&self, plan: &Json) -> Result<Json> {
+        match &self.caller {
+            Some(caller) if caller.role().is_admin() => {}
+            _ => {
+                return Err(Error::auth(format!(
+                    "only an administrator, at a route, may add traits to an agent through \
+                     module `{}`",
+                    self.module
+                )));
+            }
+        }
+        let name = text(plan, "name")?;
+        let wanted: Vec<sc_agent::EnabledTrait> = serde_json::from_value(
+            plan.get("traits").cloned().unwrap_or(Json::Null),
+        )
+        .map_err(|e| Error::invalid(format!("`traits` is a list of `{{ trait, config }}`: {e}")))?;
+        let mut agent = sc_agent::load_agent_by_name(self.catalog(), name)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("there is no agent `{name}`")))?;
+        let mut added = false;
+        for enabled in wanted {
+            if !agent.traits.iter().any(|t| t.trait_ == enabled.trait_) {
+                agent.traits.push(enabled);
+                added = true;
+            }
+        }
+        if added {
+            sc_agent::save_agent(self.catalog(), &self.shared.agents.registry(), &agent).await?;
+        }
+        let saved = sc_agent::load_agent_by_name(self.catalog(), name)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("the agent `{name}` was not saved")))?;
+        Ok(agent_json(&saved))
     }
 
     /// `providers`: the LLM providers, as `[{ name, default, model }]`.
@@ -219,9 +291,7 @@ impl AgentsAsk {
     async fn providers(&self) -> Result<Json> {
         self.require_manager("list the LLM providers")?;
         let catalog = self.catalog();
-        let default = sc_llm::default_llm_provider(catalog)
-            .await?
-            .map(|p| p.name);
+        let default = sc_llm::default_llm_provider(catalog).await?.map(|p| p.name);
         let mut out = Vec::new();
         for provider in sc_llm::list_llm_providers(catalog).await? {
             let model = sc_llm::list_llm_models(catalog, &provider)
@@ -372,6 +442,13 @@ impl AgentsAsk {
             .insert(MODULE_ATTR.to_owned(), json!(self.module));
         run.attributes
             .insert(AUTHORITY_ATTR.to_owned(), json!(authority));
+        match plan.get("skill_context") {
+            None | Some(Json::Null) => {}
+            Some(context) => {
+                run.attributes
+                    .insert(SKILL_CONTEXT_ATTR.to_owned(), context.clone());
+            }
+        }
         save_run(self.catalog(), &run).await?;
         let started = run.clone();
         SharedAgentState::spawn_drive(&self.shared, agent, run, caller)?;
@@ -460,12 +537,8 @@ impl AgentsAsk {
     /// route's caller sees their own runs, and an administrator every run of
     /// the module's.
     async fn own_run_by_id(&self, id: &str) -> Result<Run> {
-        let not_found = || {
-            Error::not_found(format!(
-                "module `{}` started no run {id}",
-                self.module
-            ))
-        };
+        let not_found =
+            || Error::not_found(format!("module `{}` started no run {id}", self.module));
         let id = Uuid::parse_str(id).map_err(|_| not_found())?;
         let run = load_run(self.catalog(), RunId(id))
             .await?
@@ -475,7 +548,9 @@ impl AgentsAsk {
         }
         if let Some(caller) = &self.caller
             && !caller.role().is_admin()
-            && run.user.is_none_or(|user| Some(user) != principal_user_id(caller))
+            && run
+                .user
+                .is_none_or(|user| Some(user) != principal_user_id(caller))
         {
             return Err(not_found());
         }
@@ -522,7 +597,8 @@ impl AgentsAsk {
 /// granted it, `console` asks for it and the user is an administrator now.
 fn authority(grant: AgentGrant, user: sc_auth::User, console: bool) -> (RunCaller, &'static str) {
     if console && grant == AgentGrant::Console && user.is_admin() {
-        let proof = sc_catalog::ConsoleAdmin::at_console(Some(user.fields_json()), MODULE_AGENT_RUN);
+        let proof =
+            sc_catalog::ConsoleAdmin::at_console(Some(user.fields_json()), MODULE_AGENT_RUN);
         (RunCaller::console(user, proof), "console")
     } else {
         (RunCaller::user(user), "user")
@@ -557,7 +633,12 @@ impl SharedAgentState {
         clippy::disallowed_methods,
         reason = "sc_catalog::spawn_scoped: a module's agent run outlives the call that started it"
     )]
-    fn spawn_drive(shared: &Arc<SharedAgentState>, agent: Agent, mut run: Run, caller: RunCaller) -> Result<()> {
+    fn spawn_drive(
+        shared: &Arc<SharedAgentState>,
+        agent: Agent,
+        mut run: Run,
+        caller: RunCaller,
+    ) -> Result<()> {
         let (stop, mut stopped) = watch::channel(false);
         let (ended_tx, ended) = watch::channel(false);
         {

@@ -743,7 +743,8 @@ pub struct CheckStepManifest {
 /// ```
 ///
 /// The first is a choice of the LLM providers, shown only for React
-/// applications; the second a switch, shown for every application. What the
+/// applications; the second a switch, shown for every application. `agent` is
+/// a choice of the agents, stored by name. What the
 /// admin picks is stored in the application's attributes
 /// (`attributes.constructor_provider`, `attributes.notes_on`), which the module
 /// reads back as `settings` from `apps.get(app)`.
@@ -756,11 +757,15 @@ pub struct AppSettingManifest {
     /// The help under it.
     #[serde(default)]
     pub description: String,
-    /// `text`, `switch` or `llm_provider`.
+    /// `text`, `switch`, `llm_provider` or `agent`.
     pub kind: String,
     /// The frameworks whose applications have it; empty for every one.
     #[serde(default)]
     pub frameworks: Vec<String>,
+    /// For an `agent` setting, the traits an agent needs to be offered: the
+    /// form lists only agents with every one of them. Empty for any agent.
+    #[serde(default)]
+    pub traits: Vec<String>,
 }
 
 /// One screen a module adds to the admin (TODO-app-constructor AC12.4): the

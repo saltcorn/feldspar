@@ -43,12 +43,6 @@ const tables = [
         description: "draft, planned, running, stopped, done or failed",
       },
       {
-        name: "agent",
-        type: "text",
-        label: "Agent",
-        description: "The agent that plans and builds the data model, by name",
-      },
-      {
         name: "started_by",
         type: "uuid",
         label: "Started by",

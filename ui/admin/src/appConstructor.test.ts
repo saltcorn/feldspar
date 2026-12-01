@@ -41,7 +41,7 @@ describe("Plan & build", () => {
     expect(constructPath("a 1")).toBe("/applications/a%201/m/app-constructor/construct");
   });
 
-  it("creates a construction through the module's route, with the CSRF header", async () => {
+  it("creates a construction through the module's route, with the CSRF header, then chooses its agent", async () => {
     const sent: Array<[string, RequestInit]> = [];
     vi.stubGlobal(
       "fetch",
@@ -51,11 +51,18 @@ describe("Plan & build", () => {
       }),
     );
     vi.stubGlobal("document", { cookie: "__Host-sc_csrf=tok" });
-    await createConstruction("a1", "main");
+    await createConstruction("a1", "planner");
     const [url, init] = sent[0];
     expect(url).toBe("/_feldspar/routes/app-constructor/applications/a1/construction");
     expect(init.method).toBe("POST");
-    expect(JSON.parse(String(init.body))).toEqual({ provider: "main" });
+    expect(JSON.parse(String(init.body))).toEqual({});
     expect(new Headers(init.headers).get("x-csrf-token")).toBe("tok");
+    const [agentUrl, agentInit] = sent[1];
+    expect(agentUrl).toBe("/_feldspar/routes/app-constructor/applications/a1/construction/agent");
+    expect(JSON.parse(String(agentInit.body))).toEqual({ agent: "planner" });
+    // None: chosen later, in Plan & build's Settings.
+    sent.length = 0;
+    await createConstruction("a1", null);
+    expect(sent).toHaveLength(1);
   });
 });

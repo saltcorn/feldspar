@@ -1,13 +1,14 @@
 // The Plan & build routes (ported from crates/sc-server/tests/constructions_api.rs), over fake
-// agents and applications: admins only and React only; the construction agent made with both
-// traits on the chosen provider; planning, questions, mockups and feedback launched as runs the
-// runner follows and judges; the chosen mockup written into the project; deleting a construction,
-// or its application, takes its rows and its agent.
+// agents and applications: admins only and React only; the agent the application's settings
+// choose, shown, changed and given its tools in Plan & build's Settings, and every run started on
+// it with the application as its skill context; planning, questions, mockups and feedback
+// launched as runs the runner follows and judges; the chosen mockup written into the project;
+// deleting a construction, or its application, takes its rows and leaves the agent.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { world, call, STAFF, fakeRes } from "../helpers/fakes.mjs";
+import { world, call, STAFF, fakeRes, PLANNER, PLAN_TOOLS } from "../helpers/fakes.mjs";
 
 const require = createRequire(import.meta.url);
 const store = require("../../data/store.js");
@@ -16,12 +17,16 @@ const routes = require("../../http/routes.js");
 const state = require("../../agent/state.js");
 
 const phase = (title) => ({ title, description: `${title}, described`, requirements: [{ text: `${title} works`, priority: "must" }] });
-/** The skill's tool `name`, called as the construction agent's model would. */
+/** The skill's tool `name`, called as the agent's model would in a run Plan & build started. */
 const tool = (env, name, args) =>
-  new ConstructorSkill({ application: env.app.subdomain })
+  new ConstructorSkill({})
     .provideTools()
     .find((t) => t.function.name === name)
-    .process(args, { db: env.db, user: null });
+    .process(args, {
+      db: env.db,
+      user: null,
+      run: { id: "r", context: { application: env.app.id } },
+    });
 
 async function created(env, body = {}) {
   const answer = await call(env, "POST", env.base, body);
@@ -29,7 +34,7 @@ async function created(env, body = {}) {
   return answer.body;
 }
 
-test("only an admin constructs, only a React application, with an agent on the builder's provider", async () => {
+test("only an admin constructs, and only a React application; no agent is made", async () => {
   const env = await world();
   const refused = await call(env, "POST", env.base, {}, STAFF);
   assert.equal(refused.status, 403);
@@ -41,22 +46,17 @@ test("only an admin constructs, only a React application, with an agent on the b
   assert.equal(none.body.error, "this application has no construction");
   assert.equal((await call(env, "GET", "/applications/nowhere/construction")).status, 404);
 
+  const before = [...env.agents.agents.keys()];
   const construction = await created(env);
   assert.equal(construction.status, "draft");
-  assert.equal(construction.agent, "constructor-crm");
   for (const flag of ["planning", "designing", "asking", "plan_only"]) assert.equal(construction[flag], false);
   assert.deepEqual(construction.phases, []);
-  const agent = await env.agents.api.get("constructor-crm");
-  assert.equal(agent.provider, "other", "the builder agent's");
-  assert.deepEqual(agent.traits, [
-    { trait: "constructor", config: { application: "crm" } },
-    { trait: "data_model", config: {} },
-  ]);
+  assert.deepEqual([...env.agents.agents.keys()], before, "no agent is made behind the scenes");
   const again = await call(env, "POST", env.base, {});
   assert.equal(again.status, 400);
   assert.match(again.body.error, /already has a construction/);
   const list = await call(env, "GET", "/constructions");
-  assert.deepEqual(list.body, [{ id: construction.id, application: env.app.id, status: "draft", agent: "constructor-crm", phases: 0, phases_done: 0 }]);
+  assert.deepEqual(list.body, [{ id: construction.id, application: env.app.id, status: "draft", phases: 0, phases_done: 0 }]);
 
   // Another framework is refused.
   const vue = await world({ app: { framework: "vue" } });
@@ -65,29 +65,46 @@ test("only an admin constructs, only a React application, with an agent on the b
   assert.match(refusedVue.body.error, /builds React applications/);
 });
 
-test("the provider is the request's, else the application's setting, which applies before each run", async () => {
-  const named = await world();
-  const bare = await call(named, "POST", named.base, { provider: "bare" });
-  assert.equal(bare.status, 400);
-  assert.match(bare.body.error, /LLM provider `bare` has no default model/);
-  await created(named, { provider: "house" });
-  assert.equal((await named.agents.api.get("constructor-crm")).provider, "house");
-
-  const chosen = await world({ app: { settings: { constructor_provider: "house" } } });
-  await created(chosen);
-  assert.equal((await chosen.agents.api.get("constructor-crm")).provider, "house");
-  // A change on the form switches the agent when it next plans; one that does not exist is
-  // refused by name.
-  chosen.app.settings.constructor_provider = "other";
-  await call(chosen, "POST", `${chosen.base}/specification`, { specification: "A CRM." });
-  chosen.script = () => tool(chosen, "save_phases", { phases: [phase("Data model")] }).then(() => ({ answer: "One phase." }));
-  assert.equal((await call(chosen, "POST", `${chosen.base}/plan`, {})).status, 202);
-  await chosen.work();
-  assert.equal((await chosen.agents.api.get("constructor-crm")).provider, "other");
-  chosen.app.settings.constructor_provider = "gone";
-  const gone = await call(chosen, "POST", `${chosen.base}/plan`, {});
-  assert.equal(gone.status, 404);
-  assert.match(gone.body.error, /gone/);
+test("Settings shows the agent the application chooses, changes it, and adds the tools it lacks", async () => {
+  const env = await world({ app: { settings: {} } });
+  await env.agents.api.save({ name: "helper", provider: "other", description: "Helps", traits: [] });
+  await created(env);
+  await call(env, "POST", `${env.base}/specification`, { specification: "A CRM." });
+  // None chosen: a run is refused, saying where to choose one.
+  const none = await call(env, "POST", `${env.base}/plan`, {});
+  assert.equal(none.status, 400);
+  assert.match(none.body.error, /no agent is chosen to plan and build `CRM`; choose one in Plan & build's Settings/);
+  let settings = (await call(env, "GET", `${env.base}/agent`)).body;
+  assert.equal(settings.agent, null);
+  assert.deepEqual(
+    settings.agents.map((a) => [a.name, a.missing]),
+    [["build-crm", ["constructor", "data_model"]], ["helper", ["constructor", "data_model"]], [PLANNER, []]],
+  );
+  // Choosing one sets the application's setting, as its Development tab would.
+  settings = (await call(env, "POST", `${env.base}/agent`, { agent: "helper" })).body;
+  assert.equal(settings.agent, "helper");
+  assert.equal(env.app.settings.constructor_agent, "helper");
+  const unknown = await call(env, "POST", `${env.base}/agent`, { agent: "nobody" });
+  assert.equal(unknown.status, 404);
+  // An agent without the tools is refused by name, until they are added.
+  const lacking = await call(env, "POST", `${env.base}/plan`, {});
+  assert.match(lacking.body.error, /agent `helper` lacks the Plan & build tools \(`constructor`, `data_model`\)/);
+  settings = (await call(env, "POST", `${env.base}/agent/tools`, {})).body;
+  assert.deepEqual(settings.agents.find((a) => a.name === "helper").missing, []);
+  assert.deepEqual((await env.agents.api.get("helper")).traits, PLAN_TOOLS);
+  // The run starts on it, told which application it works for.
+  env.script = () => tool(env, "save_phases", { phases: [phase("Data model")] }).then(() => ({ answer: "One phase." }));
+  assert.equal((await call(env, "POST", `${env.base}/plan`, {})).status, 202);
+  await env.work();
+  const run = env.agents.started[env.agents.started.length - 1];
+  assert.equal(run.agent, "helper");
+  assert.deepEqual(run.skill_context, { application: env.app.id });
+  // Cleared: none chosen again.
+  settings = (await call(env, "POST", `${env.base}/agent`, { agent: null })).body;
+  assert.equal(settings.agent, null);
+  assert.equal(env.app.settings.constructor_agent, undefined);
+  // Only an admin.
+  assert.equal((await call(env, "GET", `${env.base}/agent`, {}, STAFF)).status, 403);
 });
 
 test("planning is a run the runner follows: phases saved, or why not on the construction", async () => {
@@ -249,14 +266,18 @@ test("running plans each phase when it is reached and runs its tasks in order, a
   assert.deepEqual(
     runs.map((r) => [r.description, r.agent]),
     [
-      ["Plan the tasks of `Data model`", "constructor-crm"],
-      ["Construct: Tables", "constructor-crm"],
-      ["Plan the tasks of `Contacts`", "constructor-crm"],
+      ["Plan the tasks of `Data model`", PLANNER],
+      ["Construct: Tables", PLANNER],
+      ["Plan the tasks of `Contacts`", PLANNER],
       ["Construct: List contacts", "build-crm"],
       ["Construct: Edit a contact", "build-crm"],
     ],
   );
   for (const r of runs.slice(1)) assert.equal(r.on_behalf_of, firstRun.id);
+  // The application's agent is told which application; the builder agent, which has no
+  // `constructor` skill, is not.
+  const told = { application: env.app.id };
+  assert.deepEqual(runs.map((r) => r.skill_context), [told, told, told, null, null]);
   // The second phase was planned after the first ran, told what it made.
   assert.match(runs[2].prompt, /Data model \/ Tables: Did Construct: Tables\./);
   assert.match(runs[4].prompt, /Make Edit a contact\./);
@@ -333,19 +354,19 @@ test("stop aborts the running task's run and puts it back; stopping one no runne
   assert.equal((await left.agents.api.run(pending.id)).state, "aborted");
 });
 
-test("deleting a construction takes its rows and its agent; deleting the application does too", async () => {
+test("deleting a construction takes its rows and leaves the agent; deleting the application does too", async () => {
   const env = await world();
   await ready(env, ["Data model"]);
   const deleted = await call(env, "POST", `${env.base}/delete`, {});
-  assert.deepEqual(deleted.body, { deleted: true, agent: "constructor-crm" });
-  assert.equal(await env.agents.api.get("constructor-crm"), null);
+  assert.deepEqual(deleted.body, { deleted: true });
+  assert.ok(await env.agents.api.get(PLANNER), "the chosen agent is the admin's, and stays");
   assert.ok(await env.agents.api.get("build-crm"), "the builder agent stays");
-  assert.deepEqual((await call(env, "POST", `${env.base}/delete`, {})).body, { deleted: false, agent: null });
+  assert.deepEqual((await call(env, "POST", `${env.base}/delete`, {})).body, { deleted: false });
 
   await ready(env, ["Data model"]);
   await routes.applicationDeleted(env.app, { db: env.db, agents: env.agents.api, apps: env.apps.api });
   for (const rows of Object.values(env.tables)) assert.equal(rows.length, 0);
-  assert.equal(await env.agents.api.get("constructor-crm"), null);
+  assert.ok(await env.agents.api.get(PLANNER));
 });
 
 test("feedback on a built phase is planned as follow-up tasks, which run when asked", async () => {

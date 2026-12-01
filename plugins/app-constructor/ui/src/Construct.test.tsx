@@ -22,6 +22,8 @@ import {
   QuestionsCard,
   SpecificationCard,
   StepTabs,
+  AgentSettingsCard,
+  AgentProblemAlert,
 } from "./Construct";
 
 /** Links within the screen as the admin's host makes them. */
@@ -39,7 +41,6 @@ function construction(status: string, taskStatus: string): Construction {
     id: 1,
     application: "a1",
     status,
-    agent: "construct-shop",
     specification: "A shop.",
     started_by: null,
     plan_run: null,
@@ -964,5 +965,64 @@ describe("the feedback", () => {
     expect(html).toContain("did not plan it");
     expect(html).toContain("finished without planning the feedback");
     expect(html).toContain("Plan again");
+  });
+});
+
+describe("Settings", () => {
+  const planner = { id: "7", name: "planner", description: "Plans", provider: "house", model: "big", missing: [] as string[] };
+  const helper = { ...planner, id: "8", name: "helper", description: "", missing: ["constructor", "data_model"] };
+  const card = (agent: string | null) =>
+    render(
+      <AgentSettingsCard
+        settings={{ agent, agents: [helper, planner] }}
+        busy={false}
+        onChoose={() => {}}
+        onAddTools={() => {}}
+      />,
+    );
+
+  it("shows the agent chosen, its provider and model, and a link to its page", () => {
+    const html = card("planner");
+    expect(html).toContain("Provider house, model big.");
+    expect(html).toContain('href="#/agents/7/edit"');
+    expect(html).toContain("The agent has the Plan &amp; build tools.");
+    expect(html).toContain("helper (lacks the tools)");
+  });
+
+  it("offers to add the tools an agent lacks, saying what they are", () => {
+    const html = card("helper");
+    expect(html).toContain("helper lacks constructor, data_model.");
+    expect(html).toContain("Add the Plan &amp; build tools");
+  });
+
+  it("asks for an agent when none is chosen", () => {
+    expect(card(null)).toContain("Choose an agent to plan and build this application.");
+  });
+
+  it("is pointed to from every tab while no usable agent is chosen", () => {
+    const html = render(
+      <AgentProblemAlert problem={{ kind: "none" }} busy={false} onOpen={() => {}} onAddTools={() => {}} />
+    );
+    expect(html).toContain("No agent is chosen to plan and build this application.");
+    expect(html).toContain("Open Settings");
+    expect(html).not.toContain("Add the Plan &amp; build tools");
+  });
+
+  it("adds the tools right there when the agent only lacks them", () => {
+    const html = render(
+      <AgentProblemAlert
+        problem={{ kind: "tools", agent: "helper", missing: ["constructor"] }}
+        busy={false}
+        onOpen={() => {}}
+        onAddTools={() => {}}
+      />
+    );
+    expect(html).toContain("helper lacks the Plan &amp; build tools.");
+    expect(html).toContain("Add the Plan &amp; build tools");
+  });
+
+  it("is a tab beside the steps", () => {
+    const html = render(<StepTabs construction={construction("draft", "todo")} tab="settings" onPick={() => {}} />);
+    expect(html).toContain("Settings");
   });
 });

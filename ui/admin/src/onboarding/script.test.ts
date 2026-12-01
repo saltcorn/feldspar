@@ -41,7 +41,7 @@ function fakes(
     },
     constructApplication: async (app) => {
       if (!installed) throw new Error("not installed");
-      calls.push(`construct ${app.name} on ${app.provider}`);
+      calls.push(`construct ${app.name} with ${app.agent ?? "no agent yet"}`);
       return { id: "app-1", name: app.name };
     },
     createApplication: async (app) => {
@@ -131,7 +131,7 @@ describe("the onboarding script", () => {
       state = await submit(ONBOARDING, state, { name: " Gym log " }, fx);
       // Plan & build is the App Constructor module's screen.
       expect(state).toMatchObject({ done: { to: "/applications/app-1/m/app-constructor/construct" } });
-      expect(calls).toEqual(["construct Gym log on main"]);
+      expect(calls).toEqual(["construct Gym log with no agent yet"]);
     });
 
     it("installs the App Constructor module first when it is not installed", async () => {
@@ -145,7 +145,7 @@ describe("the onboarding script", () => {
       expect(at(state)).toBe("ai-app");
       state = await submit(ONBOARDING, state, { name: "Gym log" }, fx);
       expect(state).toMatchObject({ done: { to: "/applications/app-1/m/app-constructor/construct" } });
-      expect(calls).toEqual(["install the App Constructor", "construct Gym log on main"]);
+      expect(calls).toEqual(["install the App Constructor", "construct Gym log with no agent yet"]);
     });
 
     it("with a provider, can still set up a new one", async () => {

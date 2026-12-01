@@ -23,12 +23,7 @@
 
 const store = require("../data/store.js");
 const state = require("../agent/state.js");
-const {
-  CONSTRUCTOR_TRAIT,
-  CONSTRUCTOR_PROVIDER,
-  constructionAgentName,
-  deleteConstructionAgent,
-} = require("./agents.js");
+const { CONSTRUCTOR_AGENT } = require("./agents.js");
 const { constructionJson } = require("./json.js");
 const { HANDLERS } = require("./handlers.js");
 
@@ -97,7 +92,8 @@ const routes = [
   })),
 ];
 
-/** `on_application_deleted`: deletes the application's construction and the agent made for it.
+/** `on_application_deleted`: deletes the application's construction. The agent is the admin's,
+ * and stays.
  * If the construction is still being worked on, that work is stopped first (and its current
  * agent run aborted). */
 async function applicationDeleted(app, ctx) {
@@ -116,8 +112,7 @@ async function applicationDeleted(app, ctx) {
   }
   state.busy.delete(construction.id);
   state.pendingPlans.delete(construction.id);
-  const deleted = await store.deleteConstruction(ctx.db, app.id);
-  if (deleted) await deleteConstructionAgent(ctx.agents, app, deleted);
+  await store.deleteConstruction(ctx.db, app.id);
 }
 
 module.exports = {
@@ -126,8 +121,6 @@ module.exports = {
   respond,
   statusOf,
   constructionJson,
-  constructionAgentName,
   applicationDeleted,
-  CONSTRUCTOR_TRAIT,
-  CONSTRUCTOR_PROVIDER,
+  CONSTRUCTOR_AGENT,
 };

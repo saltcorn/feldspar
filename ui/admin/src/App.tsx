@@ -97,6 +97,7 @@ import { TableData } from "./screens/TableData";
 import { ChangesetDetail, Changesets } from "./screens/Changesets";
 import { TableDetail } from "./screens/TableDetail";
 import { RunDetail } from "./screens/RunDetail";
+import { RunTokens } from "./screens/RunTokens";
 import { Triggers } from "./screens/Triggers";
 import { TriggerForm } from "./screens/TriggerForm";
 import { Users } from "./screens/Users";
@@ -1071,6 +1072,10 @@ function Screen({ route, user }: { route: string; user: CurrentUser }) {
   const runMatch = path.match(/^\/runs\/([^/]+)$/);
   if (runMatch) {
     return <RunDetail runId={decodeURIComponent(runMatch[1])} />;
+  }
+  const tokensMatch = path.match(/^\/runs\/([^/]+)\/tokens$/);
+  if (tokensMatch) {
+    return <RunTokens runId={decodeURIComponent(tokensMatch[1])} />;
   }
   const checklistRunMatch = path.match(/^\/checklist-runs\/([^/]+)$/);
   if (checklistRunMatch) {

@@ -1513,7 +1513,8 @@ impl<'a> Runner<'a> {
                     }
                 }
             }
-        };
+        }
+        .with_elapsed(started.elapsed());
         sc_log::log_info!(
             "agent `{}` run {}: tool `{}` {} in {}",
             self.agent.name,

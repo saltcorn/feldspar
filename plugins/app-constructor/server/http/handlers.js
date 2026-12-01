@@ -9,10 +9,9 @@ const state = require("../agent/state.js");
 const {
   requireApp,
   requireConstructible,
-  chosenProvider,
-  createConstructionAgent,
-  useChosenProvider,
-  deleteConstructionAgent,
+  agentSettings,
+  chooseAgent,
+  addTools,
 } = require("./agents.js");
 const {
   requireAgentFree,
@@ -97,12 +96,9 @@ async function createConstruction(env, req) {
   requireConstructible(app);
   if (await store.loadConstruction(env.db, app.id))
     throw invalid(`\`${app.name}\` already has a construction`);
-  const body = bodyOf(req);
-  const named =
-    (typeof body.provider === "string" && body.provider.trim()) ||
-    chosenProvider(app);
-  const agent = await createConstructionAgent(env, app, named || null);
-  const construction = await store.createConstruction(env.db, app.id, agent);
+  // No agent is needed yet: the specification is written first, and every run checks the agent
+  // the application's settings choose when it starts.
+  const construction = await store.createConstruction(env.db, app.id);
   return ok(await constructionJson(env, construction), 201);
 }
 
@@ -178,7 +174,6 @@ async function run(env, req) {
     until = found.id;
   }
   requireNoDriver(construction);
-  await useChosenProvider(env, app, construction);
   const marked = await beginRun(env, app, construction, { until });
   return ok(await constructionJson(env, marked), 202);
 }
@@ -200,7 +195,6 @@ async function planPhaseTasks(env, req) {
       await store.phasesWithTasks(env.db, construction.id),
       phase
     ).tasks.length > 0;
-  await useChosenProvider(env, app, construction);
   const previous = planned ? await store.clearTasks(env.db, app.id, phase) : [];
   const note = model.replanNote(previous, given);
   let marked;
@@ -271,7 +265,6 @@ async function changeTask(env, req, retry) {
   await store.updateTask(env.db, task);
   let current = construction;
   if (construction.status === "failed") {
-    await useChosenProvider(env, app, construction);
     current = await beginRun(env, app, construction, {
       until: construction.until_phase,
     });
@@ -287,10 +280,32 @@ async function deleteConstruction(env, req) {
     requireNoDriver(existing);
   }
   const deleted = await store.deleteConstruction(env.db, app.id);
-  const agent = deleted
-    ? await deleteConstructionAgent(env.agents, app, deleted)
-    : null;
-  return ok({ deleted: deleted !== null, agent });
+  return ok({ deleted: deleted !== null });
+}
+
+/** Plan & build's Settings: the agent the application's settings choose, and every agent with
+ * the Plan & build tools it lacks. Needs no construction: the agent is chosen before one starts. */
+async function getAgentSettings(env, req) {
+  const app = await requireApp(env, req.params.app);
+  return ok(await agentSettings(env, app));
+}
+
+/** Choose the agent (`{ agent }`, a name or `null`), as the application's Development tab does. */
+async function saveAgentChoice(env, req) {
+  let app = await requireApp(env, req.params.app);
+  const body = bodyOf(req);
+  const name = body.agent === undefined ? null : body.agent;
+  if (name !== null && typeof name !== "string")
+    throw invalid("`agent` must be an agent's name, or null");
+  app = await chooseAgent(env, app, name);
+  return ok(await agentSettings(env, app));
+}
+
+/** Give the chosen agent the Plan & build tools it lacks. */
+async function addAgentTools(env, req) {
+  const app = await requireApp(env, req.params.app);
+  await addTools(env, app);
+  return ok(await agentSettings(env, app));
 }
 
 async function askQuestions(env, req) {
@@ -507,6 +522,9 @@ const HANDLERS = [
     (env, req) => changeTask(env, req, false),
   ],
   ["post", `${BASE}/delete`, deleteConstruction],
+  ["get", `${BASE}/agent`, getAgentSettings],
+  ["post", `${BASE}/agent`, saveAgentChoice],
+  ["post", `${BASE}/agent/tools`, addAgentTools],
   ["post", `${BASE}/questions`, askQuestions],
   ["post", `${BASE}/questions/answer`, answerQuestions],
   ["post", `${BASE}/feedback`, giveFeedback],

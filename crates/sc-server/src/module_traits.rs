@@ -31,12 +31,20 @@
 //! A skill with a `sessionHeader()` adds to the start of every session
 //! (TODO-app-constructor AC12.1).
 //!
+//! # Which run
+//!
+//! A tool's `process` and `sessionHeader` get `run`, `{ id, context }`.
+//! `context` is what the skill's own module passed as `skill_context` when it
+//! started the run (`agents.start`), so a skill finds the record the run works
+//! on from the run, not from the agent: one agent can work for many records.
+//! It is `null` for a run the module did not start, such as a chat.
+//!
 //! [`AgentServices::install_module_traits`]: crate::agents::AgentServices::install_module_traits
 
 use std::sync::Arc;
 
 use sc_agent::{
-    AgentTrait, RunCaller, RunMode, SessionContext, ToolsContext, TraitCheck, TraitContext,
+    AgentTrait, RunCaller, RunId, RunMode, SessionContext, ToolsContext, TraitCheck, TraitContext,
 };
 use sc_api::code_host::{TableHost, TriggerRunHost, schema_snapshot};
 use sc_catalog::{Catalog, ConsoleAdmin};
@@ -45,7 +53,9 @@ use sc_expr::{CodeHosts, JsEvaluator, TriggerHost};
 use sc_llm::ToolSpec;
 use sc_module::{CallHosts, ModuleAgentSkill, SkillCaller, SkillDescription, SkillTool};
 use sc_types::{Attrs, FormField};
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
+
+use crate::module_agents::skill_context;
 
 /// One module's agent skill, as an agent trait.
 pub struct ModuleAgentTrait {
@@ -121,11 +131,23 @@ fn tool_offered(tool: &SkillTool, caller: Option<&RunCaller>, mode: RunMode) -> 
         && (!tool.admin_only || caller.is_none_or(|c| c.console_admin().is_some()))
 }
 
-fn skill_caller(caller: &RunCaller) -> SkillCaller {
-    SkillCaller {
+/// Who calls `skill`, in run `run`: with what the skill's own module started
+/// the run with (`skill_context`), read from the run's attributes.
+async fn skill_caller(
+    catalog: &Catalog,
+    caller: &RunCaller,
+    run: RunId,
+    skill: &ModuleAgentSkill,
+) -> Result<SkillCaller> {
+    let context = match sc_agent::load_run_attributes(catalog, run).await? {
+        Some(attributes) => skill_context(&attributes, skill.module()),
+        None => Json::Null,
+    };
+    Ok(SkillCaller {
         user: caller.user_ref().map(sc_auth::User::fields_json),
         admin: caller.console_admin().map(ConsoleAdmin::spawn_proof),
-    }
+        run: json!({ "id": run.to_string(), "context": context }),
+    })
 }
 
 /// Every agent skill the loaded modules supply, as traits.
@@ -228,7 +250,7 @@ impl AgentTrait for ModuleAgentTrait {
                 )));
             }
         }
-        let caller = skill_caller(ctx.caller);
+        let caller = skill_caller(ctx.catalog, ctx.caller, ctx.run, &self.skill).await?;
         let skill = &self.skill;
         self.with_caller_hosts(
             ctx.catalog,
@@ -248,7 +270,7 @@ impl AgentTrait for ModuleAgentTrait {
         if !self.skill.has_session_header() || !self.offered(Some(cx.caller), cx.mode) {
             return Ok(None);
         }
-        let caller = skill_caller(cx.caller);
+        let caller = skill_caller(cx.catalog, cx.caller, cx.run, &self.skill).await?;
         let skill = &self.skill;
         self.with_caller_hosts(
             cx.catalog,

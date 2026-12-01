@@ -118,9 +118,13 @@ fn tool_of(value: &Json) -> Option<SkillTool> {
     })
 }
 
-/// Who calls a skill's tool.
+/// Who calls a skill's tool, and in which run.
 #[derive(Debug, Clone, Default)]
 pub struct SkillCaller {
+    /// The run the call belongs to, as `{ id, context }`: `context` is what the
+    /// skill's own module started the run with (`skill_context` at
+    /// `agents.start`), or `null` for any other run. `null` with no run.
+    pub run: Json,
     /// The user the run is for, as a row's fields (`User::fields_json`), or
     /// `None` for a run with nobody.
     pub user: Option<Json>,
@@ -315,6 +319,7 @@ impl ModuleAgentSkill {
                     "tool": tool,
                     "args": args,
                     "user": caller.user.clone().unwrap_or(Json::Null),
+                    "run": caller.run.clone(),
                 }),
                 call,
             )
@@ -341,6 +346,7 @@ impl ModuleAgentSkill {
                 json!({
                     "configuration": Json::Object(config.clone()),
                     "user": caller.user.clone().unwrap_or(Json::Null),
+                    "run": caller.run.clone(),
                 }),
                 hosts,
             )

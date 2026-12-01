@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Entry } from "./agentChat";
-import { failureLine, firstSentence, runStory } from "./runStory";
+import { failureLine, firstSentence, msLabel, runStory } from "./runStory";
 
 const tool = (name: string, isError = false): Entry => ({
   kind: "tool",
@@ -91,6 +91,7 @@ describe("a run's story", () => {
             errors: 0,
             failures: [],
             lastFailed: false,
+            ms: null,
             calls: [expect.objectContaining({ name: "describe_schema" })],
           },
         ],
@@ -107,6 +108,7 @@ describe("a run's story", () => {
             errors: 1,
             failures: ["`dir` must be a directory"],
             lastFailed: false,
+            ms: null,
             calls: expect.any(Array),
           },
           {
@@ -115,6 +117,7 @@ describe("a run's story", () => {
             errors: 0,
             failures: [],
             lastFailed: false,
+            ms: null,
             calls: expect.any(Array),
           },
         ],
@@ -137,5 +140,21 @@ describe("a run's story", () => {
       "problem",
     ]);
     expect(story.steps[1]).toMatchObject({ line: "Also add an index." });
+  });
+});
+
+describe("a tool's time", () => {
+  it("adds up the timed calls of a chip, and is null when none was timed", () => {
+    const timed = (ms: number): Entry => ({ ...tool("query"), elapsedMs: ms } as Entry);
+    const story = runStory([said("Looking."), timed(300), timed(1200), said("Next."), tool("query")]);
+    const [first, second] = story.steps;
+    expect(first.kind === "agent" && first.tools[0].ms).toBe(1500);
+    expect(second.kind === "agent" && second.tools[0].ms).toBeNull();
+  });
+
+  it("is said in the largest unit that is still a small number", () => {
+    expect(msLabel(340)).toBe("340 ms");
+    expect(msLabel(1240)).toBe("1.2 s");
+    expect(msLabel(185_000)).toBe("3 min");
   });
 });

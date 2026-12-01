@@ -70,10 +70,13 @@ export async function installConstructor(): Promise<void> {
   }
 }
 
-/** Create the construction of the application `appId` on `provider`. */
-export async function createConstruction(appId: string, provider: string): Promise<void> {
-  await constructorJson(`/applications/${encodeURIComponent(appId)}/construction`, {
-    method: "POST",
-    body: JSON.stringify(provider ? { provider } : {}),
-  });
+/** Create the construction of the application `appId`, and choose `agent` to
+ * plan and build it (the application's setting `constructor_agent`); `null`
+ * leaves it to Plan & build's Settings. */
+export async function createConstruction(appId: string, agent: string | null): Promise<void> {
+  const base = `/applications/${encodeURIComponent(appId)}/construction`;
+  await constructorJson(base, { method: "POST", body: "{}" });
+  if (agent) {
+    await constructorJson(`${base}/agent`, { method: "POST", body: JSON.stringify({ agent }) });
+  }
 }

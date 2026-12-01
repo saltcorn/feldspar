@@ -517,6 +517,33 @@ impl ContextState {
         }
     }
 
+    /// A raw estimate, calibrated by what the provider reported so far.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "an estimate: a non-negative float, saturating at u64::MAX"
+    )]
+    pub fn calibrated(&self, raw: u64) -> u64 {
+        (raw as f64 * self.factor).ceil() as u64
+    }
+
+    /// The tool call ids whose results a request carries in full: those after
+    /// the latest summary that are not elided.
+    pub fn full_results<'a>(&self, transcript: &'a [LlmMessage]) -> Vec<&'a str> {
+        let start = self
+            .summary()
+            .map_or(0, |(up_to, _)| up_to.min(transcript.len()));
+        transcript
+            .iter()
+            .enumerate()
+            .skip(start)
+            .filter(|(index, _)| !self.elided.contains_key(index))
+            .filter_map(|(_, message)| match message {
+                LlmMessage::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Calibrate against a request whose raw estimate was `raw` and for which
     /// the provider reported `reported` input tokens. A zero on either side
     /// means nothing is known, and changes nothing.

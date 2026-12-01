@@ -6578,11 +6578,28 @@ validated what the model wrote. Feldspar already has typed tools for every part:
 the data model, and the builder agent with its plan, check and commit loop for the code. The
 constructor decides **what** to build and in what order, and leaves the **how** to the agents
 that already build. Its own trait, `constructor`, holds the planning tools, so planning is an
-ordinary agent run with a transcript; the construction agent has both traits.
+ordinary agent run with a transcript.
+
+**The admin's agent, chosen, never made.** The agent that plans and builds the data model is one
+the admin chooses: the application's setting `constructor_agent`, on its Development tab and in
+Plan & build's Settings, which show and change the same value. It needs both traits,
+`constructor` and `data_model`. The Development tab offers only agents with both (the setting's
+`traits`, §15.1j); Settings lists every agent, says which traits it lacks and adds them when the
+admin asks (`agents.add_traits`). The module never creates, renames or deletes an agent, so nothing appears
+that the admin did not choose, and the agent's provider and its model for each use are set on the
+agent, in one place. Every run is checked when it starts: no agent chosen, one that is gone, or
+one without the tools is refused with the way to fix it. The screen says so above every tab and
+phase page and disables every button that would start the agent. A phase's Run is disabled too
+when the phase and every phase before it are done, since the runner reruns no finished task.
+
+**One agent, any number of applications.** The `constructor` skill has no settings. Plan & build
+starts each run with `skill_context` (§15.1i), the application's id and nothing else, and the skill
+reads it as `run.context` to load the construction by its unique `application` column. A run Plan & build did not start, such as a
+chat with the agent, has no context: its planning tools refuse and it gets no session header.
 
 **One construction per application,** a React application only. It belongs to the application:
 its screen is a link in the application's sidebar section, and it is deleted with the
-application, through the module's deletion hook, with the agent made for it.
+application, through the module's deletion hook. The agent stays: it is the admin's.
 
 **Typed tables, not a metadata store.** The construction, its phases, tasks, mockups,
 questions, feedback, the runs it started and the errors it met are each a module table
@@ -6605,8 +6622,8 @@ the feature tasks to match. Asking again discards the mockups drawn before the a
 **Feedback on a built phase** is recorded first and planned only when the admin approves it,
 into requirements and follow-up tasks appended to that phase.
 
-**Two kinds of task, two agents.** A `data_model` task runs the construction agent; a `feature`
-task runs the application's builder agent, and a green build — not the model saying so — decides
+**Two kinds of task, two agents.** A `data_model` task runs the chosen agent, read from the
+application's setting at each step; a `feature` task runs the application's builder agent, and a green build — not the model saying so — decides
 that it is done.
 
 **A runner, as the module's service.** A construction runs far longer than anyone watches it,
@@ -15472,8 +15489,14 @@ held as the built-in constructor's were.
 
 **A session header says how things stand now.** A skill's prompt is described once per
 configuration and cached, so it cannot change from one session to the next. A skill with a
-`sessionHeader({ db, user })` is asked at the start of every session instead, and its answer
+`sessionHeader({ db, user, run })` is asked at the start of every session instead, and its answer
 starts the session, as a built-in trait's session header does.
+
+**A tool knows its run.** `process` and `sessionHeader` get `run`, `{ id, context }`. `context` is
+what the skill's own module passed as `skill_context` when it started the run (§15.1i), read from
+the run's attributes, and `null` for a run another module or a person started. So a skill finds
+the record a run works on from the run, not from the agent's configuration, and one agent can
+work for many records: the App Constructor's skill has no settings and serves every application.
 
 **Core tools stay core.** A module's skill cannot reach the server's own tool sets, so the twelve
 tools the constructor builds a data model with are a built-in trait of their own, `data_model`,
@@ -15483,9 +15506,10 @@ the module re-implementing schema editing over a weaker surface.
 ### 15.1i Agents and runs from modules (TODO-app-constructor AC12.2)
 
 A module makes agents and starts, follows and stops their runs: `req.feldspar.agents` in a
-route, `ctx.agents` in a service. It reads an agent, saves or deletes one, starts a run with a
-prompt, reads a run and its messages, waits for it to end, aborts it, and drives on a run that
-nothing drives.
+route, `ctx.agents` in a service. It reads and lists agents, saves or deletes one, starts a run
+with a prompt, reads a run and its messages, waits for it to end, aborts it, and drives on a run
+that nothing drives. A run may start with `skill_context`, stored in the run's attributes, which
+the module's own agent skills read as `run.context` (§15.1h).
 
 **A permission an admin grants.** `agents` is a module permission like `roles`: checked by the
 server when the module asks, never by the worker, granted on the install card or the Modules
@@ -15503,9 +15527,11 @@ console's. This is how a module's background work keeps acting for the admin who
 the way the App Constructor's runner does, without a module ever naming a user.
 
 **What a module may touch.** The agents it made and the runs it started, both stamped with its
-name. An agent an admin made may be read and run but not changed or deleted. Making and
-changing agents takes an administrator at a route, or the module's own service. A route's
-caller sees their own runs; an administrator sees all the module's runs.
+name. An agent an admin made may be read and run but not changed or deleted, with one exception:
+`add_traits` adds traits an agent lacks, to any agent, only at an administrator's request to a
+route (never from a service), for a button that says what it adds. Making and changing agents
+takes an administrator at a route, or the module's own service. A route's caller sees their own
+runs; an administrator sees all the module's runs.
 
 **The server drives.** A run is driven in a task of the server's, as any other run, and the
 module waits on it in calls of at most a minute. Driving is per process: a restart leaves a run
@@ -15535,13 +15561,17 @@ bundler's words. The last build of each application is kept in memory: after a r
 none until the next. Starting one while one is running answers the running one.
 
 **Settings a module adds to an application** (AC12.9). A module declares `application_settings`:
-fields stored as the application's attributes, each a text, a switch or a choice of LLM provider,
-optionally only for some frameworks. The module card carries them and the application form
-shows them beside its own, so a setting a module needs per application (which provider plans
-it) is edited where the application is. The form writes its own attributes after the modules',
-so a module cannot overwrite one of the form's. The `agents` surface lists the LLM providers,
-with each one's default chat model and which is the installation's default, for a module that
-chooses one.
+fields stored as the application's attributes, each a text, a switch, a choice of LLM provider or
+a choice of agent (stored by name), optionally only for some frameworks. An agent setting may name
+the `traits` an agent needs, and the form then offers only agents with all of them; a stored agent
+without them stays shown, marked as lacking them, so opening the form changes nothing. The module card carries
+them and the application form shows them beside its own, so a setting a module needs per
+application (which agent plans it) is edited where the application is. The form writes its own
+attributes after the modules', so a module cannot overwrite one of the form's. A module changes
+one of its own settings with `apps.set_setting`, so its own screen can offer the same choice;
+another module's setting, or the form's, is refused. The `agents` surface lists the LLM
+providers, with each one's default chat model and which is the installation's default, and the
+agents, for a module that chooses one.
 
 ### 15.1l Admin screens from modules (TODO-app-constructor AC12.4)
 

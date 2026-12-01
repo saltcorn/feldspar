@@ -217,6 +217,46 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     assert_eq!(saved["system_prompt"], json!("Help."));
     let (_, read) = call(&modules, &as_admin, "GET", "/agents/helper", json!({})).await;
     assert_eq!(read["name"], json!("helper"));
+    let (_, listed) = call(&modules, &as_admin, "GET", "/agents", json!({})).await;
+    assert!(
+        listed
+            .as_array()
+            .is_some_and(|a| a.iter().any(|agent| agent["name"] == json!("helper"))),
+        "{listed}"
+    );
+    // Traits are added to any agent, an admin's too, at an administrator's
+    // request; one it carries already is not added twice.
+    sc_agent::save_agent(
+        &catalog,
+        &agents.registry(),
+        &sc_agent::Agent::new("admins-own", "house"),
+    )
+    .await?;
+    let traits = json!({ "traits": [{ "trait": "data_model", "config": {} }] });
+    let refused = call(
+        &modules,
+        &as_staff,
+        "POST",
+        "/agents/admins-own/traits",
+        traits.clone(),
+    )
+    .await;
+    assert!(error_of(&refused).contains("only an administrator"), "{refused:?}");
+    let (status, added) = call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/agents/admins-own/traits",
+        traits.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{added}");
+    let (_, again) = call(&modules, &as_admin, "POST", "/agents/admins-own/traits", traits).await;
+    assert_eq!(
+        again["traits"],
+        json!([{ "trait": "data_model", "config": {} }]),
+        "{again}"
+    );
     // The providers an agent can be given, with their default chat model; the
     // only one is the default.
     let (_, providers) = call(&modules, &as_admin, "GET", "/providers", json!({})).await;
@@ -231,7 +271,12 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
         &as_admin,
         "POST",
         "/start",
-        json!({ "agent": "helper", "prompt": "hello", "description": "a greeting" }),
+        json!({
+            "agent": "helper",
+            "prompt": "hello",
+            "description": "a greeting",
+            "skill_context": { "record": 7 },
+        }),
     )
     .await;
     assert_eq!(status, 200, "{started}");
@@ -241,6 +286,8 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     let row = sc_agent::load_run(&catalog, run_id(&first)).await?.unwrap();
     assert_eq!(row.user, Some(admin.id()));
     assert_eq!(row.attributes["module_authority"], json!("console"));
+    // What the module's own skills are told about the run.
+    assert_eq!(row.attributes["skill_context"], json!({ "record": 7 }));
     model.gate.add_permits(1);
     let (_, ended) = call(
         &modules,

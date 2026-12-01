@@ -32,6 +32,7 @@ const model = require("../rules/model.js");
 const store = require("../data/store.js");
 const messages = require("../rules/messages.js");
 const state = require("./state.js");
+const { requireAgent, skillContext } = require("../http/agents.js");
 
 const { failure, sameId, invalid } = model;
 
@@ -124,14 +125,17 @@ async function startStep(
   { note = null, onBehalfOf = null } = {}
 ) {
   if (next.kind !== "plan_tasks" && next.kind !== "run_task") return null;
-  if (!construction.agent)
-    throw invalid("the construction has no agent; delete it and start again");
+  const builder = next.kind === "run_task" && next.task.kind !== "data_model";
+  // The application's agent plans and builds the data model; it is read from the application's
+  // settings at every step, so a change of agent applies from the next step on.
+  const agent = builder ? app.builder_agent : await requireAgent(env, app);
   const mockup = await store.chosenMockup(env.db, construction.id);
   if (next.kind === "plan_tasks") {
     const run = await startRun(
       env,
       {
-        agent: construction.agent,
+        agent,
+        skill_context: skillContext(app),
         prompt: messages.planTasksMessage(
           app,
           next.phase,
@@ -153,7 +157,9 @@ async function startStep(
   const run = await startRun(
     env,
     {
-      agent: task.kind === "data_model" ? construction.agent : app.builder_agent,
+      agent,
+      // Only the application's agent carries the `constructor` skill that reads it.
+      skill_context: builder ? undefined : skillContext(app),
       prompt: messages.taskMessage(app, task, phases, mockup),
       description: `Construct: ${task.title}`,
     },

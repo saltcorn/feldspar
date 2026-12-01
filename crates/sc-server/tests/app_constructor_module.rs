@@ -3,14 +3,16 @@
 //! builds. Needs `npm`, which installs the module.
 //!
 //! - Only an administrator reaches its routes.
-//! - A construction is created with its agent `constructor-<subdomain>`, carrying the module's
-//!   `constructor` trait and the built-in `data_model`.
+//! - A construction is created without making an agent. The application's setting chooses the
+//!   admin's agent, which is refused until Settings adds the module's `constructor` skill and the
+//!   built-in `data_model` to it.
 //! - Planning is a run the route starts and the module's service follows: the model calls
 //!   `save_phases`, and the phases arrive.
 //! - Running: the service plans each phase's tasks when it reaches it (the model calls
-//!   `save_tasks`), runs the data-model task with the construction agent and the feature task
-//!   with the builder agent, builds the application after the feature, and ends `done`.
-//! - Deleting the application deletes the construction's rows and its agent.
+//!   `save_tasks`), runs the data-model task with the chosen agent, told the application as its
+//!   skill context, and the feature task with the builder agent, builds the application after
+//!   the feature, and ends `done`.
+//! - Deleting the application deletes the construction's rows, and leaves the agent.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #![allow(
@@ -227,6 +229,9 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     let mut app =
         Application::new("CRM", "crm", framework).with_api(ApiConfig::new("rest", "/api"));
     app.file_stores = vec![FileStoreId("apps".to_owned())];
+    // The admin's own agent, chosen for Plan & build, without its tools yet.
+    app.attributes
+        .insert("constructor_agent".to_owned(), json!("planner"));
     let app = sc_app::save_application(&catalog, &app).await?;
     let project = projects.join("crm");
     std::fs::create_dir_all(project.join("node_modules"))?;
@@ -242,6 +247,7 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
         &Agent::new(sc_app::builder_agent_name(&app), "house"),
     )
     .await?;
+    sc_agent::save_agent(&catalog, &agents.registry(), &Agent::new("planner", "house")).await?;
 
     let admin =
         sc_auth::create_user(&catalog, "admin@example.com", "hunter2pass", Role::ADMIN).await?;
@@ -304,17 +310,14 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     let (status, none) = call(&modules, &as_admin, "GET", &path, json!({})).await;
     assert_eq!(status, 404, "{none}");
 
-    // Created with its agent.
+    // Created, with no agent made.
     let (status, created) = call(&modules, &as_admin, "POST", &path, json!({})).await;
     assert_eq!(status, 201, "{created}");
     assert_eq!(created["status"], json!("draft"));
-    let agent = sc_agent::load_agent_by_name(&catalog, "constructor-crm")
-        .await?
-        .expect("the construction agent");
-    assert_eq!(agent.provider, "house");
-    assert_eq!(
-        agent.traits.iter().map(|t| t.trait_.as_str()).collect::<Vec<_>>(),
-        ["constructor", "data_model"]
+    assert!(
+        sc_agent::load_agent_by_name(&catalog, "constructor-crm")
+            .await?
+            .is_none()
     );
     let (status, _) = call(
         &modules,
@@ -325,6 +328,32 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     )
     .await;
     assert_eq!(status, 200);
+
+    // The chosen agent lacks the tools: refused, until Settings adds them.
+    let (status, lacking) =
+        call(&modules, &as_admin, "POST", &format!("{path}/plan"), json!({})).await;
+    assert_eq!(status, 400, "{lacking}");
+    assert!(
+        lacking["error"]
+            .as_str()
+            .unwrap()
+            .contains("agent `planner` lacks the Plan & build tools"),
+        "{lacking}"
+    );
+    let (status, settings) =
+        call(&modules, &as_admin, "GET", &format!("{path}/agent"), json!({})).await;
+    assert_eq!(status, 200, "{settings}");
+    assert_eq!(settings["agent"], json!("planner"));
+    let (status, settings) =
+        call(&modules, &as_admin, "POST", &format!("{path}/agent/tools"), json!({})).await;
+    assert_eq!(status, 200, "{settings}");
+    let agent = sc_agent::load_agent_by_name(&catalog, "planner")
+        .await?
+        .expect("the admin's agent");
+    assert_eq!(
+        agent.traits.iter().map(|t| t.trait_.as_str()).collect::<Vec<_>>(),
+        ["constructor", "data_model"]
+    );
 
     // Planned by a run the service follows.
     let (status, planning) =
@@ -378,7 +407,7 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
         ]
     );
     assert!(project.join("dist/index.html").is_file(), "the feature was built");
-    // The feature task was the builder agent's, the rest the construction agent's, every
+    // The feature task was the builder agent's, the rest the chosen agent's, every
     // one for the admin at the console.
     let feature_run = done["phases"][1]["tasks"][0]["runs"][0].as_str().unwrap();
     let run = sc_agent::load_run(
@@ -390,9 +419,21 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     assert_eq!(run.subject, "build-crm");
     assert_eq!(run.user, Some(admin.id()));
     assert_eq!(run.attributes["module_authority"], json!("console"));
+    let table_run = done["phases"][0]["tasks"][0]["runs"][0].as_str().unwrap();
+    let run = sc_agent::load_run(
+        &catalog,
+        sc_agent::RunId(uuid::Uuid::parse_str(table_run).unwrap()),
+    )
+    .await?
+    .unwrap();
+    assert_eq!(run.subject, "planner");
+    assert_eq!(
+        run.attributes["skill_context"],
+        json!({ "application": app.id.0.to_string() })
+    );
     assert_eq!(model.requests().len(), 8);
 
-    // Deleting the application takes the construction and its agent.
+    // Deleting the application takes the construction; the agent is the admin's, and stays.
     sc_app::delete_application(&catalog, app.id).await?;
     modules.application_deleted(&app).await;
     let client = db.client().await.unwrap();
@@ -405,9 +446,9 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
         assert_eq!(count, 0, "{table}");
     }
     assert!(
-        sc_agent::load_agent_by_name(&catalog, "constructor-crm")
+        sc_agent::load_agent_by_name(&catalog, "planner")
             .await?
-            .is_none()
+            .is_some()
     );
 
     modules.stop_module_runs();

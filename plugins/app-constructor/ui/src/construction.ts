@@ -64,14 +64,22 @@ export function feedbackPath(phaseId?: Id): string {
     : base;
 }
 
+/** Plan & build's Settings. */
+export function settingsPath(): string {
+  return "/settings";
+}
+
 /** Where a path of the screen points: the construction, opened on a tab or
  * on one phase's page, and the phase new feedback is for. `null` for any
  * other path. */
 export function constructRoute(path: string): {
-  tab: "phases" | "feedback" | null;
+  tab: "phases" | "feedback" | "settings" | null;
   phaseId: string | null;
   feedbackPhase: string | null;
 } | null {
+  if (/^\/settings\/?$/.test(path)) {
+    return { tab: "settings", phaseId: null, feedbackPhase: null };
+  }
   const feedback = path.match(/^\/feedback(?:\/([^/]+))?\/?$/);
   if (feedback) {
     return {
@@ -98,11 +106,7 @@ export function constructible(app: { framework: { name: string } }): boolean {
 
 /** The step the screen opens on. */
 export type Step =
-  | "start"
-  | "specification"
-  | "research"
-  | "phases"
-  | "activity";
+  "start" | "specification" | "research" | "phases" | "activity";
 
 /** Which step is open for `construction` (`null`: the application has none).
  *
@@ -147,8 +151,8 @@ export function blankConstruction(appId: string): Construction {
   };
 }
 
-/** The screen's tabs, in order: the steps, then the activity, which spans
- * them all. */
+/** The screen's numbered tabs, in order: the steps, then the activity, which
+ * spans them all. */
 export const TABS = [
   "specification",
   "research",
@@ -156,7 +160,8 @@ export const TABS = [
   "feedback",
   "activity",
 ] as const;
-export type Tab = typeof TABS[number];
+/** A numbered tab, or the Settings beside them. */
+export type Tab = (typeof TABS)[number] | "settings";
 
 /** The tab the screen opens on: the current step's, except that a build under
  * way opens on its phases — the plan is what an admin comes back to, and the
@@ -189,6 +194,7 @@ export function tabOpen(construction: Construction, tab: Tab): boolean {
         feedbackPhases(construction).length > 0
       );
     case "activity":
+    case "settings":
       return true;
   }
 }
@@ -436,6 +442,19 @@ export function unfinishedBefore(
   return construction.phases.slice(0, index).filter((p) => p.status !== "done");
 }
 
+/** Whether running up to `phase` has anything to do. It has nothing when the
+ * phase and every phase before it are done: the runner reruns no finished task
+ * (`nextStep` on the server), so the run would end at once. */
+export function phaseHasWork(
+  construction: Construction,
+  phase: ConstructionPhase
+): boolean {
+  return (
+    phase.status !== "done" ||
+    unfinishedBefore(construction, phase.id).length > 0
+  );
+}
+
 /** How many mockups a proposal asks for unless the admin picks another number,
  * as the server's default. */
 export const DEFAULT_MOCKUPS = 2;
@@ -612,6 +631,44 @@ export function mockupPages(
   return pages;
 }
 
+/** One agent Plan & build could use, with the Plan & build tools it lacks
+ * (`constructor`, `data_model`). */
+export type AgentChoice = {
+  id: string | null;
+  name: string;
+  description: string;
+  provider: string;
+  model: string | null;
+  missing: string[];
+};
+
+/** Plan & build's Settings: the agent the application's settings choose
+ * (`constructor_agent`, by name), and every agent. */
+export type AgentSettings = { agent: string | null; agents: AgentChoice[] };
+
+/** Why Plan & build cannot start a run on the agent, or `null` when it can:
+ * none is chosen, the chosen one is gone, or it lacks the tools. */
+export type AgentProblem =
+  | { kind: "none" }
+  | { kind: "gone"; agent: string }
+  | { kind: "tools"; agent: string; missing: string[] };
+
+export function agentProblem(settings: AgentSettings): AgentProblem | null {
+  if (!settings.agent) return { kind: "none" };
+  const chosen = settings.agents.find((a) => a.name === settings.agent);
+  if (!chosen) return { kind: "gone", agent: settings.agent };
+  if (chosen.missing.length)
+    return { kind: "tools", agent: chosen.name, missing: chosen.missing };
+  return null;
+}
+
+/** The admin's page of an agent, where its provider and models are set. */
+export function agentHref(agent: AgentChoice): string {
+  return agent.id
+    ? `#/agents/${encodeURIComponent(agent.id)}/edit`
+    : "#/agents";
+}
+
 /** A request to one of the module's routes, answering its JSON body and
  * throwing the route's `error` on a refusal: `host.json`. */
 export type RouteRequest = (
@@ -634,7 +691,7 @@ export function constructionCalls(request: RouteRequest, appId: string) {
   const saveSpecification = (specification: string) =>
     post("/specification", { specification });
   return {
-    /** Start the construction, on the provider the application's settings choose. */
+    /** Start the construction: a draft, before any run. */
     create: () => post(""),
     saveSpecification,
     /** Save the specification as it is on the screen, then plan from it. */
@@ -682,6 +739,13 @@ export function constructionCalls(request: RouteRequest, appId: string) {
     /** Plan one phase's tasks (again, told `note`) and stop before they run. */
     planTasks: (phase: Id, note: string | null) =>
       post(`/phases/${id(phase)}/plan`, { note }),
+    /** Settings: the agent chosen, and every agent. Needs no construction. */
+    agentSettings: () => get<AgentSettings>("/agent"),
+    /** Choose the agent, or none with `null`: the application's setting. */
+    chooseAgent: (agent: string | null) =>
+      post<AgentSettings>("/agent", { agent }),
+    /** Give the chosen agent the Plan & build tools it lacks. */
+    addAgentTools: () => post<AgentSettings>("/agent/tools"),
   };
 }
 

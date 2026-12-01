@@ -160,8 +160,8 @@ export function Home() {
           </div>
         </div>
       </PageBody>
-      {fromDescription && providers !== undefined && (
-        <FromDescriptionModal providers={providers} onClose={() => setFromDescription(false)} />
+      {fromDescription && (
+        <FromDescriptionModal onClose={() => setFromDescription(false)} />
       )}
     </>
   );

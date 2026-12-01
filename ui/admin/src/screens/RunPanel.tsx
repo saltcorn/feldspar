@@ -14,6 +14,7 @@ import Spinner from "react-bootstrap/Spinner";
 
 import { api, errorMessage } from "../api";
 import { navigate } from "../App";
+import { openTokensFromRun, tokensHref } from "./RunTokens";
 import {
   conclusionNotice,
   transcriptFromRun,
@@ -26,6 +27,7 @@ import { agentRunsCrumbs } from "../breadcrumbs";
 import { ClampedText } from "../ClampedText";
 import { InlineCode } from "../inlineCode";
 import {
+  msLabel,
   runStory,
   type StepTool,
   type StoryStep,
@@ -205,7 +207,7 @@ export function RunBar({ run }: { run: GetRunResponse }) {
 }
 
 /** One figure in the strip at the top of a run's page. */
-function Stat({
+export function Stat({
   label,
   value,
   note,
@@ -304,6 +306,22 @@ function StoryStepRow({ step, n }: { step: StoryStep; n: number }) {
                 {tool.count > 1 && (
                   <span className="story-tool-count">×{tool.count}</span>
                 )}
+                {tool.ms !== null && (
+                  <span
+                    className="story-tool-count"
+                    title={
+                      tool.count > 1
+                        ? t("{n} calls took {time} together", {
+                            n: tool.count,
+                            time: msLabel(tool.ms),
+                          })
+                        : undefined
+                    }
+                  >
+                    {" · "}
+                    {msLabel(tool.ms)}
+                  </span>
+                )}
                 {tool.errors > 0 && tool.count > 1 && (
                   <span className="story-tool-count">
                     {" · "}
@@ -392,6 +410,7 @@ export function ToolCallsDetail({ tool }: { tool: StepTool }) {
                   : c.isError
                     ? t("failed")
                     : t("ok")}
+                {c.elapsedMs !== undefined && ` · ${msLabel(c.elapsedMs)}`}
               </span>
             </button>
           ))}
@@ -544,6 +563,11 @@ function CallDetail({ call, name }: { call: ToolCallEntry; name: string }) {
               ? t("failed")
               : t("ok")}
         </span>
+        {call.elapsedMs !== undefined && (
+          <span className="text-secondary small">
+            {msLabel(call.elapsedMs)}
+          </span>
+        )}
       </div>
       {args.length > 0 && <ArgRows rows={args} />}
       {call.images?.map((src, k) => (
@@ -640,6 +664,18 @@ export function AgentRunDetail({
             >
               <IconArrowLeft className="icon-2" />
               <T text="Back" />
+            </Button>
+            <Button
+              variant="outline-secondary"
+              href={tokensHref(run.id)}
+              onClick={(e) => {
+                // A new tab or window opens the link as it is.
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault();
+                openTokensFromRun(run.id);
+              }}
+            >
+              <T text="Token profile" />
             </Button>
             <Button variant="outline-secondary" onClick={onRefresh}>
               <IconRefresh className="icon-2" />

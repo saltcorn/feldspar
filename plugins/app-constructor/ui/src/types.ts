@@ -96,7 +96,6 @@ export type Construction = {
   id: Id;
   application: string;
   status: string;
-  agent?: string | null;
   specification: string;
   started_by?: string | null;
   plan_run?: string | null;

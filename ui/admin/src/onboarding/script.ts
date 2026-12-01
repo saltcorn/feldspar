@@ -47,9 +47,10 @@ export interface OnboardingFx {
   constructorInstalled(): Promise<boolean>;
   /** Install the App Constructor module from the bundled catalog. */
   installConstructor(): Promise<void>;
-  /** A React application and its construction on `provider` (the App
-   * Constructor's "Application from a description"); answers its id and name. */
-  constructApplication(app: { name: string; provider: string }): Promise<{ id: string; name: string }>;
+  /** A React application and its construction, planned and built by `agent`
+   * (`null`: chosen later in Plan & build's Settings) — the App Constructor's
+   * "Application from a description"; answers its id and name. */
+  constructApplication(app: { name: string; agent: string | null }): Promise<{ id: string; name: string }>;
   /** Create an application of `framework`; answers its id, name and, for one
    * with a source tree, where its code opens in the IDE. */
   createApplication(app: {
@@ -226,11 +227,9 @@ export const ONBOARDING = flow<OnboardingFx>({
       initial: () => ({ name: "My application" }),
       submitLabel: t("Create application"),
       exits: [],
-      submit: async (values, ctx, fx) => {
-        const app = await fx.constructApplication({
-          name: values.name.trim(),
-          provider: ctx.vars.provider,
-        });
+      submit: async (values, _ctx, fx) => {
+        // The agent is chosen in Plan & build's Settings, which says so.
+        const app = await fx.constructApplication({ name: values.name.trim(), agent: null });
         return { go: finish({ to: constructPath(app.id) }) };
       },
     }),

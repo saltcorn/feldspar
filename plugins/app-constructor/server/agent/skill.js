@@ -1,6 +1,6 @@
 // The agent skill `constructor` (TODO-app-constructor AC13.2; ported from
-// crates/sc-agent-builtins/src/app_constructor.rs): the planning tools of one application's
-// construction, carried by its construction agent `constructor-<subdomain>`.
+// crates/sc-agent-builtins/src/app_constructor.rs): the planning tools of an application's
+// construction, carried by the agent an application chooses for Plan & build.
 //
 // - `save_phases` replaces the construction's phases, through the validation the admin's edits go
 //   through too. Its result ends with the phase list, so the freshest copy is the last thing the
@@ -16,7 +16,7 @@
 // with the agent starts from the plan.
 //
 // The data-model tools (schema, queries, code libraries, the documentation) are not here: the
-// construction agent carries the built-in trait `data_model` beside this one.
+// agent carries the built-in trait `data_model` beside this one.
 //
 // **Admins only** (`static admin_only`): the plan decides what the agent later builds with the
 // console's authority, so the tools are offered only to an administrator at the console, never to
@@ -24,9 +24,11 @@
 // run that only plans or explores is not offered them. A tool runs as the run's caller, and
 // reaches the construction tables through the `db` it is given, as them.
 //
-// One application per instance, named by its subdomain (the skill's `application` setting). The
-// skill has no way to look an application up, so it finds the construction by the agent name the
-// routes gave it (`constructor-<subdomain>`), and names the application by its subdomain.
+// **Which application the tools work on.** The skill has no settings, so one agent can plan any
+// number of applications. Instead, every run Plan & build starts carries the application's id in
+// its `skill_context` (see `agents.skillContext`), and a tool reads it as `run.context`. A run that
+// Plan & build did not start, such as a chat with the agent, has no context. Its tools then refuse
+// to work, and the run gets no session header.
 
 "use strict";
 
@@ -82,28 +84,27 @@ const PROMPT =
   "it changes and how. Plan only what the feedback asks, in as few tasks as the tasks " +
   "above.";
 
-/** The subdomain the skill's `application` setting names. */
-function configured(config) {
-  const subdomain =
-    typeof (config && config.application) === "string"
-      ? config.application.trim()
-      : "";
-  if (!subdomain)
-    throw invalid("`application` must name an application by its subdomain");
-  return subdomain;
-}
-
-/** The construction of the configured application, or `null`. */
-async function constructionOf(ctx) {
-  return store.constructionOfAgent(
-    ctx.db,
-    `constructor-${configured(ctx.config)}`
-  );
+/** The application the run works for, as Plan & build started it (`{ application }`), or
+ * `null` for a run it did not start. */
+function runApplication(run) {
+  const context = run && run.context;
+  return context &&
+    typeof context === "object" &&
+    typeof context.application === "string" &&
+    context.application
+    ? context
+    : null;
 }
 
 async function requireConstruction(ctx) {
-  const construction = await constructionOf(ctx);
-  if (!construction) throw notFound("this application has no construction");
+  const target = runApplication(ctx.run);
+  if (!target)
+    throw invalid(
+      "this run is not part of a construction: these tools work only in the runs Plan & build starts"
+    );
+  const construction = await store.loadConstruction(ctx.db, target.application);
+  if (!construction)
+    throw notFound("this application has no construction");
   return construction;
 }
 
@@ -199,12 +200,13 @@ async function planFeedback(args, ctx) {
   )}`;
 }
 
-/** The specification and the phases as they stand. A construction not made yet is said so,
- * rather than failing the run. */
+/** The specification and the phases as they stand, for a run Plan & build started; none for
+ * any other run. A construction deleted meanwhile is said so, rather than failing the run. */
 async function sessionHeader(ctx) {
-  const subdomain = configured(ctx.config);
-  const construction = await constructionOf(ctx);
-  if (!construction) return `\`${subdomain}\` has no construction yet.`;
+  const target = runApplication(ctx.run);
+  if (!target) return null;
+  const construction = await store.loadConstruction(ctx.db, target.application);
+  if (!construction) return "This application has no construction yet.";
   const phases = await store.phasesWithTasks(ctx.db, construction.id);
   const specification = construction.specification.trim() || "(none yet)";
   // Which mockup was chosen, by title: its screens are in the messages that need them, not
@@ -220,22 +222,12 @@ async function sessionHeader(ctx) {
   const answers = model.answersText(
     await store.questionsOf(ctx.db, construction.id)
   );
-  return `## The construction of \`${subdomain}\`\n\nSpecification:\n${specification}${
+  return `## The construction\n\nSpecification:\n${specification}${
     answers ? `\n\n${answers}` : ""
   }${mockup}\n\nPhases:\n${model.phaseList(phases)}`;
 }
 
-/** The skill's setting: the application it plans, by subdomain. */
-const CONFIG_FIELDS = [
-  {
-    name: "application",
-    label: "Application (subdomain)",
-    type: "String",
-    required: true,
-  },
-];
-
-/** The planning tools, each run with the model's arguments and `{ db, config }`. */
+/** The planning tools, each run with the model's arguments and `{ db, run }`. */
 const TOOLS = [
   {
     name: "save_phases",
@@ -322,23 +314,18 @@ const TOOLS = [
   },
 ];
 
-/** The agent skill, in the shape of Saltcorn v1's skills with what this system adds: an instance
- * is made with the agent's settings, so `this.application` is the configured subdomain. */
+/** The agent skill, in the shape of Saltcorn v1's skills with what this system adds (`db` and
+ * `run` beside a tool's arguments, and a session header). It has no settings. */
 class ConstructorSkill {
   static skill_name = "App Constructor";
   static trait_name = "constructor";
   static description =
-    "Plans the construction of one application in phases (the App Constructor)";
+    "Plans an application's construction in phases, in the runs Plan & build starts (the App Constructor)";
   static admin_only = true;
-  static configFields = () => CONFIG_FIELDS;
+  static configFields = () => [];
 
   constructor(cfg) {
     Object.assign(this, cfg);
-  }
-
-  /** The settings, as the tools read them. */
-  get config() {
-    return { application: this.application };
   }
 
   systemPrompt() {
@@ -354,12 +341,12 @@ class ConstructorSkill {
         parameters: tool.parameters,
       },
       mutates: true,
-      process: (args, { db }) => tool.run(args, { db, config: this.config }),
+      process: (args, { db, run }) => tool.run(args, { db, run }),
     }));
   }
 
-  sessionHeader({ db }) {
-    return sessionHeader({ db, config: this.config });
+  sessionHeader({ db, run }) {
+    return sessionHeader({ db, run });
   }
 }
 

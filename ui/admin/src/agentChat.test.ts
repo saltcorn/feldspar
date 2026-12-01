@@ -178,6 +178,15 @@ describe("a turn, as it arrives", () => {
     expect(entries[0]).toMatchObject({ images: ["data:image/jpeg;base64,/9j/4A=="] });
   });
 
+  it("reads how long a stored call took, and nothing for a run that did not time it", () => {
+    const messages = [
+      { role: "assistant", content: "", tool_calls: [{ id: "q1", name: "query_books", arguments: {} }] },
+      { role: "tool_result", tool_call_id: "q1", name: "query_books", content: "3" },
+    ];
+    expect(transcriptFromRun({ messages, call_stats: { q1: { step: 1, elapsed_ms: 1240, result_tokens: 1, reads: 1 } } })[0]).toMatchObject({ elapsedMs: 1240 });
+    expect(transcriptFromRun({ messages })[0]).not.toHaveProperty("elapsedMs");
+  });
+
   it("marks a failed tool as failed without ending the turn", () => {
     let state = applyEvent(emptyChat(), {
       type: "tool_call",

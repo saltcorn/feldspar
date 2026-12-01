@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::agent::{Agent, DEFAULT_MAX_STEPS, ModelRole};
+use crate::call_stats::CallStats;
 use crate::context::{Compaction, ContextState, ContextVerdict, FALLBACK_CONTEXT_BUDGET};
 use crate::control::{ControlLimits, LoopControl, RoundCall, Signal, Verdict, fingerprint};
 use crate::interact::{DisplayRef, UserRequest};
@@ -256,6 +257,8 @@ pub struct ToolOutcome {
     pub display: Vec<DisplayRef>,
     /// What the call asked the person, which ends the turn (AS6.1).
     pub awaiting: Option<UserRequest>,
+    /// What the run measures about the call; the loop fills in the rest.
+    pub stats: CallStats,
 }
 
 impl ToolOutcome {
@@ -279,6 +282,7 @@ impl ToolOutcome {
             images: Vec::new(),
             display: Vec::new(),
             awaiting: None,
+            stats: CallStats::default(),
         }
     }
 
@@ -299,6 +303,7 @@ impl ToolOutcome {
             images: Vec::new(),
             display: Vec::new(),
             awaiting: None,
+            stats: CallStats::default(),
         }
     }
 
@@ -333,6 +338,13 @@ impl ToolOutcome {
     /// Attach what the call asked the person, returning `self` for chaining.
     pub fn with_awaiting(mut self, request: Option<UserRequest>) -> ToolOutcome {
         self.awaiting = request;
+        self
+    }
+
+    /// Record how long the call took, returning `self` for chaining.
+    #[must_use]
+    pub fn with_elapsed(mut self, elapsed: std::time::Duration) -> ToolOutcome {
+        self.stats.elapsed_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
         self
     }
 
@@ -393,6 +405,11 @@ pub struct AgentLoop {
     /// beside the transcript, so it never reaches a request.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     display: BTreeMap<String, Vec<DisplayRef>>,
+    /// What the run measured about each tool call, by tool call id
+    /// ([`CallStats`]): for the run's page, kept beside the transcript like
+    /// `display`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    call_stats: BTreeMap<String, CallStats>,
     /// The composer controls sent with the message that started this turn
     /// (AS6.4).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -442,6 +459,7 @@ impl AgentLoop {
             control: LoopControl::default(),
             context: ContextState::default(),
             display: BTreeMap::new(),
+            call_stats: BTreeMap::new(),
             controls: BTreeMap::new(),
             phase: Phase::Model,
         }
@@ -597,6 +615,12 @@ impl AgentLoop {
             ));
         }
         self.step += 1;
+        // The request this answers carried these results in full.
+        for id in self.context.full_results(&self.messages) {
+            if let Some(stats) = self.call_stats.get_mut(id) {
+                stats.reads += 1;
+            }
+        }
         self.control.escalation_taken();
         self.usage.add(answer.usage);
         if let Some(raw) = meta.request_tokens {
@@ -724,6 +748,19 @@ impl AgentLoop {
             if let LlmMessage::ToolResult { images, .. } = &mut message {
                 *images = outcome.images;
             }
+            // Measured as sent, notes included. The backend's image rule is
+            // not known here, so an image is counted by the default one.
+            let stats = CallStats {
+                step: self.step,
+                args_tokens: self
+                    .context
+                    .calibrated(sc_llm::text_tokens(&outcome.call.arguments.to_string())),
+                result_tokens: self
+                    .context
+                    .calibrated(sc_llm::message_tokens(&message, "")),
+                ..outcome.stats
+            };
+            self.call_stats.insert(outcome.call.id.clone(), stats);
             self.messages.push(message);
         }
         self.cap_images();
@@ -806,6 +843,11 @@ impl AgentLoop {
     /// What each tool call showed the person, by tool call id.
     pub fn display(&self) -> &BTreeMap<String, Vec<DisplayRef>> {
         &self.display
+    }
+
+    /// What the run measured about each tool call, by tool call id.
+    pub fn call_stats(&self) -> &BTreeMap<String, CallStats> {
+        &self.call_stats
     }
 
     /// Attach `refs` to the last message, the final answer, under
@@ -1122,6 +1164,43 @@ mod tests {
 
         run.model_answered(text_answer("three")).unwrap();
         assert_eq!(run.conclusion().unwrap().answer(), Some("three"));
+    }
+
+    #[test]
+    fn a_result_is_counted_as_read_by_every_model_call_until_it_is_elided() {
+        let mut run = AgentLoop::new(20);
+        run.push_user("read it").unwrap();
+        run.next_step();
+        run.model_answered(tool_answer(vec![call("c1", "read")]))
+            .unwrap();
+        run.next_step();
+        let long = "x".repeat(700);
+        run.tool_results(vec![ToolOutcome::ok(call("c1", "read"), &json!(long))])
+            .unwrap();
+        let stats = &run.call_stats()["c1"];
+        assert_eq!((stats.step, stats.reads), (1, 0));
+        // About 700 characters at 3.5 a token, and the arguments' `{}`.
+        assert!((200..=210).contains(&stats.result_tokens), "{stats:?}");
+        assert_eq!(stats.args_tokens, 1);
+
+        // Two more model calls read it in full.
+        for (i, id) in ["c2", "c3"].into_iter().enumerate() {
+            run.next_step();
+            run.model_answered(tool_answer(vec![call(id, "read")]))
+                .unwrap();
+            run.next_step();
+            run.tool_results(vec![ToolOutcome::ok(call(id, "read"), &json!("ok"))])
+                .unwrap();
+            assert_eq!(run.call_stats()["c1"].reads, u32::try_from(i).unwrap() + 1);
+        }
+        // Elided, the next call does not read it again.
+        assert_eq!(run.apply_elisions(vec![(2, "[elided]".to_owned())]), 1);
+        run.next_step();
+        run.model_answered(text_answer("done")).unwrap();
+        let stats = &run.call_stats()["c1"];
+        assert_eq!(stats.reads, 2);
+        assert_eq!(stats.read_tokens(), 2 * stats.result_tokens);
+        assert_eq!(run.call_stats()["c3"].reads, 1);
     }
 
     #[test]

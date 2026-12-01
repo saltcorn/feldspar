@@ -1,21 +1,26 @@
-//! What answers a module's `apps` asks (TODO-app-constructor AC12.3):
-//! applications, their builds and the files of their projects —
-//! `req.feldspar.apps` in a route and `ctx.apps` in a service.
+//! This file lets a module work with applications (TODO-app-constructor
+//! AC12.3). A module reaches them as `req.feldspar.apps` in a route and as
+//! `ctx.apps` in a service, and can read applications, start and follow their
+//! builds, and read and write the files of their projects. Each of those calls
+//! is answered here.
 //!
-//! **Held to the `apps` permission** an admin granted the module
-//! ([`AppsGrant`]): `read` reads applications and their builds; `build` also
-//! writes an application's project and builds it, which runs the project's own
-//! scripts. With none, every ask is refused by name.
+//! **What a module may do depends on its `apps` permission** ([`AppsGrant`]),
+//! which an admin grants on the Modules tab. With `read` it may read
+//! applications and their builds. With `build` it may also write an
+//! application's project files and build it, which runs the project's own
+//! scripts. A module without the permission has every ask refused, and the
+//! error names the permission it lacks.
 //!
 //! **Administrators only.** Applications are the admin's to read and build, so
 //! at a route only an administrator's call is answered; a service asks as the
 //! module, with what it was granted.
 //!
-//! **Builds run here**, in a task of their own, as the Build button's do (the
-//! client brought up to date, the bundle built and mounted, the checklists that
-//! follow a build). A module starts one, then waits on it or reads how it
-//! ended. The last build of each application is kept in this process only:
-//! after a restart there is none until the next.
+//! **Builds run in this process**, each in its own task, and do the same work
+//! as the admin's Build button: they bring the client up to date, build and
+//! mount the bundle, and run the checklists that follow a build. A module starts
+//! a build and then either waits for it or later reads how it ended. Only the
+//! last build of each application is remembered, and only in memory, so after
+//! a restart there is no last build until the next one runs.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -204,9 +209,10 @@ impl Ask for AppsAsk {
                 builds("change their projects")?;
                 self.remove(&plan).await
             }
+            "set_setting" => self.set_setting(&plan).await,
             other => Err(Error::invalid(format!(
                 "`{other}` is not something `apps` does; it does get, list, build, last_build, \
-                 wait_build, read, write, files and remove"
+                 wait_build, read, write, files, remove and set_setting"
             ))),
         }
     }
@@ -236,6 +242,52 @@ impl AppsAsk {
                 plan.get("app").unwrap_or(&Json::Null)
             ))
         })
+    }
+
+    /// `set_setting`: set one of the module's own application settings (its
+    /// `application_settings`) on the application to `value`, or clear it with
+    /// `null`, as the settings form does. Answers the application.
+    async fn set_setting(&self, plan: &Json) -> Result<Json> {
+        let mut app = self.require(plan).await?;
+        let name = plan
+            .get("name")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| {
+                Error::invalid("which setting? `name` is one of the module's application settings")
+            })?;
+        if !self.declares_setting(name) {
+            return Err(Error::invalid(format!(
+                "`{name}` is not one of module `{}`'s application settings, so it may not set it",
+                self.module
+            )));
+        }
+        match plan.get("value") {
+            None | Some(Json::Null) => {
+                app.attributes.remove(name);
+            }
+            Some(value) => {
+                app.attributes.insert(name.to_owned(), value.clone());
+            }
+        }
+        let saved = sc_app::save_application(&self.shared.catalog, &app).await?;
+        Ok(app_json(&saved))
+    }
+
+    /// Whether the asking module declares the application setting `name`.
+    fn declares_setting(&self, name: &str) -> bool {
+        let Some(mounts) = self.shared.mounts.read().ok().and_then(|m| m.upgrade()) else {
+            return false;
+        };
+        let Some(modules) = mounts.modules() else {
+            return false;
+        };
+        modules
+            .modules()
+            .get(&self.module)
+            .and_then(|loaded| loaded.manifest.as_ref())
+            .is_some_and(|manifest| manifest.application_settings.iter().any(|s| s.name == name))
     }
 
     /// Starts a build of the application (or returns the one already running).
@@ -283,9 +335,8 @@ impl AppsAsk {
             return Ok(Json::Null);
         }
         let bytes = store.read(&path).await?;
-        let text = String::from_utf8(bytes.to_vec()).map_err(|_| {
-            Error::invalid(format!("`{}` is not text", path.as_str()))
-        })?;
+        let text = String::from_utf8(bytes.to_vec())
+            .map_err(|_| Error::invalid(format!("`{}` is not text", path.as_str())))?;
         Ok(Json::String(text))
     }
 
@@ -412,12 +463,19 @@ impl SharedAppState {
                 },
             );
         }
-        let answer = lock(&shared.builds).get(&id).map_or(Json::Null, Build::json);
+        let answer = lock(&shared.builds)
+            .get(&id)
+            .map_or(Json::Null, Build::json);
         let shared = Arc::clone(shared);
         sc_catalog::spawn_scoped(async move {
-            let outcome =
-                crate::handlers::applications::build_now(&shared.catalog, &mounts, app, String::new(), false)
-                    .await;
+            let outcome = crate::handlers::applications::build_now(
+                &shared.catalog,
+                &mounts,
+                app,
+                String::new(),
+                false,
+            )
+            .await;
             {
                 let mut builds = lock(&shared.builds);
                 if let Some(build) = builds.get_mut(&id) {

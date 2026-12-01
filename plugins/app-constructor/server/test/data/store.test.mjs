@@ -35,14 +35,13 @@ test("a construction keeps what is written to it", async () => {
   const { db } = fakeDb();
   const a = app();
   assert.equal(await store.loadConstruction(db, a), null);
-  const created = await store.createConstruction(db, a, "construct-crm");
+  const created = await store.createConstruction(db, a);
   assert.equal(created.status, "draft");
-  assert.equal(created.agent, "construct-crm");
   assert.equal(created.specification, "");
   assert.equal(created.plan_only, false);
 
   // One per application.
-  await assert.rejects(store.createConstruction(db, a, null), /already has a construction/);
+  await assert.rejects(store.createConstruction(db, a), /already has a construction/);
 
   const saved = await store.saveSpecification(db, a, "A CRM for a small agency.");
   assert.equal(saved.specification, "A CRM for a small agency.");

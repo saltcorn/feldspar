@@ -11,6 +11,7 @@
 //! - A mutating tool is withheld from a run that plans, and an admin-only one
 //!   from every run but an administrator's at the console.
 //! - The session header is the skill's, read through `db`.
+//! - A tool learns its run, and what the skill's own module started it with.
 //! - Removing the module takes the skill out of the registry.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -23,7 +24,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use sc_agent::{
-    Agent, EnabledTrait, RunCaller, RunId, RunMode, SessionContext, ToolsContext, TraitContext,
+    Agent, AgentLoop, EnabledTrait, Run, RunCaller, RunId, RunMode, SessionContext, ToolsContext,
+    TraitContext,
 };
 use sc_catalog::{Catalog, DataField};
 use sc_db::DatabaseDriver;
@@ -168,9 +170,16 @@ async fn a_module_supplies_an_agent_skill_whose_tools_run_as_the_caller() -> Res
             .map(|t| t.name)
             .collect()
     };
-    assert_eq!(names(&act), ["save_note", "wipe_notes", "count_notes"]);
+    assert_eq!(
+        names(&act),
+        ["save_note", "wipe_notes", "count_notes", "which_run"]
+    );
     let plan = ToolsContext::new(&catalog, RunMode::Plan, &capabilities);
-    assert_eq!(names(&plan), ["count_notes"], "a planning run only reads");
+    assert_eq!(
+        names(&plan),
+        ["count_notes", "which_run"],
+        "a planning run only reads"
+    );
     assert_eq!(notes.prompt(&act, &config).as_deref(), Some("Write notes."));
     // An admin-only tool is an administrator's at the console, and nobody
     // else's: not a signed-in user's, not a triggered run's.
@@ -307,6 +316,38 @@ async fn a_module_supplies_an_agent_skill_whose_tools_run_as_the_caller() -> Res
         )
         .await?;
     assert_eq!(header.as_deref(), Some("Notes tagged #: 1"));
+
+    // A tool learns its run, with what the skill's own module started it with
+    // (`skill_context`); a run another module started tells it nothing.
+    let mut started = Run::new("notetaker", &admin, &AgentLoop::new(20));
+    started
+        .attributes
+        .insert("module".to_owned(), json!(module.name));
+    started
+        .attributes
+        .insert("skill_context".to_owned(), json!({ "note": 7 }));
+    sc_agent::save_run(&catalog, &started).await?;
+    let mut state = Json::Null;
+    let mut cx = context(&catalog, &admin, RunMode::Act, &mut state);
+    cx.run = started.id;
+    let seen = notes.call(&config, "which_run", &json!({}), &mut cx).await?;
+    assert_eq!(
+        seen,
+        json!({ "id": started.id.to_string(), "context": { "note": 7 } })
+    );
+    let mut other = Run::new("notetaker", &admin, &AgentLoop::new(20));
+    other
+        .attributes
+        .insert("module".to_owned(), json!("another-module"));
+    other
+        .attributes
+        .insert("skill_context".to_owned(), json!({ "note": 8 }));
+    sc_agent::save_run(&catalog, &other).await?;
+    let mut state = Json::Null;
+    let mut cx = context(&catalog, &admin, RunMode::Act, &mut state);
+    cx.run = other.id;
+    let seen = notes.call(&config, "which_run", &json!({}), &mut cx).await?;
+    assert_eq!(seen["context"], Json::Null, "{seen}");
 
     // Removing the module takes the skill away; the agent then names a trait
     // nothing implements.

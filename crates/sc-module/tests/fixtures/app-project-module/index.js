@@ -29,11 +29,14 @@ module.exports = {
       ],
     },
   ],
-  // Two fields on a React application's settings form, and one whose kind is
+  // Three fields on a React application's settings form, and one whose kind is
   // not a setting's, which is an issue on the card (AC12.9).
   application_settings: [
     { name: "notes_provider", label: "Notes provider", kind: "llm_provider", frameworks: ["react"] },
-    { name: "notes_on", label: "Keep notes", kind: "switch" },
+    // `traits` belongs to an agent setting: a switch's is dropped.
+    { name: "notes_on", label: "Keep notes", kind: "switch", traits: ["bash"] },
+    // Offered only agents with the `bash` trait.
+    { name: "notes_agent", label: "Notes agent", kind: "agent", traits: ["bash"] },
     { name: "notes_colour", kind: "colour" },
   ],
   // A screen in a React application's sidebar, its script served by a route of
@@ -77,5 +80,8 @@ module.exports = {
       apps.waitBuild(req.params.app, { timeout_ms: req.body.timeout_ms }),
     ),
     route("get", "/apps/:app/last", (apps, req) => apps.lastBuild(req.params.app)),
+    route("post", "/apps/:app/setting", (apps, req) =>
+      apps.setSetting(req.params.app, req.body.name, req.body.value),
+    ),
   ],
 };

@@ -23,6 +23,10 @@ import {
   addRequirement,
   blankConstruction,
   constructRoute,
+  agentProblem,
+  agentHref,
+  settingsPath,
+  type AgentSettings,
   feedbackPath,
   feedbackPhases,
   feedbackDeletable,
@@ -36,6 +40,7 @@ import {
   landingTab,
   loadConstruction,
   unfinishedBefore,
+  phaseHasWork,
   constructionCalls,
   constructible,
   currentStep,
@@ -109,7 +114,6 @@ function construction(
     id: "c1",
     application: "a1",
     status,
-    agent: "construct-shop",
     specification: "A shop.",
     started_by: null,
     plan_run: null,
@@ -580,6 +584,11 @@ describe("a phase's own page", () => {
       phaseId: null,
       feedbackPhase: null,
     });
+    expect(constructRoute(settingsPath())).toEqual({
+      tab: "settings",
+      phaseId: null,
+      feedbackPhase: null,
+    });
     expect(constructRoute(phasePath("p 1"))).toEqual({
       tab: null,
       phaseId: "p 1",
@@ -649,6 +658,23 @@ describe("running up to a phase", () => {
     expect(unfinishedBefore(c, "p2")).toEqual([]);
     expect(unfinishedBefore(c, "p1")).toEqual([]);
     expect(unfinishedBefore(c, "gone")).toEqual([]);
+  });
+
+  it("has nothing to do for a done phase with every phase before it done", () => {
+    const c = construction("planned", {
+      phases: [
+        phase("p1", [], "done"),
+        phase("p2", [], "done"),
+        phase("p3", [], "failed"),
+        phase("p4", [], "done"),
+      ],
+    });
+    // Nothing finished runs again.
+    expect(phaseHasWork(c, c.phases[1])).toBe(false);
+    expect(phaseHasWork(c, c.phases[0])).toBe(false);
+    // Not done, or an earlier phase is not: running it does something.
+    expect(phaseHasWork(c, c.phases[2])).toBe(true);
+    expect(phaseHasWork(c, c.phases[3])).toBe(true);
   });
 });
 
@@ -1267,5 +1293,49 @@ describe("the module's row ids", () => {
     expect(await mockupPages(load, 900)).toEqual(["<p>one</p>"]);
     expect(await mockupPages(load, "900")).toEqual(["<p>one</p>"]);
     expect(load).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the agent that plans and builds", () => {
+  const agent = (name: string, missing: string[] = []) => ({
+    id: `id-${name}`,
+    name,
+    description: "",
+    provider: "house",
+    model: null,
+    missing,
+  });
+  const settings = (chosen: string | null, ...agents: ReturnType<typeof agent>[]): AgentSettings => ({
+    agent: chosen,
+    agents,
+  });
+
+  it("is usable once one with the tools is chosen, and says what stops it otherwise", () => {
+    expect(agentProblem(settings(null, agent("planner")))).toEqual({ kind: "none" });
+    expect(agentProblem(settings("gone", agent("planner")))).toEqual({ kind: "gone", agent: "gone" });
+    expect(agentProblem(settings("helper", agent("helper", ["constructor"])))).toEqual({
+      kind: "tools",
+      agent: "helper",
+      missing: ["constructor"],
+    });
+    expect(agentProblem(settings("planner", agent("planner")))).toBeNull();
+  });
+
+  it("is opened on the admin's agent page, by id", () => {
+    expect(agentHref(agent("planner"))).toBe("#/agents/id-planner/edit");
+    expect(agentHref({ ...agent("planner"), id: null })).toBe("#/agents");
+  });
+
+  it("is read, chosen and given its tools through the module's routes", async () => {
+    const request = vi.fn(async (_path: string, _init?: RequestInit) => settings(null));
+    const calls = constructionCalls(request, "a1");
+    await calls.agentSettings();
+    await calls.chooseAgent("planner");
+    await calls.addAgentTools();
+    expect(request.mock.calls.map(([path, init]) => [path, init?.body ?? null])).toEqual([
+      ["/applications/a1/construction/agent", null],
+      ["/applications/a1/construction/agent", JSON.stringify({ agent: "planner" })],
+      ["/applications/a1/construction/agent/tools", "{}"],
+    ]);
   });
 });

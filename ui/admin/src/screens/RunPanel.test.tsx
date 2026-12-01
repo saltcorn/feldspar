@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import type { GetRunResponse } from "../client";
 import { AgentRunDetail, ToolCallsDetail } from "./RunPanel";
+import { TokenProfileView } from "./RunTokens";
 
 function run(state: string): GetRunResponse {
   return {
@@ -129,6 +130,7 @@ describe("a tool chip's calls", () => {
           errors: 1,
           failures: ["`dir` must be a directory"],
           lastFailed: false,
+          ms: null,
           calls: [
             call("c1", "error: `dir` must be a directory", true),
             call("c2", "src/a.ts:1: todo", false),
@@ -163,6 +165,7 @@ describe("a tool chip's calls", () => {
           errors: 0,
           failures: [],
           lastFailed: false,
+          ms: null,
           calls: [
             {
               kind: "tool" as const,
@@ -196,5 +199,38 @@ describe("a tool chip's calls", () => {
     expect(html).toContain("<code>pr-badge</code>");
     // Folded: the items' own fields are not laid out until opened.
     expect(html).not.toContain("<dt>description</dt>");
+  });
+});
+
+describe("a run's token profile page", () => {
+  it("links from the run, and lists the model calls even for a run that did not measure its tools", () => {
+    const page = renderToStaticMarkup(
+      <AgentRunDetail run={run("done")} onRefresh={() => {}} />,
+    );
+    expect(page).toContain('href="#/runs/r1/tokens"');
+    const profile = renderToStaticMarkup(
+      <TokenProfileView run={run("done")} onRefresh={() => {}} />,
+    );
+    expect(profile).toContain("Token profile");
+    expect(profile).toContain("were not measured");
+    expect(profile).toContain("By model call");
+    expect(profile).not.toContain("By tool<");
+  });
+
+  it("shows the tools and the heaviest calls once the run measured them", () => {
+    const measured = run("done");
+    measured.context = {
+      ...(measured.context as object),
+      call_stats: {
+        c1: { step: 1, args_tokens: 5, result_tokens: 1200, reads: 2 },
+        c2: { step: 1, args_tokens: 5, result_tokens: 10, reads: 1 },
+      },
+    };
+    const profile = renderToStaticMarkup(
+      <TokenProfileView run={measured} onRefresh={() => {}} />,
+    );
+    expect(profile).toContain("By tool");
+    expect(profile).toContain("Heaviest calls");
+    expect(profile).toContain("≈ 2.4k");
   });
 });

@@ -153,9 +153,9 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 ## AC5 — Entry points
 
 - [x] AC5.1 Home's Create menu (`ui/admin/src/screens/Home.tsx`): "Application from a
-  description". It asks for a name and an LLM provider, creates a React application and its
-  construction, and opens Plan & build. The empty Applications card offers the same when an LLM
-  provider exists.
+  description". It asks for a name and the agent for Plan & build (or none yet, chosen later in
+  Plan & build's Settings), creates a React application and its construction, and opens Plan &
+  build. The empty Applications card offers the same when an LLM provider exists.
 - [x] AC5.2 Home's "Needs attention" (`ui/admin/src/home.ts`): a `failed` construction, linking
   to its Plan & build screen; `listConstructions` joins the checks `uncheckedChecks` reports.
   The Applications card shows a running construction's progress ("phase 2/4") beside the
@@ -315,9 +315,13 @@ the existing constructions (no migration of `_fd_construction*`).
 - [x] AC12.1 Agent skills, extended: what a module's agent skills (v1's `exchange.agent_skills`,
   TODO UM1.5) can do beyond v1. A tool's `process` gets `db`, the tables as the run's caller.
   A tool may say `mutates: true`, and is then offered only to a run that acts. A skill with a
-  `sessionHeader({ db, user })` adds to the start of every session.
-- [x] AC12.2 Agent runs from modules: create or update an agent, start a run of it with a
-  prompt, read how it stands and how it ended, abort it, drive a stopped run on by its id.
+  `sessionHeader({ db, user, run })` adds to the start of every session. A tool and the header
+  get `run`, `{ id, context }`: `context` is what the skill's own module started the run with
+  (`skill_context`), so a skill finds the record a run works on from the run.
+- [x] AC12.2 Agent runs from modules: create or update an agent, list the agents, start a run
+  of it with a prompt (and a `skill_context` for the module's own skills), read how it stands and
+  how it ended, abort it, drive a stopped run on by its id. `add_traits` gives any agent the
+  traits it lacks, at an administrator's request to a route only.
 - [x] AC12.3 An application's builds and project files from modules: the result of its last
   build, start one, read and write files in its project.
 - [x] AC12.4 Admin screens from modules: a page the module serves, shown in the admin, and an
@@ -335,7 +339,9 @@ the existing constructions (no migration of `_fd_construction*`).
   unfinished work when the server starts.
 - [x] AC12.9 Applications from modules: read an application (name, subdomain, description,
   framework, settings) and the name of its builder agent; list the LLM providers an agent can
-  use, and which is the default; a module adds fields to an application's settings form.
+  use, and which is the default; a module adds fields to an application's settings form (a text,
+  a switch, a choice of LLM provider or of agent, optionally only agents with the `traits` it
+  names), and changes its own with `apps.set_setting`.
 
 ## AC13 — The constructor as a bundled module
 
@@ -357,6 +363,23 @@ then it is removed. Existing constructions are dropped, not migrated.
 - [x] AC13.6 The Rust constructor removed: `sc-construct`, its endpoints, runner, agent trait,
   CLI commands and admin screen. It never shipped, so there is no migration: a development
   database drops the `_fd_construction*` tables and the `app_constructor` agents by hand.
+- [x] AC13.7 The agent is the admin's, chosen and never made. The application's setting
+  `constructor_agent` (kind `agent`, on its Development tab) names the agent that plans and
+  builds the data model; it replaces the LLM provider setting, which overwrote the agent's model.
+  Plan & build gets a **Settings** tab beside the steps that shows the same setting, changes it,
+  says which tools the agent lacks (`constructor`, `data_model`) and adds them on a button. The
+  Development tab offers only agents that have both. While no usable agent is chosen, every tab
+  and phase page says so (with the button when only the tools are missing), every button that
+  starts the agent is disabled, and a run is refused with the way to fix it. A phase that is done,
+  with every phase before it done, has its Run disabled: nothing finished runs again. The
+  module no longer creates `constructor-<subdomain>` or deletes an agent with a construction or an
+  application. The `constructor` skill has no settings: every run Plan & build starts carries
+  `skill_context` (the application's id), so one agent serves any number of
+  applications, and in a chat its tools refuse. The construction's `agent` column is gone.
+  Tests: `plugins/app-constructor/server/test/http/routes.test.mjs` ("Settings shows the agent
+  …"), `server/test/agent/skill.test.mjs`, `ui/src/construction.test.ts`,
+  `ui/src/Construct.test.tsx`, `ui/src/Screen.test.tsx`, `crates/sc-server/tests/module_agent_skills.rs`,
+  `module_agent_runs.rs`, `module_apps.rs`, `ui/admin/src/screens/ModuleSettingField.test.tsx`.
 
 ## Later (not planned yet)
 

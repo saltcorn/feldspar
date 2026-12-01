@@ -213,11 +213,22 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
     assert_eq!(
         settings
             .iter()
-            .map(|s| (s.name.as_str(), s.kind.as_str(), s.frameworks.clone()))
+            .map(|s| (
+                s.name.as_str(),
+                s.kind.as_str(),
+                s.frameworks.clone(),
+                s.traits.clone()
+            ))
             .collect::<Vec<_>>(),
         [
-            ("notes_provider", "llm_provider", vec!["react".to_owned()]),
-            ("notes_on", "switch", Vec::new()),
+            (
+                "notes_provider",
+                "llm_provider",
+                vec!["react".to_owned()],
+                Vec::new()
+            ),
+            ("notes_on", "switch", Vec::new(), Vec::new()),
+            ("notes_agent", "agent", Vec::new(), vec!["bash".to_owned()]),
         ]
     );
     assert!(
@@ -303,6 +314,37 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
     // Only an administrator's call.
     let refused = call(&modules, &as_user, "GET", "/apps/crm", json!({})).await;
     assert!(error_of(&refused).contains("only an administrator"), "{refused:?}");
+    // `set_setting`: the module's own settings only, and `null` clears one.
+    let (status, set) = call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/apps/crm/setting",
+        json!({ "name": "notes_agent", "value": "scribe" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{set}");
+    assert_eq!(set["settings"]["notes_agent"], json!("scribe"));
+    let stored = sc_app::load_application(&catalog, app.id).await?.unwrap();
+    assert_eq!(stored.attributes["notes_agent"], json!("scribe"));
+    let refused = call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/apps/crm/setting",
+        json!({ "name": "constructor_provider", "value": "other" }),
+    )
+    .await;
+    assert!(error_of(&refused).contains("not one of module"), "{refused:?}");
+    let (_, cleared) = call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/apps/crm/setting",
+        json!({ "name": "notes_agent", "value": null }),
+    )
+    .await;
+    assert!(cleared["settings"].get("notes_agent").is_none(), "{cleared}");
 
     // `build`: the project's files, inside it only.
     module.permissions.apps = Some(AppsGrant::Build);

@@ -18,7 +18,18 @@ export type StepTool = {
   lastFailed: boolean;
   /** The calls themselves, in order, for their details. */
   calls: ToolCallEntry[];
+  /** How long the calls took together, in milliseconds; `null` when none
+   * was timed. */
+  ms: number | null;
 };
+
+/** A call's duration in the largest unit that is still a small number:
+ * "340 ms", "1.2 s", "3 min". */
+export function msLabel(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.round(ms / 60_000)} min`;
+}
 
 /** One tool call of a transcript. */
 export type ToolCallEntry = Extract<Entry, { kind: "tool" }>;
@@ -110,10 +121,11 @@ export function runStory(entries: Entry[]): RunStory {
         if (last && last.name === entry.name) {
           last.count += 1;
         } else {
-          last = { name: entry.name, count: 1, errors: 0, failures: [], lastFailed: false, calls: [] };
+          last = { name: entry.name, count: 1, errors: 0, failures: [], lastFailed: false, calls: [], ms: null };
           current.tools.push(last);
         }
         last.calls.push(entry);
+        if (entry.elapsedMs !== undefined) last.ms = (last.ms ?? 0) + entry.elapsedMs;
         last.lastFailed = entry.isError;
         if (entry.isError) {
           last.errors += 1;

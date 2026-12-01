@@ -40,7 +40,6 @@ function constructionFromRow(row) {
     application: row.application,
     specification: row.specification,
     status: row.status,
-    agent: optText(row.agent),
     started_by: opt(row.started_by),
     authority_run: optText(row.authority_run),
     // From its runs (`withRuns`).
@@ -186,7 +185,7 @@ const alreadyHasOne = () =>
 
 /** Start the construction of `application`, as a draft with no specification. An application
  * has one construction at most. */
-async function createConstruction(db, application, agent = null) {
+async function createConstruction(db, application) {
   // Keyed by the application, as there is no construction yet to key it by. The unique column
   // stops what the lock cannot see (an insert from elsewhere), told in the same sentence.
   return locks.run(`application:${application}`, async () => {
@@ -196,7 +195,6 @@ async function createConstruction(db, application, agent = null) {
         application,
         specification: "",
         status: "draft",
-        agent: opt(agent),
         started_by: null,
         plan_only: false,
         updated_at: now(),
@@ -220,11 +218,6 @@ async function loadConstructionWhere(db, where) {
 /** The construction of `application`, if it has one (see `loadConstructionWhere`). */
 function loadConstruction(db, application) {
   return loadConstructionWhere(db, { application });
-}
-
-/** The construction whose agent is `agent`, if there is one (see `loadConstructionWhere`). */
-function constructionOfAgent(db, agent) {
-  return loadConstructionWhere(db, { agent });
 }
 
 async function withRuns(db, construction) {
@@ -1000,7 +993,6 @@ async function currentBuild(db, construction) {
 module.exports = {
   createConstruction,
   loadConstruction,
-  constructionOfAgent,
   requireConstruction,
   listConstructions,
   runningConstructions,

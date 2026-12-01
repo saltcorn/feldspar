@@ -46,6 +46,15 @@ export function fakeAgents({ script = () => ({ answer: "Done." }), providers, au
   const api = {
     providers: async () => copy(providers || [{ name: "house", default: true, model: "claude-sonnet-4-5" }, { name: "other", default: false, model: "claude-sonnet-4-5" }, { name: "bare", default: false, model: null }]),
     get: async (name) => (agents.has(name) ? copy(agents.get(name)) : null),
+    list: async () => copy([...agents.values()].sort((a, b) => a.name.localeCompare(b.name))),
+    addTraits: async (name, traits) => {
+      const agent = agents.get(name);
+      if (!agent) throw new Error(`there is no agent \`${name}\``);
+      for (const t of traits) {
+        if (!agent.traits.some((has) => has.trait === t.trait)) agent.traits.push(copy(t));
+      }
+      return copy(agent);
+    },
     save: async (agent) => {
       const current = agents.get(agent.name) || { name: agent.name, traits: [], model: null, attributes: { module: "app-constructor" } };
       const next = { ...current, ...copy(agent) };
@@ -70,6 +79,7 @@ export function fakeAgents({ script = () => ({ answer: "Done." }), providers, au
         authority: typeof authority === "function" ? authority(opts) : authority,
         prompt: opts.prompt,
         on_behalf_of: opts.on_behalf_of || null,
+        skill_context: opts.skill_context ?? null,
         messages: [],
       };
       const aborted = new Promise((resolve) => (r.abort = resolve));
@@ -163,6 +173,12 @@ export function fakeApps(list = [], { build = () => "succeeded" } = {}) {
         });
     },
     remove: async (ref, p) => ({ deleted: files.delete(`${find(ref).id}:${p}`) }),
+    setSetting: async (ref, name, value) => {
+      const app = find(ref);
+      if (value === null || value === undefined) delete app.settings[name];
+      else app.settings[name] = value;
+      return copy(app);
+    },
   };
   return { api, files, builds };
 }
@@ -235,15 +251,24 @@ export async function call(env, method, path, body = {}, user = ADMIN) {
   throw new Error(`no route ${method} ${path}`);
 }
 
-/** A world to construct in: a fake db, agents, one React application `crm` and its builder
- * agent, and a runner over them, as the service would have it. */
+/** The agent the world's application chooses for Plan & build, with the tools it needs. */
+export const PLANNER = "planner";
+export const PLAN_TOOLS = [
+  { trait: "constructor", config: {} },
+  { trait: "data_model", config: {} },
+];
+
+/** A world to construct in: a fake db, agents, one React application `crm` with its builder
+ * agent and the agent its settings choose for Plan & build (`PLANNER`, unless `app.settings`
+ * says otherwise), and a runner over them, as the service would have it. */
 export async function world({ script, build, authority, app: extra } = {}) {
   state.reset();
   const { db, tables } = fakeDb();
   const agents = fakeAgents({ script: (opts, run) => (env.script ? env.script(opts, run) : { answer: "Done." }), authority });
-  const app = reactApp("crm", extra);
+  const app = reactApp("crm", { settings: { constructor_agent: PLANNER }, ...extra });
   const apps = fakeApps([app], { build: (a) => (env.build ? env.build(a) : "succeeded") });
   await agents.api.save({ name: app.builder_agent, provider: "other", traits: [] });
+  await agents.api.save({ name: PLANNER, provider: "house", traits: copy(PLAN_TOOLS) });
   const controller = new AbortController();
   const env = { db, tables, agents, apps, app, controller, script, build };
   env.runner = new Runner({ db, agents: agents.api, apps: apps.api, signal: controller.signal, log: { error: () => {}, warn: () => {} } });

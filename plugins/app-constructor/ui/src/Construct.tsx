@@ -16,6 +16,11 @@
 // 4. **Progress**: each phase's tasks as the runner works through them, with
 //    their runs, summaries, and Stop / Retry / Skip.
 //
+// Beside the steps, **Settings** shows the agent that plans and builds the
+// application (its setting `constructor_agent`, the same as on its Development
+// tab), changes it, and adds the Plan & build tools it lacks. While no usable
+// agent is chosen, every tab says so above its card.
+//
 // The screen marks the current step's number and opens on it, except that a
 // build under way opens on its phases (`landingTab`); a step not reached yet
 // cannot be opened. While the
@@ -26,9 +31,17 @@
 // comes from the module's routes through it, the screen's own paths (a tab, a
 // phase's page) are `host.path`, and links to them are `host.href`.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import Alert from "react-bootstrap/Alert";
-import Button from "react-bootstrap/Button";
+import Button, { type ButtonProps } from "react-bootstrap/Button";
 import Card from "react-bootstrap/Card";
 import Form from "react-bootstrap/Form";
 import Modal from "react-bootstrap/Modal";
@@ -75,10 +88,12 @@ import {
   phaseProgress,
   phasesEditable,
   phasesPath,
+  settingsPath,
   landingTab,
   currentWork,
   agentWork,
   blankConstruction,
+  phaseHasWork,
   unfinishedBefore,
   createdEntity,
   dependencyTitles,
@@ -95,6 +110,10 @@ import {
   updatePhase,
   updateRequirement,
   type Tab,
+  agentHref,
+  agentProblem,
+  type AgentProblem,
+  type AgentSettings,
   type Construction,
   type CurrentWork,
   type AgentWork,
@@ -123,6 +142,7 @@ import {
   IconMessagePlus,
   IconPlayerPlay,
   IconRefresh,
+  IconSettings,
   IconPlayerStop,
   IconPlus,
   IconSparkles,
@@ -254,6 +274,7 @@ export function StepTabs({
     phases: t("Phases"),
     feedback: t("Feedback"),
     activity: t("Activity"),
+    settings: t("Settings"),
   };
   const step = currentStep(construction);
   return (
@@ -262,6 +283,7 @@ export function StepTabs({
       className="construct-steps mb-3"
       activeKey={tab}
       onSelect={(key) => {
+        if (key === "settings") return onPick("settings");
         const picked = TABS.find((name) => name === key);
         if (picked) onPick(picked);
       }}
@@ -280,6 +302,12 @@ export function StepTabs({
           </Nav.Link>
         </Nav.Item>
       ))}
+      <Nav.Item className="ms-auto">
+        <Nav.Link eventKey="settings">
+          <IconSettings className="icon-2 me-1" />
+          {titles.settings}
+        </Nav.Link>
+      </Nav.Item>
     </Nav>
   );
 }
@@ -324,6 +352,35 @@ export function Construct({
       );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appId]);
+
+  // The agent that plans and builds, for Settings and for the warning above
+  // every tab while none usable is chosen. `null` until loaded.
+  const [agentSettings, setAgentSettings] = useState<AgentSettings | null>(
+    null
+  );
+  useEffect(() => {
+    if (!appId) return;
+    calls
+      .agentSettings()
+      .then(setAgentSettings)
+      .catch((err) =>
+        setError(errorMessage(err, t("Could not load the agents.")))
+      );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appId]);
+  /** Change the agent settings, and show the answer or why it refused. */
+  const changeAgent = async (call: () => Promise<AgentSettings>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setAgentSettings(await call());
+    } catch (err) {
+      setError(errorMessage(err, t("Could not change the agent.")));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const problem = agentSettings ? agentProblem(agentSettings) : null;
 
   // Each answer starts a new poller from itself; the previous one is stopped.
   useEffect(
@@ -389,8 +446,10 @@ export function Construct({
         ? picked
         : landingTab(step)
       : blank
-      ? "specification"
-      : null;
+        ? picked === "settings"
+          ? "settings"
+          : "specification"
+        : null;
   /** Make the construction first, when there is none yet. */
   const started = async () => {
     if (!construction) setConstruction(await calls.create());
@@ -543,7 +602,7 @@ export function Construct({
     const phase =
       construction && index >= 0 ? construction.phases[index] : null;
     return (
-      <>
+      <AgentReady.Provider value={problem === null}>
         <PageHeader
           pretitle={
             construction && phase
@@ -563,14 +622,25 @@ export function Construct({
                 <T text="All phases" />
               </Button>
               {construction && phase && (
-                <Button
+                <AgentButton
                   variant="outline-primary"
-                  disabled={busy || !phasesEditable(construction)}
+                  disabled={
+                    busy ||
+                    !phasesEditable(construction) ||
+                    !phaseHasWork(construction, phase)
+                  }
+                  title={
+                    phaseHasWork(construction, phase)
+                      ? undefined
+                      : t(
+                          "This phase is built; running it again changes nothing."
+                        )
+                  }
                   onClick={() => confirmedRun.request(phase)}
                 >
                   <IconPlayerPlay className="icon-2" />
                   <T text="Run" />
-                </Button>
+                </AgentButton>
               )}
               {construction &&
                 phase &&
@@ -602,6 +672,14 @@ export function Construct({
           )}
           {construction === undefined && !error && (
             <Spinner animation="border" size="sm" />
+          )}
+          {problem && (
+            <AgentProblemAlert
+              problem={problem}
+              busy={busy}
+              openHref={href(settingsPath())}
+              onAddTools={() => void changeAgent(calls.addAgentTools)}
+            />
           )}
           {construction !== undefined && !phase && (
             <Alert variant="secondary">
@@ -635,12 +713,12 @@ export function Construct({
             />
           )}
         </PageBody>
-      </>
+      </AgentReady.Provider>
     );
   }
 
   return (
-    <>
+    <AgentReady.Provider value={problem === null}>
       <PageHeader
         pretitle={app?.name ?? ""}
         title={t("Plan & build")}
@@ -678,6 +756,24 @@ export function Construct({
         {shown && tab && (
           <>
             <StepTabs construction={shown} tab={tab} onPick={setPicked} />
+            {problem && tab !== "settings" && (
+              <AgentProblemAlert
+                problem={problem}
+                busy={busy}
+                onOpen={() => setPicked("settings")}
+                onAddTools={() => void changeAgent(calls.addAgentTools)}
+              />
+            )}
+            {tab === "settings" && (
+              <AgentSettingsCard
+                settings={agentSettings}
+                busy={busy}
+                onChoose={(agent) =>
+                  void changeAgent(() => calls.chooseAgent(agent))
+                }
+                onAddTools={() => void changeAgent(calls.addAgentTools)}
+              />
+            )}
             {tab === "specification" && (
               <SpecificationCard
                 construction={shown}
@@ -831,7 +927,212 @@ export function Construct({
           </>
         )}
       </PageBody>
-    </>
+    </AgentReady.Provider>
+  );
+}
+
+/** Whether a usable agent is chosen (`agentProblem` finds nothing). Until the
+ * agent settings load it is taken as yes; the server refuses a run anyway. */
+const AgentReady = createContext(true);
+
+/** A button that starts the agent: disabled while no usable agent is chosen,
+ * with the reason as its title. */
+function AgentButton(props: ButtonProps) {
+  const ready = useContext(AgentReady);
+  const { t } = useT();
+  return (
+    <Button
+      {...props}
+      disabled={props.disabled || !ready}
+      title={
+        ready
+          ? props.title
+          : t("Choose an agent with the Plan & build tools in Settings first.")
+      }
+    />
+  );
+}
+
+/** Why runs cannot start yet, above every tab but Settings. An agent that
+ * only lacks the tools gets them here; otherwise the way to Settings. */
+export function AgentProblemAlert({
+  problem,
+  busy,
+  onOpen,
+  openHref,
+  onAddTools,
+}: {
+  problem: AgentProblem;
+  busy: boolean;
+  /** Opens Settings: a tab switch, or `openHref` on a phase's own page. */
+  onOpen?: () => void;
+  openHref?: string;
+  onAddTools: () => void;
+}) {
+  const { t } = useT();
+  const text =
+    problem.kind === "none"
+      ? t("No agent is chosen to plan and build this application.")
+      : problem.kind === "gone"
+        ? t(
+            "The agent {agent} chosen to plan and build this application does not exist any more.",
+            {
+              agent: problem.agent,
+            }
+          )
+        : t("The agent {agent} lacks the Plan & build tools.", {
+            agent: problem.agent,
+          });
+  return (
+    <Alert variant="warning" className="d-flex align-items-center gap-2">
+      <div className="flex-fill">{text}</div>
+      {problem.kind === "tools" && (
+        <Button
+          size="sm"
+          className="flex-shrink-0 text-nowrap"
+          disabled={busy}
+          onClick={onAddTools}
+        >
+          <IconPlus className="icon-2" />
+          <T text="Add the Plan & build tools" />
+        </Button>
+      )}
+      <Button
+        variant="outline-secondary"
+        size="sm"
+        className="flex-shrink-0 text-nowrap"
+        href={openHref}
+        onClick={onOpen}
+      >
+        <IconSettings className="icon-2" />
+        <T text="Open Settings" />
+      </Button>
+    </Alert>
+  );
+}
+
+/** Settings: the agent that plans the application and builds its data
+ * model, chosen from every agent, with the tools it lacks and a button that
+ * adds them. Its provider and models are the agent's own, set on its page. */
+export function AgentSettingsCard({
+  settings,
+  busy,
+  onChoose,
+  onAddTools,
+}: {
+  settings: AgentSettings | null;
+  busy: boolean;
+  onChoose: (agent: string | null) => void;
+  onAddTools: () => void;
+}) {
+  const { t } = useT();
+  if (!settings) {
+    return (
+      <Card>
+        <Card.Body>
+          <Spinner animation="border" size="sm" />
+        </Card.Body>
+      </Card>
+    );
+  }
+  const chosen = settings.agents.find((a) => a.name === settings.agent) ?? null;
+  const problem = agentProblem(settings);
+  return (
+    <Card>
+      <StepHeader title={t("Agent")} />
+      <Card.Body>
+        <p className="text-secondary">
+          <T text="The agent that plans this application and builds its data model. Its provider and the model for each use are set on the agent's page. The code is built by the application's builder agent. The same setting is on the application's Development tab." />
+        </p>
+        <Form.Group className="mb-3" controlId="constructAgent">
+          <Form.Label>
+            <T text="Agent for Plan & build" />
+          </Form.Label>
+          <Form.Select
+            value={settings.agent ?? ""}
+            disabled={busy}
+            onChange={(e) => onChoose(e.target.value || null)}
+          >
+            <option value="">{t("None chosen")}</option>
+            {settings.agent && !chosen && (
+              <option value={settings.agent}>{settings.agent}</option>
+            )}
+            {settings.agents.map((a) => (
+              <option key={a.name} value={a.name}>
+                {a.missing.length
+                  ? t("{name} (lacks the tools)", { name: a.name })
+                  : a.name}
+              </option>
+            ))}
+          </Form.Select>
+        </Form.Group>
+        {chosen && (
+          <p className="mb-3">
+            {chosen.description && (
+              <span className="d-block text-secondary">
+                {chosen.description}
+              </span>
+            )}
+            <span className="text-secondary">
+              {t("Provider {provider}, model {model}.", {
+                provider: chosen.provider,
+                model: chosen.model ?? t("the provider's default"),
+              })}
+            </span>{" "}
+            <a href={agentHref(chosen)} target="_top">
+              <T text="Open the agent" />
+            </a>
+          </p>
+        )}
+        {problem?.kind === "none" && (
+          <Alert variant="secondary" className="mb-0">
+            <T text="Choose an agent to plan and build this application. One you use only for Plan & build keeps its tools and its prompt out of your other work; make one on the Agents page." />{" "}
+            <a href="#/agents/new" target="_top">
+              <T text="New agent" />
+            </a>
+          </Alert>
+        )}
+        {problem?.kind === "gone" && (
+          <Alert variant="danger" className="mb-0">
+            <T
+              text="There is no agent {agent} any more. Choose another."
+              args={{ agent: problem.agent }}
+            />
+          </Alert>
+        )}
+        {problem?.kind === "tools" && (
+          <Alert
+            variant="warning"
+            className="mb-0 d-flex align-items-center gap-3"
+          >
+            <div className="flex-fill">
+              <T
+                text="{agent} lacks {tools}. Adding them gives the agent the planning tools (the skill constructor) and the tools that make tables, fields and queries (the trait data_model). It keeps them in every run; outside Plan & build the planning tools refuse to work."
+                args={{
+                  agent: problem.agent,
+                  tools: problem.missing.join(", "),
+                }}
+              />
+            </div>
+            <Button
+              size="sm"
+              className="flex-shrink-0 text-nowrap"
+              disabled={busy}
+              onClick={onAddTools}
+            >
+              <IconPlus className="icon-2" />
+              <T text="Add the Plan & build tools" />
+            </Button>
+          </Alert>
+        )}
+        {chosen && !problem && (
+          <p className="text-success mb-0">
+            <IconCheck className="icon-2 me-1" />
+            <T text="The agent has the Plan & build tools." />
+          </p>
+        )}
+      </Card.Body>
+    </Card>
   );
 }
 
@@ -916,7 +1217,7 @@ export function SpecificationCard({
                   <T text="Continue to research" />
                   <IconChevronRight className="icon-2 ms-1 me-0" />
                 </Button>
-                <Button
+                <AgentButton
                   disabled={busy || locked || !text.trim()}
                   variant={replan ? "primary" : "outline-primary"}
                   onClick={() => onPlan(text)}
@@ -927,7 +1228,7 @@ export function SpecificationCard({
                     <IconSparkles className="icon-2" />
                   )}
                   {replan ? t("Plan phases again") : t("Plan phases")}
-                </Button>
+                </AgentButton>
               </div>
             </div>
             {replan ? (
@@ -1031,7 +1332,7 @@ export function QuestionsCard({
         )
       }
       actions={
-        <Button
+        <AgentButton
           size="sm"
           variant={questions.length === 0 ? "primary" : "outline-secondary"}
           disabled={busy || !editable}
@@ -1046,7 +1347,7 @@ export function QuestionsCard({
             <IconHelpCircle className="icon-2" />
           )}
           {questions.length > 0 ? t("Ask again") : t("Ask questions")}
-        </Button>
+        </AgentButton>
       }
     >
       {construction.asking && (
@@ -1198,7 +1499,7 @@ export function FeedbackCard({
                     setPhase(
                       value === ""
                         ? null
-                        : phases.find((p) => sameId(p.id, value))?.id ?? value
+                        : (phases.find((p) => sameId(p.id, value))?.id ?? value)
                     );
                   }}
                 >
@@ -1323,10 +1624,15 @@ function FeedbackItem({
           <span className="text-secondary small">
             <T text="The whole application" />
           </span>
-        ) : phase && (
-          <a className="text-secondary small" href={href(phasePath(phase.id))}>
-            {t("Phase “{phase}”", { phase: phase.title })}
-          </a>
+        ) : (
+          phase && (
+            <a
+              className="text-secondary small"
+              href={href(phasePath(phase.id))}
+            >
+              {t("Phase “{phase}”", { phase: phase.title })}
+            </a>
+          )
         )}
       </div>
       <div className="feedback-description">{feedback.description}</div>
@@ -1360,7 +1666,7 @@ function FeedbackItem({
       <div className="feedback-actions">
         {feedback.status === "given" && (
           <>
-            <Button
+            <AgentButton
               size="sm"
               variant="primary"
               disabled={busy || !editable}
@@ -1368,7 +1674,7 @@ function FeedbackItem({
             >
               <IconCheck className="icon-2" />
               <T text="Approve" />
-            </Button>
+            </AgentButton>
             <Button
               size="sm"
               variant="outline-danger"
@@ -1381,7 +1687,7 @@ function FeedbackItem({
           </>
         )}
         {feedback.status === "open" && !feedback.planning && (
-          <Button
+          <AgentButton
             size="sm"
             variant="outline-primary"
             disabled={busy || !editable}
@@ -1389,10 +1695,10 @@ function FeedbackItem({
           >
             <IconRefresh className="icon-2" />
             <T text="Plan again" />
-          </Button>
+          </AgentButton>
         )}
         {feedback.status === "planned" && phase && (
-          <Button
+          <AgentButton
             size="sm"
             variant="primary"
             disabled={busy || !editable}
@@ -1400,7 +1706,7 @@ function FeedbackItem({
           >
             <IconPlayerPlay className="icon-2" />
             <T text="Run" />
-          </Button>
+          </AgentButton>
         )}
         {feedback.status !== "given" &&
           feedbackDeletable(construction, feedback) && (
@@ -1522,7 +1828,7 @@ export function MockupsCard({
               </div>
             )}
             {latest.length === 0 && (
-              <Button
+              <AgentButton
                 size="sm"
                 variant="primary"
                 disabled={busy || !editable}
@@ -1537,7 +1843,7 @@ export function MockupsCard({
                   <IconLayoutDashboard className="icon-2" />
                 )}
                 <T text="Propose mockups" />
-              </Button>
+              </AgentButton>
             )}
           </>
         }
@@ -1562,7 +1868,7 @@ export function MockupsCard({
             <div className="flex-fill">
               <T text="The phases were planned for another mockup. Plan them again so they follow this one." />
             </div>
-            <Button
+            <AgentButton
               size="sm"
               variant="primary"
               disabled={busy || !editable}
@@ -1570,7 +1876,7 @@ export function MockupsCard({
             >
               <IconSparkles className="icon-2" />
               <T text="Plan phases again" />
-            </Button>
+            </AgentButton>
           </Alert>
         )}
         {chosen && !latest.includes(chosen) && (
@@ -1653,7 +1959,7 @@ export function MockupsCard({
               <span className="text-secondary small">
                 <T text="Revising proposes a new round from your feedback; this round stays below." />
               </span>
-              <Button
+              <AgentButton
                 variant="outline-primary"
                 disabled={
                   busy ||
@@ -1664,7 +1970,7 @@ export function MockupsCard({
               >
                 <IconRefresh className="icon-2" />
                 <T text="Revise" />
-              </Button>
+              </AgentButton>
             </div>
           </div>
         )}
@@ -1705,7 +2011,7 @@ export function MockupsCard({
       </FoldCard>
       {/* The research's way on, under both of its parts. */}
       <div className="research-plan">
-        <Button
+        <AgentButton
           variant={
             chosen && (!hasPhases || rechosen) ? "primary" : "outline-primary"
           }
@@ -1714,7 +2020,7 @@ export function MockupsCard({
         >
           <IconSparkles className="icon-2" />
           {hasPhases ? t("Plan phases again") : t("Plan phases")}
-        </Button>
+        </AgentButton>
       </div>
     </>
   );
@@ -2112,7 +2418,7 @@ export function PhasesCard({
           </Button>
         )}
         {construction.phases.length > 0 && (
-          <Button
+          <AgentButton
             size="sm"
             variant="outline-secondary"
             disabled={busy || !canReplan}
@@ -2124,16 +2430,16 @@ export function PhasesCard({
               <IconSparkles className="icon-2" />
             )}
             <T text="Plan phases again" />
-          </Button>
+          </AgentButton>
         )}
-        <Button
+        <AgentButton
           size="sm"
           variant="primary"
           disabled={busy || !canRun}
           onClick={() => onRun(null)}
         >
           <T text="Run all" />
-        </Button>
+        </AgentButton>
       </StepHeader>
       <Card.Body>
         {construction.planning && (
@@ -2149,47 +2455,50 @@ export function PhasesCard({
         )}
         {drafts.length > 0 && (
           <ol className="phase-list">
-            {drafts.map((draft, i) => (
-              <PhaseEditor
-                key={draft.id ?? `new-${i}`}
-                n={i + 1}
-                draft={draft}
-                saved={
-                  construction.phases.find((p) => sameId(p.id, draft.id)) ??
-                  null
-                }
-                working={
-                  now !== null && sameId(now.phase.id, draft.id) ? now : null
-                }
-                href={
-                  draft.id !== null && draft.id !== undefined
-                    ? href(phasePath(draft.id))
-                    : null
-                }
-                dirty={changed}
-                first={i === 0}
-                last={i === drafts.length - 1}
-                editable={editable && !busy}
-                deletable={phaseDeletable(draft, construction.phases)}
-                canRun={canRun && !busy}
-                onChange={(change) => setDrafts(updatePhase(drafts, i, change))}
-                onMove={(by) => setDrafts(movePhase(drafts, i, by))}
-                onRemove={() => setDrafts(removePhase(drafts, i))}
-                onAddRequirement={() => setDrafts(addRequirement(drafts, i))}
-                onRequirement={(r, change) =>
-                  setDrafts(updateRequirement(drafts, i, r, change))
-                }
-                onRemoveRequirement={(r) =>
-                  setDrafts(removeRequirement(drafts, i, r))
-                }
-                onRun={() => {
-                  const phase = construction.phases.find((p) =>
-                    sameId(p.id, draft.id)
-                  );
-                  if (phase) confirmed.request(phase);
-                }}
-              />
-            ))}
+            {drafts.map((draft, i) => {
+              const saved =
+                construction.phases.find((p) => sameId(p.id, draft.id)) ?? null;
+              // Its Run would have nothing to do: it and the phases before it are done.
+              const built = !!saved && !phaseHasWork(construction, saved);
+              return (
+                <PhaseEditor
+                  key={draft.id ?? `new-${i}`}
+                  n={i + 1}
+                  draft={draft}
+                  saved={saved}
+                  working={
+                    now !== null && sameId(now.phase.id, draft.id) ? now : null
+                  }
+                  href={
+                    draft.id !== null && draft.id !== undefined
+                      ? href(phasePath(draft.id))
+                      : null
+                  }
+                  dirty={changed}
+                  first={i === 0}
+                  last={i === drafts.length - 1}
+                  editable={editable && !busy}
+                  deletable={phaseDeletable(draft, construction.phases)}
+                  canRun={canRun && !busy && !built}
+                  built={built}
+                  onChange={(change) =>
+                    setDrafts(updatePhase(drafts, i, change))
+                  }
+                  onMove={(by) => setDrafts(movePhase(drafts, i, by))}
+                  onRemove={() => setDrafts(removePhase(drafts, i))}
+                  onAddRequirement={() => setDrafts(addRequirement(drafts, i))}
+                  onRequirement={(r, change) =>
+                    setDrafts(updateRequirement(drafts, i, r, change))
+                  }
+                  onRemoveRequirement={(r) =>
+                    setDrafts(removeRequirement(drafts, i, r))
+                  }
+                  onRun={() => {
+                    if (saved) confirmed.request(saved);
+                  }}
+                />
+              );
+            })}
           </ol>
         )}
         {confirmed.modal}
@@ -2220,6 +2529,7 @@ function PhaseEditor({
   editable,
   deletable,
   canRun,
+  built,
   onChange,
   onMove,
   onRemove,
@@ -2242,6 +2552,8 @@ function PhaseEditor({
   editable: boolean;
   deletable: boolean;
   canRun: boolean;
+  /** Whether the phase and those before it are done, so its Run has nothing to do. */
+  built: boolean;
   onChange: (change: Partial<PhaseDraft>) => void;
   onMove: (by: -1 | 1) => void;
   onRemove: () => void;
@@ -2256,7 +2568,7 @@ function PhaseEditor({
   const { t } = useT();
   // A phase not saved yet has no status of its own; one whose tasks are being
   // planned has none yet either, but is running.
-  const status = working ? "running" : saved?.status ?? "new";
+  const status = working ? "running" : (saved?.status ?? "new");
   return (
     <li className={`phase phase-${status}${working ? " phase-working" : ""}`}>
       <div className="phase-marker" aria-hidden="true">
@@ -2334,16 +2646,23 @@ function PhaseEditor({
               </Button>
             )}
             {saved && (
-              <Button
+              <AgentButton
                 size="sm"
                 variant="outline-primary"
                 className="ms-1"
                 disabled={!canRun}
+                title={
+                  built
+                    ? t(
+                        "This phase is built; running it again changes nothing."
+                      )
+                    : undefined
+                }
                 onClick={onRun}
               >
                 <IconPlayerPlay className="icon-2" />
                 <T text="Run" />
-              </Button>
+              </AgentButton>
             )}
           </div>
         </div>
@@ -2382,8 +2701,8 @@ function PhaseEditor({
                       {p === "must"
                         ? t("Must")
                         : p === "should"
-                        ? t("Should")
-                        : t("Could")}
+                          ? t("Should")
+                          : t("Could")}
                     </option>
                   ))}
                 </Form.Select>
@@ -2990,24 +3309,24 @@ function TaskRow({
           {(actions.retry || actions.skip) && (
             <div className="btn-list flex-nowrap ms-auto">
               {actions.retry && (
-                <Button
+                <AgentButton
                   size="sm"
                   variant="outline-primary"
                   disabled={busy}
                   onClick={onRetry}
                 >
                   <T text="Retry" />
-                </Button>
+                </AgentButton>
               )}
               {actions.skip && (
-                <Button
+                <AgentButton
                   size="sm"
                   variant="outline-secondary"
                   disabled={busy}
                   onClick={onSkip}
                 >
                   <T text="Skip" />
-                </Button>
+                </AgentButton>
               )}
             </div>
           )}
@@ -3026,8 +3345,8 @@ function Priority({ priority }: { priority: string }) {
       {priority === "must"
         ? t("Must")
         : priority === "should"
-        ? t("Should")
-        : t("Could")}
+          ? t("Should")
+          : t("Could")}
     </span>
   );
 }
@@ -3100,7 +3419,7 @@ export function PhaseDetail({
                   <T text="Not planned yet: the construction agent plans this phase's tasks from its requirements when the run reaches it." />
                   {planning === "plan" && (
                     <div className="mt-3">
-                      <Button
+                      <AgentButton
                         size="sm"
                         variant="outline-primary"
                         disabled={busy}
@@ -3108,7 +3427,7 @@ export function PhaseDetail({
                       >
                         <IconListCheck className="icon-2" />
                         <T text="Plan tasks" />
-                      </Button>
+                      </AgentButton>
                       <div className="small mt-1">
                         <T text="Plans the tasks now and stops before they run, so you can review them first." />
                       </div>
@@ -3222,10 +3541,12 @@ function PlanAgainModal({
         <Button variant="outline-secondary" onClick={onCancel}>
           <T text="Cancel" />
         </Button>
-        <Button onClick={() => onPlan(note.trim() === "" ? null : note.trim())}>
+        <AgentButton
+          onClick={() => onPlan(note.trim() === "" ? null : note.trim())}
+        >
           <IconRefresh className="icon-2" />
           <T text="Plan again" />
-        </Button>
+        </AgentButton>
       </Modal.Footer>
     </Modal>
   );
@@ -3291,24 +3612,24 @@ function PhaseTask({
             </a>
           ))}
           {actions.retry && (
-            <Button
+            <AgentButton
               size="sm"
               variant="outline-primary"
               disabled={busy}
               onClick={onRetry}
             >
               <T text="Retry" />
-            </Button>
+            </AgentButton>
           )}
           {actions.skip && (
-            <Button
+            <AgentButton
               size="sm"
               variant="outline-secondary"
               disabled={busy}
               onClick={onSkip}
             >
               <T text="Skip" />
-            </Button>
+            </AgentButton>
           )}
         </span>
       </div>
@@ -3325,8 +3646,8 @@ function PhaseTask({
               entity.kind === "table"
                 ? t("New table {name}", { name: entity.name })
                 : entity.kind === "query"
-                ? t("New query {name}", { name: entity.name })
-                : entity.name;
+                  ? t("New query {name}", { name: entity.name })
+                  : entity.name;
             const icon =
               entity.kind === "table" ? (
                 <IconTable className="icon-2" />

@@ -12,7 +12,6 @@ const statusJson = (c) => ({
   id: c.id,
   application: c.application,
   status: c.status,
-  agent: c.agent,
 });
 
 /** A task as the screen reads it: as the Rust serialized it, with its `uid`, which

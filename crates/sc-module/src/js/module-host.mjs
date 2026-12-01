@@ -1236,11 +1236,12 @@ async function agentSkillDescribe({ module: name, skill: skillName, configuratio
 
 /** Call one tool of one configured skill (`agent_skill_call`): v1's
  * `process(args, { req })`, with what this host adds beside `req` — the
- * caller as `user`, and `shell`, which runs a script on the server (or over
+ * caller as `user`, the run as `run` (`{ id, context }`, `context` what this
+ * module started it with as `skill_context`, else `null`), and `shell`, which runs a script on the server (or over
  * SSH from it) for an unsafe module's skill used by an administrator at the
  * console, and refuses saying why anywhere else. A string answer is the tool
  * result as it stands; anything else is its JSON. */
-async function agentSkillCall({ module: name, skill: skillName, configuration, tool: toolName, args, user }) {
+async function agentSkillCall({ module: name, skill: skillName, configuration, tool: toolName, args, user, run }) {
   const instance = skillInstance(requireSkill(name, skillName), configuration);
   const tools = await skillTools(instance);
   const tool = tools.find((t) => t.function.name === toolName);
@@ -1264,19 +1265,25 @@ async function agentSkillCall({ module: name, skill: skillName, configuration, t
   const caller = user || null;
   // `db`, beyond v1: the tables as the run's caller, as a code body's `db`.
   const db = globalThis.__scMakeDb(callId);
-  const result = await tool.process(args || {}, { req: { user: caller }, user: caller, shell, db });
+  const result = await tool.process(args || {}, {
+    req: { user: caller },
+    user: caller,
+    run: run || null,
+    shell,
+    db,
+  });
   return result === undefined ? null : result;
 }
 
 /** A skill's part of a run's session header (`agent_skill_session_header`),
- * beyond v1: what its `sessionHeader({ db, user })` returns, asked at the start
- * of every session, so it may say how things stand now. */
-async function agentSkillSessionHeader({ module: name, skill: skillName, configuration, user }) {
+ * beyond v1: what its `sessionHeader({ db, user, run })` returns, asked at the
+ * start of every session, so it may say how things stand now. */
+async function agentSkillSessionHeader({ module: name, skill: skillName, configuration, user, run }) {
   const instance = skillInstance(requireSkill(name, skillName), configuration);
   if (typeof instance.sessionHeader !== "function") return null;
   const store = running.getStore();
   const db = globalThis.__scMakeDb(store && store.call);
-  const header = await instance.sessionHeader({ db, user: user || null });
+  const header = await instance.sessionHeader({ db, user: user || null, run: run || null });
   return typeof header === "string" && header.trim() ? header : null;
 }
 
@@ -1863,11 +1870,11 @@ async function runCheckStep({ module: name, step: stepName, params, context }) {
 
 /** `application_settings` (TODO-app-constructor AC12.9): fields the module adds
  * to an application's settings form, each stored as the application's attribute
- * of that name. `kind` is `text`, `switch` or `llm_provider` (a choice of the
- * LLM providers); `frameworks` limits a field to applications on those
+ * of that name. `kind` is `text`, `switch`, `llm_provider` (a choice of the
+ * LLM providers) or `agent` (a choice of the agents); `frameworks` limits a field to applications on those
  * frameworks. A list, or a function of the module's configuration answering
  * one. */
-const SETTING_KINDS = ["text", "switch", "llm_provider"];
+const SETTING_KINDS = ["text", "switch", "llm_provider", "agent"];
 const SETTING_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 /** `admin_screens` (TODO-app-constructor AC12.4): screens the module adds to the
@@ -1950,6 +1957,9 @@ async function evalApplicationSettings(plugin, configuration) {
       description: typeof field.description === "string" ? field.description : "",
       kind,
       frameworks: Array.isArray(field.frameworks) ? field.frameworks.filter((f) => typeof f === "string") : [],
+      // An `agent` setting offers only agents with all of these traits.
+      traits:
+        kind === "agent" && Array.isArray(field.traits) ? field.traits.filter((t) => typeof t === "string") : [],
     });
   }
   return { settings, issues };
@@ -3606,6 +3616,16 @@ function moduleAgents(send) {
     get(name) {
       return send({ op: "get", name });
     },
+    /** Every agent, by name, each as `get` answers it. */
+    list() {
+      return send({ op: "list" });
+    },
+    /** Give the agent `name` each of `traits` (`[{ trait, config }]`) it does
+     * not carry yet, whoever made it; answers it as saved. Only for an
+     * administrator's request to a route, never a service. */
+    addTraits(name, traits) {
+      return send({ op: "add_traits", name, traits });
+    },
     /** Create the agent, or change one this module made: `{ name, provider,
      * model, description, system_prompt, traits: [{ trait, config }],
      * attributes }`. Answers it as saved. */
@@ -3619,8 +3639,10 @@ function moduleAgents(send) {
     /** Start a run of `agent` with `prompt`, driven by the server; answers the
      * run at once. `mode` is `act` (the default), `plan` or `explore`.
      * `on_behalf_of` is the id of an earlier run this module started, whose
-     * caller the new run acts for — what a service starts with. */
-    start({ agent, prompt, description, mode, on_behalf_of } = {}) {
+     * caller the new run acts for — what a service starts with.
+     * `skill_context` is what this module's own agent skills are told about the
+     * run (their `run.context`), such as which record it works on. */
+    start({ agent, prompt, description, mode, on_behalf_of, skill_context } = {}) {
       return send({
         op: "start",
         agent,
@@ -3628,6 +3650,7 @@ function moduleAgents(send) {
         description,
         mode,
         on_behalf_of: runId(on_behalf_of),
+        skill_context,
       });
     },
     /** The run `id` as it stands. */
@@ -3705,6 +3728,11 @@ function moduleApps(send) {
     /** Delete the file; answers `{ deleted }`. */
     remove(app, path) {
       return send({ op: "remove", app, path });
+    },
+    /** Set one of this module's own `application_settings` on the application
+     * to `value`, or clear it with `null`; answers the application. */
+    setSetting(app, name, value) {
+      return send({ op: "set_setting", app, name, value: value === undefined ? null : value });
     },
   };
 }

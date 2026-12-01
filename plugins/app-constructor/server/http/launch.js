@@ -1,5 +1,6 @@
-// Starting runs from a route: claim the construction agent, start its run as the admin, and
-// hand it to the runner; start a construction running; stop one no runner drives.
+// Starting runs from a route: claim the construction, start a run of the agent the application's
+// settings choose as the admin, and hand it to the runner; start a construction running; stop one
+// no runner drives.
 
 "use strict";
 
@@ -13,13 +14,9 @@ const {
   stopRunning,
   ConsoleLost,
 } = require("../agent/runner.js");
-const {
-  CONSTRUCTOR_TRAIT,
-  NEEDS_CONSOLE,
-  useChosenProvider,
-} = require("./agents.js");
+const { NEEDS_CONSOLE, requireAgent, skillContext } = require("./agents.js");
 
-const { invalid, notFound, sameId } = model;
+const { invalid, sameId } = model;
 
 /** Claim the agent for `activity`, refused while it is busy with this or another: checked and
  * marked at once. Answers the entry, completed by `launch`. */
@@ -42,29 +39,19 @@ function unclaim(entry) {
   if (state.busy.get(entry.construction) === entry) state.busy.delete(entry.construction);
 }
 
-/** Start a run of the construction agent told `message`, as the admin, for `entry` (claimed),
+/** Start a run of the application's agent told `message`, as the admin, for `entry` (claimed),
  * and hand it to the runner. Recorded as the construction's latest run once it has started, and
- * not before: a launch refused (no agent, no provider) leaves the current error as it was. */
+ * not before: a launch refused (no agent, no tools) leaves the current error as it was. */
 async function launch(env, app, construction, entry, message, description) {
   let run = null;
   try {
-    await useChosenProvider(env, app, construction);
-    if (!construction.agent)
-      throw invalid(
-        "the construction has no agent; delete it and start it again"
-      );
-    const agent = await env.agents.get(construction.agent);
-    if (!agent) throw notFound(`there is no agent \`${construction.agent}\``);
-    if (!(agent.traits || []).some((t) => t.trait === CONSTRUCTOR_TRAIT)) {
-      throw invalid(
-        `agent \`${construction.agent}\` has no \`${CONSTRUCTOR_TRAIT}\` trait, so it cannot plan the construction; add it on the agent's page`
-      );
-    }
+    const agent = await requireAgent(env, app);
     try {
       run = await startRun(env, {
-        agent: construction.agent,
+        agent,
         prompt: message,
         description,
+        skill_context: skillContext(app),
       });
     } catch (e) {
       throw e instanceof ConsoleLost ? invalid(NEEDS_CONSOLE) : e;

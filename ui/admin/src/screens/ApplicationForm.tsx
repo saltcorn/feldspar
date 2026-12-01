@@ -131,7 +131,7 @@ function cspSuggestionsOf(listing: ListModulesResponse): CspSuggestion[] {
 
 /** A field a module adds to an application's settings (TODO-app-constructor
  * AC12.9), stored as the application's attribute `name`. */
-type ModuleSetting = ListModulesResponse["modules"][number]["application_settings"][number] & {
+export type ModuleSetting = ListModulesResponse["modules"][number]["application_settings"][number] & {
   module: string;
 };
 
@@ -224,6 +224,8 @@ export function ApplicationForm({
   // …and the server's agents, so an exposed agent is picked from the ones
   // there are (§11.7).
   const [allAgents, setAllAgents] = useState<string[]>([]);
+  // …with their traits, for a module's `agent` setting that asks for some.
+  const [agentTraits, setAgentTraits] = useState<AgentTraits[]>([]);
   // The API providers this server registers, for the same reason: a provider name
   // is the one field of an application whose typo survives the save and turns up
   // later as "unknown API provider" from a mount that failed.
@@ -355,6 +357,7 @@ export function ApplicationForm({
         setCspSuggestions(suggestions);
         setModuleSettings(fromModules);
         setAllAgents(agentNames);
+        setAgentTraits(agentList.map((a) => ({ name: a.name, traits: a.traits.map((t) => t.trait) })));
         setLlmProviders(llmProviderNames);
         if (existing) {
           setStored(existing);
@@ -1430,6 +1433,7 @@ export function ApplicationForm({
                   setting={m}
                   value={moduleValues[m.name]}
                   llmProviders={llmProviders}
+                  agents={agentTraits}
                   onChange={(value) =>
                     setModuleValues((values) => ({ ...values, [m.name]: value }))
                   }
@@ -1935,17 +1939,30 @@ export function UnknownFrameworkAlert({
 }
 
 /** One field a module adds to an application's settings (TODO-app-constructor
- * AC12.9): a text, a switch or a choice of LLM provider. An empty text or
- * choice is stored as nothing. */
-function ModuleSettingField({
+ * AC12.9): a text, a switch, or a choice of LLM provider or of agent. An empty
+ * text or choice is stored as nothing. */
+/** An agent, by name, with the traits it has. */
+export type AgentTraits = { name: string; traits: string[] };
+
+/** The agents a module's `agent` setting offers: those with every trait it
+ * asks for (`traits`), or all of them when it asks for none. */
+export function agentsFor(setting: ModuleSetting, agents: AgentTraits[]): AgentTraits[] {
+  const wanted = setting.traits ?? [];
+  return agents.filter((a) => wanted.every((t) => a.traits.includes(t)));
+}
+
+export function ModuleSettingField({
   setting,
   value,
   llmProviders,
+  agents,
   onChange,
 }: {
   setting: ModuleSetting;
   value: unknown;
   llmProviders: string[];
+  /** Every agent; an `agent` setting offers those `agentsFor` allows. */
+  agents: AgentTraits[];
   onChange: (value: unknown) => void;
 }) {
   const { t } = useT();
@@ -1971,14 +1988,23 @@ function ModuleSettingField({
     );
   }
   const text = typeof value === "string" ? value : "";
+  const choices = setting.kind === "agent" ? agentsFor(setting, agents).map((a) => a.name) : llmProviders;
+  // The value stored, when it is not offered: an agent without the traits, or
+  // one gone. Shown as it is, so opening the form does not change it.
+  const unoffered =
+    !text || choices.includes(text)
+      ? null
+      : setting.kind === "agent" && agents.some((a) => a.name === text)
+        ? t("{agent} (lacks the traits this needs)", { agent: text })
+        : text;
   return (
     <Form.Group className="mb-3" controlId={id}>
       <Form.Label>{setting.label}</Form.Label>
-      {setting.kind === "llm_provider" ? (
+      {setting.kind === "llm_provider" || setting.kind === "agent" ? (
         <Form.Select value={text} onChange={(e) => onChange(e.target.value || undefined)}>
           <option value="">{t("None chosen")}</option>
-          {text && !llmProviders.includes(text) && <option value={text}>{text}</option>}
-          {llmProviders.map((name) => (
+          {unoffered === null ? null : <option value={text}>{unoffered}</option>}
+          {choices.map((name) => (
             <option key={name} value={name}>
               {name}
             </option>
