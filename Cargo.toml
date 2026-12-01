@@ -717,6 +717,9 @@ reqwest = { version = "0.13", default-features = false, features = [
     # A request body streamed from a file: an automated backup's S3 upload,
     # which must not be read into memory first.
     "stream",
+    # A `multipart/form-data` request: the audio file `sc-llm` sends to a
+    # provider's `/audio/transcriptions`.
+    "multipart",
 ] }
 
 # HTML → Markdown for the agent's `http` trait (`fetch_<name>`). `htmd` is a

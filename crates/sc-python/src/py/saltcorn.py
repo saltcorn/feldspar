@@ -2027,9 +2027,13 @@ class Llm:
         vec = llm.embed("a text")                 # one vector
         vecs = llm.embed(["a", "b"])              # one vector per text
         text = llm.generate("Hi", charge={"credits_per_dollar": 100})
+        text = llm.transcribe(audio_bytes, language="en")
+        text = llm.transcribe(fs("uploads").as_user().open("voice/a.webm"))
+        mp3 = llm.speak("Hello", voice="nova")   # the audio, as bytes
 
     A provider left out is the default provider; a model left out its default.
-    ``charge`` charges the call to the run's caller, at an agent's rates.
+    ``charge`` charges the call to the run's caller, at an agent's rates; a
+    transcription can also be charged ``{"credits_per_minute": …}``.
     """
 
     __slots__ = ()
@@ -2074,6 +2078,54 @@ class Llm:
             plan["charge"] = charge
         vectors = _call_db(plan)
         return vectors if many else vectors[0]
+
+    def transcribe(self, audio, *, model=None, provider=None, language=None, prompt=None,
+                   mime=None, filename=None, charge=None, detail=False):
+        """Speech to text: the text, or with ``detail`` everything — ``seconds``,
+        ``usage``, ``cost``, ``credits``.
+
+        ``audio`` is bytes, or a file handle, which is sent as where the file is
+        and read by the host at the handle's authority, so its bytes never pass
+        through this run.
+        """
+        plan = {"op": "llm", "what": "transcribe"}
+        if isinstance(audio, File):
+            plan["file"] = {"store": audio.store.name, "path": audio.path,
+                            "authority": audio.store.authority}
+        elif isinstance(audio, (bytes, bytearray, memoryview)):
+            plan["audio"] = {"base64": _b64.b64encode(bytes(audio)).decode("ascii")}
+        else:
+            raise TypeError(
+                "llm.transcribe() takes audio: bytes or a file handle, as in "
+                "fs(store).open(path)"
+            )
+        for key, value in (("model", model), ("provider", provider), ("language", language),
+                           ("prompt", prompt), ("mime", mime), ("filename", filename),
+                           ("charge", charge)):
+            if value is not None:
+                plan[key] = value
+        answer = _call_db(plan)
+        return answer if detail else answer["text"]
+
+    def speak(self, text, *, model=None, provider=None, voice=None, format=None,
+              speed=None, instructions=None, charge=None, detail=False):
+        """Text to speech: the audio as bytes, or with ``detail`` a dict of
+        ``bytes``, ``mime``, ``format``, ``characters``, ``cost`` and ``credits``."""
+        if not isinstance(text, str):
+            raise TypeError("llm.speak() takes text, not " + type(text).__name__)
+        plan = {"op": "llm", "what": "speak", "text": text}
+        for key, value in (("model", model), ("provider", provider), ("voice", voice),
+                           ("format", format), ("speed", speed),
+                           ("instructions", instructions), ("charge", charge)):
+            if value is not None:
+                plan[key] = value
+        answer = _call_db(plan)
+        audio = _b64.b64decode(answer["base64"])
+        if not detail:
+            return audio
+        out = {k: v for k, v in answer.items() if k != "base64"}
+        out["bytes"] = audio
+        return out
 
     def __repr__(self):
         return "<saltcorn llm>"

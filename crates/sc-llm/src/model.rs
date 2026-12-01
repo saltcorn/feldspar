@@ -36,7 +36,7 @@ use crate::def::{
 };
 use crate::pricing::{
     CFG_PRICE_CACHE_WRITE, CFG_PRICE_CACHED_INPUT, CFG_PRICE_INPUT, CFG_PRICE_OUTPUT,
-    CFG_PRICE_PER_IMAGE, CFG_PRICE_PER_MILLION_CHARACTERS, Prices,
+    CFG_PRICE_PER_IMAGE, CFG_PRICE_PER_MILLION_CHARACTERS, CFG_PRICE_PER_MINUTE, Prices,
 };
 use crate::provider::LlmProvider;
 
@@ -58,7 +58,7 @@ impl Default for LlmModelDefId {
 }
 
 /// What a model is called for (TODO-agent-skills AS3.1): a conversation, or
-/// one of the three non-chat calls. Each kind has its own settings and its own
+/// one of the four non-chat calls. Each kind has its own settings and its own
 /// default model per provider.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,15 +72,18 @@ pub enum ModelKind {
     Image,
     /// Text in, audio out: [`speak`](crate::speak).
     Speech,
+    /// Audio in, text out: [`transcribe`](crate::transcribe) (TODO TR1).
+    Transcription,
 }
 
 impl ModelKind {
     /// Every kind, chat first.
-    pub const ALL: [ModelKind; 4] = [
+    pub const ALL: [ModelKind; 5] = [
         ModelKind::Chat,
         ModelKind::Embedding,
         ModelKind::Image,
         ModelKind::Speech,
+        ModelKind::Transcription,
     ];
 
     /// The kind's name, as stored and as the API spells it.
@@ -90,6 +93,7 @@ impl ModelKind {
             ModelKind::Embedding => "embedding",
             ModelKind::Image => "image",
             ModelKind::Speech => "speech",
+            ModelKind::Transcription => "transcription",
         }
     }
 
@@ -115,7 +119,9 @@ impl ModelKind {
     pub fn with_article(self) -> String {
         match self {
             ModelKind::Image | ModelKind::Embedding => format!("an {}", self.as_str()),
-            ModelKind::Chat | ModelKind::Speech => format!("a {}", self.as_str()),
+            ModelKind::Chat | ModelKind::Speech | ModelKind::Transcription => {
+                format!("a {}", self.as_str())
+            }
         }
     }
 
@@ -297,6 +303,13 @@ pub fn model_config_spec(backend: &str, kind: ModelKind) -> Result<Vec<FormField
                 "Price per million characters",
             )]);
         }
+        ModelKind::Transcription => {
+            return Ok(vec![
+                price(CFG_PRICE_PER_MINUTE, "Price per minute of audio"),
+                price(CFG_PRICE_INPUT, "Audio input price per million tokens"),
+                price(CFG_PRICE_OUTPUT, "Text output price per million tokens"),
+            ]);
+        }
     }
     let choice = |key: &str, label: &str, options: &[&str]| {
         FormField::new(key, BasicType::Text)
@@ -428,6 +441,7 @@ pub fn validate_model_config(backend: &str, model: &LlmModelDef) -> Result<()> {
         CFG_PRICE_OUTPUT,
         CFG_PRICE_PER_IMAGE,
         CFG_PRICE_PER_MILLION_CHARACTERS,
+        CFG_PRICE_PER_MINUTE,
     ] {
         if config
             .get(key)
@@ -546,7 +560,15 @@ mod tests {
         assert_eq!(ModelKind::parse("").unwrap(), ModelKind::Chat);
         assert_eq!(ModelKind::parse("speech").unwrap(), ModelKind::Speech);
         let err = ModelKind::parse("video").unwrap_err().to_string();
-        assert!(err.contains("embedding, image, speech"), "{err}");
+        assert!(
+            err.contains("embedding, image, speech, transcription"),
+            "{err}"
+        );
+        assert_eq!(
+            ModelKind::parse("transcription").unwrap(),
+            ModelKind::Transcription
+        );
+        assert_eq!(ModelKind::Transcription.with_article(), "a transcription");
 
         let names = |kind| -> Vec<String> {
             model_config_spec(OPENAI_RESPONSES_BACKEND, kind)
@@ -558,12 +580,19 @@ mod tests {
         assert_eq!(names(ModelKind::Embedding), [CFG_PRICE_INPUT]);
         assert!(names(ModelKind::Image).contains(&CFG_PRICE_PER_IMAGE.to_owned()));
         assert_eq!(names(ModelKind::Speech), [CFG_PRICE_PER_MILLION_CHARACTERS]);
+        assert_eq!(
+            names(ModelKind::Transcription),
+            [CFG_PRICE_PER_MINUTE, CFG_PRICE_INPUT, CFG_PRICE_OUTPUT]
+        );
+        assert!(model_config_spec(OPENAI_CHAT_BACKEND, ModelKind::Transcription).is_ok());
         assert!(model_config_spec(OPENAI_CHAT_BACKEND, ModelKind::Image).is_ok());
 
-        let err = model_config_spec(ANTHROPIC_BACKEND, ModelKind::Embedding)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("chat models only"), "{err}");
+        for kind in [ModelKind::Embedding, ModelKind::Transcription] {
+            let err = model_config_spec(ANTHROPIC_BACKEND, kind)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("chat models only"), "{err}");
+        }
 
         // A chat setting on an embedding model is unknown to it.
         let provider = LlmProviderDefId::new();

@@ -17,8 +17,8 @@ use sc_db_postgres::PgDriver;
 use sc_error::Result;
 use sc_llm::{
     ANTHROPIC_BACKEND, CFG_API_KEY, CFG_BASE_URL, CFG_CONTEXT_WINDOW, CFG_EDIT_FORMAT,
-    CFG_PRICE_INPUT, CFG_PRICE_OUTPUT, LLM_MODELS_TABLE, LlmModelDef, LlmProviderDef,
-    LlmProviderDefId, ModelKind, OPENAI_CHAT_BACKEND, OPENAI_RESPONSES_BACKEND,
+    CFG_PRICE_INPUT, CFG_PRICE_OUTPUT, CFG_PRICE_PER_MINUTE, LLM_MODELS_TABLE, LlmModelDef,
+    LlmProviderDef, LlmProviderDefId, ModelKind, OPENAI_CHAT_BACKEND, OPENAI_RESPONSES_BACKEND,
     bootstrap_llm_providers, check_provider_saveable, connect_model, delete_llm_model,
     delete_llm_provider, list_llm_models, list_llm_providers, load_llm_model, load_llm_provider,
     load_llm_provider_by_name, provider_config_spec, require_llm_model, require_llm_provider,
@@ -541,6 +541,26 @@ async fn each_kind_of_model_has_its_own_default_and_keeps_its_kind() -> Result<(
         ("dall-e-3", ModelKind::Image)
     );
     assert_eq!(unlisted.prices().per_image, None);
+
+    // A transcription model (TR1.1) is stored, priced by the minute, and is
+    // its kind's default with no effect on the others.
+    let whisper = LlmModelDef::new(def.id, "whisper-1")
+        .kind(ModelKind::Transcription)
+        .default_model()
+        .with(CFG_PRICE_PER_MINUTE, 0.006);
+    save_llm_model(&catalog, &whisper).await?;
+    let loaded = require_model_of_kind(&catalog, &def, None, ModelKind::Transcription).await?;
+    assert_eq!(
+        (loaded.name.as_str(), loaded.kind),
+        ("whisper-1", ModelKind::Transcription)
+    );
+    assert_eq!(loaded.prices().per_minute, Some(0.006));
+    assert_eq!(
+        require_model_of_kind(&catalog, &def, None, ModelKind::Embedding)
+            .await?
+            .name,
+        "text-embedding-3-large"
+    );
 
     // A chat model cannot connect as anything else, nor a row change kind.
     let err = connect_model(&def, &small).expect_err("not chat");

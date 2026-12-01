@@ -967,6 +967,8 @@ fn custom_query_input_schema() -> TypeSchema {
                 StructField::new("per_user", TypeSchema::optional(TypeSchema::text())),
             ])),
         ),
+        // A code query's wall clock; the engine's 5 s when absent.
+        StructField::new("timeout_ms", TypeSchema::optional(TypeSchema::int())),
         StructField::new(
             "tables",
             TypeSchema::optional(TypeSchema::array(TypeSchema::text())),

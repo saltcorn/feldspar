@@ -61,6 +61,7 @@ pub async fn serve(
     // Change-log entries sync and history are done with go, and with them the
     // files of rows whose history expired (§14.12).
     crate::change_log_cleanup::spawn_change_log_cleanup(apps.clone());
+    crate::llm_usage_cleanup::spawn_llm_usage_cleanup(apps.clone());
 
     // The coding agent's headless browser, and the loopback listener it reaches
     // previews through (TODO §7b), where this host has a browser.

@@ -2,9 +2,10 @@
 // its own, with its prices, context window and capability overrides. Shown
 // inside the provider's form, once the provider has been saved.
 //
-// Models have a kind (TODO-agent-skills AS3.1): chat, embedding, image or
-// speech. Each kind is listed under its own heading, has its own settings (a
-// non-chat model has only its prices) and its own default.
+// Models have a kind (TODO-agent-skills AS3.1): chat, embedding, image,
+// speech or transcription (TODO TR1). Each kind is listed under its own
+// heading, has its own settings (a non-chat model has only its prices) and its
+// own default.
 //
 // The same discipline as the provider form: **no screen knows a backend**. The
 // model settings are the backend's declared `FormField`s, rendered by
@@ -445,7 +446,7 @@ export function LlmModels({
                   ))}
                 </Form.Select>
                 <Form.Text muted>
-                  <T text="Chat models answer agents. Embedding, image and speech models make vectors, pictures and audio. Fixed once the model is added." />
+                  <T text="Chat models answer agents. Embedding, image and speech models make vectors, pictures and audio; transcription models turn audio into text. Fixed once the model is added." />
                 </Form.Text>
               </Form.Group>
               <Form.Group className="mb-3" controlId="modelName">

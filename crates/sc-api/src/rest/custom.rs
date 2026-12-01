@@ -276,7 +276,17 @@ pub struct CustomQuery {
     /// any other. A stated limit replaces the default, so `{}` turns it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<QueryRateLimit>,
+    /// A code query's wall clock, in milliseconds: what a trigger's `timeout_ms`
+    /// is to its body, with the same ceiling ([`MAX_QUERY_TIMEOUT_MS`]). `None`
+    /// is the engine's default (5 s); a body that waits on a slow call — a
+    /// transcription, a model — states more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
+
+/// The ceiling on a code query's `timeout_ms`: a code body's, the same as a
+/// trigger's.
+pub const MAX_QUERY_TIMEOUT_MS: u64 = sc_expr::MAX_CODE_TIMEOUT.as_secs() * 1000;
 
 /// A custom query's own rate limit (TODO F4.3): rates such as `"20/min"`,
 /// counted per caller address and per signed-in user. Over either, the answer
@@ -331,6 +341,7 @@ impl CustomQuery {
             response_type: ResponseType::Json,
             returns: None,
             rate_limit: None,
+            timeout_ms: None,
         }
     }
 
@@ -388,6 +399,18 @@ impl CustomQuery {
     pub fn rate_limit(mut self, rate_limit: QueryRateLimit) -> CustomQuery {
         self.rate_limit = Some(rate_limit);
         self
+    }
+
+    /// State a code query's wall clock, in milliseconds.
+    pub fn timeout_ms(mut self, timeout_ms: u64) -> CustomQuery {
+        self.timeout_ms = Some(timeout_ms);
+        self
+    }
+
+    /// The wall clock a run of this query is given: the stated one, or `None`
+    /// for the engine's default.
+    pub fn timeout(&self) -> Option<std::time::Duration> {
+        self.timeout_ms.map(std::time::Duration::from_millis)
     }
 
     /// The limits that apply to a call: the stated ones, or the public code
@@ -680,6 +703,23 @@ fn validate_custom_query(q: &CustomQuery, tables: &[String]) -> Result<()> {
         }
         super::returns::parse_returns(returns)
             .map_err(|e| Error::invalid(format!("custom query `{}`: {e}", q.name)))?;
+    }
+
+    if let Some(ms) = q.timeout_ms {
+        if !q.is_code() {
+            return Err(Error::invalid(format!(
+                "custom query `{}` states `timeout_ms`, but a SQL query is one statement \
+                 bounded by the database; remove it",
+                q.name
+            )));
+        }
+        if !(1..=MAX_QUERY_TIMEOUT_MS).contains(&ms) {
+            return Err(Error::invalid(format!(
+                "custom query `{}`: `timeout_ms` must be between 1 and \
+                 {MAX_QUERY_TIMEOUT_MS} milliseconds, got {ms}",
+                q.name
+            )));
+        }
     }
 
     if q.is_code() {
@@ -1577,6 +1617,38 @@ mod tests {
             let msg = validate_custom_queries(&[q], &[]).unwrap_err().to_string();
             assert!(msg.contains(expected), "{msg}");
         }
+    }
+
+    /// A code query's wall clock: absent from what an older server stored (and
+    /// from what this one stores when unset), bounded like a trigger's, and
+    /// refused on SQL.
+    #[test]
+    fn a_code_querys_timeout_is_optional_bounded_and_code_only() {
+        let plain = js_query();
+        assert_eq!(plain.timeout(), None);
+        let stored = serde_json::to_value(&plain).unwrap();
+        assert!(stored.get("timeout_ms").is_none(), "{stored}");
+        let read: CustomQuery = serde_json::from_value(stored).unwrap();
+        assert_eq!(read.timeout_ms, None);
+
+        let slow = js_query().timeout_ms(30_000);
+        let round: CustomQuery =
+            serde_json::from_value(serde_json::to_value(&slow).unwrap()).unwrap();
+        assert_eq!(round.timeout(), Some(std::time::Duration::from_secs(30)));
+        validate_custom_queries(&[slow], &[]).unwrap();
+        validate_custom_queries(&[js_query().timeout_ms(MAX_QUERY_TIMEOUT_MS)], &[]).unwrap();
+
+        for bad in [0, MAX_QUERY_TIMEOUT_MS + 1] {
+            let msg = validate_custom_queries(&[js_query().timeout_ms(bad)], &[])
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains("timeout_ms") && msg.contains("60000"), "{msg}");
+        }
+        let sql = CustomQuery::new("q", Method::Get, "/q", "select 1").timeout_ms(1000);
+        let msg = validate_custom_queries(&[sql], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("SQL"), "{msg}");
     }
 
     #[test]

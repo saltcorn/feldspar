@@ -19,6 +19,10 @@
 //! - **Existing rows can be back-filled** ([`embed_rows`]): the rows whose
 //!   vector is still empty, a batch at a time, which is what adding an
 //!   `embed_from` field to a table that has rows needs.
+//!
+//! Every embedding made here is a row of the LLM usage log (`_fd_llm_usage`,
+//! TODO LU1.4), `source_kind` `vector`, its source `table.field` — except
+//! [`embed_texts_metered`]'s, whose caller records it.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -290,17 +294,32 @@ pub async fn embed_texts(
     field: &DataField,
     texts: &[String],
 ) -> Result<Vec<Vec<f32>>> {
-    Ok(embed_texts_metered(cat, table, field, texts).await?.vectors)
+    Ok(embed(cat, table, field, texts, true).await?.vectors)
 }
 
 /// [`embed_texts`], answering what the call cost as well — for a caller that
 /// charges it, such as an agent's tool (`similar_rows`, TODO-agent-skills
-/// AS7.3), which hands it to the run's ledger.
+/// AS7.3), which hands it to the run's ledger. The caller records the call
+/// (the ledger does, in the usage log): this does not, so it is not counted
+/// twice.
 pub async fn embed_texts_metered(
     cat: &Catalog,
     table: &Table,
     field: &DataField,
     texts: &[String],
+) -> Result<sc_llm::Embeddings> {
+    embed(cat, table, field, texts, false).await
+}
+
+/// Embed `texts` for `field`, recording the provider call in the usage log
+/// (TODO LU1.4) when `log`: as a `vector` call, its source the field
+/// (`table.field`), its application the request's.
+async fn embed(
+    cat: &Catalog,
+    table: &Table,
+    field: &DataField,
+    texts: &[String],
+    log: bool,
 ) -> Result<sc_llm::Embeddings> {
     let name = &field.base.name;
     let dimensions = field
@@ -324,7 +343,25 @@ pub async fn embed_texts_metered(
         sc_llm::ModelKind::Embedding,
     )
     .await?;
-    let embeddings = sc_llm::embed(&provider, &model_def, texts).await?;
+    let began = std::time::Instant::now();
+    let embedded = sc_llm::embed(&provider, &model_def, texts).await;
+    if log {
+        use sc_llm::{SourceKind, UsageEntry};
+        let entry = match &embedded {
+            Ok(e) => UsageEntry::of_call(&e.call, SourceKind::Vector),
+            Err(e) => UsageEntry::failed(
+                &provider.name,
+                &model_def.name,
+                sc_llm::ModelKind::Embedding,
+                u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+                e,
+                SourceKind::Vector,
+            ),
+        };
+        let source = format!("{}.{name}", table.name);
+        sc_llm::usage::record(cat, entry.in_current_origin().source(Some(source), None));
+    }
+    let embeddings = embedded?;
     for vector in &embeddings.vectors {
         sc_types::vector::check_length(dimensions, vector.len()).map_err(|_| {
             Error::invalid(format!(

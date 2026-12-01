@@ -2626,6 +2626,7 @@ a sparse value goes into `attributes`.**
 | `_fd_llm_models` | the models a provider serves | `provider_id` is a **foreign key** to `_fd_llm_providers`, and (`provider_id`, `name`) is unique, so one model name under two providers is two rows. `is_default` (at most one per provider, enforced in the save's transaction) and `config`: prices, context window, working budget, edit format and capability overrides, all optional, blank meaning the built-in default (§11.1). Deleting a provider deletes its models in the same transaction |
 | `_fd_runs` | workflow & agent runs | current context + state, updated after each step; `kind` discriminates `agent` from `workflow`, so a chat session and a durable run are one mechanism (§11.4) |
 | `_fd_run_traces` | per-step context + timing | one row per completed step attempt: when it ran, which attempt it was, how it came out, and the context **after** it. Written only when tracing is enabled for that workflow, and in the same batch as the run's own advance (§10.3) |
+| `_fd_llm_usage` | LLM usage log | one row per LLM provider call, from anywhere: `at`, `provider`, `model`, `kind`, `application_id` and `user_id` (nullable, **not** foreign keys: a record of money spent outlives both), `source_kind` (`agent` \| `code` \| `trigger` \| `vector` \| `translation` \| `admin`) and `source` (an agent's run id, a trigger chain, `table.field`), tokens, `units`, `cost` (NULL when unpriced, never 0), `credits_charged`, `elapsed_ms`, `ok`, `error`; indexes on `(at)`, `(application_id, at)`, `(user_id, at)`, `(model, at)`. Append-only, written in the background, pruned after `llm_usage_retention_days`; a runtime stream, **not cached** (§11.1 "The usage log") |
 | `_fd_errors` | error log | one row per logged error; `kind` = Application \| System (§16); message, source chain, and context (app/route/table/run/step/role); a runtime stream, **not cached** |
 | `_fd_config` | configuration | key + JSON value, one row per setting. Every key is **declared** as a `FormField` in `sc-config` (§6.2's vocabulary), which is what types it: a write is validated against the declaration and an undeclared key is refused, so the admin UI renders the settings screen from the declarations and knows nothing about any particular setting. Per-application scope is not built yet — today's keys are all installation-wide (§13.5). `feldspar get-cfg` / `set-cfg` read and write the same rows from a terminal — the value a terminal supplies is a string, so the declaration is what types it — for the reason `feldspar api` exists: a setting reachable only from a browser is unreachable from a deploy script |
 | `_fd_acme_cache` | ACME account + issued certificates | not configuration and not admin-visible: opaque bytes keyed by the digest of the domain list and the CA directory URL (§13.5), in the database so a renewal survives a restart and a second node does not order its own |
@@ -4353,6 +4354,8 @@ const reply = await llm.generate({ system, messages, model, provider,  // messag
                                    temperature, max_tokens });
 const full = await llm.generate("Hi", { detail: true });  // { text, provider, model, usage, cost }
 const vector = await llm.embed(row.title);                // one vector; an array gives one each
+const text = await llm.transcribe(fs("notes").open(path), { language: "en" });  // speech to text
+const audio = await llm.speak(text, { voice: "nova", format: "mp3" });          // a Uint8Array
 ```
 
 - **Not a surface.** Like `models`, it is a `const` over the run's own `db` handle
@@ -4382,6 +4385,29 @@ const vector = await llm.embed(row.title);                // one vector; an arra
   user's credits. A view pattern's code and a module route are viewer-only too, and do not get it.
 - **Time.** A call holds the run until the model answers, inside the trigger's `timeout_ms`
   (default 5 s, at most 60 s), which a body that calls a model should raise.
+- **Audio** (TODO TR1, a user report: a dictation box called Whisper with `fetch` and a key of
+  its own). `transcribe` and `speak` are the same plan with `what: "transcribe" | "speak"`, over
+  two more model kinds, `transcription` and `speech` (`sc_llm::transcribe`, `sc_llm::speak`; both
+  OpenAI-shaped, `/audio/transcriptions` and `/audio/speech`, so any OpenAI-compatible backend
+  serves them and Anthropic none). Each `what` takes only its own options, and another call's is
+  refused by name. Audio crosses the seam as base64 — except a **file handle**, which goes as
+  `{ store, path, authority }` and is read by the host through `FileHost::files` (a `stat`, then
+  a `read`) at the handle's own authority, as every other file operation is checked. So
+  `fs(s).asUser()` cannot transcribe a file its caller may not read, and the bound is the
+  provider's 25 MB (`MAX_TRANSCRIPTION_BYTES`, checked on the `stat`) rather than a body's 8 MB
+  read. A transcription model is priced `price_per_minute` (whisper) or per token
+  (gpt-4o-transcribe); `charge` adds `credits_per_minute`, which is a code-body rate only
+  (`Meter::of_charge`; an agent's `Meter::of` never reads it) and charges `transcribe` only. A
+  host that reports no duration leaves the per-minute charge unknown: the call is then charged
+  by its other rates, and with none it fails after the call, the transcript lost and nothing
+  debited — the cost of not refusing up front a per-minute charge on a model that might report
+  tokens.
+
+- **Logged.** Every call that reaches a provider, charged or not, answered or failed, is a row
+  of the usage log (`_fd_llm_usage`, §11.1 "The usage log") with `source_kind` `code`, or
+  `trigger` and the trigger chain as `source` when a trigger ran the body, and
+  `credits_charged` when it was charged. A call refused before the provider (no price, no
+  balance) is not.
 
 Providers can be set up without the admin UI as well. The provider and model endpoints are
 tagged for MCP (§13.6): `createLlmProvider`, `updateLlmProvider`, `deleteLlmProvider`,
@@ -5313,6 +5339,60 @@ use the provider but not change it.
 
   A pick whose provider has been deleted falls through to the next. The admin API reports
   `from_config_file` and `is_default` on each provider.
+
+**The usage log** (`sc_llm::usage`, TODO LU1, a user request). An application's usage page used
+to sum `_fd_runs.context->'ledger'`, which sees agent runs only, and kept a table of its own for
+the rest. `_fd_llm_usage` has one row for every provider call, wherever it was made:
+
+| `source_kind` | made by | `source` | `name` |
+|---|---|---|---|
+| `agent` | an agent's step, summary, aside, tool image or speech (the driver's `charge`) | the run id, which joins to `_fd_runs` | the agent |
+| `code` | a code body's `llm.*` (`sc_api::code_host::llm`) | — | — |
+| `trigger` | the same, in a body a trigger ran | the trigger chain, `a → b` | the last trigger |
+| `vector` | a vector field's embedding (`embed_from`, `embed_rows`, a nearest read by text) | `table.field` | — |
+| `translation` | the LLM translator's batches (Translate missing) | `en → fr` | — |
+| `admin` | `testLlmModel` | — | `test model` |
+
+- **Recording never slows or fails the call.** `sc_llm::usage::record` puts the entry on a
+  bounded queue (4096) and returns. One task per catalog drains it, inserting batches of up to
+  256 on its own connection, **outside the caller's transaction**, so a rolled-back trigger
+  still leaves its row. A full queue drops the entry with a warning. The `UsageLog` is a typed
+  extension on the catalog, installed by `feldspar serve` and `feldspar agent`
+  (`install_usage_log`). Teardown drops it, and the writer, which holds the catalog weakly, then
+  ends. A catalog without it (other commands, plain tests) records nothing.
+- **Every call counts once.** A delegated session records its own calls under its own run id,
+  and the parent's rolled-up ledger writes nothing. A tool that hands its call to the run's
+  ledger (`similar_rows` through `embed_texts_metered`) is recorded by the ledger, not by the
+  vector field as well. A failed call is a row with `ok = false` and its error. A call refused
+  before it reached the provider (no price, no balance, an unknown model) is not a row.
+- **Who.** The application is the request's (`current_origin().app`) or the trigger's, and the
+  user is the caller's or the run's. A vector field's embedding has no user: it is made on behalf
+  of the write or the read, which `embed_texts` does not see.
+- **Retention.** `llm_usage_retention_days` (the Development settings, default 365, 0 keeps
+  everything) is applied every hour by `sc_llm::prune_llm_usage`.
+- **Reading it.** `listLlmUsage` (`GET /api/llm-usage`, and an MCP tool) filters by `from`,
+  `to`, `application`, `user`, `model`, `kind` and `source_kind`, and groups by any of day,
+  model, provider, application, user, kind and source kind (`sc_llm::summarize_llm_usage`). It
+  answers calls, failures, tokens, units, cost and credits per group. A group's cost is `null`
+  when a call in it that answered had no price, with `unpriced` counting those. The filter is SQL
+  and the grouping is done as the rows stream, so a day is the same UTC day on both backends.
+  There is no admin screen yet, and no backfill from old run ledgers: rows exist from the upgrade
+  on.
+
+Or in plain SQL. A dashboard's cost per day, application and model on Postgres, in place of
+reading the run JSON:
+
+```sql
+SELECT date_trunc('day', at) AS day, application_id, model,
+       count(*) AS calls,
+       sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens,
+       sum(cost) AS cost,                                    -- of the priced calls
+       count(*) FILTER (WHERE ok AND cost IS NULL) AS unpriced
+FROM _fd_llm_usage
+WHERE at >= now() - interval '30 days'
+GROUP BY 1, 2, 3
+ORDER BY 1, 2, 3;
+```
 
 ### 11.2 Agents, traits and the loop (`sc-agent`)
 
@@ -9565,6 +9645,19 @@ min per email; reset 10/hour per IP and 5/hour per email. The email is normalise
 before the account is looked up, and an unknown address fails exactly as a wrong password does,
 so the 429 says nothing about which addresses have accounts. A code body's own limiter is
 `ratelimit` (§10.1). The admin editor and `save_api_query` set `returns` and `rate_limit`.
+
+**A query's own wall clock.** A code query may carry `timeout_ms` (1 to 60000, stored only when
+set; SQL refuses it on save): what a `run_js_code` trigger's `timeout_ms` is to its body, with the
+same default (`DEFAULT_CODE_TIMEOUT`, 5 s), the same ceiling (`MAX_CODE_TIMEOUT`) and the same
+three enforcement points (§10.1, "`db`: tables in a code body"). `run_query_code` takes it as an
+argument and hands it to the action as the trigger setting it is, so `code_body::timeout` bounds
+both alike. It exists because the request that needs a body and time together — a recording
+posted as a `bytes` body to `llm.transcribe` — otherwise had to go through an upload slot, a
+stored file and an exposed trigger (whose input is JSON). Raising it on a public query holds a
+run's place for longer: a place costs a pending promise, not a thread, so the `--code-max-inflight`
+admission and the query's rate limit (60/min per IP by default for a public one) are the bounds,
+and there is no separate cap for public queries. The admin editor (Time limit) and
+`save_api_query` set it; `describe_applications` reports it.
 
 The tutorial for both halves of this provider is
 [tutorial-rest-queries.md](./tutorial-rest-queries.md).

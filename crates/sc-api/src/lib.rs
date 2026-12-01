@@ -107,8 +107,9 @@ pub use resource::{ResourceField, ResourceFile, ResourceModel, ResourceOps};
 pub use rest::action_types::{ActionTypes, action_types};
 pub use rest::custom::{
     BodyType, CFG_QUERIES as REST_CFG_QUERIES, CustomParam, CustomQuery, DEFAULT_PUBLIC_RATE,
-    EffectiveRateLimit, QueryColumn, QueryLanguage, QueryRateLimit, ResponseType, custom_queries,
-    describe_custom_query, set_custom_queries, undeclared_params_note, validate_custom_queries,
+    EffectiveRateLimit, MAX_QUERY_TIMEOUT_MS, QueryColumn, QueryLanguage, QueryRateLimit,
+    ResponseType, custom_queries, describe_custom_query, set_custom_queries,
+    undeclared_params_note, validate_custom_queries,
 };
 pub use rest::password::{
     CFG_ALLOW_INVITE as REST_CFG_ALLOW_INVITE, CFG_INVITE_MIN_ROLE as REST_CFG_INVITE_MIN_ROLE,

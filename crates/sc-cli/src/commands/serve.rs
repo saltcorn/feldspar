@@ -9,7 +9,7 @@ use sc_cli::{
     connect_catalog, connect_file_stores, connect_stored_databases, connect_stored_file_stores,
     extract_file_stores,
 };
-use sc_error::Result;
+use sc_error::{Context, Result};
 use sc_server::{AppMounts, ServerConfig, ServiceManager, admin_handlers, mount_all, serve};
 
 /// The file-store IDE's bundle, in the checkout this binary was built in.
@@ -378,6 +378,11 @@ pub(crate) async fn install_services(
     }
     let agents =
         sc_server::install_agents_on(catalog, sc_agent::HostCapabilities { browser }).await?;
+    // The usage log (TODO LU1): one `_fd_llm_usage` row per provider call,
+    // written in the background, from here on.
+    sc_llm::install_usage_log(catalog)
+        .await
+        .context("ensuring the LLM usage log exists")?;
 
     // Models: the two tables a model and its fits live in, and the reap of any
     // fit that was running when this process last stopped (§8). A fit's registry

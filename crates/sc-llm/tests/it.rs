@@ -33,3 +33,5 @@ mod openai_chat_stream;
 mod openai_stream;
 #[path = "provider_store.rs"]
 mod provider_store;
+#[path = "usage_log.rs"]
+mod usage_log;

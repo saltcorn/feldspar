@@ -468,6 +468,296 @@ phase's tasks. Saltcorn keeps this state in three new tables and creates them at
 
 Tests: `crates/sc-construct/tests/store.rs`, `crates/sc-server/tests/constructions_api.rs`.
 
+## Row API integrity violations: an end-to-end regression test
+
+A user re-reported, against build `bfa57a6` (2026-11-03), that `POST /api/<table>` with a Key to a
+missing row answers 500 with Postgres's German text. That build predates the fix ("Integrity
+violations are a 400 naming the field", commit `f2453e54`); no code change was needed. The fix
+was tested only at `rows::create_row`, so there is now a test through the real router as an
+ordinary user: a Key to a missing row and a duplicate of a field's `UNIQUE` are each a 400 naming
+the field, with no table name, constraint name, SQLSTATE or database text in the body.
+
+- Test: `sc-server` `ownership_enforcement::an_integrity_violation_on_the_row_api_is_a_400_naming_the_field`
+
+## A code query's own time limit (`timeout_ms`)
+
+A code query can now run for up to 60 s instead of a fixed 5 s, like a `run_js_code` trigger. A
+query can now take a recording as a `bytes` body and wait for `llm.transcribe`. Before, that took
+an upload slot, a stored file and an exposed trigger (whose input is JSON only).
+
+- **The setting.** `CustomQuery::timeout_ms` (`sc-api/src/rest/custom.rs`) is optional, and is
+  stored only when set, so queries saved earlier keep the 5 s default and need no migration. A
+  save refuses a value outside 1 to 60000 (`MAX_QUERY_TIMEOUT_MS`, which is
+  `sc_expr::MAX_CODE_TIMEOUT`) and refuses it on a SQL query.
+- **The run.** `TriggerDispatcher::run_query_code` takes the timeout and passes it to
+  `run_js_code` / `run_python_code` as the action's `timeout_ms` setting. `code_body::timeout`
+  bounds it the same way it bounds a trigger's, and the engine enforces it the same way. Both
+  REST paths pass `query.timeout()`: the HTTP call and the live-socket stream opening.
+- **Where it is set.**
+  - `save_api_query` takes `timeout_ms` (null clears it), and `describe_applications` reports it.
+  - The admin query editor has a *Time limit (ms)* field for code queries, translated into the
+    five locales. `customQueries.ts` now reads and writes the field, so saving from the editor
+    keeps a limit set through MCP.
+  - `describeCustomQuery`'s input schema accepts it. `client.ts` is regenerated in all four UIs.
+- **Docs.**
+  - `code_api_js.md` documents the limit and gives a bytes-body transcription query.
+  - The upload-slot dictation example now sets `timeout_ms`; without it, that example also hit
+    the 5 s limit.
+  - The app scaffold's guidance and TECHNICAL_DESIGN §13.4 ("A query's own wall clock") cover it.
+- **Tests.**
+  - `a_code_querys_timeout_is_optional_bounded_and_code_only` (sc-api): stored form, bounds,
+    refused on SQL.
+  - `timeout_ms_is_set_kept_cleared_and_reported` (sc-app MCP).
+  - `a_code_query_runs_for_as_long_as_its_timeout_allows` (sc-server `it`): a public `bytes`
+    POST whose body runs about 5.6 s gets a 503 with the default and a 200 with
+    `timeout_ms: 60000`, and a stated 200 ms limit cuts off a body the default lets finish.
+  - The editor round trip in `customQueries.test.ts`.
+
+## The usage log's other callers, retention and `listLlmUsage` (TODO LU1.4–LU1.7)
+
+LU1 is done. Every LLM provider call the server makes is now a row of `_fd_llm_usage`. Rows
+are kept for `llm_usage_retention_days`, and admins (and MCP clients) read totals with
+`listLlmUsage`.
+
+- **LU1.4 The other callers.**
+  - **Vector fields** (`sc-access/src/vector.rs`). `embed_texts` records each embedding as
+    `source_kind = vector`, with `table.field` as its source and the request's application. That
+    covers `embed_from` on insert and update, `embed_rows` (one row per batch), and a nearest
+    read given text. A failed embedding is recorded too. `embed_texts_metered` (the
+    `similar_rows` tool) does not record, because the run's ledger already does, so the call is
+    not counted twice. These rows have no user: `embed_texts` is not told who made the write or
+    read.
+  - **The translator** (`sc-server/src/translations.rs`). A new `LlmTranslator::logged(catalog,
+    application, user)` records each batch as `translation`, with `en → fr` as its source. The
+    two *Translate missing* handlers use it with the application (none for the instance's
+    catalogue) and the admin. `feldspar i18n translate` builds an unlogged translator and records
+    nothing, as other commands do.
+  - **`testLlmModel`.** The chat probe, and the embedding and speech probes, are recorded as
+    `admin` calls named `test model`, made by the testing admin, answered or failed.
+- **LU1.5 Retention.**
+  - **The setting.** `llm_usage_retention_days` is in the Development settings, default 365.
+    0 keeps every row.
+  - **The pruning.** `sc_llm::prune_llm_usage(catalog, now)` deletes the rows older than that,
+    and `serve` runs it every hour (`llm_usage_cleanup.rs`, alongside the change log cleanup).
+  - **Without settings.** A catalog with no settings table uses the default.
+- **LU1.6 `listLlmUsage`.**
+  - **The endpoint.** `GET /api/llm-usage` is admin-only, and a read-only MCP tool (added to
+    the tag census in `sc-api/src/admin/mod.rs`).
+  - **Filters.** `from` and `to` (a date or an RFC 3339 instant; `to` is exclusive),
+    `application`, `user`, `model`, `kind` and `source_kind`.
+  - **Grouping.** `group_by` takes a comma-separated list of day, model, provider, application
+    (or app), user, kind and source_kind. Groups come back in key order, and a query naming no
+    grouping gets one total.
+  - **What each group holds.** Its `key`, `calls`, `failed`, the tokens, `units`, `cost`,
+    `unpriced` and `credits_charged` (a decimal string).
+  - **Unknown cost.** A group's `cost` is `null` as soon as one call in it that answered had no
+    price, and `unpriced` counts those calls. A failed call counts in `calls` and `failed` but
+    not in the cost.
+  - **How it is computed** (`sc_llm::summarize_llm_usage`, `usage_report.rs`). The filter is
+    SQL. The grouping is done as the rows stream, so a day is the same UTC day on Postgres and on
+    SQLite.
+  - **Clients.** `client.ts` is regenerated in `ui/admin`, `ui/ide`, `ui/builder` and
+    `ui/analytics`.
+- **LU1.7 Docs.**
+  - **TECHNICAL_DESIGN.** §9 has the `_fd_llm_usage` row. §11.1 has a "usage log" section: who
+    records what, with which source; how a call is counted once; retention; `listLlmUsage`; and
+    a Postgres query for cost per day, application and model that replaces reading the run JSON.
+    The code-body `llm` section says each call is logged.
+  - **`code_api_js.md`** tells a body author that calls are logged, and not to keep a usage
+    table of their own.
+- Tests:
+  - `sc-llm`:
+    - `usage_log`: retention (unset is a year, 0 keeps everything, 7 days drops the older rows);
+    - unit tests: unknown cost, failures left out of the cost, the grouping names.
+  - `sc-api` `vector_fields`: a back-fill batch, an insert, a nearest read and a failed
+    embedding are four `vector` rows.
+  - `sc-server`:
+    - `llm_usage`: the translator's answered and failed batches, and nothing from an unlogged
+      translator; `listLlmUsage`'s single total, each grouping, every filter, the unknown-cost
+      total, refusal of bad parameters, and refusal for a non-admin and when signed out;
+    - `llm_provider_admin_api`: the testLlmModel tests also check their usage rows.
+
+## One usage log for every LLM provider call (TODO LU1.1–LU1.3)
+
+Agent steps and code-body `llm.*` calls are now logged together in `_fd_llm_usage`, one row per
+provider call. An admin "Usage" page can sum cost by app, user and model with plain SQL,
+instead of reading `_fd_runs.context->'ledger'`. That ledger only ever covered agents, so an
+application had to keep its own table for `llm.transcribe` and the other calls. The admin
+operation (`listLlmUsage`), retention and the remaining callers follow in LU1.4–LU1.6.
+
+- **LU1.1 The log** (`sc-llm/src/usage.rs`).
+  - **The table.** The bootstrap creates `_fd_llm_usage` and its four indexes: `(at)` and
+    `(application_id, at)`, `(user_id, at)`, `(model, at)`. Nothing else in the schema changes,
+    so there is no migration.
+    - Each row records the provider, model and kind, the `application_id` and `user_id`, and
+      `source_kind` with `source` (an agent row's source is its run id, so it joins to
+      `_fd_runs`).
+    - It also records the token counts, `units`, `cost`, `credits_charged`, `elapsed_ms`,
+      `ok` and `error`.
+    - `cost` is NULL when the model has no prices, never 0. `name` is the agent or trigger that
+      made the call.
+  - **`sc_llm::usage::record`.** It hands a `UsageEntry` to the catalog's `UsageLog` and
+    returns at once. One task drains a bounded queue (4096 entries) and inserts rows in batches
+    of up to 256, on its own connection. The rows therefore survive a rolled-back trigger.
+    When the queue is full the entry is dropped and a warning is logged; the call itself never
+    waits.
+  - **Where it is installed.** The log is a typed catalog extension, so `Catalog::teardown`
+    drops it. The writer holds the catalog only weakly and stops when the queue closes.
+    `feldspar serve` and `feldspar agent` install it with `install_usage_log`. A catalog
+    without it records nothing.
+  - **Reading it back.** `recent_llm_usage` reads rows back; it exists for tests until LU1.6.
+- **LU1.2 Code bodies** (`sc-api/src/code_host/llm.rs`).
+  - `generate`, `embed`, `transcribe` and `speak` each record a row, charged or not.
+  - A charged call's row carries the credits debited.
+  - A call the provider fails is recorded with `ok = false` and its error. A call refused
+    before it reaches the provider is not recorded.
+  - The app comes from the caller or the request's origin, and the user from the caller.
+  - A body run by a trigger is `source_kind = trigger`, with the trigger chain as `source`.
+- **LU1.3 Agents** (`sc-agent/src/driver.rs`, `sc-agent-builtins/src/media.rs`).
+  - Every agent model call already goes through the driver's `charge` or `charge_call`: steps,
+    summaries, a tool's aside, and the media tools' calls. Those two now record the row, with
+    the run id, the agent's name, the run's user and the credits debited. `charge` takes the
+    call's elapsed time for this.
+  - `debit` now returns the amount it charged.
+  - A chat step the provider fails is recorded as failed.
+  - `media.rs` records two cases that never reach the driver: an image or speech call the
+    provider failed, and an image generated outside a run that can charge for it.
+  - A delegated session records its calls under its own run id. The parent's rolled-up
+    `ChildLedger` writes nothing, so a call is never counted twice.
+- Tests:
+  - `sc-llm` unit tests: a full queue drops without waiting, a closed queue, every column
+    written, source kinds round-trip.
+  - `sc-llm` `usage_log`:
+    - entries round-trip on Postgres and on SQLite, with the four indexes present;
+    - a catalog without the log records nothing;
+    - teardown frees the catalog.
+  - `sc-api` `code_host_llm`: a new test records a free chat call, a transcription, a speech
+    call, a provider failure and a triggered embedding, and leaves out a refused call. The
+    charged-call test now also checks `credits_charged`.
+  - `sc-agent` `roles_modes_budgets`: one row per call of a run with an aside and a delegated
+    session, the session's rows under its own run id; a failed step is a failed row.
+  - `sc-server` `catalog_teardown` installs the log and checks that teardown drops it.
+
+## Transcription models on the Models card, and the audio docs (TODO TR1.5)
+
+- The admin Models card lists a provider's transcription models under their own heading,
+  "Transcription models" (translated into the five shipped languages), after the speech models.
+  The add-model form's kind hint now says transcription models turn audio into text.
+- *Fetch models* guesses `whisper-1`, `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` as
+  transcription models; the check runs before the speech one.
+- A transcription model's row shows its price per minute (`0.006/min`), or its token prices when
+  it is priced per token, as gpt-4o-transcribe is.
+- No `client.ts` regeneration: the admin API types a model's `kind` as a string.
+- The JavaScript code reference (`code_api_js.md`) teaches `llm.transcribe` and `llm.speak`:
+  - a dictation example that passes an upload slot's file handle, not the file's bytes;
+  - a read-aloud query that serves the spoken audio;
+  - their options and limits, and the `credits_per_minute` charge rate.
+  - The line telling a body not to call a provider with `fetch` and a key of its own now says
+    this covers audio too, and points to these two calls.
+- TECHNICAL_DESIGN's `llm` section has an **Audio** note: the two kinds, how a file handle
+  crosses the seam, and why a per-minute charge can fail after the call. The `llm` comment block
+  in `sc-expr/src/code.rs` says how a file handle is sent.
+- Tests:
+  - `llmModels.test.ts`: grouping, heading, name guessing (including a `-transcribe` name that
+    is not speech), and both price summaries.
+  - `sc-api` `mcp::code_api`: the reference teaches the audio calls and the file handle.
+
+## `llm.transcribe()` and `llm.speak()` in code bodies (TODO TR1.3, TR1.4)
+
+A JavaScript or Python body can now turn audio into text and text into audio with the configured
+providers. The app no longer needs its own copy of the OpenAI key or a hand-built multipart
+request. The Models card and the docs follow in TR1.5.
+
+- **TR1.3 The code host** (`sc-api/src/code_host/llm.rs`). Two new `op: "llm"` requests:
+  - `what: "transcribe"` takes `audio: { base64 }` or `file: { store, path, authority }`.
+    A file is read by the server through the file host, at the handle's own authority:
+    `fs(s).asUser()` cannot transcribe a file the caller may not read, and `asUser(id)` stays
+    that user. The audio never enters the isolate, so the 8 MB read limit does not apply; the
+    provider's 25 MB limit does, checked from the file's size before it is read. It answers
+    `{ text, seconds, provider, model, usage, cost, credits }`.
+  - `what: "speak"` takes `text`, `voice`, `format`, `speed` and `instructions`, and answers
+    `{ base64, mime, format, characters, provider, model, cost, credits }`.
+
+  Both resolve the default provider's default model of their kind, and charge the run's caller
+  through the same checks as `generate`. An option of one call sent to another (`language` to
+  `speak`, `input` to `generate`) is now refused by name rather than ignored.
+- **`credits_per_minute`.** `charge` takes a new rate, `credits_per_minute`
+  (`sc_llm::ATTR_CREDITS_PER_MINUTE`), read by the new `Meter::of_charge`. It is not an agent
+  attribute: `Meter::of` does not read it, so agents are unchanged. It charges `transcribe`
+  only, and `charge: { credits_per_minute }` alone on any other call is refused. A
+  transcription whose host reports no duration falls back to the `charge`'s dollar or token
+  rates. With neither, the call is refused after it is made, saying why. An unpriced
+  transcription model charged only by the dollar is refused before it is called, as for
+  `generate`.
+- **TR1.4 The guest APIs.**
+  - JavaScript: `llm.transcribe(Uint8Array | ArrayBuffer | fileHandle, { model, provider,
+    language, prompt, mime, filename, charge, detail })` and `llm.speak(text, { model, provider,
+    voice, format, speed, instructions, charge, detail })`. `speak` returns a `Uint8Array`, or
+    with `detail` the answer with `bytes` in place of `base64`. A file handle is sent as where it
+    is, through a new prelude function `__scFileSource`. Unlike `__scFileRef`, it keeps an
+    `asUser(id)` authority as that user.
+  - Python: `llm.transcribe(audio, *, …)` takes `bytes` or a `File`; `llm.speak(text, *, …)`
+    returns `bytes`.
+  - Typings in `ui/admin/src/codeTypes.ts`, overloaded on `detail` as `generate` is.
+- **Tests.**
+  - `code_host_llm.rs`:
+    - transcribing bytes and a file handle (the multipart file name, the language and the prompt
+      as sent, the file's bytes read by the host);
+    - `speak` as bytes and with `detail`;
+    - a missing file;
+    - the `asUser()` refusal on a store only staff may read, with nothing sent;
+    - charges by the minute and by the dollar, and `speak` by the dollar;
+    - `credits_per_minute` refused on `speak`;
+    - an unpriced model charged by the dollar refused;
+    - options refused by name.
+
+    The stub there now measures request bodies in bytes, so binary uploads arrive whole.
+  - `sc-expr`: the requests each call builds; a file handle sent without being read; the
+    refusals.
+  - `python_llm.rs`: the same for Python.
+  - `codeTypes.test.ts`.
+  - `meter.rs`: `of_charge` and `charge_transcription`.
+
+## Transcription models and `sc_llm::transcribe` (TODO TR1.1, TR1.2)
+
+The first half of `llm.transcribe()` (a user request: dictating into a terminal). This is the
+provider layer only. Code bodies cannot call it until TR1.3 and TR1.4, and the Models card does
+not offer the kind until TR1.5.
+
+- **TR1.1 The `transcription` model kind.** `ModelKind::Transcription` sits beside chat,
+  embedding, image and speech. The `kind` column is nullable text, so no migration is needed,
+  and the "one default per provider and kind" rule covers the new kind unchanged. Anthropic is
+  refused by name, as for the other non-chat kinds. A transcription model's settings are three
+  prices: the new `price_per_minute` (`whisper-1`), and the input and output prices per million
+  tokens (`gpt-4o-transcribe` bills audio tokens in and text tokens out).
+  `Prices::transcription_cost(seconds, usage)` charges per minute when that price is set and the
+  host said how long the audio was. Otherwise it charges by the tokens reported. A host that
+  reports neither has an unknown cost, never zero. `Prices` serialises `per_minute` only when it
+  is set, so existing answers do not change. The *Test* button on a transcription model says
+  that the model is not tested because a test would need audio, the same way image models are
+  handled.
+- **TR1.2 `sc_llm::transcribe`.** `transcribe(provider, model, &TranscriptionRequest)` sends a
+  multipart `POST {base_url}/audio/transcriptions` with `file`, `model`, `response_format=json`,
+  and `language` and `prompt` when set. It reads `text`, and the length of the audio from either
+  `usage: { type: "duration", seconds }` or a top-level `duration`. It reads tokens from
+  `usage: { type: "tokens", … }`. The result is a `Transcript { text, seconds, call }`, logged as
+  "N seconds transcribed". OpenAI tells the audio's format by the file name's extension, so the
+  file is always sent as `audio.<format>`. The format comes from the file name given, else the
+  media type (`audio/webm;codecs=opus` gives `webm`), else the audio's first bytes (WAV, Ogg,
+  WebM, FLAC, MP4/M4A, MP3). These requests are refused before anything is sent: empty audio,
+  more than 25 MB (`MAX_TRANSCRIPTION_BYTES`, OpenAI's limit), a media type that is not audio,
+  and audio whose format nothing can tell. `Endpoint` gained `post_multipart`, and the workspace
+  `reqwest` gained its `multipart` feature (no new crates: `mime_guess` was already in the lock
+  file).
+- **Tests.** Unit tests for each cost case, the config spec and kind parsing, how the format is
+  told, the refusals, and both shapes of reply. Round trips against the stub host in
+  `tests/model_calls.rs`: a per-minute call (the multipart fields, the file name, the bearer
+  key), a token-billed call, a host that reports nothing, a refusal, a reply with no text, and
+  the wrong kind or Anthropic. `tests/provider_store.rs` stores a transcription model and resolves
+  it as its kind's default. The stub host (`tests/common`) now reads a whole request, up to its
+  `Content-Length` or chunked end, because a multipart body can arrive in more than one read.
+  `Requests::next_raw` returns a request whose body is not JSON.
+
 ## Fix: the CLI resolves frameworks that modules declare
 
 `feldspar app list` reported `project_dir: null` with "framework `astro` has no build step" for

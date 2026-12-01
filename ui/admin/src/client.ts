@@ -144,6 +144,8 @@ export type ListLlmModelSettingsResponse = Array<{ name: string; label: string; 
 export type FetchLlmModelsResponse = { ok: boolean; message: string; names: Array<string> };
 export type TestLlmModelRequest = { provider_id?: string | null; backend: string; config: unknown; name: string; model_config?: unknown | null; kind?: string | null };
 export type TestLlmModelResponse = { ok: boolean; message: string; model: string; capabilities: unknown; prices: unknown };
+export type ListLlmUsageQuery = { from?: string; to?: string; application?: string; user?: string; model?: string; kind?: string; source_kind?: string; group_by?: string };
+export type ListLlmUsageResponse = Array<{ key: unknown; calls: number; failed: number; input_tokens: number; cached_tokens: number; output_tokens: number; units: number; cost?: number | null; unpriced: number; credits_charged: string }>;
 export type ListMcpServersResponse = Array<{ id: string; name: string; description: string; url: string; transport?: string | null; headers: Array<{ name: string; value: string }>; allow_private_network: boolean; timeout_secs: number; offer_to_terminal?: boolean | null }>;
 export type CreateMcpServerRequest = { name: string; description: string; url: string; transport?: string | null; headers: Array<{ name: string; value: string }>; allow_private_network: boolean; timeout_secs: number; offer_to_terminal?: boolean | null };
 export type CreateMcpServerResponse = { id: string; name: string; description: string; url: string; transport?: string | null; headers: Array<{ name: string; value: string }>; allow_private_network: boolean; timeout_secs: number; offer_to_terminal?: boolean | null };
@@ -278,7 +280,7 @@ export type RunApplicationGraphqlRequest = { query: string; variables?: unknown 
 export type RunApplicationGraphqlResponse = unknown;
 export type ListFrameworksResponse = Array<{ name: string; label: string; description: string; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }>; has_views: boolean; settings_tabs: Array<{ id: string; label: string; groups: Array<string> }>; file_store_settings: Array<string>; file_settings: Array<{ name: string; extensions: Array<string> }>; targets: Array<{ name: string; label: string; options: Array<string>; operations: Array<{ name: string; label: string; description: string; show_if: Array<{ name: string; values: Array<unknown> }> }> }> }>;
 export type ListApiProvidersResponse = Array<{ name: string; label: string; description: string; default_mount: string; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }>; supports_custom_queries: boolean }>;
-export type DescribeCustomQueryRequest = { name: string; description?: string | null; method: string; path: string; language?: string | null; code: string; params: Array<{ name: string; type: string; required?: boolean | null }>; min_role?: number | null; body_type?: string | null; response_type?: string | null; returns?: unknown | null; rate_limit?: { per_ip?: string | null; per_user?: string | null } | null; tables?: Array<string> | null };
+export type DescribeCustomQueryRequest = { name: string; description?: string | null; method: string; path: string; language?: string | null; code: string; params: Array<{ name: string; type: string; required?: boolean | null }>; min_role?: number | null; body_type?: string | null; response_type?: string | null; returns?: unknown | null; rate_limit?: { per_ip?: string | null; per_user?: string | null } | null; timeout_ms?: number | null; tables?: Array<string> | null };
 export type DescribeCustomQueryResponse = { columns: Array<{ name: string; type: string }> };
 export type GetIdentityProviderResponse = { enabled: boolean; clients: Array<{ client_id: string; name: string; confidential: boolean; redirect_uris: Array<string>; scopes: Array<string>; skip_consent: boolean; claim_fields: Array<{ claim: string; field: string }>; post_logout_redirect_uris: Array<string>; created_at: string }>; grants: Array<{ id: string; user_id: string; email?: string | null; client_id: string; scopes: Array<string>; created_at: string; updated_at: string }>; signing_keys: Array<{ kid: string; alg: string; created_at: string; retired_at?: string | null }>; claim_sources: Array<string> };
 export type CreateOAuthClientRequest = { name: string; confidential: boolean; redirect_uris: Array<string>; scopes: Array<string>; skip_consent: boolean; claim_fields: Array<{ claim: string; field: string }>; post_logout_redirect_uris: Array<string> };
@@ -720,6 +722,7 @@ export interface ApiClient {
   listLlmModelSettings(backend: string, query?: ListLlmModelSettingsQuery): Promise<ListLlmModelSettingsResponse>;
   fetchLlmModels(id: string): Promise<FetchLlmModelsResponse>;
   testLlmModel(body: TestLlmModelRequest): Promise<TestLlmModelResponse>;
+  listLlmUsage(query?: ListLlmUsageQuery): Promise<ListLlmUsageResponse>;
   listMcpServers(): Promise<ListMcpServersResponse>;
   createMcpServer(body: CreateMcpServerRequest): Promise<CreateMcpServerResponse>;
   updateMcpServer(id: string, body: UpdateMcpServerRequest): Promise<UpdateMcpServerResponse>;
@@ -1900,6 +1903,24 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("testLlmModel", res);
       return (await res.json()) as TestLlmModelResponse;
+    },
+    async listLlmUsage(query) {
+      const search = new URLSearchParams();
+      if (query?.from !== undefined && query?.from !== null) search.append("from", String(query?.from));
+      if (query?.to !== undefined && query?.to !== null) search.append("to", String(query?.to));
+      if (query?.application !== undefined && query?.application !== null) search.append("application", String(query?.application));
+      if (query?.user !== undefined && query?.user !== null) search.append("user", String(query?.user));
+      if (query?.model !== undefined && query?.model !== null) search.append("model", String(query?.model));
+      if (query?.kind !== undefined && query?.kind !== null) search.append("kind", String(query?.kind));
+      if (query?.source_kind !== undefined && query?.source_kind !== null) search.append("source_kind", String(query?.source_kind));
+      if (query?.group_by !== undefined && query?.group_by !== null) search.append("group_by", String(query?.group_by));
+      const qs = search.toString();
+      const res = await doFetch(`${baseUrl}/api/llm-usage${qs ? `?${qs}` : ""}`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listLlmUsage", res);
+      return (await res.json()) as ListLlmUsageResponse;
     },
     async listMcpServers() {
       const res = await doFetch(`${baseUrl}/api/mcp-servers`, {

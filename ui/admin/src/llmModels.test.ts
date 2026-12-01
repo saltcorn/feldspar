@@ -11,6 +11,7 @@ import {
   formatTokens,
   groupByKind,
   guessKind,
+  kindHeading,
   kindOf,
   kindsServedBy,
   modelOptions,
@@ -106,6 +107,7 @@ describe("a model row's summary", () => {
 describe("models by kind (TODO-agent-skills AS3.1)", () => {
   it("lists each kind under its own heading, chat first, and a row with no kind is chat", () => {
     const groups = groupByKind([
+      model("whisper-1", true, "transcription"),
       model("tts-1", true, "speech"),
       model("gpt-5.1", true),
       model("text-embedding-3-small", true, "embedding"),
@@ -114,7 +116,9 @@ describe("models by kind (TODO-agent-skills AS3.1)", () => {
       ["chat", ["gpt-5.1"]],
       ["embedding", ["text-embedding-3-small"]],
       ["speech", ["tts-1"]],
+      ["transcription", ["whisper-1"]],
     ]);
+    expect(kindHeading("transcription")).toBe("Transcription models");
     expect(kindOf(model("x", false, "video"))).toBe("chat");
     expect(kindsServedBy("anthropic")).toEqual(["chat"]);
     expect(kindsServedBy("openai_chat")).toContain("image");
@@ -123,6 +127,9 @@ describe("models by kind (TODO-agent-skills AS3.1)", () => {
   it("guesses a fetched name's kind", () => {
     expect(guessKind("text-embedding-3-small")).toBe("embedding");
     expect(guessKind("gpt-4o-mini-tts")).toBe("speech");
+    expect(guessKind("whisper-1")).toBe("transcription");
+    // Not speech, though the name has no "tts" to tell it apart.
+    expect(guessKind("gpt-4o-mini-transcribe")).toBe("transcription");
     expect(guessKind("gpt-image-1")).toBe("image");
     expect(guessKind("gpt-5.1")).toBe("chat");
   });
@@ -145,6 +152,9 @@ describe("models by kind (TODO-agent-skills AS3.1)", () => {
     expect(priceSummary("embedding", { ...blank, input: 0.02 })).toBe("0.02/M input");
     expect(priceSummary("image", { ...blank, per_image: 0.04 })).toBe("0.04 per image");
     expect(priceSummary("speech", { ...blank, per_million_characters: 15 })).toBe("15/M characters");
+    expect(priceSummary("transcription", { ...blank, per_minute: 0.006 })).toBe("0.006/min");
+    // A token-priced transcription model, such as gpt-4o-transcribe.
+    expect(priceSummary("transcription", { ...blank, input: 2.5, output: 10 })).toBe("2.5/M / 10/M");
     expect(priceSummary("chat", blank)).toBe("unknown / unknown");
   });
 });

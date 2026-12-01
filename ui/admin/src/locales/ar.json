@@ -265,7 +265,6 @@
   "Chat": "دردشة",
   "Chat and prompts": "الدردشة والموجّهات",
   "Chat models": "نماذج الدردشة",
-  "Chat models answer agents. Embedding, image and speech models make vectors, pictures and audio. Fixed once the model is added.": "تجيب نماذج الدردشة على الوكلاء. تُنتج نماذج التضمين والصور والكلام متجهات وصورًا وصوتًا. لا يمكن تغييره بعد إضافة النموذج.",
   "Chat with {agent}": "الدردشة مع {agent}",
   "Cheap model": "النموذج الاقتصادي",
   "Check": "تحقّق",
@@ -2203,5 +2202,9 @@
   "Plan the phases again?": "إعادة تخطيط المراحل؟",
   "The construction agent plans the phases anew from the specification, the answers and the chosen mockup, and they replace the current ones.": "يخطط وكيل البناء المراحل من جديد انطلاقًا من المواصفات والإجابات والنموذج المختار، وتحل محل المراحل الحالية.",
   "{n} phases have tasks and are kept as they are.": "{n} من المراحل لها مهام وتبقى كما هي.",
-  "Unsafe": "غير آمن"
+  "Unsafe": "غير آمن",
+  "Chat models answer agents. Embedding, image and speech models make vectors, pictures and audio; transcription models turn audio into text. Fixed once the model is added.": "تجيب نماذج الدردشة على الوكلاء. تُنتج نماذج التضمين والصور والكلام متجهات وصورًا وصوتًا؛ وتحوّل نماذج النسخ الصوتي الصوت إلى نص. لا يمكن تغييره بعد إضافة النموذج.",
+  "Transcription models": "نماذج النسخ الصوتي",
+  "Time limit (ms)": "المهلة الزمنية (مللي ثانية)",
+  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "المدة التي يمكن أن يستغرقها استدعاء واحد، بحد أقصى {max}. زِدها للشيفرة التي تنتظر استدعاءً بطيئًا، مثل تفريغ تسجيل صوتي."
 }

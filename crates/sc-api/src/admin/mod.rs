@@ -564,6 +564,10 @@ mod tests {
                 "listLlmModelSettings",
                 "fetchLlmModels",
                 "testLlmModel",
+                // LLM usage (TODO LU1.6): an agent asked "what did the AI cost
+                // this month, by app?" has no other way to answer it short of
+                // SQL it may not be allowed to run. Read-only.
+                "listLlmUsage",
                 // Modules, behind their own area that is off unless granted: an
                 // agent writing Python needs a library installed to import it,
                 // and asking a human to click Install is the gap this closes.
@@ -778,6 +782,7 @@ mod tests {
             "listLlmProviderBackends",
             "listLlmModels",
             "listLlmModelSettings",
+            "listLlmUsage",
         ] {
             assert_eq!(grant_of(read_only), None, "`{read_only}` only reads");
         }

@@ -260,7 +260,6 @@
   "Chat": "聊天",
   "Chat and prompts": "聊天与提示词",
   "Chat models": "聊天模型",
-  "Chat models answer agents. Embedding, image and speech models make vectors, pictures and audio. Fixed once the model is added.": "聊天模型回答智能体。嵌入、图像和语音模型生成向量、图片和音频。添加模型后不可更改。",
   "Chat with {agent}": "与 {agent} 聊天",
   "Cheap model": "经济模型",
   "Check": "检查",
@@ -2073,5 +2072,9 @@
   "Plan the phases again?": "重新规划阶段？",
   "The construction agent plans the phases anew from the specification, the answers and the chosen mockup, and they replace the current ones.": "构建代理会根据规格说明、回答和所选模型重新规划阶段，并替换当前的阶段。",
   "{n} phases have tasks and are kept as they are.": "{n} 个阶段已有任务，将保持不变。",
-  "Unsafe": "不安全"
+  "Unsafe": "不安全",
+  "Chat models answer agents. Embedding, image and speech models make vectors, pictures and audio; transcription models turn audio into text. Fixed once the model is added.": "聊天模型回答智能体。嵌入、图像和语音模型生成向量、图片和音频；转录模型将音频转为文本。添加模型后不可更改。",
+  "Transcription models": "转录模型",
+  "Time limit (ms)": "时间限制（毫秒）",
+  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "一次调用最多可运行的时间，最多 {max}。若代码需要等待较慢的调用（例如转写录音），请调高此值。"
 }

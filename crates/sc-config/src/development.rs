@@ -49,6 +49,11 @@ pub const INSTALL_SCRIPTS_ON_SAVE: &str = "install_scripts_on_save";
 /// The subdomain of the base domain the admin UI is served on. Empty serves it
 /// on the base domain itself.
 pub const ADMIN_SUBDOMAIN: &str = "admin_subdomain";
+/// How many days of the LLM usage log (`_fd_llm_usage`, TODO LU1.5) are
+/// kept; 0 keeps every row.
+pub const LLM_USAGE_RETENTION_DAYS: &str = "llm_usage_retention_days";
+/// [`LLM_USAGE_RETENTION_DAYS`] when it is not set: a year.
+pub const DEFAULT_LLM_USAGE_RETENTION_DAYS: i64 = 365;
 /// The subdomain an application gives to be served on the base domain itself,
 /// which it may do only once the admin UI has moved to [`ADMIN_SUBDOMAIN`].
 pub const ROOT_SUBDOMAIN: &str = "@";
@@ -59,7 +64,7 @@ pub fn development_section() -> ConfigSection {
         name: "development",
         label: "Development",
         description: "Settings for logging, MCP server availability, the IDE's Claude Code \
-                      terminal and where the admin UI is served",
+                      terminal, where the admin UI is served and how long LLM usage is kept",
         // This instance's own: never in the installation's structure (§3.4).
         portable: false,
         fields: vec![
@@ -139,6 +144,14 @@ pub fn development_section() -> ConfigSection {
                 "When a save in the IDE installs dependencies (the first save, or one that \
                  changed package.json), run the packages' install scripts too. Off, the save \
                  installs with --ignore-scripts and the next Build installs with them.",
+            ),
+            // Read by the hourly cleanup, so a change applies within the hour.
+            ConfigDef::help(
+                FormField::new(LLM_USAGE_RETENTION_DAYS, BasicType::Int)
+                    .label("Keep LLM usage for (days)")
+                    .default_value(DEFAULT_LLM_USAGE_RETENTION_DAYS),
+                "How long the record of every LLM call (its tokens, cost and who made it) is \
+                 kept. 0 keeps it forever.",
             ),
         ],
     }
@@ -530,7 +543,17 @@ mod tests {
                 IDE_TERMINAL_ENABLED,
                 CLAUDE_CODE_PATH,
                 INSTALL_SCRIPTS_ON_SAVE,
+                LLM_USAGE_RETENTION_DAYS,
             ]
+        );
+        let retention = section
+            .fields
+            .iter()
+            .find(|def| def.key() == LLM_USAGE_RETENTION_DAYS)
+            .unwrap();
+        assert_eq!(
+            retention.field.default,
+            Some(Json::from(DEFAULT_LLM_USAGE_RETENTION_DAYS))
         );
 
         for (key, default) in [

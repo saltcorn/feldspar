@@ -17,13 +17,18 @@
 //! that provider's default of the kind. Each call is costed and charged as a
 //! chat call is (AS3.5): `generate_image` through
 //! [`Delegator::record_call`](sc_agent::Delegator::record_call), `speech`
-//! through [`AnswerContext::record_call`].
+//! through [`AnswerContext::record_call`], which is also what puts it in the
+//! usage log (TODO LU1.3). A call the provider failed is recorded here, as
+//! failed, since nothing reaches the run's ledger for it.
 
 use bytes::Bytes;
 use sc_agent::{AgentTrait, AnswerContext, DisplayPart, ToolsContext, TraitCheck, TraitContext};
 use sc_catalog::Catalog;
 use sc_error::{Error, Result};
-use sc_llm::{ImageRequest, LlmModelDef, LlmProviderDef, ModelKind, SpeechRequest, ToolSpec};
+use sc_llm::{
+    ImageRequest, LlmModelDef, LlmProviderDef, ModelKind, SourceKind, SpeechRequest, ToolSpec,
+    UsageEntry,
+};
 use sc_types::ArgsExt;
 use sc_types::{Attrs, BasicType, FormField};
 use serde_json::{Value as Json, json};
@@ -232,15 +237,26 @@ impl AgentTrait for GenerateImage {
         let wanted = request.format.as_deref().unwrap_or("png").to_owned();
         open_to_write(&scope, ctx, &file_name(&wanted)).await?;
 
-        let image = sc_llm::generate_image(&provider, &model, &request).await?;
+        let began = std::time::Instant::now();
+        let image = sc_llm::generate_image(&provider, &model, &request)
+            .await
+            .inspect_err(|e| {
+                let failed = failed_call(&provider, &model, ModelKind::Image, began, e);
+                record_usage(ctx.catalog, ctx.caller, ctx.run, ctx.agent, failed);
+            })?;
         // Charged before anything is kept or shown: an image that cannot be
         // paid for is not handed over.
         match ctx.delegate {
             Some(delegate) => delegate.record_call(&image.call).await?,
-            None => sc_log::log_warn!(
-                "agent `{}`: an image was generated outside a run that can charge for it",
-                ctx.agent
-            ),
+            None => {
+                sc_log::log_warn!(
+                    "agent `{}`: an image was generated outside a run that can charge for it",
+                    ctx.agent
+                );
+                // Not charged, but spent: still in the usage log.
+                let entry = UsageEntry::of_call(&image.call, SourceKind::Agent);
+                record_usage(ctx.catalog, ctx.caller, ctx.run, ctx.agent, entry);
+            }
         }
 
         let name = file_name(&image.format);
@@ -387,7 +403,13 @@ impl AgentTrait for Speech {
         }
         let request = Speech::request(config, speakable(cx.answer))?;
         let (provider, model) = configured_model(cx.catalog, config, ModelKind::Speech).await?;
-        let speech = sc_llm::speak(&provider, &model, &request).await?;
+        let began = std::time::Instant::now();
+        let speech = sc_llm::speak(&provider, &model, &request)
+            .await
+            .inspect_err(|e| {
+                let failed = failed_call(&provider, &model, ModelKind::Speech, began, e);
+                record_usage(cx.catalog, cx.caller, cx.run, cx.agent, failed);
+            })?;
         cx.record_call(speech.call.clone());
         cx.show(DisplayPart::Audio {
             mime_type: speech.mime_type().to_owned(),
@@ -395,6 +417,42 @@ impl AgentTrait for Speech {
             data: speech.bytes,
         })
     }
+}
+
+/// The usage log's entry for a media call of `kind` the provider failed.
+fn failed_call(
+    provider: &LlmProviderDef,
+    model: &LlmModelDef,
+    kind: ModelKind,
+    began: std::time::Instant,
+    error: &Error,
+) -> UsageEntry {
+    let elapsed = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+    UsageEntry::failed(
+        &provider.name,
+        &model.name,
+        kind,
+        elapsed,
+        error,
+        SourceKind::Agent,
+    )
+}
+
+/// Record a media call of `agent`'s `run` that did not reach the run's own
+/// charge, which records the rest: for the run's user, through the request's
+/// application.
+fn record_usage(
+    catalog: &Catalog,
+    caller: &sc_agent::RunCaller,
+    run: sc_agent::RunId,
+    agent: &str,
+    entry: UsageEntry,
+) {
+    let entry = entry
+        .in_current_origin()
+        .user(caller.user_ref().map(|u| u.id()))
+        .source(Some(run.to_string()), Some(agent.to_owned()));
+    sc_llm::usage::record(catalog, entry);
 }
 
 #[cfg(test)]

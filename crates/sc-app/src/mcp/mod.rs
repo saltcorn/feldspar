@@ -236,11 +236,14 @@ const ARG_RESPONSE_TYPE: &str = "response_type";
 const ARG_RETURNS: &str = "returns";
 /// `{ per_ip, per_user }` rates (TODO F4.3).
 const ARG_RATE_LIMIT: &str = "rate_limit";
+/// A code query's wall clock in milliseconds (default 5000, at most 60000).
+const ARG_TIMEOUT_MS: &str = "timeout_ms";
 
 /// The arguments [`save`] accepts.
-const SAVE_ARGS: [&str; 15] = [
+const SAVE_ARGS: [&str; 16] = [
     ARG_RETURNS,
     ARG_RATE_LIMIT,
+    ARG_TIMEOUT_MS,
     ARG_PUBLIC,
     ARG_BODY_TYPE,
     ARG_RESPONSE_TYPE,
@@ -437,6 +440,8 @@ fn query_json(query: &CustomQuery) -> Json {
             "per_user": r.per_user,
         })),
         "effective_rate_limit": effective_rate_limit_json(query),
+        // The stated wall clock, or null for the engine's 5 s.
+        "timeout_ms": query.timeout_ms,
     })
 }
 
@@ -673,6 +678,17 @@ fn save_parameters() -> Json {
                 },
                 "additionalProperties": false,
             },
+            ARG_TIMEOUT_MS: {
+                "type": ["integer", "null"],
+                "description":
+                    "`javascript`/`python` only: the body's wall clock in \
+                     milliseconds, at most 60000. Omitted (or null), a run gets 5000 \
+                     and a slower one is a 503 `timeout`. State more for a body that \
+                     waits on a slow call — `llm.transcribe` of a recording, a long \
+                     `llm.generate`, a slow `fetch`.",
+                "minimum": 1,
+                "maximum": 60000,
+            },
             ARG_PARAMS: {
                 "type": "array",
                 "description":
@@ -898,6 +914,15 @@ fn build(
             ))
         })?),
         None => existing.and_then(|q| q.rate_limit.clone()),
+    };
+    query.timeout_ms = match args.get(ARG_TIMEOUT_MS) {
+        Some(Json::Null) => None,
+        Some(ms) => Some(ms.as_u64().ok_or_else(|| {
+            Error::invalid(format!(
+                "`{ARG_TIMEOUT_MS}` should be a number of milliseconds, got {ms}"
+            ))
+        })?),
+        None => existing.and_then(|q| q.timeout_ms),
     };
     query.description = match args.contains_key(ARG_DESCRIPTION) {
         true => args.optional_string(ARG_DESCRIPTION)?.unwrap_or_default(),
@@ -1277,6 +1302,60 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains(ARG_RATE_LIMIT), "{err}");
+    }
+
+    /// A code query's wall clock is an argument: set, kept on an edit that does
+    /// not name it, cleared by null, reported, and refused past the ceiling.
+    #[test]
+    fn timeout_ms_is_set_kept_cleared_and_reported() {
+        let query = build(
+            "transcribe",
+            None,
+            &args(&[
+                (ARG_PATH, json!("/transcribe")),
+                (ARG_METHOD, json!("POST")),
+                (ARG_LANGUAGE, json!("javascript")),
+                (ARG_BODY_TYPE, json!("bytes")),
+                (
+                    ARG_CODE,
+                    json!("return { text: await llm.transcribe(body) };"),
+                ),
+                (ARG_TIMEOUT_MS, json!(60000)),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(query.timeout_ms, Some(60000));
+        let edited = build("transcribe", Some(&query), &args(&[])).unwrap();
+        assert_eq!(edited.timeout_ms, Some(60000));
+        assert_eq!(query_json(&edited)["timeout_ms"], json!(60000));
+
+        let cleared = build(
+            "transcribe",
+            Some(&query),
+            &args(&[(ARG_TIMEOUT_MS, Json::Null)]),
+        )
+        .unwrap();
+        assert_eq!(cleared.timeout_ms, None);
+        assert_eq!(query_json(&cleared)["timeout_ms"], Json::Null);
+
+        let err = build(
+            "transcribe",
+            Some(&query),
+            &args(&[(ARG_TIMEOUT_MS, json!("soon"))]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(ARG_TIMEOUT_MS), "{err}");
+        let too_long = build(
+            "transcribe",
+            Some(&query),
+            &args(&[(ARG_TIMEOUT_MS, json!(60001))]),
+        )
+        .unwrap();
+        let err = sc_api::validate_custom_queries(&[too_long], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("60000"), "{err}");
     }
 
     #[test]

@@ -123,6 +123,23 @@ mod tests {
     }
 
     #[test]
+    fn the_reference_teaches_audio_through_llm_and_a_file_handle() {
+        // TODO TR1.5: a body that wants a transcript reaches for `fetch` and
+        // a key of its own unless the reference shows it `llm` does audio,
+        // and reads a whole upload into the sandbox unless it is shown the
+        // handle is passed instead.
+        for taught in [
+            "Do not call a provider's API\nwith `fetch` and a key of your own, for audio either",
+            "await llm.transcribe(file, { language: \"en\" })",
+            "Pass the handle, not its bytes",
+            "await llm.speak(note.body, { voice: \"nova\", format: \"mp3\" })",
+            "`credits_per_minute` (of audio transcribed; `transcribe` only)",
+        ] {
+            assert!(JS_CODE_API.contains(taught), "missing `{taught}`");
+        }
+    }
+
+    #[test]
     fn the_reference_teaches_the_model_handle_and_not_the_flat_functions() {
         for taught in [
             "const m = await models.get(\"House prices\");",

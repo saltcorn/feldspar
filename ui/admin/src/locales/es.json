@@ -262,7 +262,6 @@
   "Chat": "Chat",
   "Chat and prompts": "Chat e instrucciones",
   "Chat models": "Modelos de chat",
-  "Chat models answer agents. Embedding, image and speech models make vectors, pictures and audio. Fixed once the model is added.": "Los modelos de chat responden a los agentes. Los modelos de embeddings, imagen y voz generan vectores, imágenes y audio. No se puede cambiar una vez añadido el modelo.",
   "Chat with {agent}": "Chatear con {agent}",
   "Cheap model": "Modelo económico",
   "Check": "Comprobar",
@@ -2125,5 +2124,9 @@
   "Plan the phases again?": "¿Planificar las fases de nuevo?",
   "The construction agent plans the phases anew from the specification, the answers and the chosen mockup, and they replace the current ones.": "El agente de construcción planifica las fases de nuevo a partir de la especificación, las respuestas y la maqueta elegida, y estas reemplazan a las actuales.",
   "{n} phases have tasks and are kept as they are.": "{n} fases tienen tareas y se conservan tal como están.",
-  "Unsafe": "Inseguro"
+  "Unsafe": "Inseguro",
+  "Chat models answer agents. Embedding, image and speech models make vectors, pictures and audio; transcription models turn audio into text. Fixed once the model is added.": "Los modelos de chat responden a los agentes. Los modelos de embeddings, imagen y voz generan vectores, imágenes y audio; los modelos de transcripción convierten audio en texto. No se puede cambiar una vez añadido el modelo.",
+  "Transcription models": "Modelos de transcripción",
+  "Time limit (ms)": "Límite de tiempo (ms)",
+  "How long one call may run, at most {max}. Raise it for a body that waits on a slow call, such as transcribing a recording.": "Cuánto tiempo puede durar una llamada, como máximo {max}. Auméntelo para un código que espera una llamada lenta, como transcribir una grabación."
 }

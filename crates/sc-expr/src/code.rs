@@ -629,8 +629,8 @@ pub(crate) const DB: &str = "db";
 pub(crate) const MODELS: &str = "models";
 
 /// The name a code body reaches the configured LLM providers by —
-/// `llm.generate(…)`, `llm.embed(…)` — a `const` over the run's `db` handle,
-/// bound wherever `db` is, as [`MODELS`] is.
+/// `llm.generate(…)`, `llm.embed(…)`, `llm.transcribe(…)`, `llm.speak(…)` — a
+/// `const` over the run's `db` handle, bound wherever `db` is, as [`MODELS`] is.
 #[cfg(feature = "eval")]
 pub(crate) const LLM: &str = "llm";
 
@@ -1416,10 +1416,19 @@ Object.defineProperty(globalThis, "__scMakeModels", {
 //   await llm.generate("…", { detail: true })   // { text, provider, model, usage, cost }
 //   await llm.embed("a text")                   // one vector
 //   await llm.embed(["a", "b"], { model })      // one vector per text
+//   await llm.transcribe(bytes, { language })   // the text (TODO TR1.4)
+//   await llm.transcribe(fs("uploads").asUser().open(path))   // read by the host
+//   await llm.transcribe(bytes, { detail: true })  // { text, seconds, …, cost }
+//   await llm.speak("Hello", { voice, format })    // the audio, a Uint8Array
+//   await llm.speak("Hello", { detail: true })     // { bytes, mime, format, … }
 //
-// A blank provider is the default provider; a blank model its default model.
+// A blank provider is the default provider; a blank model its default model of
+// the call's kind (chat, embedding, transcription or speech). A file handle is
+// sent as `{ store, path, authority }` and read by the host at that authority,
+// so the audio never enters the isolate and the 8 MB read limit does not apply.
 // `charge: { credits_per_dollar, … }` charges the call to the run's caller, at
-// an agent's rates (the host checks and debits; see `sc_api::code_host::llm`).
+// an agent's rates (the host checks and debits; see `sc_api::code_host::llm`);
+// a transcription can also be charged `credits_per_minute`.
 Object.defineProperty(globalThis, "__scMakeLlm", {
   writable: false, configurable: false, enumerable: false,
   value: (db) => {
@@ -1502,6 +1511,51 @@ Object.defineProperty(globalThis, "__scMakeLlm", {
           charge: o.charge,
         });
         return many ? vectors : vectors[0];
+      },
+      // A file handle is sent as where the file is, and the host reads it at
+      // the handle's authority: the audio never enters the isolate, so a
+      // recording larger than a body may read can still be transcribed.
+      transcribe: async (audio, more) => {
+        const o = options("transcribe", more, [
+          "model", "provider", "language", "prompt", "mime", "filename", "charge", "detail",
+        ]);
+        const plan = {
+          op: "llm", what: "transcribe", provider: o.provider, model: o.model,
+          language: o.language, prompt: o.prompt, mime: o.mime, filename: o.filename,
+          charge: o.charge,
+        };
+        const file = typeof globalThis.__scFileSource === "function"
+          ? globalThis.__scFileSource(audio) : undefined;
+        const codec = globalThis.__scCodec;
+        const bytes = file === undefined && audio !== null && typeof audio === "object"
+          ? codec.asBytes(audio) : null;
+        if (file !== undefined) {
+          plan.file = file;
+        } else if (bytes !== null) {
+          plan.audio = { base64: codec.toBase64(bytes) };
+        } else {
+          throw new TypeError(
+            "llm.transcribe() takes audio: a Uint8Array, an ArrayBuffer or a file handle, " +
+            "as in fs(store).open(path)"
+          );
+        }
+        const answer = await db.__scSend(plan);
+        return o.detail ? answer : answer.text;
+      },
+      speak: async (input, more) => {
+        const o = options("speak", more, [
+          "model", "provider", "voice", "format", "speed", "instructions", "charge", "detail",
+        ]);
+        const answer = await db.__scSend({
+          op: "llm", what: "speak", provider: o.provider, model: o.model,
+          text: text("speak", input), voice: o.voice, format: o.format, speed: o.speed,
+          instructions: o.instructions, charge: o.charge,
+        });
+        const bytes = globalThis.__scCodec.fromBase64(answer.base64);
+        if (!o.detail) return bytes;
+        const detail = Object.assign({ bytes: bytes }, answer);
+        delete detail.base64;
+        return detail;
       },
     });
   },
@@ -2691,6 +2745,15 @@ pub(crate) const FILES_PRELUDE: &str = r##"
     // opened `asUser()` is: never as the admin.
     const authority = typeof ref.handle.authority === "object" ? "user" : ref.handle.authority;
     return { store: ref.handle.store, path: ref.path, authority: authority };
+  });
+  // What `llm.transcribe(file)` sends (TODO TR1.4): the store, path and
+  // authority of a file handle this prelude made, the authority as the handle
+  // carries it — `asUser(id)` stays that user, for the host to resolve — or
+  // undefined for anything else.
+  fixed("__scFileSource", (value) => {
+    if (!(value instanceof SaltcornFile)) return undefined;
+    const ref = value.__scRef(INTERNAL);
+    return { store: ref.handle.store, path: ref.path, authority: ref.handle.authority };
   });
   fixed("__scIsFsEntry", (value) => value instanceof SaltcornFile || value instanceof SaltcornDir);
 

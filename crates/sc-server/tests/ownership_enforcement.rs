@@ -545,6 +545,49 @@ async fn an_insert_only_formula_appends_and_answers_with_the_key_only() -> sc_er
     Ok(())
 }
 
+/// A user report: `POST /api/<table>` by an ordinary user with a Key to a row
+/// that is not there answered 500 with Postgres's text (in the server's
+/// locale, naming the table and the constraint). Through the real router it
+/// is a 400 naming the field, and so is a duplicate of a field's `UNIQUE`.
+#[tokio::test]
+async fn an_integrity_violation_on_the_row_api_is_a_400_naming_the_field() -> sc_error::Result<()> {
+    let tmp = TempDir::new("integrity");
+    let (router, _catalog, db) = setup(&tmp).await?;
+    db.client()
+        .await?
+        .batch_execute("INSERT INTO posts (title, owner, slug) VALUES ('taken', 'x', 'taken')")
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    let mut admin = Client::new(router.clone(), BASE_DOMAIN);
+    assert_eq!(
+        admin.login("admin@example.com", "admin-pw").await,
+        StatusCode::OK
+    );
+    set_formula(&mut admin, "owner === user.email").await;
+
+    let mut alice = Client::new(router.clone(), APP_HOST);
+    assert_eq!(alice.login(ALICE, "alice-pw").await, StatusCode::OK);
+    for (row, said) in [
+        (
+            json!({ "title": "t", "owner": ALICE, "project": 999 }),
+            "project: the referenced row does not exist",
+        ),
+        (
+            json!({ "title": "t", "owner": ALICE, "slug": "taken" }),
+            "slug: a row with this value already exists",
+        ),
+    ] {
+        let (status, body) = alice.send("POST", "/api/posts", Some(row)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let text = body.to_string();
+        assert!(text.contains(said), "{text}");
+        for leak in ["posts_", "constraint", "23503", "23505", "database"] {
+            assert!(!text.contains(leak), "{text}");
+        }
+    }
+    Ok(())
+}
+
 /// TODO-type-hardening H7.3: `old` in the proposed-row check of an update is
 /// the row as it was, so a formula states how a row may change — a status that
 /// only moves forward, a column nobody may edit. (Under RLS, H7.4:

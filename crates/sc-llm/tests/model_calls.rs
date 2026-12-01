@@ -1,12 +1,14 @@
 //! The non-chat calls (TODO-agent-skills AS3) against a stub OpenAI-compatible
 //! server: what is sent, what is read back, what it cost, and the refusals.
-//! The embedding call is AS3.2; image generation AS3.3; speech AS3.4.
+//! The embedding call is AS3.2; image generation AS3.3; speech AS3.4;
+//! transcription TR1.2.
 
 use base64::Engine as _;
 use sc_llm::{
-    CFG_API_KEY, CFG_BASE_URL, CFG_PRICE_INPUT, CFG_PRICE_PER_IMAGE,
-    CFG_PRICE_PER_MILLION_CHARACTERS, ImageRequest, LlmModelDef, LlmProviderDef, ModelKind,
-    OPENAI_CHAT_BACKEND, OPENAI_RESPONSES_BACKEND, SpeechRequest, embed, generate_image, speak,
+    CFG_API_KEY, CFG_BASE_URL, CFG_PRICE_INPUT, CFG_PRICE_OUTPUT, CFG_PRICE_PER_IMAGE,
+    CFG_PRICE_PER_MILLION_CHARACTERS, CFG_PRICE_PER_MINUTE, ImageRequest, LlmModelDef,
+    LlmProviderDef, ModelKind, OPENAI_CHAT_BACKEND, OPENAI_RESPONSES_BACKEND, SpeechRequest,
+    TranscriptionRequest, embed, generate_image, speak, transcribe,
 };
 
 use crate::common::{Reply, serve, serve_capturing};
@@ -268,4 +270,165 @@ async fn a_model_of_another_kind_or_anthropic_is_refused_before_anything_is_sent
         .unwrap_err()
         .to_string();
     assert!(err.contains("needs some text"), "{err}");
+}
+
+/// A WebM file's magic number and a little more: enough for the format to be
+/// told from the bytes.
+const WEBM: &[u8] = b"\x1a\x45\xdf\xa3-dictation-";
+
+#[tokio::test]
+async fn audio_is_posted_as_a_multipart_file_and_costed_by_the_minute() {
+    let (base, mut requests) = serve_capturing(Reply::json(
+        r#"{"text":" ls -la in the home directory ","usage":{"type":"duration","seconds":9}}"#,
+    ))
+    .await
+    .unwrap();
+    let provider = LlmProviderDef::new("openai", OPENAI_RESPONSES_BACKEND)
+        .with(CFG_API_KEY, "sk-test")
+        .with(CFG_BASE_URL, base);
+    let whisper =
+        model(&provider, "whisper-1", ModelKind::Transcription).with(CFG_PRICE_PER_MINUTE, 0.006);
+    let request = TranscriptionRequest {
+        mime: Some("audio/webm;codecs=opus".into()),
+        language: Some("en".into()),
+        prompt: Some("Shell commands.".into()),
+        ..TranscriptionRequest::new(WEBM)
+    };
+    let transcript = transcribe(&provider, &whisper, &request).await.unwrap();
+    assert_eq!(transcript.text, "ls -la in the home directory");
+    assert_eq!(transcript.seconds, Some(9.0));
+    assert_eq!(transcript.call.kind, ModelKind::Transcription);
+    assert_eq!(transcript.call.units, 9);
+    assert!((transcript.call.cost.unwrap() - 9.0 / 60.0 * 0.006).abs() < 1e-12);
+
+    let raw = requests.next_raw().await.unwrap();
+    assert!(raw.starts_with("POST /audio/transcriptions "), "{raw}");
+    let lower = raw.to_ascii_lowercase();
+    assert!(lower.contains("authorization: bearer sk-test"), "{raw}");
+    assert!(
+        lower.contains("content-type: multipart/form-data; boundary="),
+        "{raw}"
+    );
+    // The file part, named with the extension OpenAI reads the format from.
+    assert!(
+        raw.contains(r#"name="file"; filename="audio.webm""#),
+        "{raw}"
+    );
+    assert!(raw.contains("Content-Type: audio/webm"), "{raw}");
+    assert!(raw.contains("-dictation-"), "{raw}");
+    let field =
+        |name: &str, value: &str| raw.contains(&format!("name=\"{name}\"\r\n\r\n{value}\r\n"));
+    assert!(field("model", "whisper-1"), "{raw}");
+    assert!(field("response_format", "json"), "{raw}");
+    assert!(field("language", "en"), "{raw}");
+    assert!(field("prompt", "Shell commands."), "{raw}");
+}
+
+#[tokio::test]
+async fn a_token_billed_transcription_is_costed_by_its_tokens() {
+    let (base, mut requests) = serve_capturing(Reply::json(
+        r#"{"text":"hello","usage":{"type":"tokens","input_tokens":1000,
+            "input_token_details":{"audio_tokens":1000,"text_tokens":0},
+            "output_tokens":100,"total_tokens":1100}}"#,
+    ))
+    .await
+    .unwrap();
+    // A local host with no key, and no language or prompt.
+    let provider = LlmProviderDef::new("local", OPENAI_CHAT_BACKEND).with(CFG_BASE_URL, base);
+    let m = model(&provider, "gpt-4o-transcribe", ModelKind::Transcription)
+        .with(CFG_PRICE_INPUT, 6.0)
+        .with(CFG_PRICE_OUTPUT, 10.0);
+    let transcript = transcribe(&provider, &m, &TranscriptionRequest::new(WEBM))
+        .await
+        .unwrap();
+    assert_eq!(transcript.text, "hello");
+    assert_eq!(transcript.seconds, None);
+    assert_eq!(transcript.call.units, 0);
+    assert_eq!(transcript.call.usage.input_tokens, 1000);
+    assert!((transcript.call.cost.unwrap() - (0.006 + 0.001)).abs() < 1e-12);
+
+    let raw = requests.next_raw().await.unwrap();
+    assert!(
+        !raw.to_ascii_lowercase().contains("authorization:"),
+        "{raw}"
+    );
+    assert!(!raw.contains("name=\"language\""), "{raw}");
+    assert!(!raw.contains("name=\"prompt\""), "{raw}");
+}
+
+#[tokio::test]
+async fn a_transcription_host_that_reports_nothing_has_an_unknown_cost() {
+    let base = serve(Reply::json(r#"{"text":"hi"}"#)).await.unwrap();
+    let provider = LlmProviderDef::new("local", OPENAI_CHAT_BACKEND).with(CFG_BASE_URL, base);
+    let m = model(&provider, "whisper-large-v3", ModelKind::Transcription)
+        .with(CFG_PRICE_PER_MINUTE, 0.006);
+    let transcript = transcribe(&provider, &m, &TranscriptionRequest::new(WEBM))
+        .await
+        .unwrap();
+    assert_eq!(transcript.text, "hi");
+    assert_eq!(transcript.call.cost, None);
+}
+
+#[tokio::test]
+async fn a_transcription_refused_or_without_text_names_the_provider() {
+    let base = serve(Reply::error(
+        400,
+        r#"{"error":{"message":"Invalid file format."}}"#,
+    ))
+    .await
+    .unwrap();
+    let provider = LlmProviderDef::new("local", OPENAI_CHAT_BACKEND).with(CFG_BASE_URL, base);
+    let m = model(&provider, "whisper-1", ModelKind::Transcription);
+    let err = transcribe(&provider, &m, &TranscriptionRequest::new(WEBM))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("`local`") && err.contains("could not transcribe audio"),
+        "{err}"
+    );
+    assert!(
+        err.contains("400") && err.contains("Invalid file format"),
+        "{err}"
+    );
+
+    let base = serve(Reply::json(r#"{"status":"queued"}"#)).await.unwrap();
+    let provider = LlmProviderDef::new("local", OPENAI_CHAT_BACKEND).with(CFG_BASE_URL, base);
+    let m = model(&provider, "whisper-1", ModelKind::Transcription);
+    let err = transcribe(&provider, &m, &TranscriptionRequest::new(WEBM))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no text"), "{err}");
+}
+
+#[tokio::test]
+async fn a_transcription_with_the_wrong_model_or_anthropic_is_refused_before_sending() {
+    let provider = LlmProviderDef::new("openai", OPENAI_RESPONSES_BACKEND)
+        .with(CFG_API_KEY, "sk-test")
+        .with(CFG_BASE_URL, "http://127.0.0.1:9/v1");
+    let tts = model(&provider, "gpt-4o-mini-tts", ModelKind::Speech);
+    let err = transcribe(&provider, &tts, &TranscriptionRequest::new(WEBM))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("is a speech model, not a transcription model"),
+        "{err}"
+    );
+    let claude = LlmProviderDef::new("claude", sc_llm::ANTHROPIC_BACKEND).with(CFG_API_KEY, "k");
+    let m = model(&claude, "any", ModelKind::Transcription);
+    let err = transcribe(&claude, &m, &TranscriptionRequest::new(WEBM))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Anthropic has no transcription endpoint"),
+        "{err}"
+    );
+    let err = transcribe(&provider, &tts, &TranscriptionRequest::default())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("needs some audio"), "{err}");
 }
