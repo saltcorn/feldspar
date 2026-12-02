@@ -1717,6 +1717,7 @@ APIs, and then refuse what is sent. The version is set in one place for each pla
 | Platform | Version | Set in | Move to a newer one by |
 |---|---|---|---|
 | Meta (Conversions API) | `v27.0`, introduced 4 November 2026 | `API_VERSION` in `plugins/visits/meta.js` | about November 2028; check Meta's changelog |
+| Google (Data Manager API) | `v1` | `API_VERSION` in `plugins/visits/google.js` | no end date published as of December 2026; check Google's release notes |
 
 Updating Feldspar updates it. The destinations page (linked from the module's card) shows what a
 platform says when it refuses.

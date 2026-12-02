@@ -1,8 +1,8 @@
 # Saltcorn v2 — Visits & conversions: first-party analytics and ad conversions (milestones WA1–WA10)
 
 **Status: in progress.** WA1 (the core seams), WA2 (collection, identity and consent) and WA3
-(conversions recorded, attributed, queued, delivered through adapters, and retracted) and WA4 (the
-Meta adapter, with destination health) are implemented; WA5 (Google) onwards is not.
+(conversions recorded, attributed, queued, delivered through adapters, and retracted), WA4 (the Meta
+adapter, with destination health) and WA5 (the Google adapter) are implemented; WA9 onwards is not.
 
 A bundled module for the commercial case: **paid ads drive visitors to an application, some of them
 convert, and the conversion is reported back to the ad platform so it can optimise toward the ads
@@ -560,19 +560,22 @@ Checked against Meta's documentation on 2 December 2026, except where marked *un
 
 Checked against Google's documentation on 2 December 2026, except where marked *unchecked*.
 
-- [ ] WA5.1 **The destination**: the Google Ads customer id; for an account reached through a manager
+- [x] WA5.1 **The destination**: the Google Ads customer id; for an account reached through a manager
   account, the manager's id (`loginAccount`); and a **service account** key (secret). A service
   account needs no Google sign-in, app verification or refresh token; the module signs its own token
   request, scope `https://www.googleapis.com/auth/datamanager`. No developer token is mentioned in
   the API's documentation. The destination page is a short **setup checklist**: a Google Cloud
   project with the Data Manager API enabled; a service account and key; the service account added to
   the Google Ads account as a user with Standard or Admin access (read-only fails); a conversion
-  action. The manifest's `googleads.googleapis.com` becomes `datamanager.googleapis.com`.
-- [ ] WA5.2 **The conversion action** must be of kind "Website (Import from clicks)"
+  action. The manifest's `googleads.googleapis.com` becomes `datamanager.googleapis.com`. *(Done: `google.js`, and the steps on
+  the destinations page. An instance installed earlier must allow the new host on the card; until then
+  that is the destination's `problem`.)*
+- [x] WA5.2 **The conversion action** must be of kind "Website (Import from clicks)"
   (`UPLOAD_CLICKS`). Its id is pasted into the mapping, with the tutorial showing where Google Ads
   displays it. Listing or creating actions would need the Google Ads API, which this module does not
-  use. `click_window_days` stays a setting, to match the action's own window.
-- [ ] WA5.3 **Sending**, to `POST https://datamanager.googleapis.com/v1/events:ingest`: up to 2000
+  use. `click_window_days` stays a setting, to match the action's own window. *(Done. Each action is its own
+  request.)*
+- [x] WA5.3 **Sending**, to `POST https://datamanager.googleapis.com/v1/events:ingest`: up to 2000
   events, `encoding: HEX`, the destination (`operatingAccount`, `loginAccount`,
   `productDestinationId`). Each event: `transactionId` (the order, else our conversion id),
   `eventTimestamp`, `eventSource: WEB`, one of `adIdentifiers.gclid`/`gbraid`/`wbraid`,
@@ -580,8 +583,9 @@ Checked against Google's documentation on 2 December 2026, except where marked *
   (`adUserData`, `adPersonalization`) from the visitor's regime and choice. Google's email hash also
   drops a Gmail address's `+suffix`, which WA3's `googleEmail` does not do yet: fix it. The first
   version still needs a click id, as WA3 has it. One invalid event rejects the whole request, so the
-  event Google names is failed and the rest resent.
-- [ ] WA5.4 **Results come later.** Google's answer to a request is only a `requestId`; processing
+  event Google names is failed and the rest resent. *(Done. If Google names no event, the request is halved. A
+  conversion with no order is sent as `vc-<id>`, so it cannot equal another's order.)*
+- [x] WA5.4 **Results come later.** Google's answer to a request is only a `requestId`; processing
   takes from 30 minutes to 24 hours. So:
   - an adapter may answer `accepted` with a request id, and has `check(call)`;
   - `vc_deliveries` gains the status `accepted` and nullable fields for the request id, the event's
@@ -591,18 +595,22 @@ Checked against Google's documentation on 2 December 2026, except where marked *
     becomes `sent`, marked unconfirmed;
   - matching data (IP, hashed email, …) is kept until the result is known, at most those 24 hours;
   - a retraction or restatement waits until the original is confirmed, because an adjustment that
-    matches no conversion is counted as a new one.
-- [ ] WA5.5 **Adjustments**: the event sent again with the same `transactionId`, the same conversion
+    matches no conversion is counted as a new one. *(Done: `checkAccepted` in `delivery.js`. Google names
+    failed events by their place in the request.)*
+- [x] WA5.5 **Adjustments**: the event sent again with the same `transactionId`, the same conversion
   action, an identifier (the kept click id) and the new value. **Google's documentation describes
   no cancellation**, only changing the value. So a retraction sends the value 0, which leaves the
   conversion in Google's count; the docs and the destination page say so. Whether 0 is accepted must
-  be tried on a real account first. A conversion sent unconfirmed is not adjusted.
-- [ ] WA5.6 **Health**: sent, waiting for a result, failed with Google's reason, and the share with a
+  be tried on a real account first. A conversion sent unconfirmed is not adjusted. *(Done, **except that 0 has not been tried on
+  a real account**. Nothing is adjusted after the visitor refuses advertising.)*
+- [x] WA5.6 **Health**: sent, waiting for a result, failed with Google's reason, and the share with a
   click id and with user identifiers; Google's own diagnostics are linked, not copied. Quotas: 300
-  requests a minute and 100,000 a day per Cloud project; a 429 waits (`retryAfter`).
-- [ ] WA5.7 Tests against a fake endpoint: the signed token request, request shape, the three click id
+  requests a minute and 100,000 a day per Cloud project; a 429 waits (`retryAfter`). *(Done.)*
+- [x] WA5.7 Tests against a fake endpoint: the signed token request, request shape, the three click id
   kinds, consent, hashing, a rejected batch, `accepted` to `sent`/`failed`/no result, clearing only
-  after the result, an adjustment waiting for confirmation, 429, `validateOnly` for a test conversion.
+  after the result, an adjustment waiting for confirmation, 429, `validateOnly` for a test conversion. *(Done:
+  `plugins/visits/test/google.test.mjs`, and `google_takes_a_conversion` in `visits_module.rs` on both
+  databases.)*
 
 *Unchecked: the oldest click Google accepts (WA3 assumes 90 days), whether hashed identifiers need the
 account's customer data terms accepted, and that a service account can be added as a Google Ads user

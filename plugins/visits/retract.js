@@ -3,9 +3,11 @@
 // an order's cancellation), by `order_ref`.
 //
 // - A **retraction** (no value, or 0) withdraws it. A delivery still pending is `skipped`, as it
-//   was never sent. One already sent is withdrawn by an adjustment on a platform that `adjusts`
-//   (Google's `RETRACTION`, WA5.4): a delivery of kind `retraction`, sent by the order alone.
+//   was never sent. One already sent is adjusted on a platform that `adjusts`: a delivery of kind
+//   `retraction`. Google has no cancellation, so it is told the value is now 0 (WA5.5).
 //   Meta keeps what it was sent: nothing can be withdrawn there, and the answer says so.
+//   One the platform has accepted and not yet confirmed is adjusted once it has; one it never
+//   confirmed cannot be, since an adjustment that matches nothing counts as a new conversion.
 // - A **restatement** (a value: what it is worth after a partial refund) is kept as
 //   `restated_value`. A pending delivery is sent with it; one already sent is restated by an
 //   adjustment of kind `restatement` where the platform adjusts. A later restatement replaces an
@@ -26,11 +28,16 @@ async function queueAdjustment(db, delivery, kind, adjustment, at) {
     last_error: null,
     response: null,
     sent_at: null,
+    request_id: null,
+    request_index: null,
+    next_check: null,
     adjustment,
   };
   const key = { conversion: delivery.conversion, destination: delivery.destination, kind };
   const existing = await db.vc_deliveries.where(key).first();
   if (existing) {
+    // An earlier one the platform is still working on: after it, so that the latest value stands.
+    if (existing.status === "accepted" && existing.next_check) values.next_attempt = existing.next_check;
     await db.vc_deliveries.where({ id: existing.id }).update(values);
   } else {
     await db.vc_deliveries.insert({ ...key, ...values, created_at: at });
@@ -88,8 +95,9 @@ async function retractConversion(db, input) {
         }
         continue;
       }
-      if (delivery.status !== "sent") continue;
-      if (!platform || !platform.adjusts) {
+      if (delivery.status !== "sent" && delivery.status !== "accepted") continue;
+      const unconfirmed = delivery.status === "sent" && delivery.response && delivery.response.unconfirmed;
+      if (!platform || !platform.adjusts || unconfirmed) {
         if (destination && !out.unadjustable.includes(destination.name)) out.unadjustable.push(destination.name);
         continue;
       }

@@ -216,7 +216,7 @@ test("a disabled destination, or a platform with no adapter yet, waits an hour, 
   const [g] = deliveriesTo(db, google);
   assert.deepEqual([m.status, m.attempts, m.next_attempt, m.last_error], ["pending", 0, iso(NOW + UNAVAILABLE_MS), "the destination meta is disabled"]);
   assert.deepEqual([g.status, g.last_error], ["pending", "this module cannot send to google yet"]);
-  // The module's own adapters, as they are today: none, so the service never calls out.
+  // The module's own adapters: a Google destination with no key is never called.
   await deliver(db, { now: NOW + UNAVAILABLE_MS });
   assert.equal(deliveriesTo(db, google)[0].status, "pending");
 

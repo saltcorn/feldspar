@@ -1,9 +1,9 @@
 # Tutorial: Visits & conversions
 
 > **In progress.** This tutorial grows with the module (TODO-web-analytics). Installing it,
-> switching the page script on, tagging ads, connecting Google and reading the dashboards come with
+> switching the page script on, tagging ads and reading the dashboards come with
 > WA7.3. What is here now is **recording conversions**, the part an application's own tables and
-> triggers do, and **sending them to Meta**.
+> triggers do, and **sending them to Meta and Google**.
 
 A **conversion** is what an ad is paid to bring: an order, a lead, a sign-up, a booking, a
 payment. The *Visits & conversions* module (`@feldspar/visits`) records each one once, attributes
@@ -108,8 +108,8 @@ A payment's `amount` is in the currency's smallest unit (`1150` is 11.50 EUR, `5
 For an `orders` table, use the update that cancels the order, with *Order* `id`.
 
 - **A delivery not yet sent** is dropped (`skipped`, "retracted before it was sent").
-- **A delivery already sent** is withdrawn on a platform that takes adjustments: Google receives
-  a retraction for the order. Meta has no way to withdraw an event, so the action's answer lists
+- **A delivery already sent** to Google has its value set to 0, once Google has confirmed the
+  conversion. Google has no way to cancel one, so it still counts it. Meta has no way to withdraw an event, so the action's answer lists
   it under `unadjustable`.
 - **A partial refund** restates the value instead. Set *Value now* to what the order is still
   worth (a field, with *The value is in cents* for a payment). A conversion not yet sent is sent
@@ -124,8 +124,9 @@ sends them:
 - with retries and an increasing wait after an error;
 - waiting as long as a platform asks when it limits the rate.
 
-A delivery ends as one of:
+A delivery is then one of:
 - `sent`;
+- `accepted`, for Google only: Google has it, and says later what became of it (section 6);
 - `failed`, with the reason. Either the platform refused it, or it is past the platform's
   deadline: Meta refuses an event more than 7 days old, and Google refuses a click older than
   the conversion window, at most 90 days;
@@ -134,9 +135,6 @@ A delivery ends as one of:
 
 Once a conversion's deliveries are all final, its address, user agent, page and hashed identifiers
 are cleared.
-
-> The Google connection is being built (WA5). Until then, its deliveries wait, with "this module
-> cannot send to google yet" as their last error, and fail at Google's deadline.
 
 ## 5 — Send conversions to Meta
 
@@ -183,7 +181,62 @@ The page (without its URL parameters), the visitor's address and browser, Meta's
 browser ids, the value and the order. Email, phone and user id are sent only as hashes. Page paths
 are sent as they are, so do not put personal data in them.
 
+## 6 — Send conversions to Google
+
+You need a Google Ads account and a Google Cloud project. You do not need to sign in to Google from
+Feldspar, and no Google tag goes on your pages.
+
+1. **In Google Cloud**, enable the *Data Manager API* in your project. Make a *service account* (a user
+   for programs) and create a JSON key for it.
+2. **In Google Ads**, go to *Admin → Access and security*. Add the service account's email address as a
+   user, with *Standard* or *Admin* access. Read-only access is not enough.
+3. **Make a conversion action** in Google Ads, of the kind *Website (Import from clicks)*. Open it and
+   copy its id: the number after `ctId=` in the page's address.
+4. **Turn on auto-tagging** in the account's settings, so that ads carry a click id (`gclid`).
+5. **Add the destination**: a row in `vc_destinations`.
+
+   | Field | Value |
+   |---|---|
+   | Name | `Google` |
+   | Platform | `google` |
+   | Enabled | yes |
+   | Settings | `{"customer_id": "123-456-7890"}` |
+   | Credentials | the whole JSON key file |
+
+   - If you added the service account to a manager account instead, also give
+     `"login_customer_id"`: the manager's number.
+   - If the conversion action's click window is shorter than 90 days, also give
+     `"click_window_days"`.
+6. **Say what to send**: a row in `vc_mappings`, for example Conversion `purchase`, Destination
+   `Google`, Platform event: the conversion action's id.
+7. **Try it.** Tick *Send a test conversion* on the destination and save. Google checks the test and
+   records nothing. This proves the key, the access and the numbers. It cannot prove that a real click
+   will be found.
+
+**The result comes later.** Google takes between 30 minutes and 24 hours. Until then the delivery is
+`accepted`, and the conversion keeps its matching data (such as the hashed email). Then it becomes
+`sent`, or `failed` with Google's reason. If Google has not answered after 24 hours, it is `sent` and
+marked unconfirmed.
+
+**Only conversions with a Google click are sent.** The others are `skipped`, saying so.
+
+**Refunds.** Google can change a conversion's value but not cancel it. A refund sets the value to 0,
+so your revenue is right but the conversion still counts. A conversion Google never confirmed is not
+changed, because Google could take the change for a new conversion. Nothing is changed either if the
+visitor has since refused advertising.
+
+> Whether Google accepts a value of 0 has not been tried on a real account yet. If it refuses, the
+> delivery of kind `retraction` is `failed` with the reason.
+
+### What Google is told
+
+The click id, the time, the value, the order, that the visitor allowed advertising, and the email and
+phone as hashes. Google is not told the page, the address or the browser.
+
 ## Things that trip people up
+
+- **"This module may not reach datamanager.googleapis.com".** The module was installed before it could
+  send to Google. Allow `datamanager.googleapis.com` and `oauth2.googleapis.com` on its card.
 
 - **No conversion appears.** Check that the trigger ran: look at its log. A conversion's
   *Conversion* name must be letters, digits and `_ .:/-`. An empty name is refused.

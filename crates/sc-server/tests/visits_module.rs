@@ -23,6 +23,8 @@
 //!   `track("purchase")` recorded from the browser;
 //! - Meta (WA4, [`meta_takes_a_conversion`]): an order and a funnel event sent by the running
 //!   service to a fake Graph endpoint, a test conversion, and the destinations page.
+//! - Google (WA5, [`google_takes_a_conversion`]): an order sent to a fake Google, its result asked
+//!   for later.
 //!
 //! The browser side of the page scripts (`v`, the banner) is tested in `plugins/visits/test/`
 //! against a fake page whose beacons this same webhook answers. [`benchmark_page_views`] measures
@@ -699,7 +701,7 @@ async fn beacons_on_sqlite() {
 /// - an `opt_in` visitor who allowed analytics and not advertising converts, with no click and
 ///   no delivery;
 /// - a page's `track("purchase")` is a conversion from the browser (WA3.4);
-/// - the delivery service runs, and says why it cannot send yet (no platform adapter, WA3.5);
+/// - the delivery service runs, and says why it cannot send yet (its destinations are not set up);
 /// - Retract conversion drops the deliveries not yet sent.
 #[allow(clippy::too_many_lines)]
 async fn conversions_from_an_order(backend: Backend, tag: &str) {
@@ -927,7 +929,7 @@ async fn conversions_from_an_order(backend: Backend, tag: &str) {
     assert_eq!(server.rows("vc_deliveries").await.len(), 4);
 
     // The delivery service has looked at them: Meta's destination has no dataset yet (WA4.1) and
-    // there is no adapter for Google, so they wait, saying so.
+    // Google's no account (WA5.1), so they wait, saying so.
     let mut waiting = Vec::new();
     for _ in 0..200 {
         waiting = server.rows("vc_deliveries").await;
@@ -946,7 +948,7 @@ async fn conversions_from_an_order(backend: Backend, tag: &str) {
             .count()
     };
     assert_eq!(waits("no dataset_id"), 2, "{waiting:?}");
-    assert_eq!(waits("cannot send to google"), 2, "{waiting:?}");
+    assert_eq!(waits("no customer_id"), 2, "{waiting:?}");
     let destinations = server.rows("vc_destinations").await;
     assert!(
         destinations[0]["problem"]
@@ -986,6 +988,7 @@ async fn conversions_from_an_order(backend: Backend, tag: &str) {
     );
 
     meta_takes_a_conversion(&server, &visitor).await;
+    google_takes_a_conversion(&server, &visitor).await;
 }
 
 /// What a fake Graph endpoint was sent: the path, the token and the body.
@@ -1138,12 +1141,16 @@ async fn meta_takes_a_conversion(server: &Server, visitor: &str) {
         "{destination}"
     );
     assert_eq!(destination["problem"], Value::Null);
-    let sent: Vec<Value> = server
-        .rows("vc_deliveries")
-        .await
-        .into_iter()
-        .filter(|d| d["status"] == "sent")
-        .collect();
+    // The fake Graph endpoint has answered before the service has written what it answered.
+    let mut sent: Vec<Value> = Vec::new();
+    for _ in 0..200 {
+        sent = server.rows("vc_deliveries").await;
+        sent.retain(|d| d["status"] == "sent");
+        if sent.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(sent.len(), 2, "{sent:?}");
     let page = server
         .admin("GET", "/_feldspar/routes/visits/destinations", None)
@@ -1162,6 +1169,152 @@ async fn meta_takes_a_conversion(server: &Server, visitor: &str) {
     )
     .await;
     assert_eq!(public.status, StatusCode::FORBIDDEN, "{}", public.text);
+}
+
+/// A fake Google: a token for any assertion of three parts, a request id for an ingest, and
+/// success for its status. Keeps each ingest's token and body, with the assertion it came by.
+async fn fake_google() -> (std::net::SocketAddr, Received) {
+    let received = Received::default();
+    let store = received.clone();
+    let app = Router::new().fallback(
+        move |uri: axum::http::Uri, headers: axum::http::HeaderMap, body: String| async move {
+            let token = headers
+                .get("authorization")
+                .map_or(String::new(), |t| t.to_str().unwrap().to_owned());
+            let json = serde_json::from_str(&body).unwrap_or(Value::String(body));
+            store
+                .lock()
+                .unwrap()
+                .push((uri.path().to_owned(), token, json));
+            axum::Json(match uri.path() {
+                "/token" => json!({ "access_token": "GTOKEN", "expires_in": 3600 }),
+                "/v1/events:ingest" => json!({ "requestId": "req-1" }),
+                _ => json!({ "requestStatusPerDestination": [{ "requestStatus": "SUCCESS" }] }),
+            })
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, received)
+}
+
+/// WA5: an order sent to a fake Google by the running service, from the module's sandbox: the
+/// token request signed there, the event accepted, its matching data kept, and its result asked
+/// for later.
+async fn google_takes_a_conversion(server: &Server, visitor: &str) {
+    let key = std::process::Command::new("node")
+        .args([
+            "-e",
+            "process.stdout.write(require('crypto').generateKeyPairSync('rsa', { modulusLength: \
+             2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }))",
+        ])
+        .output()
+        .unwrap();
+    assert!(key.status.success());
+    let credentials = json!({ "client_email": "ads@p.iam.gserviceaccount.com",
+        "private_key": String::from_utf8(key.stdout).unwrap() })
+    .to_string();
+    let (address, received) = fake_google().await;
+    let id = server.card().await["id"].clone();
+    let id = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
+    let allowed = server
+        .admin(
+            "PUT",
+            &format!("/api/modules/{id}"),
+            Some(json!({ "permissions": { "net": [address.to_string()] } })),
+        )
+        .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.text);
+    server
+        .code(&format!(
+            r#"await db.vc_destinations.where({{ name: "google" }}).update({{
+                 settings: {{ customer_id: "123-456-7890" }},
+                 credentials: {}, base_url: "http://{address}" }});
+               await db.vc_destinations.where({{ name: "meta" }}).update({{ enabled: false }});
+               return null;"#,
+            json!(credentials)
+        ))
+        .await;
+    let ordered = server
+        .rest(
+            "POST",
+            "/api/orders",
+            Some(visitor),
+            json!({ "total": 31, "currency": "EUR", "email": "jane+x@gmail.com" }),
+        )
+        .await;
+    assert!(ordered.status.is_success(), "{}", ordered.text);
+    let of_status = async |status: &str| {
+        for _ in 0..300 {
+            let found = server.rows("vc_deliveries").await.into_iter().find(|d| {
+                d["request_id"] == "req-1" && d["status"] == status && d["request_index"] == 0
+            });
+            if let Some(found) = found {
+                return found;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!(
+            "none {status}: {:?} {:?}",
+            server.rows("vc_deliveries").await,
+            server.rows("vc_destinations").await
+        );
+    };
+    let accepted = of_status("accepted").await;
+    let calls = received.lock().unwrap().clone();
+    assert!(
+        calls[0].0 == "/token"
+            && calls[0]
+                .2
+                .as_str()
+                .is_some_and(|form| form.matches('.').count() >= 2),
+        "{calls:?}"
+    );
+    let ingest = calls.iter().find(|c| c.0 == "/v1/events:ingest").unwrap();
+    assert_eq!(ingest.1, "Bearer GTOKEN");
+    let event = &ingest.2["events"][0];
+    assert_eq!(event["adIdentifiers"]["gclid"], "Cj0KCQabc", "{event}");
+    assert_eq!(event["conversionValue"], json!(31));
+    let kept = |conversions: Vec<Value>| {
+        let row = conversions
+            .into_iter()
+            .find(|c| c["id"] == accepted["conversion"])
+            .unwrap();
+        !row["hashed"].is_null()
+    };
+    assert!(
+        kept(server.rows("vc_conversions").await),
+        "until the result is known"
+    );
+
+    // Half an hour later; another order wakes the service.
+    server
+        .code(
+            r#"await db.vc_deliveries.where({ request_id: "req-1", status: "accepted" })
+                 .update({ next_check: "2026-01-01T00:00:00Z" });
+               return null;"#,
+        )
+        .await;
+    let woken = server
+        .rest(
+            "POST",
+            "/api/orders",
+            Some(visitor),
+            json!({ "total": 32, "currency": "EUR" }),
+        )
+        .await;
+    assert!(woken.status.is_success(), "{}", woken.text);
+    let sent = of_status("sent").await;
+    assert_eq!(sent["id"], accepted["id"]);
+    assert_eq!(sent["response"]["matched"], json!(["click", "email"]));
+    for _ in 0..100 {
+        if !kept(server.rows("vc_conversions").await) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the matching data was not cleared");
 }
 
 #[tokio::test]

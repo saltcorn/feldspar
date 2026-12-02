@@ -15521,7 +15521,7 @@ with a column called `visitor`, so `orders.visitor` can default to `visitor()`.
 
 `plugins/visits` (`@feldspar/visits`, "Visits & conversions") is an ordinary bundled JavaScript
 module with no dependencies. Its manifest asks for the network hosts its destinations will need
-(`graph.facebook.com`, `googleads.googleapis.com`, `oauth2.googleapis.com`) by name. Its
+(`graph.facebook.com`, `datamanager.googleapis.com`, `oauth2.googleapis.com`) by name. Its
 webhook, page scripts, service and actions are added to the manifest by the items that build
 them (WA2.5 onwards).
 
@@ -15806,6 +15806,44 @@ it in a conditional update, sends with `test_event_code`, and writes `test_resul
 
 **Why the matching data is stored with the row.** A sweep may claim a delivery as soon as it is
 queued. The data used to be added just after, so an early sweep could have missed it.
+
+#### Sending to Google (WA5)
+
+**The adapter** (`google.js`) posts to `<base>/v1/events:ingest` of the Data Manager API.
+- **Signing in:** it signs a JWT with the service account's key (RS256, in the module's sandbox) and
+  exchanges it for a token at Google's token endpoint. The token is kept in memory, by a hash of the
+  key, until a minute before it expires. With a `base_url`, the token comes from `<base>/token`, so a
+  test never calls Google.
+- **Requests:** one conversion action per request, so its status has one destination.
+- **Event:** `transactionId` is the order, or `vc-<id>` for a conversion with none. The prefix keeps it
+  from equalling another conversion's order, which Google would take as a change to that one.
+
+| What Google answers | What happens |
+|---|---|
+| 429 | the destination waits: as told, else a minute, or an hour at the daily limit |
+| 401 | once more with a new token, then `problem` |
+| 403, a key it refuses, a network host not allowed | `problem` |
+| 400 naming events | those fail; the rest are sent again |
+| 400 naming anything else (the account, the action) | `problem` |
+| 400 naming nothing | the request is halved, as for Meta |
+| anything else | retried with back-off |
+
+**Results come later.** Google's answer is a `requestId`. An adapter may answer `accepted`, and then has
+`check`. `vc_deliveries` keeps `request_id`, `request_index` (the event's place in that request) and
+`next_check`.
+- **When:** `checkAccepted` (`delivery.js`) asks after 30 minutes, then waits 1.3 times longer each time, up
+  to an hour. It claims rows by moving `next_check`, as `deliver` does with `next_attempt`.
+- **What:** one call per request. Google lists the failed events by their place, so each delivery gets
+  its own result. `DUPLICATE_TRANSACTION_ID` on a conversion counts as `sent`: an earlier call arrived
+  and its answer was lost.
+- **The end:** with no result 24 hours after sending, it is `sent` with `response.unconfirmed`.
+- **Matching data** is kept while a delivery is `pending` or `accepted`.
+
+**Adjustments** send the event again, with the same `transactionId` and the new value (0 for a
+retraction). One is held back while another delivery of that conversion to that destination is
+`accepted`, so changes arrive in order. It is `skipped` if the conversion failed or was never confirmed,
+because an adjustment that matches nothing is a new conversion. It is also `skipped` if the visitor has
+refused advertising since, as it would send the click id again.
 
 ### 15.2 Python: one interpreter, code bodies and plugin modules (`sc-python`)
 

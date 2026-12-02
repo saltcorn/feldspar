@@ -20,18 +20,38 @@ function object(value) {
   }
 }
 
+/** What a Google destination needs, in order (WA5.1). */
+function googleSetup(open) {
+  const steps = [
+    "In Google Cloud, make a project and enable the Data Manager API in it.",
+    "Make a service account in the project, and a JSON key for it. Paste the whole file as this destination's credentials.",
+    "In Google Ads, under Admin → Access and security, add the service account's email as a user with Standard or Admin access. Read only is not enough.",
+    "In this destination's settings, give the account's number: {\"customer_id\": \"123-456-7890\"}. If the service account is a user of a manager account instead, add its number as login_customer_id.",
+    "In Google Ads, make a conversion action of the kind Website (Import from clicks).",
+    "Add a mapping of your conversion to this destination, its platform event the conversion action's id: the number after ctId= in the action's address in Google Ads.",
+    "Tick Send a test conversion on the destination.",
+  ];
+  return `<details${open ? " open" : ""}><summary>How to set it up</summary><ol>${steps.map((s) => `<li>${escape(s)}</li>`).join("")}</ol></details>`;
+}
+
+const GOOGLE_NOTES =
+  '<p>Google tells us what became of a conversion 30 minutes to 24 hours after it is sent. Its own diagnostics are in <a href="https://ads.google.com/aw/conversions" rel="noreferrer">Google Ads → Conversions</a>.</p>' +
+  "<p>Google has no way to withdraw a conversion. A refund sets its value to 0, and Google still counts it.</p>";
+
 function destinationHtml(row) {
   const health = object(row.health);
   const parts = [`<h2>${escape(row.name)} <small>(${escape(row.platform)}${row.enabled ? "" : ", disabled"})</small></h2>`];
   if (row.problem) parts.push(`<p><strong>Needs fixing:</strong> ${escape(row.problem)}</p>`);
   if (row.test_result) parts.push(`<p>Last test conversion: ${escape(row.test_result)}</p>`);
+  const google = row.platform === "google" ? googleSetup(!health || Boolean(row.problem) || !(health.sent || health.accepted)) + GOOGLE_NOTES : "";
+  if (google) parts.push(google);
   if (!health) {
     parts.push("<p>Nothing has been reported yet.</p>");
     return parts.join("\n");
   }
   parts.push(
-    `<p>In the last ${escape(health.days)} days: ${escape(health.sent)} sent, ${escape(health.pending)} waiting, ` +
-      `${escape(health.failed)} failed, ${escape(health.skipped)} skipped.</p>`,
+    `<p>In the last ${escape(health.days)} days: ${escape(health.sent)} sent, ${health.accepted ? `${escape(health.accepted)} waiting for a result, ` : ""}${escape(health.pending)} waiting, ` +
+      `${escape(health.failed)} failed, ${escape(health.skipped)} skipped.${health.unconfirmed ? ` Of the latest sent, ${escape(health.unconfirmed)} were never confirmed.` : ""}</p>`,
   );
   if (health.inputs && health.inputs.length) {
     const rows = health.inputs.map((i) => `<tr><td>${escape(i.label)}</td><td>${escape(i.share)}%</td><td>${escape(i.advice)}</td></tr>`);

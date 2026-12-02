@@ -2,6 +2,32 @@
 
 Changes in reverse chronological order.
 
+## Visits & conversions: conversions are sent to Google (TODO-web-analytics WA5)
+
+Conversions now reach Google Ads through Google's Data Manager API, with no Google tag on any page.
+Only tests changed in Rust. `vc_deliveries` gains three nullable fields and an index, which are added
+when the module loads.
+
+**If the module is already installed:** allow `datamanager.googleapis.com` on its card. It replaces
+`googleads.googleapis.com`. Until then the Google destination says so and its conversions wait.
+
+- **Setting up (WA5.1, WA5.2).** A Google destination needs the account's number and a service
+  account's key. The destinations page lists the steps.
+- **What is sent (WA5.3, `google.js`).** The click id, the order, the value, the consent, and the hashed
+  email and phone. Events Google objects to fail, and the rest are sent again. An email hashed for
+  Google now also drops a Gmail address's `+suffix`.
+- **Results come later (WA5.4).** A delivery Google has taken is `accepted`. The service asks for the
+  result after 30 minutes and then up to hourly. Each delivery becomes `sent`, or `failed` with Google's
+  reason. After 24 hours without a result it is `sent`, marked unconfirmed.
+- **Refunds (WA5.5).** Google can change a value but not cancel a conversion, so a refund sends the
+  value 0. It waits until Google has confirmed the conversion. **Whether Google accepts 0 has not been
+  tried on a real account.**
+- **After a refusal.** A visitor who refuses advertising has no later adjustments sent either.
+- **Health and tests (WA5.6, WA5.7).** The page also shows how many wait for a result and how many were
+  never confirmed. Ticking `send_test` has Google check a test conversion without recording it.
+- **Tests.** `plugins/visits/test/google.test.mjs` uses a fake Google. `visits_module.rs` sends through
+  the real module sandbox, which signs the token request, on Postgres and SQLite.
+
 ## Visits & conversions: conversions are sent to Meta (TODO-web-analytics WA4)
 
 Conversions now reach Meta through its Conversions API, with no pixel on any page. Google is next

@@ -41,7 +41,7 @@ const { firstSourceOf } = require("./sources.js");
  * - `batch`: the most conversions one call to its API may carry;
  * - `deadline`: how late a conversion may still be sent: `days` after the conversion (`event`)
  *   or after the ad click it is attributed to (`click`). Past it a delivery is `failed`;
- * - `adjusts`: whether a conversion already sent can be retracted or restated (WA5.4);
+ * - `adjusts`: whether a conversion already sent can be retracted or restated (WA5.5);
  * - `funnel`: whether it takes funnel events (WA4.4): page views and steps before a conversion.
  *
  * Meta's and Google's are their documented limits; the secondary platforms' are provisional,
@@ -53,9 +53,9 @@ const PLATFORMS = {
   // Conversions API refuses an event whose time is more than 7 days ago, and takes 1000 a call.
   // It has no retraction.
   meta: { window: 7, needsClick: false, batch: 1000, deadline: { from: "event", days: 7 }, adjusts: false, funnel: true },
-  // Google's longest conversion window is 90 days; an upload names a gclid, gbraid or wbraid, is
-  // refused once that click is older than the conversion action's window, and carries up to 2000
-  // conversions. Adjustments retract or restate one by its order id.
+  // Google's longest conversion window is 90 days; a conversion names a gclid, gbraid or wbraid, is
+  // refused once that click is older than the conversion action's window, and a call carries up to
+  // 2000. An adjustment is the conversion sent again with a new value (0 for a retraction).
   google: { window: 90, needsClick: true, batch: 2000, deadline: { from: "click", days: 90 }, adjusts: true },
   microsoft: { window: 90, needsClick: true, batch: 1000, deadline: { from: "click", days: 90 }, adjusts: true },
   tiktok: { window: 28, needsClick: false, batch: 1000, deadline: { from: "event", days: 7 }, adjusts: false },
@@ -79,13 +79,13 @@ function normalEmail(text) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
 }
 
-/** Google's email: as Meta's, and without the dots of a Gmail address's name
- * (`jane.doe@gmail.com` is `janedoe@gmail.com`), which Gmail ignores. */
+/** Google's email: as Meta's, and without what Gmail ignores in a Gmail address's name: its dots, and
+ * a `+` and what follows (`jane.doe+shop@gmail.com` is `janedoe@gmail.com`). */
 function googleEmail(email) {
   const at = email.lastIndexOf("@");
   const domain = email.slice(at + 1);
   if (domain !== "gmail.com" && domain !== "googlemail.com") return email;
-  return `${email.slice(0, at).replace(/\./g, "")}@${domain}`;
+  return `${email.slice(0, at).replace(/\+.*$/, "").replace(/\./g, "")}@${domain}`;
 }
 
 /**
@@ -112,7 +112,7 @@ function normalPhone(text, callingCode) {
 /**
  * The identifiers a conversion is matched with, hashed as each platform asks, or null if there are
  * none: `{ meta: { em, ph, external_id }, google: { email, phone } }`. Meta's phone is digits only,
- * Google's is E.164 with its `+`; Google's Gmail address loses its dots.
+ * Google's is E.164 with its `+`; Google's Gmail address is `googleEmail`'s.
  */
 function hashIdentifiers({ email, phone, externalId }, settings) {
   const meta = {};
@@ -490,12 +490,13 @@ const MATCHING = ["ip", "user_agent", "url", "hashed"];
 /**
  * The matching data of each conversion whose deliveries are all final, cleared: the address, the
  * user agent, the page and the hashed identifiers were kept only to be sent. An adjustment is sent by the
- * order alone, so only a conversion's own deliveries count. Answers how many were cleared.
+ * order and the click alone, so only a conversion's own deliveries count. One the platform has accepted
+ * and not yet confirmed (WA5.4) is not final. Answers how many were cleared.
  */
 async function clearMatching(db, conversionIds) {
   let cleared = 0;
   for (const id of new Set(conversionIds)) {
-    const pending = await db.vc_deliveries.where({ conversion: id, kind: "conversion", status: "pending" }).count();
+    const pending = await db.vc_deliveries.where({ conversion: id, kind: "conversion", status: { in: ["pending", "accepted"] } }).count();
     if (pending) continue;
     const row = await db.vc_conversions.where({ id }).first();
     if (!row || (MATCHING.every((f) => row[f] === null))) continue;

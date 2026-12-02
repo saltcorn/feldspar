@@ -26,9 +26,8 @@
 //   actions a trigger runs;
 // - `delivery.js`: the service that sends the outbox (WA3.5), through `adapters.js`.
 // - `meta.js`: Meta's Conversions API (WA4), with `health.js` and `page.js`: how each destination
-//   is doing, on its row and on a page for admins.
-//
-// Still to come: Google's adapter (WA5).
+//   is doing, on its row and on a page for admins;
+// - `google.js`: Google's Data Manager API (WA5).
 
 "use strict";
 

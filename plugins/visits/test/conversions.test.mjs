@@ -86,7 +86,8 @@ test("emails and phones are normalised as each platform asks before they are has
   assert.equal(normalEmail("  Jane.Doe@Example.COM "), "jane.doe@example.com");
   assert.equal(normalEmail("nope"), null);
   assert.equal(googleEmail("jane.doe@gmail.com"), "janedoe@gmail.com");
-  assert.equal(googleEmail("jane.doe@example.com"), "jane.doe@example.com");
+  assert.equal(googleEmail("jane.doe+shop@gmail.com"), "janedoe@gmail.com");
+  assert.equal(googleEmail("jane.doe+shop@example.com"), "jane.doe+shop@example.com");
   assert.equal(normalPhone("+44 7700 900123"), "+447700900123");
   assert.equal(normalPhone("0044 7700 900123"), "+447700900123");
   assert.equal(normalPhone("07700 900123", "44"), "+447700900123");
