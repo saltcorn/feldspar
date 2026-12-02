@@ -105,6 +105,15 @@ impl LoadedModule {
             .unwrap_or_default()
     }
 
+    /// The page scripts this module supplies (TODO-web-analytics WA1.1) — the
+    /// valid ones; an invalid one was an issue when it loaded.
+    pub fn page_scripts(&self) -> Vec<crate::page_scripts::PageScript> {
+        self.manifest
+            .as_ref()
+            .map(|m| crate::page_scripts::read_page_scripts(&self.module.name, &m.page_scripts).0)
+            .unwrap_or_default()
+    }
+
     /// The view patterns this module supplies that are available (TODO
     /// "Saltcorn UI" 11.1) — what the Modules tab lists, and what a view may be
     /// saved with. A pattern whose name was taken is not here; it is an issue.
@@ -333,6 +342,15 @@ impl ModuleSet {
             .collect()
     }
 
+    /// Every page script of every loaded module, in the set's order
+    /// (TODO-web-analytics WA1.1).
+    pub fn page_scripts(&self) -> Vec<crate::page_scripts::PageScript> {
+        self.modules
+            .iter()
+            .flat_map(LoadedModule::page_scripts)
+            .collect()
+    }
+
     /// One module by package name.
     pub fn get(&self, name: &str) -> Option<&LoadedModule> {
         self.modules.iter().find(|m| m.module.name == name)
@@ -416,6 +434,17 @@ async fn load_one(
         config_fields_to_form_fields(&manifest.config_fields, "this module");
     issues.extend(spec_issues);
     issues.extend(crate::csp::read_suggestions(&module.name, &manifest.csp).1);
+    issues.extend(crate::page_scripts::read_page_scripts(&module.name, &manifest.page_scripts).1);
+    let tables: Vec<String> = crate::tables::parse_declarations(&manifest.tables)
+        .0
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    issues.extend(crate::webhooks::check_webhook_cookies(
+        &module.name,
+        &tables,
+        &mut manifest.webhooks,
+    ));
     issues.extend(crate::reads::admitted(&manifest.reads, &module.configuration).1);
 
     let areas = Arc::new(crate::files::file_areas(
@@ -637,6 +666,7 @@ mod tests {
             check_steps: Vec::new(),
             reads: Vec::new(),
             csp: Vec::new(),
+            page_scripts: Vec::new(),
             frameworks: Vec::new(),
             agent_skills: Vec::new(),
             unsafe_reason: None,

@@ -319,6 +319,9 @@ bcrypt = { version = "0.19", default-features = false, features = ["std"] }
 # token is 256 bits of uniform randomness, so there is no dictionary for a slow
 # hash to defeat — argon2 above is for passwords, which are guessable.
 sha2 = "0.10"
+# Reading a MaxMind DB file for a visitor's country and region
+# (TODO-web-analytics WA1.9).
+maxminddb = "0.33"
 # HMAC for a code body's `crypto.subtle.sign`/`verify` (TODO F1.3), over `sha2`.
 hmac = "0.12"
 # Two-factor authentication (`sc_auth::second_factor`): an authenticator app's

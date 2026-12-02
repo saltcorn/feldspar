@@ -1,0 +1,39 @@
+{
+  "name": "@feldspar/visits",
+  "language": "javascript",
+  "title": "Visits & conversions",
+  "description": "First-party analytics for every application of this instance, and the conversions your ads bring reported back to Meta and Google from the server, with no pixel or tag on any page.",
+  "supplies": [
+    "Six tables, readable by admins only: vc_visitors (one per visitor identified by the visitor cookie, with where they first came from), vc_clicks (the ad click ids visitors landed with, kept 90 days), vc_pageviews and vc_events (what was viewed and done), vc_consents (each consent choice and what was asked) and vc_salts (the keys cookieless counting hashes with).",
+    "Consent regimes decided per visitor by region: opt_in in the EEA, the UK and Switzerland (asked first: before a choice only cookieless counting), opt_out in the US states with privacy laws (Global Privacy Control honoured as an opt-out of advertising), none elsewhere; the rules are a setting.",
+    "A webhook, e, that each application's page beacons reach on its own host: page views with their sessions and sources (campaign parameters, ad click ids, referrer), engagement, events and consent choices, storing only what the visitor's regime and choice allow.",
+    "Two page scripts an admin switches on per application: v counts page views, SPA navigations, engagement, events, outbound links and downloads, with the landing page's campaign parameters and ad click ids; consent is the banner (Analytics and Advertising asked separately where the law asks first, a Your privacy choices button where visitors may opt out).",
+    "A service, retention, that makes the daily salts ahead of time and deletes page views and events (after 400 days), click ids (90 days) and consent records (the consent period and a year) in batches."
+  ],
+  "installs": [],
+  "permissions": {
+    "net": [
+      "graph.facebook.com",
+      "googleads.googleapis.com",
+      "oauth2.googleapis.com"
+    ]
+  },
+  "tables": [
+    "vc_visitors",
+    "vc_clicks",
+    "vc_pageviews",
+    "vc_events",
+    "vc_consents",
+    "vc_salts"
+  ],
+  "webhooks": [
+    "e"
+  ],
+  "services": [
+    "retention"
+  ],
+  "page_scripts": [
+    "v",
+    "consent"
+  ]
+}

@@ -595,5 +595,20 @@
   "Groups claim": "Gruppen-Claim",
   "The claim listing the person's groups.": "Der Claim, der die Gruppen der Person auflistet.",
   "Roles from groups": "Rollen aus Gruppen",
-  "One group=role per line, e.g. apps-plus=30. Set at every sign-in: the most privileged matching group wins. A role not listed here is never lowered, and no group can give the admin role.": "Eine gruppe=rolle pro Zeile, z. B. apps-plus=30. Wird bei jeder Anmeldung gesetzt: Die Gruppe mit den meisten Rechten gewinnt. Eine hier nicht aufgeführte Rolle wird nie herabgesetzt, und keine Gruppe kann die Admin-Rolle vergeben."
+  "One group=role per line, e.g. apps-plus=30. Set at every sign-in: the most privileged matching group wins. A role not listed here is never lowered, and no group can give the admin role.": "Eine gruppe=rolle pro Zeile, z. B. apps-plus=30. Wird bei jeder Anmeldung gesetzt: Die Gruppe mit den meisten Rechten gewinnt. Eine hier nicht aufgeführte Rolle wird nie herabgesetzt, und keine Gruppe kann die Admin-Rolle vergeben.",
+  "Share visitor ids between applications": "Besucher-IDs anwendungsübergreifend nutzen",
+  "A visitor is one visitor on every application under the base domain: A/B tests and visit counts follow them from one to another.": "Ein Besucher ist in jeder Anwendung unter der Basisdomain derselbe Besucher: A/B-Tests und Besuchszählungen folgen ihm von einer zur anderen.",
+  "Visitors": "Besucher",
+  "Where the server learns which country and region a visitor is in": "Woher der Server erfährt, in welchem Land und welcher Region sich ein Besucher befindet",
+  "Visitor location": "Standort des Besuchers",
+  "Not known": "Nicht bekannt",
+  "From a proxy or CDN header": "Aus einem Header des Proxys oder CDN",
+  "From a GeoIP database file": "Aus einer GeoIP-Datenbankdatei",
+  "Used by modules that decide per visitor, such as a consent banner. Headers are believed only from the trusted proxies.": "Wird von Modulen genutzt, die pro Besucher entscheiden, etwa einem Einwilligungsbanner. Header werden nur von den vertrauenswürdigen Proxys geglaubt.",
+  "Country header": "Header für das Land",
+  "Cloudflare: cf-ipcountry. CloudFront: cloudfront-viewer-country.": "Cloudflare: cf-ipcountry. CloudFront: cloudfront-viewer-country.",
+  "Region header": "Header für die Region",
+  "Cloudflare: cf-region-code. CloudFront: cloudfront-viewer-country-region. Empty: no region.": "Cloudflare: cf-region-code. CloudFront: cloudfront-viewer-country-region. Leer: keine Region.",
+  "GeoIP database file": "GeoIP-Datenbankdatei",
+  "Path of a .mmdb file on the server (GeoLite2 or DB-IP Lite, Country or City). Read again when it changes.": "Pfad einer .mmdb-Datei auf dem Server (GeoLite2 oder DB-IP Lite, Country oder City). Wird neu gelesen, wenn sie sich ändert."
 }

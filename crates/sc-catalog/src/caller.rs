@@ -107,6 +107,12 @@ pub struct Origin {
     /// The **public id** of the caller's guest session — what a formula sees
     /// as `session.id` and a table stores. Never the cookie's token.
     pub session: Option<String>,
+    /// The browser's **visitor id** (TODO-web-analytics WA1.10): the router's
+    /// visitor cookie, when the request carried one. What an action's argument
+    /// sees as `visitor` and a field default as `visitor()`, so a conversion
+    /// recorded later still knows whose visit the write came from. `None` for
+    /// a write no browser request caused: a webhook, a schedule, a service.
+    pub visitor: Option<String>,
     /// The values the caller presented with this request — what an ownership
     /// formula sees as `_request` (TODO-type-hardening H7.5). In memory only:
     /// an event rebuilds its origin from what it stores, which is not these.
@@ -233,6 +239,8 @@ pub struct Principal {
     /// The guest session's public id, if the caller has one — what the
     /// `sc.session` GUC carries.
     session: Option<String>,
+    /// The browser's visitor id, if the request carried one (WA1.10).
+    visitor: Option<String>,
     /// The values the caller presented — what the `sc.request.<key>` GUCs
     /// carry (TODO-type-hardening H7.5).
     request: sc_expr::RequestValues,
@@ -429,6 +437,7 @@ impl Principal {
             chain: Vec::new(),
             app: None,
             session: None,
+            visitor: None,
             request: sc_expr::RequestValues::default(),
             changeset: changeset::current(),
         }
@@ -649,6 +658,11 @@ impl Principal {
         self.session.as_deref()
     }
 
+    /// The browser's visitor id, if the request carried one.
+    pub fn visitor(&self) -> Option<&str> {
+        self.visitor.as_deref()
+    }
+
     /// The values the caller presented with the request.
     pub fn request(&self) -> &sc_expr::RequestValues {
         &self.request
@@ -686,6 +700,7 @@ impl Principal {
     pub fn from_origin(mut self, origin: Origin) -> Principal {
         self.app = origin.app;
         self.session = origin.session;
+        self.visitor = origin.visitor;
         self.request = origin.request;
         self
     }
@@ -700,6 +715,7 @@ impl Principal {
         Origin {
             app: self.app.clone(),
             session: self.session.clone(),
+            visitor: self.visitor.clone(),
             request: self.request.clone(),
         }
     }

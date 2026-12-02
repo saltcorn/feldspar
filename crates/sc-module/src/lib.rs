@@ -85,6 +85,7 @@ pub mod install;
 pub mod model_providers;
 pub mod module;
 pub mod modules;
+pub mod page_scripts;
 pub mod paths;
 pub mod permissions;
 pub mod reads;
@@ -116,10 +117,10 @@ pub use deno::{DenoModuleHost, PoolBounds};
 pub use frameworks::ModuleFrameworks;
 pub use functions::ModuleFunctions;
 pub use host::{
-    ActionManifest, AgentSkillManifest, Ask, AskSurface, Asks, CallHosts, CheckStepManifest, FrameworkManifest,
-    FunctionArg, FunctionManifest, ModelProviderManifest, ModuleHost, ModuleManifest,
-    RouteManifest, ServiceManifest, TableProviderManifest, UnsupportedEntity, WebhookManifest,
-    prime_v8,
+    ActionManifest, AgentSkillManifest, Ask, AskSurface, Asks, CallHosts, CheckStepManifest,
+    FrameworkManifest, FunctionArg, FunctionManifest, ModelProviderManifest, ModuleHost,
+    ModuleManifest, RouteManifest, ServiceManifest, TableProviderManifest, UnsupportedEntity,
+    WebhookManifest, prime_v8,
 };
 pub use install::{
     InstalledPackage, Installer, MIN_NPM_VERSION, have_node, have_npm, npm_too_old, npm_version,
@@ -129,17 +130,21 @@ pub use module::{
     MODULE_LANGUAGES, MODULE_SOURCES, Module, ModuleId, ModuleLanguage, ModuleSource,
 };
 pub use modules::{LoadedModule, ModuleIssue, ModuleSet, redacted_configuration, unsupported_json};
+pub use page_scripts::{
+    InstanceSetup, PAGE_SCRIPT_MAX_BYTES, PAGE_SCRIPT_NEEDS, PAGE_SCRIPTS_PREFIX, PageScript,
+    is_page_script_key, read_page_scripts, setup_warnings,
+};
 pub use paths::default_modules_root;
 pub use permissions::{
     ANY_HOST, MAX_SCHEMA_PREFIX, ModulePermissions, PERM_ENV, PERM_NET, PERM_READ, PERM_ROLES,
     PERM_SCHEMA, PERM_WRITE, SchemaGrant, check_schema_prefix,
 };
 pub use roles::ModuleRoles;
-pub use schema::{MODULE_SCHEMA_EDIT, ModuleSchema};
 pub use routes::{
     MatchedRoute, ROUTES_PREFIX, RouteRequest, allowed_methods, match_route, route_module,
     route_path, run_route,
 };
+pub use schema::{MODULE_SCHEMA_EDIT, ModuleSchema};
 pub use services::{Backoff, SERVICE_EVENTS, ServiceState, ServiceStatus, ServiceSupervisor};
 pub use spec::config_fields_to_form_fields;
 pub use store::{
@@ -154,6 +159,6 @@ pub use unsafe_modules::{
 };
 pub use view_runtime::{BUILTIN_VIEW_RUNTIME, ModuleViewRuntime};
 pub use webhooks::{
-    HOOKS_PREFIX, WEBHOOK_MAX_BODY, WebhookRequest, WebhookResponse, hook_path, hook_segment,
-    run_webhook, webhook_module,
+    CookieAnswer, HOOKS_PREFIX, VisitorAnswer, WEBHOOK_MAX_BODY, WebhookApp, WebhookRequest,
+    WebhookResponse, check_webhook_cookies, hook_path, hook_segment, run_webhook, webhook_module,
 };

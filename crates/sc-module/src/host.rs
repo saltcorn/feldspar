@@ -736,6 +736,15 @@ pub struct WebhookManifest {
     /// test provider's checkout page answers `GET` too (TODO-payments P2.2).
     #[serde(default = "post_only")]
     pub methods: Vec<String>,
+    /// Whether it is told the browser's visitor id (`req.visitor`) and may
+    /// answer `visitor: "keep"` or `"forget"` (TODO-web-analytics WA1.7).
+    #[serde(default)]
+    pub visitor: bool,
+    /// The module's own cookies it reads (`req.cookies`) and may set
+    /// (`cookies` in its answer): names with the module's prefix
+    /// (TODO-web-analytics WA1.7a, [`crate::webhooks::check_webhook_cookies`]).
+    #[serde(default)]
+    pub cookies: Vec<String>,
 }
 
 /// One of v1's `routes` a module serves: a URL on the admin host under
@@ -866,6 +875,12 @@ pub struct ModuleManifest {
     /// and checked by [`crate::csp::read_suggestions`].
     #[serde(default)]
     pub csp: Vec<Json>,
+    /// The scripts it supplies for an application's pages
+    /// (TODO-web-analytics WA1.1) — data, `{ name, description, source,
+    /// cookies }` each, read and checked by
+    /// [`crate::page_scripts::read_page_scripts`].
+    #[serde(default)]
+    pub page_scripts: Vec<Json>,
     /// The fields of its `configuration_workflow`'s forms, flattened (§5).
     #[serde(default)]
     pub config_fields: Vec<Json>,

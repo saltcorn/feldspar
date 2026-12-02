@@ -115,8 +115,8 @@ pub use app_tables::{
 pub use application::{
     API_TOKEN_MIN_ROLE_ATTRIBUTE, API_TOKENS_ATTRIBUTE, ApiConfig, AppFileUrls, AppId, Application,
     CSP_SOURCES_ATTRIBUTE, CspPolicy, FRAME_ANCESTORS, FrameworkRef, GUEST_SESSION_DAYS_ATTRIBUTE,
-    GUEST_SESSIONS_ATTRIBUTE, StaticDir, StreamRef, TriggerRef, allow_admin_framing,
-    follow_admin_host,
+    GUEST_SESSIONS_ATTRIBUTE, PAGE_SCRIPTS_ATTRIBUTE, StaticDir, StreamRef, TriggerRef,
+    allow_admin_framing, follow_admin_host,
 };
 pub use applications::{
     APPLICATIONS_TABLE, COL_AGENTS, COL_APIS, COL_ATTRIBUTES, COL_CSP, COL_DESCRIPTION,

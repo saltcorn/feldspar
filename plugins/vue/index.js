@@ -792,6 +792,15 @@ ${
    \`meta: { public: true }\` to open it.\n`
     : ""
 }
+## Counting events and asking for consent
+
+Analytics and ad conversions are the server's business: an admin switches a
+module's page script on for the application. **Never add a third-party
+analytics or ad tag** (Google tag, Meta pixel). A page says what happened with
+\`track("signup")\` or \`track("purchase", { value: 30, currency: "EUR" })\`,
+and a "Privacy choices" link calls \`openConsent()\`, both from
+\`${ctx.runtime}/events.ts\`. They do nothing unless a page script listens.
+
 ## Adding data the API does not have
 
 \`\`\`sh

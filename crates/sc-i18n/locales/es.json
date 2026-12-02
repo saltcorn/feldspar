@@ -595,5 +595,20 @@
   "Groups claim": "Claim de grupos",
   "The claim listing the person's groups.": "El claim que enumera los grupos de la persona.",
   "Roles from groups": "Roles a partir de grupos",
-  "One group=role per line, e.g. apps-plus=30. Set at every sign-in: the most privileged matching group wins. A role not listed here is never lowered, and no group can give the admin role.": "Un grupo=rol por línea, p. ej. apps-plus=30. Se aplica en cada inicio de sesión: gana el grupo con más privilegios. Un rol que no figure aquí nunca se rebaja, y ningún grupo puede otorgar el rol de administrador."
+  "One group=role per line, e.g. apps-plus=30. Set at every sign-in: the most privileged matching group wins. A role not listed here is never lowered, and no group can give the admin role.": "Un grupo=rol por línea, p. ej. apps-plus=30. Se aplica en cada inicio de sesión: gana el grupo con más privilegios. Un rol que no figure aquí nunca se rebaja, y ningún grupo puede otorgar el rol de administrador.",
+  "Share visitor ids between applications": "Compartir los identificadores de visitante entre aplicaciones",
+  "A visitor is one visitor on every application under the base domain: A/B tests and visit counts follow them from one to another.": "Un visitante es el mismo visitante en todas las aplicaciones bajo el dominio base: las pruebas A/B y los recuentos de visitas lo siguen de una a otra.",
+  "Visitors": "Visitantes",
+  "Where the server learns which country and region a visitor is in": "De dónde obtiene el servidor el país y la región en que se encuentra un visitante",
+  "Visitor location": "Ubicación del visitante",
+  "Not known": "Desconocida",
+  "From a proxy or CDN header": "De una cabecera del proxy o la CDN",
+  "From a GeoIP database file": "De un archivo de base de datos GeoIP",
+  "Used by modules that decide per visitor, such as a consent banner. Headers are believed only from the trusted proxies.": "La usan los módulos que deciden por visitante, como un banner de consentimiento. Las cabeceras solo se aceptan de los proxies de confianza.",
+  "Country header": "Cabecera del país",
+  "Cloudflare: cf-ipcountry. CloudFront: cloudfront-viewer-country.": "Cloudflare: cf-ipcountry. CloudFront: cloudfront-viewer-country.",
+  "Region header": "Cabecera de la región",
+  "Cloudflare: cf-region-code. CloudFront: cloudfront-viewer-country-region. Empty: no region.": "Cloudflare: cf-region-code. CloudFront: cloudfront-viewer-country-region. Vacía: sin región.",
+  "GeoIP database file": "Archivo de base de datos GeoIP",
+  "Path of a .mmdb file on the server (GeoLite2 or DB-IP Lite, Country or City). Read again when it changes.": "Ruta de un archivo .mmdb en el servidor (GeoLite2 o DB-IP Lite, Country o City). Se vuelve a leer cuando cambia."
 }

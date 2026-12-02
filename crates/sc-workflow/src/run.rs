@@ -104,6 +104,9 @@ pub struct StoredEvent {
     /// The caller's guest session public id (TODO-payments P1.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The browser's visitor id (TODO-web-analytics WA1.10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
     /// Whether the event had no human cause (`Event::system`,
     /// TODO-type-hardening H8.1): a run a scheduled trigger started keeps the
     /// system's authority on the steps it resumes tomorrow. Absent in a run
@@ -133,6 +136,7 @@ impl StoredEvent {
             user: event.user.clone(),
             app: event.app.as_ref().map(sc_catalog::CallingApp::to_json),
             session: event.session.clone(),
+            visitor: event.visitor.clone(),
             system: event.system,
         }
     }
@@ -155,6 +159,7 @@ impl StoredEvent {
             .as_ref()
             .and_then(sc_catalog::CallingApp::from_json);
         event.session = self.session.clone();
+        event.visitor = self.visitor.clone();
         event.system = self.system;
         Ok(event)
     }

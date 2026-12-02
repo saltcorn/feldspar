@@ -601,6 +601,8 @@ fn request_binding(req: &AppRequest, mode: &str, binding: &SiteBinding) -> Json 
         "csrfToken": req.csrf_token,
         "cookies": req.cookies,
         "visitor": req.visitor,
+        "country": req.country,
+        "region": req.region,
         "site": binding.site,
         "live": binding.live,
         "signUp": binding.sign_up.offered(),

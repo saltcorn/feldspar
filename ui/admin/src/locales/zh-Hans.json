@@ -1828,5 +1828,9 @@
   "Could not save the branding.": "无法保存品牌设置。",
   "The icon is empty.": "图标为空。",
   "The icon is {size} KiB; the most an icon may be is {max} KiB.": "图标大小为 {size} KiB；图标最大为 {max} KiB。",
-  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "图标必须是 PNG、JPEG、GIF、WebP 或 SVG 图像。"
+  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "图标必须是 PNG、JPEG、GIF、WebP 或 SVG 图像。",
+  "Page scripts": "页面脚本",
+  "Supplies scripts for an application's pages, which run only where an admin switches them on": "为应用的页面提供脚本，仅在管理员启用的地方运行",
+  "Added to every page of an application whose Security tab switches it on, and nowhere else.": "添加到在“安全”选项卡中启用它的应用的每个页面，其他地方不会添加。",
+  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "在此应用的每个页面上运行模块的脚本（例如访问统计或同意横幅）。它由本服务器提供，因此无需更改内容策略。"
 }

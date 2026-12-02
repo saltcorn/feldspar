@@ -1854,5 +1854,9 @@
   "Could not save the branding.": "Das Branding konnte nicht gespeichert werden.",
   "The icon is empty.": "Das Symbol ist leer.",
   "The icon is {size} KiB; the most an icon may be is {max} KiB.": "Das Symbol ist {size} KiB groß; ein Symbol darf höchstens {max} KiB groß sein.",
-  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "Das Symbol muss ein PNG-, JPEG-, GIF-, WebP- oder SVG-Bild sein."
+  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "Das Symbol muss ein PNG-, JPEG-, GIF-, WebP- oder SVG-Bild sein.",
+  "Page scripts": "Seitenskripte",
+  "Supplies scripts for an application's pages, which run only where an admin switches them on": "Liefert Skripte für die Seiten einer Anwendung, die nur dort laufen, wo ein Administrator sie einschaltet",
+  "Added to every page of an application whose Security tab switches it on, and nowhere else.": "Wird jeder Seite einer Anwendung hinzugefügt, deren Registerkarte „Sicherheit“ es einschaltet, und sonst nirgends.",
+  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "Ein Skript eines Moduls auf jeder Seite dieser Anwendung ausführen (z. B. Besuchszählung oder ein Einwilligungsbanner). Es wird von diesem Server ausgeliefert, daher muss die Inhaltsrichtlinie nicht geändert werden."
 }

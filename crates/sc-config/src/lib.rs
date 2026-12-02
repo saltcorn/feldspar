@@ -30,6 +30,8 @@
 //! - [`authentication`] follows Development: whether a sign-in is shared
 //!   between applications, how long a session lasts, and the external
 //!   identity providers (OAuth 2.0) people may sign in with.
+//! - [`visitors`] follows Localisation: where the server learns a visitor's
+//!   country and region (TODO-web-analytics WA1.9).
 //! - [`development`] is the third: what this server prints while it runs — the
 //!   SQL echo and the log verbosity, both of which are switches on the
 //!   process-wide atomics in `sc-log` rather than values anybody reads from
@@ -56,17 +58,19 @@ pub mod localisation;
 pub mod maps;
 pub mod ssl;
 pub mod store;
+pub mod visitors;
 
 pub use acme::{ACME_CACHE_TABLE, AcmeCache, bootstrap_acme_cache};
 pub use authentication::{
     DEFAULT_SESSION_TTL_HOURS, FIRST_USER_TOKEN, FIRST_USER_TOKEN_ENV, MAX_SESSION_TTL_HOURS,
     OAUTH_PRESETS, OAUTH_PROVIDERS, OAuthPreset, OAuthProvider, PERSISTENT_SESSION_COOKIE,
     SECOND_FACTOR_FOR_IDENTITY_PROVIDERS, SECOND_FACTOR_ISSUER, SESSION_TTL_HOURS,
-    SHARED_SESSION_COOKIE, authentication_section, first_user_tokens, first_user_tokens_with,
-    oauth_preset, oauth_provider, oauth_provider_records, oauth_provider_spec, oauth_providers,
-    persistent_session_cookie_from, save_oauth_provider_records, second_factor_issuer,
-    session_policy, session_policy_from, session_ttl_hours, session_ttl_hours_from,
-    shared_session_cookie, shared_session_cookie_from,
+    SHARED_SESSION_COOKIE, SHARED_VISITOR_COOKIE, authentication_section, first_user_tokens,
+    first_user_tokens_with, oauth_preset, oauth_provider, oauth_provider_records,
+    oauth_provider_spec, oauth_providers, persistent_session_cookie_from,
+    save_oauth_provider_records, second_factor_issuer, session_policy, session_policy_from,
+    session_ttl_hours, session_ttl_hours_from, shared_session_cookie, shared_session_cookie_from,
+    shared_visitor_cookie, shared_visitor_cookie_from,
 };
 pub use branding::{
     ADMIN_BRAND_ICON, ADMIN_BRAND_NAME, BrandIcon, Branding, MAX_BRAND_ICON_BYTES,
@@ -112,6 +116,11 @@ pub use ssl::{
 pub use store::{
     CONFIG_TABLE, all_config, bootstrap_config, config_value, delete_config, host_config_keys,
     set_config, set_config_many, set_host_config, stored_config, stray_config_keys,
+};
+pub use visitors::{
+    LocationSource, VISITOR_COUNTRY_HEADER, VISITOR_GEOIP_FILE, VISITOR_LOCATION,
+    VISITOR_REGION_HEADER, VISITORS_SECTION, location_source, location_source_from,
+    visitors_section,
 };
 
 /// Ensure every table this crate owns exists: the configuration values and the

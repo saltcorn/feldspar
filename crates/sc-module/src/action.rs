@@ -280,6 +280,14 @@ fn v1_arguments(event: &Event, config: &Attrs, trigger: &str) -> Json {
             .as_ref()
             .map_or(Json::Null, |id| json!({ "id": id })),
     );
+    // The browser's visitor id (TODO-web-analytics WA1.10): the visitor cookie
+    // of the request whose write raised the event, so a module recording a
+    // conversion knows whose visit it was. Null for an event no browser
+    // request raised — a schedule, a webhook, a service.
+    args.insert(
+        "visitor".into(),
+        event.visitor.clone().map_or(Json::Null, Json::String),
+    );
     // v1 code reads two things off `req`: who is asking, and what they posted.
     // Anything else it reaches for is an Express request, which does not exist
     // here — and an object that answered those too would be pretending.
@@ -319,6 +327,12 @@ mod tests {
         // No application's request raised it, and nobody is a guest.
         assert_eq!(args["app"], Json::Null);
         assert_eq!(args["session"], Json::Null);
+        assert_eq!(args["visitor"], Json::Null);
+
+        // A write a browser request caused carries its visitor.
+        event.visitor = Some("0123456789abcdef0123456789abcdef".into());
+        let args = v1_arguments(&event, &config, "publish a reading");
+        assert_eq!(args["visitor"], json!("0123456789abcdef0123456789abcdef"));
     }
 
     #[test]

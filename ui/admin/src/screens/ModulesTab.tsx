@@ -520,6 +520,18 @@ function BundledCard({
               .
             </div>
           )}
+          {entry.page_scripts.length > 0 && (
+            <div className="text-secondary mb-1">
+              <T text="Supplies scripts for an application's pages, which run only where an admin switches them on" /> (
+              {entry.page_scripts.map((name, i) => (
+                <span key={name}>
+                  {i > 0 && ", "}
+                  <code>{name}</code>
+                </span>
+              ))}
+              ).
+            </div>
+          )}
           {grant && <div className="text-secondary mb-1">{grant}</div>}
           {danger && <div className="text-danger mb-1">{danger}</div>}
           {blocked && <div className="text-secondary mb-1">{blocked}</div>}
@@ -753,6 +765,25 @@ function ModuleCard({
             </ul>
             <div className="text-secondary mb-2">
               <T text="Give this address to the service that sends the events. It answers on this host, with no sign-in: the module checks each request itself." />
+            </div>
+          </>
+        )}
+
+        {module.page_scripts.length > 0 && (
+          <>
+            <div className="text-secondary mb-1"><T text="Page scripts" /></div>
+            <ul className="list-unstyled mb-2">
+              {module.page_scripts.map((script) => (
+                <li key={script.key}>
+                  <code>{script.name}</code>
+                  {script.description && (
+                    <span className="text-secondary"> — {script.description}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <div className="text-secondary mb-2">
+              <T text="Added to every page of an application whose Security tab switches it on, and nowhere else." />
             </div>
           </>
         )}

@@ -920,6 +920,40 @@ fn check_app_subdomain(apps: &AppMounts, subdomain: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuse a page script the application switches on that this server does not
+/// have (TODO-web-analytics WA1.3): a key that is not `<module>:<name>`, or one
+/// no loaded module supplies. A key the application **already had** is kept
+/// whatever it names, so uninstalling a module does not make every later save
+/// of the application fail — such a key adds nothing until the module is back.
+fn check_page_scripts(
+    apps: &AppMounts,
+    app: &Application,
+    stored: Option<&Application>,
+) -> Result<()> {
+    let kept = stored.map(Application::page_scripts).unwrap_or_default();
+    let loaded = apps
+        .modules()
+        .map(|modules| modules.page_scripts())
+        .unwrap_or_default();
+    for key in app.page_scripts() {
+        if kept.contains(&key) {
+            continue;
+        }
+        if !sc_module::is_page_script_key(&key) {
+            return Err(Error::invalid(format!(
+                "`{key}` is not a page script: one is named `<module>:<name>`"
+            )));
+        }
+        if !loaded.iter().any(|script| script.key() == key) {
+            return Err(Error::invalid(format!(
+                "no installed module supplies the page script `{key}`: install its module \
+                 first (Settings → Modules)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn framable_by_the_admin(app: &mut Application, body: &Json, apps: &AppMounts) {
     let stated = body
         .get("csp")
@@ -1376,6 +1410,7 @@ pub(crate) async fn create_application(
         sc_app::fill_read_roles(&mut created.uploads, sent, &[]);
     }
     check_app_subdomain(&apps, &created.subdomain)?;
+    check_page_scripts(&apps, &created, None)?;
     framable_by_the_admin(&mut created, &body, &apps);
     // A store setting that asked for a new local store gets one
     // before the application is validated, since validation checks
@@ -1467,6 +1502,7 @@ pub(crate) async fn update_application(
         sc_app::fill_read_roles(&mut updated.uploads, sent, &stored.uploads);
     }
     check_app_subdomain(&apps, &updated.subdomain)?;
+    check_page_scripts(&apps, &updated, Some(&stored))?;
     merge_framework_secrets(&stored, &mut updated);
     framable_by_the_admin(&mut updated, &body, &apps);
     sc_app::check_exposed_agents(&catalog, &updated).await?;

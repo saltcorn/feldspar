@@ -1,0 +1,1071 @@
+//! The bundled **visits** module's beacons, on a running server (TODO-web-analytics WA2.4–WA2.6,
+//! WA2.8–WA2.12), on Postgres and on SQLite.
+//!
+//! The page script's beacons reach `POST /_feldspar/hooks/visits/e` on the application's own host.
+//! What this side shows, beyond the module's Node tests:
+//! - the first page view of a new visitor is stored under the visitor id the answer's cookie sets
+//!   (`req.newVisitor`), and the next, carrying that cookie, is in the same session — the module's
+//!   timestamp comparisons hold on both databases;
+//! - engagement and events land on the page view;
+//! - an application that has not switched the page script on (`req.app.scripts`), and an `Origin`
+//!   that is not the application's, are refused with `204` and nothing stored;
+//! - an `opt_in` visitor is counted cookieless with no click id, and accepting sets the consent
+//!   cookie and the visitor cookie and stores the landing page's click ids;
+//! - the journey of WA2.12 ([`journeys_across_applications`]): the page scripts on the pages and
+//!   served; the card's warnings; an ad click landing on one application and a sign-up in another
+//!   under the base domain as one visitor and one session whose source is the campaign; the region
+//!   from a trusted header, a GeoIP file, the time zone and the unknown-region default; an
+//!   `opt_out` visitor with Global Privacy Control; a host the cookie does not reach joined by
+//!   `_vs`; the banner's choice as a base-domain cookie; and the retention service's salts.
+//!
+//! The browser side of the page scripts (`v`, the banner) is tested in `plugins/visits/test/`
+//! against a fake page whose beacons this same webhook answers. [`benchmark_page_views`] measures
+//! sustained page views through one worker, and is run by hand (`--ignored`).
+//!
+//! Needs `npm`, which installs the module, and skips without it.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::http::StatusCode;
+use sc_action::TriggerDispatcher;
+use sc_app::{Application, AssetBundle, CodeFramework, FrameworkRef};
+use sc_auth::SessionStore;
+use sc_catalog::{Authority, Catalog};
+use sc_db::DatabaseDriver;
+use sc_server::{
+    AppMounts, ModuleServices, MountedApp, ServerConfig, admin_handlers, build_router_with_apps,
+    default_js_evaluator, install_agents, install_triggers,
+};
+use sc_test_harness::{Teardown, TestDb};
+use sc_types::Attrs;
+use serde_json::{Value, json};
+
+use crate::payments_module::{Answer, have_npm, keep, send};
+
+const SHOP: &str = "shop.example.com";
+const BLOG: &str = "blog.example.com";
+const HOOK: &str = "/_feldspar/hooks/visits/e";
+const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
+                  Chrome/131.0 Safari/537.36";
+
+enum Backend {
+    Postgres,
+    Sqlite,
+}
+
+struct Server {
+    router: Router,
+    /// The admin's cookies.
+    admin: HashMap<String, String>,
+    catalog: Arc<Catalog>,
+    dispatcher: Arc<TriggerDispatcher>,
+    root: PathBuf,
+    modules: Arc<ModuleServices>,
+    _teardown: Teardown,
+    _db: Option<TestDb>,
+    _registries: tokio::sync::RwLockReadGuard<'static, ()>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Server {
+    /// A table's rows, read as the module's admin would.
+    async fn rows(&self, table: &str) -> Vec<Value> {
+        let rows = self
+            .dispatcher
+            .run_code(
+                &self.catalog,
+                "run_js_code",
+                "read",
+                &format!("return await db.{table}.orderBy(\"id\").rows();"),
+                Attrs::new(),
+                Authority::system("test"),
+                None,
+                None,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("reading {table}: {e}"));
+        rows.as_array().cloned().unwrap_or_default()
+    }
+
+    /// An admin API call.
+    async fn admin(&self, method: &str, path: &str, body: Option<Value>) -> Answer {
+        send(
+            &self.router,
+            method,
+            None,
+            path,
+            &self.admin,
+            &[("content-type", "application/json")],
+            body.map(|b| serde_json::to_vec(&b).unwrap())
+                .unwrap_or_default(),
+        )
+        .await
+    }
+
+    /// Save settings, as Settings does.
+    async fn settings(&self, values: Value) {
+        let saved = self
+            .admin("POST", "/api/settings", Some(json!({ "values": values })))
+            .await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    }
+
+    /// The visits module's card on the Modules tab.
+    async fn card(&self) -> Value {
+        let listed = self.admin("GET", "/api/modules", None).await;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.text);
+        listed.json()["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "@feldspar/visits")
+            .cloned()
+            .expect("the visits card")
+    }
+
+    /// One request from a browser behind `peer` (the trusted proxy is `127.0.0.1`).
+    #[allow(clippy::too_many_arguments)]
+    async fn from(
+        &self,
+        method: &str,
+        host: &str,
+        path: &str,
+        cookies: &HashMap<String, String>,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+        peer: Option<&str>,
+    ) -> Answer {
+        use tower::ServiceExt;
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(axum::http::header::HOST, host);
+        if !cookies.is_empty() {
+            let jar = cookies
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            builder = builder.header(axum::http::header::COOKIE, jar);
+        }
+        for (k, v) in headers {
+            builder = builder.header(*k, *v);
+        }
+        let mut request = builder.body(axum::body::Body::from(body)).unwrap();
+        if let Some(peer) = peer {
+            let addr: std::net::SocketAddr = format!("{peer}:4711").parse().unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(addr));
+        }
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        Answer {
+            status,
+            headers,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
+    /// A beacon from a browser on `host` behind `peer`, with extra headers (a CDN's location,
+    /// `Sec-GPC`).
+    async fn beacon_from(
+        &self,
+        host: &str,
+        cookies: &HashMap<String, String>,
+        headers: &[(&str, &str)],
+        peer: Option<&str>,
+        body: Value,
+    ) -> Answer {
+        let origin = format!("http://{host}");
+        let mut all = vec![
+            ("content-type", "text/plain;charset=UTF-8"),
+            ("origin", origin.as_str()),
+            ("user-agent", UA),
+        ];
+        all.extend_from_slice(headers);
+        self.from(
+            "POST",
+            host,
+            HOOK,
+            cookies,
+            &all,
+            serde_json::to_vec(&body).unwrap(),
+            peer,
+        )
+        .await
+    }
+
+    /// One beacon, as the page script on `host` sends it.
+    async fn beacon(
+        &self,
+        host: &str,
+        origin: &str,
+        cookies: &HashMap<String, String>,
+        body: Value,
+    ) -> Answer {
+        send(
+            &self.router,
+            "POST",
+            Some(host),
+            HOOK,
+            cookies,
+            &[
+                ("content-type", "text/plain;charset=UTF-8"),
+                ("origin", origin),
+                ("user-agent", UA),
+            ],
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .await
+    }
+}
+
+/// A server with the module installed and `apps` saved and mounted, each with the page scripts
+/// it names switched on (`v`, `consent`). The loopback address is a trusted proxy.
+async fn setup(
+    backend: Backend,
+    tag: &str,
+    apps_with: &[(&str, &[&str])],
+) -> sc_error::Result<Server> {
+    let root = std::env::temp_dir().join(format!("sc-visits-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let teardown = Teardown::new();
+    let (catalog, db) = match backend {
+        Backend::Postgres => {
+            let db = TestDb::new().await?;
+            let driver = Arc::new(sc_db_postgres::PgDriver::from_pool(db.pool().clone()));
+            let catalog = Arc::new(Catalog::init(driver as Arc<dyn DatabaseDriver>).await?);
+            db.on_teardown(catalog.teardown_hook());
+            (catalog, Some(db))
+        }
+        Backend::Sqlite => {
+            let driver = Arc::new(sc_db_sqlite::SqliteDriver::open(root.join("visits.db"))?);
+            let catalog = Arc::new(Catalog::init(driver as Arc<dyn DatabaseDriver>).await?);
+            teardown.add(catalog.teardown_hook());
+            (catalog, None)
+        }
+    };
+    sc_auth::bootstrap(&catalog).await?;
+    sc_app::bootstrap(&catalog).await?;
+    sc_catalog::bootstrap_table_meta(&catalog).await?;
+    sc_catalog::bootstrap_field_meta(&catalog).await?;
+    sc_catalog::bootstrap_file_stores(&catalog).await?;
+    sc_config::bootstrap(&catalog).await?;
+    let agents = install_agents(&catalog).await?;
+    let models = sc_server::install_models(&catalog, sc_model::DEFAULT_MAX_ROWS).await?;
+    let evaluator = default_js_evaluator();
+    let dispatcher = install_triggers(&catalog, evaluator.clone(), &agents, &models).await?;
+    let registries = crate::module_registries().read().await;
+    let modules = ModuleServices::install(
+        &catalog,
+        &dispatcher,
+        &agents,
+        &models,
+        Some(root.join("modules")),
+        None,
+        1,
+        sc_server::default_python_adapter(),
+        None,
+    )
+    .await?;
+    let apps = Arc::new(
+        AppMounts::new(catalog.clone())
+            .with_evaluator(evaluator)
+            .with_triggers(dispatcher.clone())
+            .with_agents(agents)
+            .with_modules(modules.clone()),
+    );
+    let config = ServerConfig {
+        base_domain: Some("example.com".to_owned()),
+        trusted_proxies: sc_ratelimit::TrustedProxies::parse("127.0.0.1").unwrap(),
+        ..ServerConfig::default()
+    };
+    let router = build_router_with_apps(
+        &sc_api::admin_endpoints(),
+        admin_handlers(catalog.clone(), apps.clone()),
+        Arc::new(SessionStore::default()),
+        &config,
+        apps.clone(),
+    )?;
+
+    // The admin installs the bundled module from the Modules tab.
+    let mut admin = HashMap::new();
+    let primed = send(
+        &router,
+        "GET",
+        None,
+        "/api/auth/status",
+        &admin,
+        &[],
+        Vec::new(),
+    )
+    .await;
+    keep(&mut admin, &primed);
+    let first = send(
+        &router,
+        "POST",
+        None,
+        "/api/first-user",
+        &admin,
+        &[("content-type", "application/json")],
+        serde_json::to_vec(&json!({ "email": "admin@example.com", "password": "hunter2pass" }))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text);
+    keep(&mut admin, &first);
+    let installed = send(
+        &router,
+        "POST",
+        None,
+        "/api/modules",
+        &admin,
+        &[("content-type", "application/json")],
+        serde_json::to_vec(&json!({ "source": "bundled", "location": "visits" })).unwrap(),
+    )
+    .await;
+    assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
+
+    // Saved, so the module's card sees which applications switched a script on, and mounted.
+    for (name, scripts) in apps_with {
+        let keys: Vec<String> = scripts
+            .iter()
+            .map(|s| format!("@feldspar/visits:{s}"))
+            .collect();
+        // The settings a saved `code` application's framework needs; its files are mounted below.
+        let framework = FrameworkRef::new("code")
+            .with("store", "site")
+            .with("output", "dist")
+            .with("command", "npm run build");
+        let app = Application::new(*name, *name, framework)
+            .attribute(sc_app::PAGE_SCRIPTS_ATTRIBUTE, json!(keys));
+        let app = sc_app::save_application(&catalog, &app).await?;
+        apps.mount(MountedApp::new_with(
+            app,
+            Arc::new(CodeFramework::new(
+                "code",
+                AssetBundle::new().with(
+                    "index.html",
+                    "<!doctype html><html><head><title>Hi</title></head><body><h1>Hi</h1></body></html>",
+                ),
+            )),
+            &catalog,
+            apps.evaluator(),
+            apps.triggers(),
+        )?)?;
+    }
+    Ok(Server {
+        router,
+        admin,
+        catalog,
+        dispatcher,
+        root,
+        modules,
+        _teardown: teardown,
+        _db: db,
+        _registries: registries,
+    })
+}
+
+/// The value a `Set-Cookie` of the answer gives `name`, if it sets it.
+fn set_cookie(answer: &Answer, name: &str) -> Option<String> {
+    answer
+        .headers
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|line| line.split(';').next())
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| v.to_owned())
+}
+
+async fn beacons_are_stored_with_sessions_and_consent(backend: Backend, tag: &str) {
+    let server = setup(backend, tag, &[("shop", &["v"]), ("blog", &[])])
+        .await
+        .unwrap();
+    let origin = format!("http://{SHOP}");
+    let none = HashMap::new();
+    let landing = format!(
+        "http://{SHOP}/offer?utm_source=google&utm_medium=cpc&utm_campaign=spring&gclid=Cj0KCQabc"
+    );
+
+    // A new visitor in a "none" country: stored under the id the answer's cookie sets.
+    let first = server
+        .beacon(
+            SHOP,
+            &origin,
+            &none,
+            json!({ "kind": "pageview", "id": "pv-000001", "url": landing,
+                    "referrer": "https://www.google.com/", "title": "Offer", "tz": "Asia/Tokyo",
+                    "width": 1280 }),
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text);
+    let answer = first.json();
+    assert_eq!(answer["regime"], "none", "{answer}");
+    let session = answer["session"].as_str().expect("a session").to_owned();
+    let visitor = set_cookie(&first, "sc_visitor").expect("the visitor cookie is set");
+    let views = server.rows("vc_pageviews").await;
+    assert_eq!(views.len(), 1);
+    assert_eq!(
+        views[0]["visitor"],
+        json!(visitor),
+        "the id the cookie holds"
+    );
+    assert_eq!(views[0]["site"], "shop");
+    assert_eq!(views[0]["utm_campaign"], "spring");
+    assert_eq!(views[0]["entry"], true);
+    let clicks = server.rows("vc_clicks").await;
+    assert_eq!(clicks.len(), 1);
+    assert_eq!(clicks[0]["click_id"], "Cj0KCQabc");
+    assert_eq!(clicks[0]["visitor"], json!(visitor));
+    let visitors = server.rows("vc_visitors").await;
+    assert_eq!(visitors[0]["first_source"]["campaign"], "spring");
+
+    // The next page with the cookie: the same session, found by the visitor's last page view.
+    let with_cookie = HashMap::from([("sc_visitor".to_owned(), visitor.clone())]);
+    let second = server
+        .beacon(
+            SHOP,
+            &origin,
+            &with_cookie,
+            json!({ "kind": "pageview", "id": "pv-000002", "url": format!("http://{SHOP}/cart"),
+                    "referrer": format!("http://{SHOP}/offer"), "tz": "Asia/Tokyo" }),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.text);
+    assert_eq!(second.json()["session"], json!(session));
+    assert!(set_cookie(&second, "sc_visitor").is_none(), "already kept");
+    let views = server.rows("vc_pageviews").await;
+    assert_eq!(views[1]["entry"], false);
+    assert_eq!(views[1]["referrer_host"], Value::Null, "internal");
+
+    // Engagement and an event, on the first page view.
+    let left = server
+        .beacon(
+            SHOP,
+            &origin,
+            &with_cookie,
+            json!({ "kind": "leave", "id": "pv-000001", "engaged_ms": 5400, "scroll": 80 }),
+        )
+        .await;
+    assert_eq!(left.status, StatusCode::NO_CONTENT);
+    let tracked = server
+        .beacon(
+            SHOP,
+            &origin,
+            &with_cookie,
+            json!({ "kind": "event", "page": "pv-000001", "name": "signup", "value": 10,
+                    "currency": "EUR", "props": { "plan": "pro" } }),
+        )
+        .await;
+    assert_eq!(tracked.status, StatusCode::NO_CONTENT);
+    let views = server.rows("vc_pageviews").await;
+    assert_eq!(views[0]["engaged_ms"], 5400);
+    assert_eq!(views[0]["scroll_pct"], 80);
+    let events = server.rows("vc_events").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["session"], json!(session));
+    assert_eq!(events[0]["props"]["plan"], "pro");
+
+    // Refused: an application without the script, and an origin that is not the application's.
+    let blog = server
+        .beacon(
+            BLOG,
+            &format!("http://{BLOG}"),
+            &none,
+            json!({ "kind": "pageview", "id": "pv-000003", "url": format!("http://{BLOG}/"),
+                    "tz": "Asia/Tokyo" }),
+        )
+        .await;
+    assert_eq!(blog.status, StatusCode::NO_CONTENT);
+    assert!(set_cookie(&blog, "sc_visitor").is_none());
+    let forged = server
+        .beacon(
+            SHOP,
+            "http://evil.example.net",
+            &none,
+            json!({ "kind": "pageview", "id": "pv-000004", "url": format!("http://{SHOP}/"),
+                    "tz": "Asia/Tokyo" }),
+        )
+        .await;
+    assert_eq!(forged.status, StatusCode::NO_CONTENT);
+    assert_eq!(server.rows("vc_pageviews").await.len(), 2);
+
+    // An opt_in visitor: cookieless, no click id, until they accept.
+    let eu = server
+        .beacon(
+            SHOP,
+            &origin,
+            &none,
+            json!({ "kind": "pageview", "id": "pv-000005", "url": landing,
+                    "tz": "Europe/Berlin" }),
+        )
+        .await;
+    assert_eq!(eu.status, StatusCode::OK, "{}", eu.text);
+    assert_eq!(eu.json()["banner"], "full");
+    assert!(
+        set_cookie(&eu, "sc_visitor").is_none(),
+        "no cookie before a choice"
+    );
+    let views = server.rows("vc_pageviews").await;
+    assert_eq!(views[2]["visitor"], Value::Null);
+    assert_eq!(views[2]["regime"], "opt_in");
+    assert_eq!(server.rows("vc_clicks").await.len(), 1);
+
+    let accepted = server
+        .beacon(
+            SHOP,
+            &origin,
+            &none,
+            json!({ "kind": "consent", "analytics": true, "advertising": true,
+                    "method": "banner", "url": landing, "tz": "Europe/Berlin" }),
+        )
+        .await;
+    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.text);
+    assert_eq!(set_cookie(&accepted, "vc_consent").as_deref(), Some("a1d1"));
+    let kept = set_cookie(&accepted, "sc_visitor").expect("the visitor cookie, now allowed");
+    assert_ne!(kept, visitor);
+    let consents = server.rows("vc_consents").await;
+    assert_eq!(consents.len(), 1);
+    assert_eq!(consents[0]["visitor"], json!(kept));
+    assert_eq!(consents[0]["regime"], "opt_in");
+    let clicks = server.rows("vc_clicks").await;
+    assert_eq!(
+        clicks.len(),
+        2,
+        "the landing page's click id, kept for the new visitor"
+    );
+    assert_eq!(clicks[1]["visitor"], json!(kept));
+
+    // The salts: the permanent key and the day's, kept secret.
+    let salts = server.rows("vc_salts").await;
+    assert!(salts.iter().any(|s| s["day"] == "key"), "{salts:?}");
+}
+
+#[tokio::test]
+async fn beacons_on_postgres() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    beacons_are_stored_with_sessions_and_consent(Backend::Postgres, "pg").await;
+}
+
+#[tokio::test]
+async fn beacons_on_sqlite() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    beacons_are_stored_with_sessions_and_consent(Backend::Sqlite, "sqlite").await;
+}
+
+const WWW: &str = "www.example.com";
+
+/// A page view beacon's body.
+fn view(id: &str, url: &str, extra: Value) -> Value {
+    let mut body = json!({ "kind": "pageview", "id": id, "url": url, "title": "A page" });
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    body
+}
+
+/// The issues on the visits card that are about the instance's setup (WA2.11).
+fn setup_warnings(card: &Value) -> Vec<String> {
+    card["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|i| i.contains("page script `v`"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The journey of TODO-web-analytics WA2.12: one story, told in order.
+#[allow(clippy::too_many_lines)]
+async fn journeys_across_applications(backend: Backend, tag: &str) {
+    let server = setup(
+        backend,
+        tag,
+        &[("www", &["v", "consent"]), ("shop", &["v"]), ("blog", &[])],
+    )
+    .await
+    .unwrap();
+    let none = HashMap::new();
+
+    // The page scripts are on the pages of the applications that switched them on, and served.
+    let page = server
+        .from("GET", WWW, "/", &none, &[], Vec::new(), None)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text);
+    let srcs: Vec<&str> = page
+        .text
+        .split("<script defer src=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert_eq!(srcs.len(), 2, "{}", page.text);
+    assert!(srcs[0].starts_with("/_feldspar/s/visits/v."), "{srcs:?}");
+    assert!(
+        srcs[1].starts_with("/_feldspar/s/visits/consent."),
+        "{srcs:?}"
+    );
+    let script = server
+        .from("GET", WWW, srcs[0], &none, &[], Vec::new(), None)
+        .await;
+    assert_eq!(script.status, StatusCode::OK);
+    assert!(
+        script.text.contains(HOOK),
+        "the script beacons to the webhook"
+    );
+    assert!(
+        script.headers[axum::http::header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
+    let blog = server
+        .from("GET", BLOG, "/", &none, &[], Vec::new(), None)
+        .await;
+    assert!(!blog.text.contains("/_feldspar/s/visits/"), "{}", blog.text);
+
+    // WA2.11: `v` on in two applications with the shared visitor cookie off, and no location
+    // source: the card says both; each goes once it is set.
+    let warned = setup_warnings(&server.card().await);
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(
+        warned[0].contains("2 applications (shop, www)")
+            || warned[0].contains("2 applications (www, shop)"),
+        "{}",
+        warned[0]
+    );
+    assert!(warned[1].contains("time zone"), "{}", warned[1]);
+    server
+        .settings(json!({ "shared_visitor_cookie": true, "visitor_location": "header" }))
+        .await;
+    assert_eq!(setup_warnings(&server.card().await), Vec::<String>::new());
+
+    // An ad click with utm_* and a gclid lands on www (a visitor in Japan, by the CDN's header),
+    // then signs up in the shop under the same base domain: one visitor, one session, whose
+    // source is the campaign.
+    let japan = [("cf-ipcountry", "JP"), ("x-forwarded-for", "198.51.100.20")];
+    let landing = format!(
+        "http://{WWW}/?utm_source=google&utm_medium=cpc&utm_campaign=winter&utm_id=123&gclid=Cj0KCQwin"
+    );
+    let landed = server
+        .beacon_from(
+            WWW,
+            &none,
+            &japan,
+            Some("127.0.0.1"),
+            view(
+                "pv-journey-1",
+                &landing,
+                json!({ "referrer": "https://www.google.com/" }),
+            ),
+        )
+        .await;
+    assert_eq!(landed.status, StatusCode::OK, "{}", landed.text);
+    let answer = landed.json();
+    assert_eq!(answer["regime"], "none", "{answer}");
+    let session = answer["session"].as_str().unwrap().to_owned();
+    // The other hosts, for `_vs`.
+    let hosts: Vec<&str> = answer["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(hosts.contains(&SHOP) && !hosts.contains(&WWW), "{hosts:?}");
+    let visitor = set_cookie(&landed, "sc_visitor_shared").expect("the shared visitor cookie");
+    let shared = HashMap::from([("sc_visitor_shared".to_owned(), visitor.clone())]);
+    let signup = server
+        .beacon_from(
+            SHOP,
+            &shared,
+            &japan,
+            Some("127.0.0.1"),
+            view(
+                "pv-journey-2",
+                &format!("http://{SHOP}/signup"),
+                json!({ "referrer": format!("http://{WWW}/") }),
+            ),
+        )
+        .await;
+    assert_eq!(signup.json()["session"], json!(session), "{}", signup.text);
+    let signed = server
+        .beacon_from(
+            SHOP,
+            &shared,
+            &japan,
+            Some("127.0.0.1"),
+            json!({ "kind": "event", "page": "pv-journey-2", "name": "signup" }),
+        )
+        .await;
+    assert_eq!(signed.status, StatusCode::NO_CONTENT);
+    let views = server.rows("vc_pageviews").await;
+    assert_eq!(views.len(), 2);
+    assert_eq!(
+        (views[0]["site"].as_str(), views[1]["site"].as_str()),
+        (Some("www"), Some("shop"))
+    );
+    assert!(
+        views
+            .iter()
+            .all(|v| v["visitor"] == json!(visitor) && v["session"] == json!(session))
+    );
+    assert_eq!(views[0]["entry"], true);
+    assert_eq!(views[0]["utm_campaign"], "winter");
+    assert_eq!(views[0]["country"], "JP");
+    assert_eq!(views[0]["browser"], "Chrome", "WA2.7");
+    assert_eq!(views[0]["device"], "desktop");
+    assert_eq!(views[1]["entry"], false);
+    assert_eq!(
+        views[1]["referrer_host"],
+        Value::Null,
+        "www is the instance's own"
+    );
+    let visitors = server.rows("vc_visitors").await;
+    assert_eq!(visitors.len(), 1);
+    assert_eq!(visitors[0]["first_source"]["campaign"], "winter");
+    let events = server.rows("vc_events").await;
+    assert_eq!(events[0]["session"], json!(session));
+    assert_eq!(server.rows("vc_clicks").await[0]["click_id"], "Cj0KCQwin");
+
+    // The banner's choice: the consent cookie on the base domain, with the shared cookie on.
+    let chose = server
+        .beacon_from(
+            WWW,
+            &shared,
+            &japan,
+            Some("127.0.0.1"),
+            json!({ "kind": "consent", "analytics": true, "advertising": false, "method": "banner",
+                    "url": landing }),
+        )
+        .await;
+    assert_eq!(chose.status, StatusCode::OK, "{}", chose.text);
+    let line = chose
+        .headers
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|l| l.starts_with("vc_consent="))
+        .expect("the consent cookie")
+        .to_owned();
+    assert!(line.starts_with("vc_consent=a1d0;"), "{line}");
+    assert!(
+        line.contains("Domain=example.com") && line.contains("HttpOnly"),
+        "{line}"
+    );
+    let consents = server.rows("vc_consents").await;
+    assert_eq!(consents[0]["method"], "banner");
+    assert_eq!(consents[0]["visitor"], json!(visitor));
+
+    // Regions. From a trusted CDN header: Germany asks first.
+    let germany = [("cf-ipcountry", "DE"), ("x-forwarded-for", "198.51.100.21")];
+    let de = server
+        .beacon_from(
+            WWW,
+            &none,
+            &germany,
+            Some("127.0.0.1"),
+            view("pv-region-de", &landing, json!({ "tz": "Asia/Tokyo" })),
+        )
+        .await;
+    assert_eq!(de.json()["regime"], "opt_in", "{}", de.text);
+    assert_eq!(de.json()["banner"], "full");
+    // The same header from an address that is no proxy is not believed: the time zone decides.
+    let forged = server
+        .beacon_from(
+            WWW,
+            &none,
+            &germany,
+            Some("203.0.113.40"),
+            view("pv-region-tz", &landing, json!({ "tz": "Asia/Tokyo" })),
+        )
+        .await;
+    assert_eq!(forged.json()["regime"], "none", "{}", forged.text);
+    let by_tz = server
+        .beacon_from(
+            WWW,
+            &none,
+            &[],
+            None,
+            view("pv-region-tz2", &landing, json!({ "tz": "Europe/Paris" })),
+        )
+        .await;
+    assert_eq!(by_tz.json()["regime"], "opt_in", "{}", by_tz.text);
+    // Nothing to go by: the unknown-region default, opt_in.
+    let unknown = server
+        .beacon_from(
+            WWW,
+            &none,
+            &[],
+            None,
+            view("pv-region-unknown", &landing, json!({})),
+        )
+        .await;
+    assert_eq!(unknown.json()["regime"], "opt_in", "{}", unknown.text);
+    // The opt_in page views kept no click id: the one from Japan, and the one of the visitor
+    // whose forged header was set aside for their (Tokyo, none) time zone.
+    let clicks = server.rows("vc_clicks").await;
+    assert_eq!(clicks.len(), 2, "{clicks:?}");
+
+    // opt_out with Global Privacy Control (California, from the header's region): counted with
+    // the cookie, the click id not kept, and the opt-out recorded.
+    let california = [
+        ("cf-ipcountry", "US"),
+        ("cf-region-code", "CA"),
+        ("x-forwarded-for", "198.51.100.22"),
+        ("sec-gpc", "1"),
+    ];
+    let ca = server
+        .beacon_from(
+            WWW,
+            &none,
+            &california,
+            Some("127.0.0.1"),
+            view(
+                "pv-region-ca",
+                &format!("http://{WWW}/?gclid=Cj0KCQgpc"),
+                json!({}),
+            ),
+        )
+        .await;
+    assert_eq!(ca.json()["regime"], "opt_out", "{}", ca.text);
+    assert_eq!(ca.json()["banner"], "link");
+    assert_eq!(set_cookie(&ca, "vc_consent").as_deref(), Some("a1d0"));
+    assert!(set_cookie(&ca, "sc_visitor_shared").is_some());
+    assert_eq!(
+        server.rows("vc_clicks").await.len(),
+        2,
+        "no click id with GPC"
+    );
+    let gpc = server.rows("vc_consents").await;
+    assert_eq!(gpc.last().unwrap()["method"], "gpc");
+    assert_eq!(gpc.last().unwrap()["region"], "US-CA");
+
+    // From a GeoIP file.
+    let geoip = server.root.join("city.mmdb");
+    std::fs::write(
+        &geoip,
+        crate::module_seams::mmdb::build(&[([198, 51, 100, 0], 24, "FR", None)]),
+    )
+    .unwrap();
+    server
+        .settings(json!({ "visitor_location": "geoip",
+                          "visitor_geoip_file": geoip.display().to_string() }))
+        .await;
+    let france = server
+        .beacon_from(
+            WWW,
+            &none,
+            &[("x-forwarded-for", "198.51.100.23")],
+            Some("127.0.0.1"),
+            view("pv-region-fr", &landing, json!({ "tz": "Asia/Tokyo" })),
+        )
+        .await;
+    assert_eq!(france.json()["regime"], "opt_in", "{}", france.text);
+    let fr = server.rows("vc_pageviews").await;
+    assert_eq!(fr.last().unwrap()["country"], "FR");
+
+    // A host the visitor cookie does not reach (the shared cookie off: each host its own), joined
+    // by the `_vs` the script adds to a link to it.
+    server
+        .settings(json!({ "shared_visitor_cookie": false, "visitor_location": "none" }))
+        .await;
+    let on_shop = server
+        .beacon_from(
+            SHOP,
+            &none,
+            &[],
+            None,
+            view(
+                "pv-vs-0001",
+                &format!("http://{SHOP}/"),
+                json!({ "tz": "Asia/Tokyo" }),
+            ),
+        )
+        .await;
+    let shop_session = on_shop.json()["session"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} {}", on_shop.status, on_shop.text))
+        .to_owned();
+    assert!(set_cookie(&on_shop, "sc_visitor").is_some(), "host-only");
+    let joined = server
+        .beacon_from(
+            WWW,
+            &none,
+            &[],
+            None,
+            view(
+                "pv-vs-0002",
+                &format!("http://{WWW}/pricing?_vs={shop_session}"),
+                json!({ "tz": "Asia/Tokyo" }),
+            ),
+        )
+        .await;
+    assert_eq!(
+        joined.json()["session"],
+        json!(shop_session),
+        "{}",
+        joined.text
+    );
+    assert_ne!(
+        set_cookie(&joined, "sc_visitor"),
+        set_cookie(&on_shop, "sc_visitor"),
+        "two visitor ids, one session"
+    );
+
+    // The retention service, started as `serve` starts the modules' services, makes today's and
+    // tomorrow's salts as it starts.
+    server.modules.start_services().await;
+    let tomorrow = (chrono::Utc::now() + chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let mut salts = Vec::new();
+    for _ in 0..100 {
+        salts = server.rows("vc_salts").await;
+        if salts.iter().any(|s| s["day"] == json!(tomorrow)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        salts.iter().any(|s| s["day"] == json!(tomorrow)),
+        "{salts:?}"
+    );
+    let services = server.card().await["services"].clone();
+    assert_eq!(services[0]["name"], "retention", "{services}");
+}
+
+#[tokio::test]
+async fn journeys_on_postgres() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    journeys_across_applications(Backend::Postgres, "journey-pg").await;
+}
+
+#[tokio::test]
+async fn journeys_on_sqlite() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    journeys_across_applications(Backend::Sqlite, "journey-sqlite").await;
+}
+
+/// Sustained page views per second through the module's one worker (WA2.12): `TOTAL` beacons
+/// from new visitors, `IN_FLIGHT` at a time, each a page view the webhook decides the regime,
+/// identity, session and source of and stores. Run by hand:
+/// `cargo test -p sc-server --test it visits_module::benchmark -- --ignored --nocapture`.
+async fn benchmark(backend: Backend, tag: &str) {
+    const TOTAL: usize = 2000;
+    const IN_FLIGHT: usize = 16;
+    let server = Arc::new(setup(backend, tag, &[("shop", &["v"])]).await.unwrap());
+    let none = HashMap::new();
+    // Warm: the worker, the key and the day's salt.
+    server
+        .beacon(
+            SHOP,
+            &format!("http://{SHOP}"),
+            &none,
+            view(
+                "pv-warm-000",
+                &format!("http://{SHOP}/"),
+                json!({ "tz": "Asia/Tokyo" }),
+            ),
+        )
+        .await;
+    let started = std::time::Instant::now();
+    let mut tasks = tokio::task::JoinSet::new();
+    let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for _ in 0..IN_FLIGHT {
+        let server = server.clone();
+        let next = next.clone();
+        tasks.spawn(async move {
+            let none = HashMap::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= TOTAL {
+                    break;
+                }
+                let url = format!("http://{SHOP}/p/{}?utm_source=s{}", i % 50, i % 7);
+                let answer = server
+                    .beacon(
+                        SHOP,
+                        &format!("http://{SHOP}"),
+                        &none,
+                        view(
+                            &format!("pv-bench-{i:06}"),
+                            &url,
+                            json!({ "tz": "Asia/Tokyo", "referrer": "https://www.google.com/" }),
+                        ),
+                    )
+                    .await;
+                assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+            }
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        done.unwrap();
+    }
+    let elapsed = started.elapsed();
+    let stored = server
+        .dispatcher
+        .run_code(
+            &server.catalog,
+            "run_js_code",
+            "count",
+            "return await db.vc_pageviews.count();",
+            Attrs::new(),
+            Authority::system("test"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored, json!(TOTAL + 1), "every page view stored");
+    #[allow(clippy::cast_precision_loss)]
+    let rate = TOTAL as f64 / elapsed.as_secs_f64();
+    eprintln!(
+        "visits benchmark ({tag}): {TOTAL} page views in {elapsed:.2?}, {rate:.0}/s, {IN_FLIGHT} in flight"
+    );
+}
+
+#[tokio::test]
+#[ignore = "a benchmark, run by hand"]
+async fn benchmark_page_views_postgres() {
+    if have_npm() {
+        benchmark(Backend::Postgres, "bench-pg").await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "a benchmark, run by hand"]
+async fn benchmark_page_views_sqlite() {
+    if have_npm() {
+        benchmark(Backend::Sqlite, "bench-sqlite").await;
+    }
+}

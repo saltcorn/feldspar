@@ -203,6 +203,16 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
         Ok(shared) => apps.set_shared_session_cookie(shared),
         Err(e) => eprintln!("feldspar: the shared session cookie setting is ignored: {e}"),
     }
+    // Whether visitor ids are shared between applications, and where a
+    // visitor's location comes from (TODO-web-analytics WA1.8, WA1.9).
+    match sc_config::shared_visitor_cookie(&catalog).await {
+        Ok(shared) => apps.set_shared_visitor_cookie(shared),
+        Err(e) => eprintln!("feldspar: the shared visitor cookie setting is ignored: {e}"),
+    }
+    match sc_config::location_source(&catalog).await {
+        Ok(source) => apps.visitor_location().set(source),
+        Err(e) => eprintln!("feldspar: the visitor location setting is ignored: {e}"),
+    }
     match sc_config::session_policy(&catalog).await {
         Ok((hours, persistent)) => {
             apps.set_session_ttl_hours(hours);

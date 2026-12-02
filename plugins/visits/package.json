@@ -1,0 +1,11 @@
+{
+  "name": "@feldspar/visits",
+  "version": "0.1.0",
+  "description": "Visits & conversions: first-party analytics for every application of an instance, and ad conversions reported to the ad platforms from the server.",
+  "main": "index.js",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

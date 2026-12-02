@@ -65,6 +65,13 @@ pub struct AppRequest {
     /// the router set a newly minted one. Empty when there is none (a build's
     /// prerender, a test).
     pub visitor: String,
+    /// The visitor's country (ISO 3166-1) and region (ISO 3166-2, `US-CA`),
+    /// when Settings → Visitors says where to learn them
+    /// (TODO-web-analytics WA1.9): what an Astro page reads as
+    /// `Astro.request.country` and `.region`. `None` when unknown.
+    pub country: Option<String>,
+    /// See [`country`](Self::country).
+    pub region: Option<String>,
     /// Who is looking, from the application's session; `None` for nobody.
     pub user: Option<User>,
     /// The application's own origin, `https://books.example.com` — v1's
@@ -114,6 +121,8 @@ impl AppRequest {
             headers: BTreeMap::new(),
             cookies: BTreeMap::new(),
             visitor: String::new(),
+            country: None,
+            region: None,
             user: None,
             base_url: String::new(),
             csrf_token: String::new(),

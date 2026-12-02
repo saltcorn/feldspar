@@ -132,6 +132,7 @@ async fn the_server_writes_a_complete_project_against_the_apps_own_tables() -> s
         "src/feldspar/hooks.ts",
         "src/feldspar/store.ts",
         "src/feldspar/messages.ts",
+        "src/feldspar/events.ts",
         "src/feldspar/i18n.tsx",
         "src/feldspar/live-react.ts",
         "src/feldspar/schema.sql",
@@ -141,11 +142,11 @@ async fn the_server_writes_a_complete_project_against_the_apps_own_tables() -> s
         assert!(project.join(expected).is_file(), "missing {expected}");
     }
     // 17 project files (`CLAUDE.md` importing `AGENTS.md`, the agent chat
-    // hook, and the two-factor sign-in step and security page) + one page for the app's one table + the ten-file
+    // hook, and the two-factor sign-in step and security page) + one page for the app's one table + the eleven-file
     // runtime (the client, its helper, the hooks, the store, the two halves of
-    // the message runtime, the live-update hooks, the schema, and the two
-    // documents — one for a person, one for a coding agent).
-    assert_eq!(report.files.len(), 28);
+    // the message runtime, the live-update hooks, the browser events, the
+    // schema, and the two documents — one for a person, one for a coding agent).
+    assert_eq!(report.files.len(), 29);
 
     // What a coding agent opening this project finds: a root file pointing at the
     // generated directory, and in it a README and a `schema.sql` describing the
@@ -334,6 +335,7 @@ async fn a_blank_project_directory_scaffolds_into_the_store_root() -> sc_error::
             "src/feldspar/helper.ts",
             "src/feldspar/schema.sql",
             "src/feldspar/messages.ts",
+            "src/feldspar/events.ts",
             "src/feldspar/SKILL.md",
         ]
     );
@@ -413,6 +415,7 @@ async fn the_generated_runtime_is_rewritten_on_build_and_nothing_else_is() -> sc
             "todo/src/feldspar/helper.ts",
             "todo/src/feldspar/schema.sql",
             "todo/src/feldspar/messages.ts",
+            "todo/src/feldspar/events.ts",
             "todo/src/feldspar/SKILL.md",
         ]
     );
@@ -480,6 +483,7 @@ async fn the_update_button_rescaffolds_an_empty_directory_and_re_emits_a_populat
             "todo/src/feldspar/helper.ts",
             "todo/src/feldspar/schema.sql",
             "todo/src/feldspar/messages.ts",
+            "todo/src/feldspar/events.ts",
             "todo/src/feldspar/SKILL.md",
         ]
     );

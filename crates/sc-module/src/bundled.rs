@@ -115,6 +115,12 @@ pub struct BundledModule {
     /// the URL each is served at, because that URL is what the admin registers
     /// with the other service.
     pub webhooks: Vec<String>,
+    /// The scripts it supplies for an application's pages
+    /// (TODO-web-analytics WA1.1) — said on the card before the click, because
+    /// a module that can run in every visitor's browser is one an admin should
+    /// know about first. Nothing runs until one is switched on for an
+    /// application.
+    pub page_scripts: Vec<String>,
     /// What it asks to be allowed to reach. Granted by the install, printed by
     /// the tab beside the button that does it.
     pub permissions: ModulePermissions,
@@ -345,6 +351,7 @@ fn read_manifest(dir: &Path) -> Result<BundledModule> {
         tables,
         services: lines("services")?,
         webhooks: lines("webhooks")?,
+        page_scripts: lines("page_scripts")?,
         permissions,
         unsafe_reason,
         directory: dir.to_path_buf(),
@@ -538,6 +545,24 @@ mod tests {
             "/_feldspar/hooks/payments/events"
         );
         assert!(catalog.get("rss").unwrap().webhooks.is_empty());
+    }
+
+    /// TODO-web-analytics WA1.1: the page scripts a module supplies are listed
+    /// for the card, by name.
+    #[test]
+    fn a_manifest_lists_the_page_scripts_it_supplies() {
+        let visits = r#"{
+            "name": "@feldspar/visits", "language": "javascript", "title": "Visits",
+            "description": "Visits.", "supplies": ["A page script"],
+            "page_scripts": ["collect", "consent"]
+        }"#;
+        let (_dir, catalog) = catalog_of(&[("visits", visits), ("rss", RSS)]);
+        assert!(catalog.issues().is_empty(), "{:?}", catalog.issues());
+        assert_eq!(
+            catalog.get("visits").unwrap().page_scripts,
+            ["collect", "consent"]
+        );
+        assert!(catalog.get("rss").unwrap().page_scripts.is_empty());
     }
 
     #[test]

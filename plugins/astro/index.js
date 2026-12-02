@@ -569,6 +569,10 @@ Everything a visitor sees is rendered on the server.
   \`Astro.response.headers.set("cache-control", "no-store")\`.
 - **Cookies**: \`Astro.cookies.get("name")\` reads the visitor's cookies — all
   but the server's own session and CSRF cookies.
+- **Where the visitor is**: \`Astro.request.country\` (\`"DE"\`) and
+  \`Astro.request.region\` (\`"US-CA"\`), when Settings → Visitors says where
+  the server learns them; \`null\` otherwise. Reading either makes the page the
+  visitor's own, so it is not cached for anybody else.
 - **Errors**: a page that throws is answered by \`src/pages/500.astro\`, if
   there is one, with the error as \`Astro.props.error\` (show its \`message\`
   at most). The failure is still raised as an \`error\` event.
@@ -586,6 +590,13 @@ Everything a visitor sees is rendered on the server.
   \`weights={[80, 20]}\`). A page with an \`<Optimise>\` cannot be prerendered.
   The results are in the tables \`astro_exposures\` and \`astro_conversions\`,
   and in the Analytics UI's *A/B tests* workspace.
+- **Analytics and consent** are the server's business: an admin switches a
+  module's page script on for the application. **Never add a third-party
+  analytics or ad tag** (Google tag, Meta pixel). In a page's \`<script>\`,
+  \`import { track, openConsent } from "feldspar:components"\` and call
+  \`track("signup")\` or \`track("purchase", { value: 30, currency: "EUR" })\`
+  when something worth counting happens, and \`openConsent()\` from a "Privacy
+  choices" link. They do nothing unless a page script listens.
 - **Forms** post back to their page as \`application/x-www-form-urlencoded\` and
   must include \`<Csrf />\` from \`feldspar:components\`. See
   \`src/pages/contact.astro\`.
@@ -674,7 +685,7 @@ declare const Astro: {
   params: Record<string, string | undefined>;
   url: { origin: string; pathname: string; search: string; href: string; searchParams: { get(name: string): string | null; getAll(name: string): string[]; has(name: string): boolean } };
   site?: { origin: string; href: string };
-  request: { method: string; url: string; headers: Headers; formData(): Promise<{ get(name: string): string | null; getAll(name: string): string[] }>; json(): Promise<any>; text(): Promise<string> };
+  request: { method: string; url: string; headers: Headers; formData(): Promise<{ get(name: string): string | null; getAll(name: string): string[] }>; json(): Promise<any>; text(): Promise<string>; country: string | null; region: string | null };
   response: { status: number; headers: Headers };
   cookies: { get(name: string): { value: string; json(): any } | undefined; has(name: string): boolean; set(name: string, value: unknown, options?: { path?: string; maxAge?: number; httpOnly?: boolean; secure?: boolean; sameSite?: string }): void; delete(name: string): void };
   locals: { user: Record<string, any> | null; locale: string; csrfToken: string };
@@ -708,6 +719,12 @@ declare module "feldspar:components" {
   export const Goal: (props: { name: string }) => any;
   /** Count the goal \`name\` for this visitor (after a form posted successfully). */
   export function goal(name: string): Promise<number>;
+  /** In a \`<script>\`: count an event for whatever page script listens (nothing on the server). */
+  export function track(name: string, props?: Record<string, unknown>): void;
+  /** In a \`<script>\`: the visitor's choice, from a consent manager of the site's own. */
+  export function consent(choice: { analytics?: boolean; advertising?: boolean }): void;
+  /** In a \`<script>\`: open the consent choices again (a "Privacy choices" link). */
+  export function openConsent(): void;
   /** An image resized on the server: \`<Image src={imported} alt="…" width={400} />\`. */
   export const Image: (props: {
     src: ImageMetadata | string;

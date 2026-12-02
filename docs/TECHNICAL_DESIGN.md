@@ -15381,6 +15381,389 @@ every created table, unless the operation states them: row history (`history_ena
 refused on a table with row-level security). There is no check in the module's JavaScript: every
 bound is the server's.
 
+### 15.1i Visits & conversions: the core seams (TODO-web-analytics WA1)
+
+The first-party analytics and ad-conversion module (`plugins/visits`, WA2 onwards) needs a few
+things from the server that are not about analytics at all. They are built as generic seams, so
+an existing project needs no change and a server where nothing is switched on serves exactly the
+bytes it did before.
+
+**Module page scripts** (WA1.1). A module exports `page_scripts: { name: { description, source,
+cookies? } }`, or a function of its configuration returning that. The host script reads them
+like `csp` and compiles each `source` with `new Function` (never calling it), so one that does
+not parse as a classic script — an ES module with `import`/`export` — is an issue on the card.
+`sc_module::page_scripts` checks the rest: the name is an identifier (it is part of a URL and of
+the key `<module>:<name>`), the source is at most 32 KiB (it is on every page), and each declared
+cookie is a plain name outside the server's `sc_*` ones. A valid script carries the first 16 hex
+digits of its source's SHA-256. `ModuleServices` reads the set once per reload, so a page never
+pays for reading or hashing it. The installed card lists each script with its key and path. A
+bundled manifest's `page_scripts: [names]` puts them on the catalog card before the install.
+
+**Serving** (WA1.2). `GET /_feldspar/s/<module segment>/<name>.<hash>.js` (a public raw route,
+on every host) answers from that set — no worker call — as `text/javascript`, `nosniff` and
+`public, max-age=31536000, immutable`. The segment is the package name without its scope, as a
+webhook's is. A stale hash, or a script no installed module supplies, is a 404. The path is
+same-origin, so the application's `script-src 'self'` already allows it, and the CSP is not
+touched.
+
+**The application switch** (WA1.3). Like `csp_sources`, nothing runs because a module was
+installed: an application lists the scripts it runs, by key, in its `page_scripts` attribute,
+switched on from the Security tab ("Page scripts"). A save is refused for a key that is not
+`<module>:<name>` or that no loaded module supplies, unless the application already had it — so
+uninstalling a module never makes the next save of an application fail; the stale key adds
+nothing.
+
+**Injection** (WA1.4, `sc-server/src/page_scripts.rs`). In `dispatch_app`, after the framework
+answered (`Framework::handle`), an answer whose content type is `text/html` gets one
+`<script defer src="…">` per enabled, installed script before `</head>`, or just inside `<body>`
+when there is no head. HTML with neither, a fragment, is left alone, as is anything that is not
+HTML, an API provider's answer and a static directory's file. Because it happens after the
+framework, it covers every framework's documents (an SPA's `index.html` and its fallback, an
+Astro page rendered, prerendered or refreshed, a 404 or 500 page, a Saltcorn UI page), and a
+framework's render cache keeps the page as the framework made it. The tag carries, as
+`data-cookie-<name>`, the value of each cookie the script declared and the request has. Such a
+page is the visitor's, so `public` becomes `private` in its `Cache-Control` (`private` is added
+when it had none), and a page whose scripts declare cookies at all says `Vary: Cookie`. The
+page's `ETag` is suffixed `-ps<hash of the tags>`: switching a script on or off, a new version and
+a changed cookie value are each a new tag. A revalidation whose `If-None-Match` carries the
+current suffix has it removed before the framework compares, and the framework's `304` goes back
+with it. A tag from before the change is not stripped, does not match, and gets the new page.
+The visitor's country and region, when the server knows them (WA1.9), are `data-country` and
+`data-region` on every tag, and also make the page `private`.
+
+**What a webhook knows about its request** (WA1.5). `req.app` is `{ name, id, url }` of the
+application whose host the request came to (resolved as a page request is, so a preview the
+caller may not see is `null`), or `null` on the admin host. `req.ip` is the client's address
+through `trusted_proxies`. `req.hosts` lists every host the instance serves by name, lower-case
+and without ports: each base domain, the admin host under each, and each mounted application's
+host. A referrer on any of them is the instance's own. `req.country`/`req.region` come from
+WA1.9 (`null` when the server does not know). The cookie header is still withheld from the
+module. Since WA2.5, `req.app.scripts` also names the receiving module's own page scripts that
+the application has switched on.
+
+**Framework-neutral browser events** (WA1.6). `common_runtime_files` writes
+`<runtime>/events.ts` for every code framework (React, and a module-declared one such as Vue),
+and Astro's `feldspar:components` exports the same three functions for a page's `<script>`:
+`track(name, props?)`, `consent({ analytics?, advertising? })` and `openConsent()`. Each
+dispatches a `feldspar:track` / `feldspar:consent` / `feldspar:open-consent` `CustomEvent` on
+`window` and names no module. With no `window` (on a server) each does nothing. Because a page
+script is `defer`red and comes after the application's own bundle, events sent before it starts
+are also kept, the last 50, in `window.__feldsparEvents`, for it to read on start. The runtime
+README, React's `AGENTS.md`, the Vue and Astro guides and `SKILL.md` say what they are for, and
+that a third-party analytics or ad tag is never added to the project.
+
+**The visitor cookie for a webhook that asks** (WA1.7, `sc-server/src/visitor.rs`). A webhook
+declaring `visitor: true` gets `req.visitor`: the router's visitor id, read exactly as a page's
+(below), or `null`. It may answer `visitor: "keep"`, which mints an id if the request carried
+none and sets the cookie where it is read next, or `"forget"`, which expires it in both scopes.
+The id a `"keep"` would mint is picked before the call and given to the webhook as
+`req.newVisitor` (WA2.5), so it can store the visitor on the request that makes them. A
+webhook that did not declare it is told `null`, and its `visitor` answer is ignored. The cookie
+is the server's, `HttpOnly`, `SameSite=Lax` and a year long. Safari deletes what a script stores
+after a week without a visit, and does not do that to a server's `HttpOnly` cookie.
+
+**A module's own cookies** (WA1.7a). A webhook may declare `cookies: [names]`. Each name must
+start with the module's prefix: its URL segment and `_`, or the prefix up to the first `_` of a
+table the module declares (`vc_` for a module whose tables are `vc_*`). A name that does not is
+an issue on the card and is dropped, so `sc_*`, an application's own cookies and another
+module's are out of reach. `req.cookies` holds only the declared ones the request carried. The
+answer may set them, `{ name: { value, max_age } }`, or expire one, `{ name: null }`. The server
+sets them `HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS, scoped like the visitor cookie: host-only,
+or the base domain while the shared visitor cookie is on. An undeclared name in the answer is
+dropped, and so is a raw `Set-Cookie` header naming a server cookie.
+
+**The shared visitor cookie** (WA1.8). With Settings → Authentication → "Share visitor ids
+between applications" on, the id lives in `sc_visitor_shared` with `Domain=<base domain>`, the
+same base domain the shared session cookie would use. Otherwise it stays in each host's
+`sc_visitor`. It uses a different name because a host-only and a domain cookie of the same name
+are both sent, in no reliable order. Reading prefers the shared cookie while the setting is on
+and the host is under a base domain. A request carrying only a host-only id **adopts** it: the
+id is handed to the page or webhook as it is, and the next response that keeps the visitor sets
+it as the shared cookie, so a running A/B test keeps its arm. A host under no base domain (a
+custom domain) keeps the host-only cookie. With the setting off, the shared cookie is ignored
+and expired by the next response that sets a visitor cookie. Nothing is set by a response that
+does not keep the visitor (a framework's `keeps_visitor`, a webhook's `"keep"`), so an instance
+that uses neither sets the cookies it always did. The setting is live, and nobody is signed out.
+A framework's or a webhook's `Set-Cookie` for an `sc_*` name (or the shared session cookie's) is
+dropped.
+
+**The visitor's country and region** (WA1.9, `sc-server/src/location.rs`). Settings → Visitors
+→ "Visitor location" is one of three:
+- `none`, the default.
+- `header`: two settings name the headers. They default to Cloudflare's `cf-ipcountry` and
+  `cf-region-code`; CloudFront's are `cloudfront-viewer-country` and
+  `cloudfront-viewer-country-region`. The headers are believed only when the socket's peer is in
+  `trusted_proxies`.
+- `geoip`: a MaxMind DB file the admin provides (GeoLite2 or DB-IP Lite, Country or City), read
+  with the `maxminddb` crate and looked up by the client's address through the trusted proxies.
+
+A save naming a file that does not open as a MaxMind DB is refused. Each lookup compares the
+file's modification time with the one it was read at, so replacing the file takes effect without
+a restart. A file that stops reading keeps the last good one and logs once. Nothing is
+downloaded. The country is ISO 3166-1 alpha-2; `XX` and anything that is not two letters is no
+country. The region is ISO 3166-2: a bare subdivision (`CA`, as both CDNs send it) gets the
+country put in front. The result reaches webhooks (`req.country`, `req.region`), the
+server-render binding and so Astro (`Astro.request.country`/`.region`, which make the page the
+visitor's own), and the page-script tag.
+
+**The visitor of a write** (WA1.10). `sc_catalog::Origin` and `Principal` carry `visitor`, the
+id the request's cookie holds. A write is not a reason to mint one, so a request with no cookie
+carries `None`. The router puts it on the origin of every application request, so it travels as
+`app` and `session` do: onto the event a write raises, through a stored workflow run, and into a
+module action's argument as `visitor`. It is `null` for a webhook, a schedule or a service.
+Code-body bindings are unchanged: a new free name there could collide with a body's own `const
+visitor`. A field default may call the new formula function `visitor()`. It is a language
+built-in, called with no argument and hoisted like `predict`. `fill_defaults` binds it from the
+insert's origin, and anywhere nothing binds it, it is `null`. Being a call, it is never confused
+with a column called `visitor`, so `orders.visitor` can default to `visitor()`.
+
+#### The module: tables, and regions and regimes (WA2.1–WA2.3)
+
+`plugins/visits` (`@feldspar/visits`, "Visits & conversions") is an ordinary bundled JavaScript
+module with no dependencies. Its manifest asks for the network hosts its destinations will need
+(`graph.facebook.com`, `googleads.googleapis.com`, `oauth2.googleapis.com`) by name. Its
+webhook, page scripts, service and actions are added to the manifest by the items that build
+them (WA2.5 onwards).
+
+**Tables** (`tables.js`), all `min_role_read`/`min_role_write` admin:
+- `vc_visitors`: one row per cookie-identified visitor (`visitor` unique), with `first_source`
+  and `fbp`. The user is `user_id → users`, not `user`, which is a reserved word in SQL.
+- `vc_clicks`: the ad click ids, unique on `(visitor, kind, click_id)` so a repeated beacon adds
+  nothing, with `fbc` beside an `fbclid`.
+- `vc_pageviews`: `page_id` unique, indexed by time, by application and time, by session and
+  time, by visitor and time, and by identity and time (the cookieless session lookup).
+- `vc_events`: the page view it happened on is `pageview`, its `page_id`.
+- `vc_consents`: each choice, with the regime, region and `method` (`banner`, `api`, `gpc`).
+- `vc_salts`: `day` unique and required, with the permanent hashing key on day `key`; the salt
+  is a secret column.
+
+The module's tables never reference each other. Retention (WA2.9) deletes page views, events and
+clicks by age, in batches, and a foreign key would make the order of those deletes matter.
+`clicks.js` holds the click-id parameters, the platform and the source/medium each implies
+(WA2.6), and Meta's `fbc` (`fb.1.<ms>.<fbclid>`) and `fbp` (`fb.1.<ms>.<10 digits>`).
+
+**Regions and regimes** (`regions.js`). The rules are one module setting, `regions`, a textarea
+with one rule per line: `codes = regime`. A code is an ISO 3166-2 region, an ISO 3166-1 country,
+a group (`@eu`, `@eea`, `@us_privacy_states`) or `*`. A later line wins for a code it repeats.
+Empty means the defaults: `@eea GB CH = opt_in`, `@us_privacy_states = opt_out`, `* = none`.
+`@eea` includes the ISO codes GeoIP gives the EU's outlying parts (`AX`, `GF`, `GP`, `MF`, `MQ`,
+`RE`, `YT`). `@us_privacy_states` is the one list of US states with a comprehensive privacy law.
+A line the module cannot read is left out whole, and the module's `onLoad` fails with every
+problem, which puts them on the card.
+
+A visitor's regime is the rule for the region, else the country, else `*`. Two cases need a
+decision beyond that order:
+- **A known country with an unknown region.** If the rules name regions of that country, the
+  strictest regime any of them (or the country's own fallback) gives applies, since the visitor
+  may be in any of them. So a US visitor located by country only is `opt_out`, not `none`.
+- **No country at all**, or rules with no `*` that do not name the country: the
+  `unknown_region` setting decides, `opt_in` by default.
+
+The location is the server's (WA1.9) when it gives a country; a region of another country is
+dropped. Otherwise it is the country of the browser's IANA time zone, which never gives a region.
+`timezones.js` maps zones to countries. It is generated by `scripts/timezones.mjs` from the
+system's tzdata (`zone.tab`, plus the links in `tzdata.zi` that browsers still report, such as
+`Asia/Calcutta`).
+
+#### What each regime allows, the beacons' webhook, sessions and sources (WA2.4–WA2.6)
+
+**Two additions to the webhook seam** (WA1.5, WA1.7), both generic:
+- `req.newVisitor`. For a webhook that declared `visitor: true` and a request with no visitor id,
+  this is the id a `visitor: "keep"` answer sets. The server picks it before the call
+  (`sc-server/src/webhooks.rs`), so a beacon that makes a visitor can store their id on its own
+  row. Otherwise the first page view of every visitor would be stored without an id.
+- `req.app.scripts`. These are the names of the receiving module's page scripts that the
+  application switched on, taken from its `page_scripts` keys. Other modules' keys are not shown.
+
+**What a regime allows** (`consent.js`). For one beacon, `permissions` takes four inputs: the
+regime, the visitor's choice (the `vc_consent` cookie, `a1d0`: analytics yes, advertising no), the
+`Sec-GPC` and `DNT` headers, and the settings. It answers with five values:
+- `count`: `cookie`, `cookieless` or `none`;
+- `identify`: whether the visitor cookie may be used;
+- `advertising`: click ids, `fbp`, and later sending conversions;
+- `banner`: `full`, `link` or none;
+- whether GPC and DNT were honoured.
+
+How each regime decides:
+
+| | before a choice | after a choice |
+|---|---|---|
+| `opt_in` | counting follows `before_consent` (`cookieless`, the default, or `none`), and nothing else | what the visitor accepted |
+| `opt_out` | everything | what the visitor kept; GPC always removes advertising, and is recorded once as a `gpc` choice (the cookie is set to `a?d0`) |
+| `none` | everything, with no banner | what the visitor kept |
+
+- **Advertising alone allows the visitor cookie.** A click id is kept for the visitor who
+  clicked, so it needs to know who that is.
+- **Do Not Track** has a setting per regime, off by default. Where it is honoured it counts as a
+  refusal of both until a choice. In `opt_in` it also stops cookieless counting.
+
+**The webhook** (`collect.js`, `e`, `visitor: true`, `cookies: ["vc_consent"]`). The page script
+(WA2.8) sends JSON as `text/plain`, one beacon per request.
+
+The webhook answers `204` with nothing to all of these:
+- a request on no application;
+- an `Origin` whose host and port are not the application's;
+- a body over 4 KiB;
+- an application without the script `v` switched on;
+- a crawler, or no user agent (the list is the Astro module's, and a Node test keeps the two
+  equal);
+- a page on another host;
+- an excluded path or IP or CIDR block;
+- a body that is not a beacon.
+
+The kinds:
+- `pageview` stores the page view (once per `page_id`), the visitor's row and the click ids.
+  What is stored follows the permissions.
+- `leave` raises engaged time and scroll depth to the largest reported so far.
+- `event` is stored on its page view, with that page view's visitor and session.
+- `consent` records the choice in `vc_consents` and sets `vc_consent` for `consent_days` (182 by
+  default). The visitor cookie is kept, or forgotten when both are refused. The landing page's
+  URL and referrer, which the script held until a choice, become the visitor's first source,
+  and its click ids are stored if advertising was accepted.
+
+An accepted `pageview` or `consent` is answered `200` with
+`{ session, regime, banner, consent, advertising }`, `no-store`, which the script needs for the
+next beacon.
+
+**Identity** (`identity.js`). With the cookie, the row keeps the visitor id, and its `identity`
+is `HMAC-SHA256(key, id)`. Cookieless, the identity is `SHA-256(day's salt, IP, user agent)`;
+with `fingerprinting: extended` it also takes the languages, the time zone and the screen width.
+Both are cut to 32 hex digits. The key is the `vc_salts` row with day `key`. Each salt is made
+the first time it is needed, and whichever beacon stored it first wins (`day` is unique). A worker
+caches what it has read.
+
+**Sessions** (`sessions.js`). The first of these that holds:
+1. the session the script holds;
+2. a `_vs` link parameter;
+3. the visitor's last page view (by visitor id, or by identity when cookieless);
+4. cookieless, within the timeout after midnight UTC, the previous day's identity;
+5. otherwise a new session, whose page view is the `entry`.
+
+Steps 1 and 2 hold only if the session had a page view within the timeout (`session_minutes`,
+30 by default). Its id is 128 random bits.
+
+**Sources** (`sources.js`). Each page view keeps its source fields:
+- its `utm_*`;
+- the extra parameters `keep_params` names (Google's ValueTrack and Meta's URL parameters by
+  default);
+- the click platform;
+- an external referrer, split into host and path. A referrer on one of `req.hosts` is internal
+  and not kept.
+
+`sourceOf(row)` derives a session's source from its entry page view: the `utm_*` first, then a
+click id, then the referrer (`organic` for a search engine, `social` for a social network,
+`referral` for anything else), and otherwise `(direct)`. The visitor's first source keeps the
+platform and kind of each click, never the click id.
+
+#### Devices, the page scripts, the service and the settings (WA2.7–WA2.12)
+
+**Devices** (`useragent.js`). Each page view keeps a `browser`, an `os` and a `device`
+(`desktop`, `mobile`, `tablet` or `other`): names only, never versions or models. Chromium sends
+the low-entropy client hints (`Sec-CH-UA`, `-Mobile`, `-Platform`) on every HTTPS request and
+freezes its user agent string, so the hints win where they are sent. The string decides the rest:
+Firefox, Safari, plain HTTP, and the in-app browsers (Facebook, Instagram, TikTok), whose hints
+say Chrome. An iPad in desktop mode says it is a Mac and is counted as one.
+
+**The page script `v`** (`pagescript.js`). It is written as a function, `visits(options)`, and
+served as `(function text)(options)`, with its comment lines and indentation removed. This lets
+the Node tests run the same function on a fake page whose beacons the real webhook answers
+(`test/fake-page.mjs`). The options come from the settings (outbound links, downloads and their
+extensions), so a new setting is a new hash and a new URL. The script is 5.2 KB as served
+(2.1 KB gzipped, 3.9 KB through a minifier); the server does not minify it.
+
+- **Page views:** one on load. An SPA navigation is a `pushState`, `replaceState` or `popstate`
+  that changes the path or the query; a change of the hash alone is not one. Each SPA page view
+  sends a `leave` for the page before it.
+- **Engagement:** time counts only while the page is visible. A `leave` is sent whenever the page
+  is hidden; the server keeps the largest value it is told.
+- **Events:** `feldspar:track`, and those sent before the script started (read from
+  `window.__feldsparEvents`), wait for their page view to be stored before they are sent.
+- **Transport:** a beacon that needs an answer (`pageview`, `consent`) goes by `fetch` with
+  `keepalive`; the others by `sendBeacon`. Both are `text/plain`, so neither has a preflight.
+- **Consent:** `feldspar:consent` is sent with the landing URL and referrer the script still
+  holds. A category it does not give keeps its current value.
+- **Other hosts:** the answer to an identifiable visitor names the instance's other hosts. A click
+  on a link to one of them gets `_vs=<session>` added to the link. A landing URL's `_vs` is sent,
+  then taken off the address bar with the original `replaceState`, so removing it is not a
+  navigation.
+- **When it does nothing:** under `navigator.webdriver`, on a local or non-HTTP address, and a
+  second time on the same page.
+- **What it shares:** each answer is kept in `window.__feldsparVisits` and announced as
+  `feldspar:visits`, which the banner reads.
+
+**The banner `consent`** (`banner.js`). It is the module's second page script and needs `v`.
+- **What it draws:** it uses a closed shadow root and a constructed stylesheet
+  (`adoptedStyleSheets`), so no CSP change is needed. A browser without constructed stylesheets
+  (Safari before 16.4) gets no banner and stays counted as its regime allows before a choice.
+- **By regime:** `banner: "full"` (`opt_in` without a choice) draws the two categories, unticked,
+  with Reject all and Accept all in the same style, and Save choices. `"link"` (`opt_out`) draws a
+  "Your privacy choices" button that opens the same panel with the choice in force ticked.
+  `data-feldspar-consent` elements and `openConsent()` open the panel in any regime.
+- **A choice:** it is dispatched as `feldspar:consent` with `method: "banner"`, and `v` sends it.
+  The webhook's answer closes the banner.
+- **Settings:** the texts are a textarea of `<language>.<key> = text` lines over the English
+  defaults, and the page's `lang` attribute picks the language. Colours are accepted only as hex,
+  a name, or `rgb()`/`hsl()`, so a setting cannot break out of the stylesheet. A malformed text
+  line is an issue on the card.
+- **No cookie on the tag:** neither script declares a cookie, so the page-script tag carries
+  none and pages stay cacheable. Each script learns the choice from the webhook's answer.
+
+**The service `retention`** (`retention.js`). It sweeps when it starts and then every hour:
+- it makes today's and tomorrow's salts, and deletes salts older than two days. The `key` row
+  sorts after every date, so no cut-off reaches it;
+- it deletes page views and events after `retention_days` (400), click ids after `click_days`
+  (90 at most) and consent records after `consent_days` plus 365.
+
+Deletes go oldest first, as `where(created_at < cut-off).orderBy("id").limit(500).delete()`,
+up to 100 batches per table per sweep. Each call stays under the row cap, and a backlog is
+cleared over the following hours.
+
+**Settings (WA2.11) and the card.** The settings form has five steps: Regions, Consent,
+Collection (`session_minutes`, `fingerprinting`, `keep_params`, the exclusions, outbound links,
+downloads and their extensions), Retention and Banner.
+
+The card's warnings needed a small generic seam. A page-script declaration may say what the
+instance should have: `needs: ["shared_visitor_cookie", "visitor_location"]`
+(`sc_module::PAGE_SCRIPT_NEEDS`; any other value is an issue on the card).
+`ModuleServices::page_script_warnings` reads the applications that switched each script on and
+the two server settings, and `sc_module::setup_warnings` turns them into sentences that are
+appended to the card's `issues`. There are two warnings:
+- the script is on in more than one application while the shared visitor cookie is off;
+- the script is on and no location source is configured.
+
+**Tests (WA2.12).**
+- **Node, `plugins/visits/test/` (81 tests):** user agents of real browsers; the page script and
+  the banner on the fake page, answered by the real webhook (SPA navigation, engagement, events,
+  outbound links and downloads, `_vs`, automation, the held landing page, every banner path);
+  retention.
+- **Server, `crates/sc-server/tests/visits_module.rs`, on Postgres and SQLite:** the tags on the
+  pages and the script served; the card's warnings appearing and going; an ad click with `utm_*`
+  and a `gclid` landing on one application and a sign-up on another under the base domain as one
+  visitor and one session whose source is the campaign; the region from a trusted header (a
+  forged one is ignored), a GeoIP file, the time zone and the unknown-region default; `opt_out`
+  with GPC; a host the cookie does not reach joined by `_vs`; the banner's choice as a
+  base-domain `vc_consent`; and the service's salts.
+- **What is not covered:** the applications in the server test are static `code` bundles. The
+  beacons do not depend on the framework, and WA1.11 already tests the tag on React, Astro and
+  Saltcorn UI pages. Custom domains are not routable in this build, so a "host the cookie does
+  not reach" is a second subdomain with the shared cookie off.
+
+**Benchmark.** `visits_module::benchmark_page_views_*` is ignored by default; run it with
+`--ignored --nocapture`. It sends 2,000 page views from new visitors, 16 in flight, through the
+module's one worker, against a debug build of the server, on this development machine
+(2026-12-02):
+
+| Database | Page views / s |
+|---|---|
+| Postgres | 322 |
+| SQLite | 369 |
+
+Each page view costs about seven database round trips: a salt or key read (cached), the session
+lookups, the unique-key check and insert, and the visitor row. These figures are a floor rather
+than a capacity, since a release build and a pool sized for the load would both be faster. They
+are well above what a single instance's traffic needs, so the Rust ingest path (decision 8)
+stays a follow-up.
+
 ### 15.2 Python: one interpreter, code bodies and plugin modules (`sc-python`)
 
 The second adapter. It is small for a reason that is structural rather than lucky: the JavaScript

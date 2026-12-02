@@ -9,6 +9,15 @@
 //! opens, and it is opened on the shop's own host. A webhook answers `POST`
 //! unless it declares `methods`; `GET` is the only other.
 //!
+//! A webhook is told what the server knows about the request beside what was
+//! sent (TODO-web-analytics WA1.5): `req.app`, the application whose host it
+//! came to (`null` on the admin host); `req.ip`, the client's address through
+//! the trusted proxies; `req.hosts`, every host the instance serves; and
+//! `req.country`/`req.region` when Settings → Visitors says where a visitor's
+//! location comes from (WA1.9). A webhook that declared them is also given the
+//! visitor id and its module's own cookies, and may answer with them (WA1.7,
+//! WA1.7a; [`sc_module::webhooks`] says how); the cookies are set here.
+//!
 //! The request carries no session and is checked against no CSRF token: it
 //! comes from a provider's server, not a browser, and a webhook authenticates by
 //! verifying the provider's signature over the raw body itself. What the server
@@ -27,7 +36,8 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path as AxumPath, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use sc_module::{WEBHOOK_MAX_BODY, WebhookRequest};
+use axum_extra::extract::CookieJar;
+use sc_module::{VisitorAnswer, WEBHOOK_MAX_BODY, WebhookRequest};
 use sc_ratelimit::Rate;
 
 use crate::router::{AppState, json_error, parse_query, request_client_ip};
@@ -50,6 +60,8 @@ pub const WEBHOOK_RATE: Rate = Rate {
 const WITHHELD: &[&str] = &["cookie", "authorization", "x-csrf-token", "csrf-token"];
 
 /// `POST` (or `GET`) `/_feldspar/hooks/{module}/{name}`.
+// Axum extractors, one per thing the request carries.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn hook(
     State(state): State<AppState>,
     AxumPath((module, name)): AxumPath<(String, String)>,
@@ -57,6 +69,7 @@ pub(crate) async fn hook(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    jar: CookieJar,
     body: Bytes,
 ) -> Response {
     serve(
@@ -68,12 +81,15 @@ pub(crate) async fn hook(
         method,
         &uri,
         headers,
+        &jar,
         body,
     )
     .await
 }
 
 /// `POST` (or `GET`) `/_feldspar/hooks/{module}/{name}/{*rest}`.
+// Axum extractors, one per thing the request carries.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn hook_rest(
     State(state): State<AppState>,
     AxumPath((module, name, rest)): AxumPath<(String, String, String)>,
@@ -81,10 +97,11 @@ pub(crate) async fn hook_rest(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    jar: CookieJar,
     body: Bytes,
 ) -> Response {
     serve(
-        &state, &module, &name, rest, peer, method, &uri, headers, body,
+        &state, &module, &name, rest, peer, method, &uri, headers, &jar, body,
     )
     .await
 }
@@ -99,9 +116,12 @@ async fn serve(
     method: Method,
     uri: &Uri,
     headers: HeaderMap,
+    jar: &CookieJar,
     body: Bytes,
 ) -> Response {
-    if let Some(ip) = request_client_ip(state, peer.map(|p| p.0.0), &headers)
+    let peer_addr = peer.map(|p| p.0.0);
+    let client_ip = request_client_ip(state, peer_addr, &headers);
+    if let Some(ip) = client_ip
         && let Err(limited) = sc_ratelimit::global().hit(&format!("webhook:{ip}"), WEBHOOK_RATE)
     {
         let secs = limited.retry_after_secs();
@@ -125,6 +145,13 @@ async fn serve(
     let Some(modules) = state.apps.modules() else {
         return json_error(StatusCode::NOT_FOUND, "this server runs no modules");
     };
+    // The visitor (WA1.7) and the request's cookies other than the server's
+    // own (WA1.7a): the module is handed only what its webhook declared.
+    let visitor = crate::visitor::Visitor::of(state, &headers, jar);
+    let location = crate::router::visitor_location(state, &headers, peer_addr, client_ip);
+    // The id a "keep" answer sets, decided before the call so that a request
+    // with none is told it (`req.newVisitor`, WA2.5) and the cookie holds it.
+    let next_visitor = visitor.id_or_new();
     let request = WebhookRequest {
         method: method.as_str().to_owned(),
         headers: headers
@@ -135,6 +162,23 @@ async fn serve(
         query: parse_query(uri),
         rest,
         body: body.to_vec(),
+        // What the server knows about the request (TODO-web-analytics WA1.5):
+        // the application whose host it came to (the cookie is read for a
+        // preview's sake and still withheld from the module), the client's
+        // address through the trusted proxies, the instance's hosts, and where
+        // the visitor is (WA1.9).
+        app: crate::router::webhook_app(state, &headers, jar),
+        ip: client_ip.map(|ip| ip.to_string()),
+        hosts: crate::router::instance_hosts(state, &headers),
+        country: location.country,
+        region: location.region,
+        visitor: visitor.id().map(str::to_owned),
+        new_visitor: visitor.id().is_none().then(|| next_visitor.clone()),
+        cookies: jar
+            .iter()
+            .filter(|c| !crate::router::sets_server_cookie(c.name()))
+            .map(|c| (c.name().to_owned(), c.value().to_owned()))
+            .collect(),
     };
     match modules.webhook(module, name, request).await {
         Ok(Some(answer)) => {
@@ -142,8 +186,34 @@ async fn serve(
             *response.status_mut() =
                 StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             for (k, v) in answer.headers {
+                // A module sets cookies through `cookies` and `visitor`, which
+                // the server scopes; a `Set-Cookie` of the server's own is
+                // dropped (WA1.8).
+                if k.eq_ignore_ascii_case("set-cookie") && crate::router::sets_server_cookie(&v) {
+                    continue;
+                }
                 if let (Ok(k), Ok(v)) = (HeaderName::try_from(k), HeaderValue::from_str(&v)) {
                     response.headers_mut().insert(k, v);
+                }
+            }
+            let secure = state.secure_cookies;
+            let mut cookies: Vec<axum_extra::extract::cookie::Cookie<'static>> =
+                match answer.visitor {
+                    Some(VisitorAnswer::Keep) => visitor.keep(&next_visitor, secure),
+                    Some(VisitorAnswer::Forget) => visitor.forget(),
+                    None => Vec::new(),
+                };
+            for cookie in answer.cookies {
+                cookies.push(crate::visitor::module_cookie(
+                    &cookie.name,
+                    cookie.set,
+                    visitor.shared_domain(),
+                    secure,
+                ));
+            }
+            for cookie in cookies {
+                if let Ok(value) = HeaderValue::from_str(&cookie.encoded().to_string()) {
+                    response.headers_mut().append(header::SET_COOKIE, value);
                 }
             }
             response

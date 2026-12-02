@@ -411,7 +411,19 @@ fn the_payments_module_ships_and_may_reach_only_its_adapters_hosts() {
 /// no `node`. (The live Stripe test skips itself without a key.)
 #[test]
 fn the_payments_modules_own_tests_pass() {
-    let dir = catalog().get("payments").expect("ships").directory.clone();
+    own_tests_pass("payments");
+}
+
+/// The visits module's own Node tests (TODO-web-analytics WA2): regions, consent, sessions,
+/// sources and the beacons' webhook over an in-memory db — run here so `cargo test` runs them.
+#[test]
+fn the_visits_modules_own_tests_pass() {
+    own_tests_pass("visits");
+}
+
+/// Run a bundled module's `test/*.test.mjs` with `node --test`, skipped where there is no `node`.
+fn own_tests_pass(id: &str) {
+    let dir = catalog().get(id).expect("ships").directory.clone();
     let tests: Vec<std::path::PathBuf> = std::fs::read_dir(dir.join("test"))
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -426,7 +438,7 @@ fn the_payments_modules_own_tests_pass() {
     {
         Ok(output) => output,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("the payments module's tests: skipped, there is no `node`");
+            eprintln!("the {id} module's tests: skipped, there is no `node`");
             return;
         }
         Err(e) => panic!("could not run node: {e}"),

@@ -716,7 +716,9 @@ fn build_script(call: &FormulaCall, value_mode: bool) -> Result<String> {
         .filter_map(|key| key.split('(').next())
         .collect();
     for ident in &free.idents {
-        if hoisted_fns.contains(ident.as_str()) {
+        // A column of the same name is still bound: `visitor` beside a
+        // `visitor()` is the column.
+        if hoisted_fns.contains(ident.as_str()) && !call.row.contains_key(ident) {
             continue;
         }
         let value = binding_for(call, ident)?;
@@ -744,6 +746,9 @@ fn build_script(call: &FormulaCall, value_mode: bool) -> Result<String> {
         consts.push_str(&format!("const {binding} = __b[{quoted}];\n"));
         if let Some(value) = call.row.get(&key) {
             bindings.insert(key.clone(), value_to_script_json(value));
+        } else {
+            // `visitor()` where the caller bound none: null (WA1.10).
+            bindings.insert(key.clone(), serde_json::Value::Null);
         }
         hoisted.insert(key, binding);
     }
@@ -791,7 +796,7 @@ fn collect_hoisted(
     keys: &mut std::collections::BTreeSet<String>,
 ) {
     if let Some(key) = crate::analyze::hoisted_call_key(ast)
-        && row.contains_key(&key)
+        && (row.contains_key(&key) || key == crate::analyze::VISITOR_CALL)
     {
         keys.insert(key);
         return;
@@ -942,6 +947,27 @@ mod tests {
         ]);
         let out = DenoEvaluator::new().eval_value(c).await.unwrap();
         assert_eq!(out, serde_json::json!("<h1>hi</h1>"));
+    }
+
+    #[tokio::test]
+    async fn visitor_is_the_bound_id_or_null() {
+        let ev = DenoEvaluator::new();
+        let mut c = call("visitor()", Operation::Insert);
+        c.row = BTreeMap::from([(
+            crate::analyze::VISITOR_CALL.to_owned(),
+            Value::Text("0123456789abcdef0123456789abcdef".to_owned()),
+        )]);
+        assert_eq!(
+            ev.eval_value(c).await.unwrap(),
+            serde_json::json!("0123456789abcdef0123456789abcdef")
+        );
+        // Nothing bound (no request, or a caller that binds none): null.
+        let c = call("visitor()", Operation::Insert);
+        assert_eq!(ev.eval_value(c).await.unwrap(), serde_json::Value::Null);
+        // A column of the same name beside it is the column.
+        let mut c = call("visitor ?? visitor()", Operation::Insert);
+        c.row = BTreeMap::from([("visitor".to_owned(), Value::Text("given".to_owned()))]);
+        assert_eq!(ev.eval_value(c).await.unwrap(), serde_json::json!("given"));
     }
 
     #[tokio::test]

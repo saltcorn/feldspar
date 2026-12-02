@@ -257,6 +257,11 @@ pub struct Event {
     /// formula sees as `session.id`. `None` for a signed-in caller and for
     /// anybody with no guest session.
     pub session: Option<String>,
+    /// The browser's **visitor id** (TODO-web-analytics WA1.10): the visitor
+    /// cookie of the request that raised it, what an action's argument sees as
+    /// `visitor`. `None` for an event no browser request raised (a schedule, a
+    /// webhook, a service) and for a request that carried no visitor cookie.
+    pub visitor: Option<String>,
     /// The changeset of the write that raised it (§14.12), which the writes
     /// of the triggers it fires join: the user's edit and its trigger's
     /// follow-up are one action. `None` for an event no changeset led to.
@@ -285,6 +290,7 @@ impl Event {
             chain: Vec::new(),
             app: None,
             session: None,
+            visitor: None,
             changeset: None,
             system: false,
         }
@@ -460,6 +466,7 @@ impl Event {
         self.chain = caller.chain().to_vec();
         self.app = caller.app().cloned();
         self.session = caller.session().map(str::to_owned);
+        self.visitor = caller.visitor().map(str::to_owned);
         self.changeset = caller.changeset().cloned();
         self
     }
@@ -475,6 +482,7 @@ impl Event {
     pub fn from_origin(mut self, origin: Origin) -> Event {
         self.app = origin.app;
         self.session = origin.session;
+        self.visitor = origin.visitor;
         self
     }
 
@@ -485,6 +493,7 @@ impl Event {
         Origin {
             app: self.app.clone(),
             session: self.session.clone(),
+            visitor: self.visitor.clone(),
             ..Origin::default()
         }
     }

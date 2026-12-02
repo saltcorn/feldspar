@@ -308,6 +308,7 @@ async fn the_schema_is_rewritten_on_every_build() -> sc_error::Result<()> {
             "staff/src/feldspar/helper.ts",
             "staff/src/feldspar/schema.sql",
             "staff/src/feldspar/messages.ts",
+            "staff/src/feldspar/events.ts",
             "staff/src/feldspar/SKILL.md",
             "staff/src/feldspar/graphql.ts",
             "staff/src/feldspar/schema.graphql",

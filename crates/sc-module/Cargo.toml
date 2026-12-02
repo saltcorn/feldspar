@@ -36,6 +36,8 @@ deno-host = [
 ]
 
 [dependencies]
+# The hash in a page script's URL (`page_scripts`), which changes with its source.
+sha2.workspace = true
 # `npm` for module installs, started the one way (H4).
 sc-proc.workspace = true
 # A target operation's files arrive base64-encoded, since a keystore is bytes
@@ -156,6 +158,8 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 sc-expr = { workspace = true, features = ["eval"] }
 sc-db.workspace = true
 sc-db-postgres.workspace = true
+# SQLite, for the bundled visits module's tables on both databases.
+sc-db-sqlite.workspace = true
 # The file store a scaffolded application's project is written into, for the
 # bundled Vue module's end-to-end test.
 sc-files.workspace = true

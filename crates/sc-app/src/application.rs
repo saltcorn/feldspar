@@ -470,6 +470,12 @@ pub const API_TOKEN_MIN_ROLE_ATTRIBUTE: &str = "api_token_min_role";
 /// admin has switched on, each `<module>:<name>` (TODO-payments P1.4).
 pub const CSP_SOURCES_ATTRIBUTE: &str = "csp_sources";
 
+/// The attribute listing the page scripts an application's admin has switched
+/// on, each `<module>:<name>` (TODO-web-analytics WA1.3): the server adds a
+/// `<script defer>` for each to every HTML page the application serves. A key
+/// whose module is not installed adds nothing.
+pub const PAGE_SCRIPTS_ATTRIBUTE: &str = "page_scripts";
+
 /// The name of the directive that says who may frame an application.
 pub const FRAME_ANCESTORS: &str = "frame-ancestors";
 
@@ -831,6 +837,25 @@ impl Application {
             .unwrap_or_default()
     }
 
+    /// The page scripts switched on for this application, by key
+    /// ([`PAGE_SCRIPTS_ATTRIBUTE`]), in the order the admin listed them.
+    pub fn page_scripts(&self) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for key in self
+            .attributes
+            .get(PAGE_SCRIPTS_ATTRIBUTE)
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_str)
+        {
+            if !keys.iter().any(|k| k == key) {
+                keys.push(key.to_owned());
+            }
+        }
+        keys
+    }
+
     /// Whether the application accepts API tokens ([`API_TOKENS_ATTRIBUTE`]).
     pub fn api_tokens_enabled(&self) -> bool {
         self.attributes
@@ -985,6 +1010,22 @@ mod tests {
         assert_eq!(app.csp_sources(), ["@feldspar/payments:stripe"]);
         let none = Application::new("Shop", "shop", FrameworkRef::new("none"));
         assert!(none.csp_sources().is_empty());
+    }
+
+    #[test]
+    fn an_application_lists_the_page_scripts_switched_on_for_it_once_each() {
+        let app = Application::new("Shop", "shop", FrameworkRef::new("none")).attribute(
+            PAGE_SCRIPTS_ATTRIBUTE,
+            serde_json::json!([
+                "@feldspar/visits:collect",
+                7,
+                "@feldspar/visits:collect",
+                "a:b"
+            ]),
+        );
+        assert_eq!(app.page_scripts(), ["@feldspar/visits:collect", "a:b"]);
+        let none = Application::new("Shop", "shop", FrameworkRef::new("none"));
+        assert!(none.page_scripts().is_empty());
     }
 
     /// An application created while the admin UI was on the base domain keeps

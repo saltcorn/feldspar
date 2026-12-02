@@ -122,6 +122,24 @@ type CspSuggestion = ListModulesResponse["modules"][number]["csp_sources"][numbe
   module: string;
 };
 
+/** A page script of an installed module (TODO-web-analytics WA1.3). */
+type PageScript = ListModulesResponse["modules"][number]["page_scripts"][number] & {
+  module: string;
+};
+
+/** Every installed module's page scripts. */
+function pageScriptsOf(listing: ListModulesResponse): PageScript[] {
+  return listing.modules.flatMap((m) =>
+    m.page_scripts.map((s) => ({ ...s, module: m.name })),
+  );
+}
+
+/** The page scripts switched on for an application, from its attributes. */
+function enabledPageScriptsOf(attributes: unknown): string[] {
+  const raw = attributesOf(attributes).page_scripts;
+  return Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string") : [];
+}
+
 /** Every installed module's content-security suggestions. */
 function cspSuggestionsOf(listing: ListModulesResponse): CspSuggestion[] {
   return listing.modules.flatMap((m) =>
@@ -256,6 +274,8 @@ export function ApplicationForm({
   // module suggests is allowed until it is switched on here.
   const [cspSuggestions, setCspSuggestions] = useState<CspSuggestion[]>([]);
   const [cspSources, setCspSources] = useState<string[]>([]);
+  const [availablePageScripts, setAvailablePageScripts] = useState<PageScript[]>([]);
+  const [pageScripts, setPageScripts] = useState<string[]>([]);
   // Who may use the application at all (TODO F9). The defaults let everybody
   // in as they are, which is what an application without them did.
   const roles = useRoles();
@@ -309,9 +329,9 @@ export function ApplicationForm({
           .catch(() => [] as FileStoreItem[]);
         // A server that cannot list its modules offers no suggestions, and an
         // application keeps the ones it has switched on.
-        const suggestions = await api
-          .listModules()
-          .then(cspSuggestionsOf, () => [] as CspSuggestion[]);
+        const listing = await api.listModules().catch(() => null);
+        const suggestions = listing ? cspSuggestionsOf(listing) : [];
+        const scripts = listing ? pageScriptsOf(listing) : [];
         // A server without agents answers with an error: the picker is empty,
         // and an application that already exposes one keeps it.
         const agentList = await api.listAgents().catch(() => []);
@@ -332,6 +352,7 @@ export function ApplicationForm({
         setAllTables(tbls);
         setAllFileStores(stores);
         setCspSuggestions(suggestions);
+        setAvailablePageScripts(scripts);
         setAllAgents(agentNames);
         if (existing) {
           setStored(existing);
@@ -358,6 +379,7 @@ export function ApplicationForm({
           setAgents(agentRowsFromApp(existing.agents));
           setCsp(cspToText(existing.csp));
           setCspSources(cspSourcesOf(existing.attributes));
+          setPageScripts(enabledPageScriptsOf(existing.attributes));
           const attributes = attributesOf(existing.attributes);
           setGuestSessions(attributes.guest_sessions === true);
           setApiTokens(attributes.api_tokens === true);
@@ -482,6 +504,7 @@ export function ApplicationForm({
       {
         ...attributesOf(stored?.attributes),
         csp_sources: cspSources,
+        page_scripts: pageScripts,
         guest_sessions: guestSessions,
         guest_session_days: Number.parseInt(guestDays, 10) || 30,
         api_tokens: apiTokens,
@@ -1211,6 +1234,54 @@ export function ApplicationForm({
                   ))}
                 <Form.Text muted>
                   <T text="Allow a module's external scripts, frames or API (e.g. a payment form) in this app's content policy." />
+                </Form.Text>
+              </Form.Group>
+            )}
+            {(availablePageScripts.length > 0 || pageScripts.length > 0) && (
+              <Form.Group className="mb-3">
+                <Form.Label>
+                  <T text="Page scripts" />
+                </Form.Label>
+                {availablePageScripts.map((script) => (
+                  <Form.Check
+                    key={script.key}
+                    type="switch"
+                    id={`page-script-${script.key}`}
+                    checked={pageScripts.includes(script.key)}
+                    onChange={(e) =>
+                      setPageScripts(toggled(pageScripts, script.key, e.target.checked))
+                    }
+                    label={
+                      <>
+                        <strong>{script.module}</strong>: {script.description || script.name}{" "}
+                        <span className="text-secondary small">
+                          <code>{script.name}</code>
+                        </span>
+                      </>
+                    }
+                  />
+                ))}
+                {pageScripts
+                  .filter((key) => !availablePageScripts.some((s) => s.key === key))
+                  .map((key) => (
+                    <Form.Check
+                      key={key}
+                      type="switch"
+                      id={`page-script-${key}`}
+                      checked
+                      onChange={() => setPageScripts(toggled(pageScripts, key, false))}
+                      label={
+                        <>
+                          <code>{key}</code>{" "}
+                          <span className="text-secondary small">
+                            <T text="(its module is not installed, so it adds nothing)" />
+                          </span>
+                        </>
+                      }
+                    />
+                  ))}
+                <Form.Text muted>
+                  <T text="Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change." />
                 </Form.Text>
               </Form.Group>
             )}

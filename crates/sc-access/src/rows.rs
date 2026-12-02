@@ -761,7 +761,8 @@ pub async fn create_row_in(
 /// as `null`, filled in from it.
 ///
 /// Each expression is evaluated with `user` (the writing user's object, or
-/// `null` for none), `session` (the guest session's `{ id }`, or `null`) and
+/// `null` for none), `session` (the guest session's `{ id }`, or `null`),
+/// `visitor()` (the request's visitor id, or `null`) and
 /// the row's other values in scope — the values the body
 /// gives, then the defaults already filled, in field order — under the
 /// `_insert` flag. It may follow a Key with Ⱶ and call a module function, which
@@ -832,6 +833,16 @@ pub(crate) async fn fill_defaults(
         sc_catalog::prefetch_bindings(catalog, table, &analysis, &shape, &mut bound)
             .await
             .map_err(|e| failed(name, &e))?;
+        // `visitor()` (TODO-web-analytics WA1.10): the visitor id of the
+        // browser request this insert runs inside, or null.
+        if analysis.visitor {
+            bound.insert(
+                sc_expr::VISITOR_CALL.to_owned(),
+                sc_catalog::current_origin()
+                    .visitor
+                    .map_or(Value::Null, Value::Text),
+            );
+        }
         let call = sc_expr::FormulaCall {
             formula,
             op: sc_expr::Operation::Insert,

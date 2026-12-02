@@ -1189,7 +1189,7 @@ async fn dispatch(
     {
         let csp = state.apps.app_csp(&app.app);
         let anonymous = anonymous.is_some();
-        let origin = request_origin(&state, app, &headers);
+        let origin = request_origin(&state, app, &headers, &jar);
         let response = sc_catalog::with_origin(
             origin,
             crate::uploads::handle(&state, app, route, &method, &headers, &jar, anonymous, body),
@@ -1216,13 +1216,16 @@ async fn dispatch(
             let private = !presented.is_empty();
             // Everything the request does runs inside its origin: the events it
             // raises carry the application (TODO-payments P1.3).
-            let mut origin = request_origin(&state, &app, &headers);
+            let mut origin = request_origin(&state, &app, &headers, &jar);
             origin.request = presented;
+            // Where the visitor is (TODO-web-analytics WA1.9): a proxy's header
+            // is believed from a trusted proxy only.
+            let location = visitor_location(&state, &headers, peer.map(|p| p.0.0), client_ip);
             let response = sc_catalog::with_origin(
                 origin,
                 dispatch_app(
-                    &state, &app, method, &uri, &headers, jar, csrf, anonymous, client_ip, ws,
-                    &body,
+                    &state, &app, method, &uri, &headers, jar, csrf, anonymous, client_ip,
+                    location, ws, &body,
                 ),
             )
             .await;
@@ -1448,6 +1451,62 @@ pub(crate) fn is_served_host(
     }
 }
 
+/// Every host this instance serves by name (TODO-web-analytics WA1.5): the
+/// base domains, the admin UI's own host under each, and each mounted
+/// application's — what a module's webhook is told as `req.hosts`, so a
+/// referrer on any of them is the instance's own. Lower-case, without ports,
+/// sorted. Without a base domain there is one host, the request's.
+pub(crate) fn instance_hosts(state: &AppState, headers: &axum::http::HeaderMap) -> Vec<String> {
+    let Some(base) = state.base_domain.as_deref() else {
+        return headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(|host| vec![crate::admin_host::hostname(host).to_ascii_lowercase()])
+            .unwrap_or_default();
+    };
+    let admin = state.apps.admin().subdomain();
+    let subdomains = state.apps.subdomains();
+    let mut hosts = std::collections::BTreeSet::new();
+    for domain in
+        std::iter::once(base.as_str()).chain(state.extra_base_domains.iter().map(String::as_str))
+    {
+        let domain = domain.to_ascii_lowercase();
+        if let Some(admin) = &admin {
+            hosts.insert(format!("{admin}.{domain}"));
+        }
+        for subdomain in &subdomains {
+            if subdomain != sc_config::ROOT_SUBDOMAIN {
+                hosts.insert(format!("{subdomain}.{domain}"));
+            }
+        }
+        hosts.insert(domain);
+    }
+    hosts.into_iter().collect()
+}
+
+/// The application a request to a module's webhook came to, as the webhook is
+/// told it (`req.app`, TODO-web-analytics WA1.5): its name, its id and its
+/// origin as this request reached it. `None` on the admin host, and for a
+/// preview the request may not see.
+pub(crate) fn webhook_app(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    jar: &CookieJar,
+) -> Option<sc_module::WebhookApp> {
+    let Resolved::App(app) = resolve_app(state, headers, jar) else {
+        return None;
+    };
+    let links = RequestLinks::new(state, headers);
+    Some(sc_module::WebhookApp {
+        name: app.app.name.clone(),
+        id: app.app.id.to_string(),
+        url: sc_api::AppDirectory::own_origin(&links)
+            .map(String::from)
+            .unwrap_or_default(),
+        page_scripts: app.app.page_scripts(),
+    })
+}
+
 /// Whether `host` is the base domain itself, or one of the extra ones — the
 /// hosts the `@` application answers on.
 fn is_base_host(host: &str, base: &str, extra_base_domains: &[String]) -> bool {
@@ -1644,6 +1703,7 @@ async fn dispatch_app(
     csrf: Option<String>,
     anonymous: bool,
     client_ip: Option<std::net::IpAddr>,
+    location: crate::location::Location,
     ws: Option<axum::extract::ws::WebSocketUpgrade>,
     body: &Bytes,
 ) -> Response {
@@ -1945,18 +2005,21 @@ async fn dispatch_app(
         })
         .unwrap_or_default();
     req.cookies = app_cookies(&jar);
+    req.country.clone_from(&location.country);
+    req.region.clone_from(&location.region);
+    // The page scripts its admin switched on (TODO-web-analytics WA1.4): a
+    // revalidation of a page that carried them is compared without them.
+    let page_scripts = crate::page_scripts::tags_for(state, &app.app, &jar, &location);
+    let revalidated = page_scripts
+        .as_ref()
+        .is_some_and(|tags| tags.unsuffix_request(&mut req));
     // The anonymous visitor id an A/B test assigns by (TODO-astro W3.1): the
-    // cookie's, or a new one, which is only kept if the answer used it.
-    let minted_visitor = match crate::security::visitor_id(&jar) {
-        Some(id) => {
-            req.visitor = id;
-            None
-        }
-        None => {
-            req.visitor = crate::security::new_visitor_id();
-            Some(req.visitor.clone())
-        }
-    };
+    // cookie's — the shared one first when visitor ids are shared
+    // (TODO-web-analytics WA1.8) — or a new one, which is only kept if the
+    // answer used it.
+    let visitor = crate::visitor::Visitor::of(state, headers, &jar);
+    req.visitor = visitor.id_or_new();
+    let kept_visitor = req.visitor.clone();
     match app.framework.handle(req, catalog).await {
         // A store file (`/files/serve/*`) through the shared builder.
         Ok(sc_app::AppResponse {
@@ -1965,7 +2028,12 @@ async fn dispatch_app(
             crate::file_response::serve(&file, &method, uri, headers).await,
             &csp,
         )),
-        Ok(resp) => {
+        Ok(mut resp) => {
+            // An HTML page gets the page scripts, after the framework answered
+            // and so after its render cache kept the page it made.
+            if let Some(tags) = &page_scripts {
+                tags.apply(&mut resp, revalidated);
+            }
             let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::OK);
             // The same session code an API provider's response goes through, so
             // an application's rendered login sets the same cookie the same way.
@@ -1985,17 +2053,24 @@ async fn dispatch_app(
                 Ok(cookies) => cookies,
                 Err(rejection) => return with_csp(*rejection, &csp),
             };
-            let jar = match minted_visitor {
-                Some(id) if resp.keeps_visitor => cookies
-                    .jar
-                    .add(crate::security::visitor_cookie(id, state.secure_cookies)),
-                _ => cookies.jar,
+            let jar = if resp.keeps_visitor {
+                visitor
+                    .keep(&kept_visitor, state.secure_cookies)
+                    .into_iter()
+                    .fold(cookies.jar, CookieJar::add)
+            } else {
+                cookies.jar
             };
             let mut out = (status, jar, cookies.stale, resp.body).into_response();
             if let Ok(ct) = HeaderValue::from_str(&resp.content_type) {
                 out.headers_mut().insert(header::CONTENT_TYPE, ct);
             }
             for (name, value) in &resp.headers {
+                // The server's own cookies are the router's: a framework's
+                // `Set-Cookie` for an `sc_*` name is dropped (WA1.8).
+                if name.eq_ignore_ascii_case("set-cookie") && sets_server_cookie(value) {
+                    continue;
+                }
                 if let (Ok(name), Ok(value)) = (
                     header::HeaderName::from_bytes(name.as_bytes()),
                     HeaderValue::from_str(value),
@@ -2974,6 +3049,7 @@ fn request_origin(
     state: &AppState,
     app: &MountedApp,
     headers: &axum::http::HeaderMap,
+    jar: &CookieJar,
 ) -> sc_catalog::Origin {
     let links = RequestLinks::new(state, headers);
     let scheme = app
@@ -2993,8 +3069,37 @@ fn request_origin(
             scheme,
         }),
         session: None,
+        // The visitor the request carried (TODO-web-analytics WA1.10): what a
+        // write it makes carries to an action's argument and `visitor()`. Only
+        // an id the browser already has: a write is not a reason to mint one.
+        visitor: crate::visitor::Visitor::of(state, headers, jar)
+            .id()
+            .map(str::to_owned),
         request: sc_expr::RequestValues::default(),
     }
+}
+
+/// Where the visitor of a request is (TODO-web-analytics WA1.9): `peer` is the
+/// socket's, whose headers are believed when it is a trusted proxy, and
+/// `client` the client's address through the trusted proxies.
+pub(crate) fn visitor_location(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+    client: Option<std::net::IpAddr>,
+) -> crate::location::Location {
+    let trusted = peer.is_some_and(|p| state.trusted_proxies.contains(p.ip()));
+    state
+        .apps
+        .visitor_location()
+        .locate(headers, trusted, client)
+}
+
+/// Whether a `Set-Cookie` value sets one of the server's own cookies: an
+/// `sc_*` name, or the shared session cookie's.
+pub(crate) fn sets_server_cookie(value: &str) -> bool {
+    let name = value.split_once('=').map_or(value, |(name, _)| name).trim();
+    name.starts_with("sc_") || name == sc_config::authentication::SHARED_SESSION_COOKIE
 }
 
 /// The applications an application's API request can link to
@@ -3594,7 +3699,7 @@ impl SessionClient {
 /// The base domain — or extra base domain — that `host` is, or is under:
 /// where a shared session cookie for a request to `host` is scoped. `None` for
 /// a host under none of them (an IP address, a server with no base domain).
-fn base_domain_of(state: &AppState, host: Option<&str>) -> Option<String> {
+pub(crate) fn base_domain_of(state: &AppState, host: Option<&str>) -> Option<String> {
     let name = crate::admin_host::hostname(host?);
     let base = state.base_domain.as_deref()?;
     std::iter::once(base.as_str())

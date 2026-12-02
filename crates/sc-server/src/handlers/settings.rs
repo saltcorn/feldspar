@@ -159,6 +159,21 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 // number of hours, and live for the next sign-in after the save.
                 let session_ttl_hours = sc_config::session_ttl_hours_from(&merged)?;
                 let persistent_session_cookie = sc_config::persistent_session_cookie_from(&merged);
+                // Visitor ids and locations (TODO-web-analytics WA1.8, WA1.9):
+                // a GeoIP file that does not open is refused here, where the
+                // admin typed its path, not discovered at the first lookup. Only
+                // when this save names the location settings: a file that has
+                // gone since must not block a save of another section.
+                let shared_visitor_cookie = sc_config::shared_visitor_cookie_from(&merged);
+                let location_source = sc_config::location_source_from(&merged)?;
+                let saves_location = [sc_config::VISITOR_LOCATION, sc_config::VISITOR_GEOIP_FILE]
+                    .iter()
+                    .any(|key| values.contains_key(*key));
+                if saves_location
+                    && let sc_config::LocationSource::GeoIp { path } = &location_source
+                {
+                    crate::location::check_geoip_file(path)?;
+                }
 
                 sc_config::set_config_many(&catalog, &values).await?;
                 // The admin UI moves now, and the new name's certificate is
@@ -170,6 +185,8 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 apps.set_shared_session_cookie(shared_session_cookie);
                 apps.set_session_ttl_hours(session_ttl_hours);
                 apps.set_persistent_session_cookie(persistent_session_cookie);
+                apps.set_shared_visitor_cookie(shared_visitor_cookie);
+                apps.visitor_location().set(location_source);
                 // The two switches this process runs under move **now**, not at
                 // the next restart: an admin ticks "Log SQL" precisely because
                 // something is happening in the server they are looking at, and

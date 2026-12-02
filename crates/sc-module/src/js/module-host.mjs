@@ -817,6 +817,9 @@ const supportedKeys = new Set([
   "reads",
   // The content-security sources a module suggests (TODO-payments P1.4).
   "csp",
+  // The scripts a module supplies for an application's pages
+  // (TODO-web-analytics WA1.1).
+  "page_scripts",
   // Saltcorn UI (TODO "Saltcorn UI" §6): view patterns, and the scripts and
   // stylesheets a document rendering them wants.
   "viewtemplates",
@@ -1679,11 +1682,20 @@ async function evalWebhooks(plugin, configuration) {
       issues.push(`the webhook "${name}" answers GET and POST only, not ${unknown.join(", ") || "nothing"}`);
       continue;
     }
+    // What a webhook a browser calls asks for (TODO-web-analytics WA1.7,
+    // WA1.7a): the visitor id, and the module's own cookies by name. The
+    // server checks the names against the module's prefix.
+    if (impl.cookies !== undefined && !Array.isArray(impl.cookies)) {
+      issues.push(`the webhook "${name}" has \`cookies\` that is not a list of names`);
+      continue;
+    }
     set[name] = impl;
     webhooks.push({
       name,
       description: typeof impl.description === "string" ? impl.description : "",
       methods: [...new Set(methods)],
+      visitor: impl.visitor === true,
+      cookies: (impl.cookies || []).map((c) => String(c)),
     });
   }
   return { webhooks, set, issues };
@@ -1866,15 +1878,77 @@ async function evalCsp(plugin, configuration) {
   return { csp, issues };
 }
 
+/** This system's `page_scripts` key (TODO-web-analytics WA1.1): scripts the
+ * module supplies for an application's pages — first-party analytics, a
+ * consent banner. Data: an object of `{ description, source, cookies?, needs? }` by
+ * name, or a function of the module's configuration returning one. `source`
+ * is the JavaScript, served as a classic script (`<script defer>`), so it is
+ * checked here to parse as one; the server checks the rest and serves the
+ * valid ones once an admin switches one on for an application. */
+async function evalPageScripts(plugin, configuration) {
+  const exported = plugin.page_scripts;
+  let raw = {};
+  const issues = [];
+  if (typeof exported === "function") {
+    try {
+      raw = (await exported(configuration || {})) || {};
+    } catch (e) {
+      issues.push(`its page scripts could not be built: ${e.message}`);
+      raw = {};
+    }
+  } else if (exported && typeof exported === "object") {
+    raw = exported;
+  }
+  const pageScripts = [];
+  if (Array.isArray(raw)) {
+    issues.push("its `page_scripts` is a list; it should be an object of scripts by name");
+    return { pageScripts, issues };
+  }
+  for (const [name, value] of Object.entries(raw)) {
+    const source = value && typeof value.source === "string" ? value.source : null;
+    let issue = null;
+    if (source !== null) {
+      try {
+        // Compiled, never called: whether a browser would parse it as a
+        // classic script. `import`/`export` do not.
+        new Function(source);
+      } catch (e) {
+        if (e instanceof SyntaxError) issue = `its source does not parse as a script: ${e.message}`;
+      }
+    }
+    try {
+      pageScripts.push(
+        JSON.parse(
+          JSON.stringify({
+            name,
+            description: (value && value.description) || "",
+            source,
+            cookies: (value && value.cookies) || null,
+            needs: (value && value.needs) || null,
+            issue,
+          }),
+        ),
+      );
+    } catch (e) {
+      issues.push(`the page script "${name}" is not plain data: ${e.message}`);
+    }
+  }
+  return { pageScripts, issues };
+}
+
 /** `webhook_call`: one request to one of a module's webhooks.
  *
  * `req` is what arrived — `rawBody` as a `Buffer` of the bytes as sent (a
  * signature is computed over them), `headers` lower-cased, `rest` (the path
  * after the webhook's name), `method` and `query` — plus `text()` and `json()`
- * over the body. `ctx` is a service's: `db` over the module's own tables,
+ * over the body, and what the server knows about it: `app`, `ip`, `hosts`,
+ * `country` and `region` (`app.scripts` names the module's page scripts the
+ * application switched on); and for a webhook that declared them, `visitor`
+ * (or `newVisitor`, the id a `"keep"` answer sets) and its module's own `cookies`. `ctx` is a service's: `db` over the module's own tables,
  * `files`, `roles`, `credits`, `runTrigger` and `log`, every ask on this call. The answer is
  * `{ status, body, headers }`: a string or bytes body is sent as it is, and
- * anything else as JSON. */
+ * anything else as JSON. A webhook that declared them may add `visitor`
+ * (`"keep"` or `"forget"`) and `cookies` (`{ name: { value, max_age } | null }`). */
 async function runWebhook({ module: name, webhook: hookName, request }) {
   const entry = loaded.get(name);
   if (!entry) throw new Error(`the module ${name} is not loaded in this host`);
@@ -1889,6 +1963,23 @@ async function runWebhook({ module: name, webhook: hookName, request }) {
     headers: incoming.headers || {},
     query: incoming.query || {},
     rest: incoming.rest || "",
+    // What the server knows about the request (TODO-web-analytics WA1.5):
+    // the application whose host it came to (`{ name, id, url }`, or null on
+    // the admin host), the client's address through the trusted proxies, every
+    // host this instance serves, and the visitor's country and region when
+    // the server knows them.
+    app: incoming.app || null,
+    ip: incoming.ip || null,
+    hosts: Array.isArray(incoming.hosts) ? incoming.hosts : [],
+    country: incoming.country || null,
+    region: incoming.region || null,
+    // For a webhook that declared them (WA1.7, WA1.7a): the browser's visitor
+    // id, and the module's own cookies the request carried. With no visitor
+    // id, `newVisitor` is the one the cookie will hold if the answer says
+    // `visitor: "keep"` (WA2.5).
+    visitor: incoming.visitor || null,
+    newVisitor: incoming.new_visitor || null,
+    cookies: incoming.cookies || {},
     rawBody,
     text: () => rawBody.toString("utf8"),
     json: () => JSON.parse(rawBody.toString("utf8")),
@@ -1958,7 +2049,51 @@ function webhookAnswer(answer, module, hook) {
     contentType = "application/json";
   }
   if (contentType && !headers["content-type"]) headers["content-type"] = contentType;
-  return { status, headers, body: bytes.toString("base64") };
+  const out = { status, headers, body: bytes.toString("base64") };
+  // The visitor cookie (WA1.7): "keep" or "forget".
+  if (answer.visitor !== undefined && answer.visitor !== null) {
+    if (answer.visitor !== "keep" && answer.visitor !== "forget") {
+      throw new Error(
+        `the webhook ${hook} of ${module} answered visitor ${JSON.stringify(answer.visitor)}; ` +
+          'it is "keep" or "forget"',
+      );
+    }
+    out.visitor = answer.visitor;
+  }
+  // The module's own cookies (WA1.7a): `{ name: { value, max_age } | null }`.
+  if (answer.cookies !== undefined && answer.cookies !== null) {
+    if (typeof answer.cookies !== "object" || Array.isArray(answer.cookies)) {
+      throw new Error(
+        `the webhook ${hook} of ${module} answered cookies that are not an object of cookies by name`,
+      );
+    }
+    const cookies = {};
+    for (const [cookie, value] of Object.entries(answer.cookies)) {
+      if (value === null) {
+        cookies[cookie] = null;
+      } else if (typeof value === "object" && value.value !== undefined) {
+        const set = { value: String(value.value) };
+        if (value.max_age !== undefined && value.max_age !== null) {
+          const age = Number(value.max_age);
+          if (!Number.isInteger(age)) {
+            throw new Error(
+              `the webhook ${hook} of ${module} answered the cookie ${cookie} with max_age ` +
+                `${value.max_age}; it is a whole number of seconds`,
+            );
+          }
+          set.max_age = age;
+        }
+        cookies[cookie] = set;
+      } else {
+        throw new Error(
+          `the webhook ${hook} of ${module} answered the cookie ${cookie} with neither ` +
+            "{ value, max_age } nor null",
+        );
+      }
+    }
+    out.cookies = cookies;
+  }
+  return out;
 }
 
 /** v1's `routes` key: URLs a plugin serves itself.
@@ -3130,6 +3265,9 @@ async function loadModule({ module: name, dir, configuration }) {
   const { csp, issues: cspIssues } = await evalCsp(plugin, configuration);
   issues.push(...cspIssues);
 
+  const { pageScripts, issues: pageScriptIssues } = await evalPageScripts(plugin, configuration);
+  issues.push(...pageScriptIssues);
+
   const { reads, issues: readIssues } = await evalReads(plugin, configuration);
   issues.push(...readIssues);
 
@@ -3214,6 +3352,7 @@ async function loadModule({ module: name, dir, configuration }) {
     check_steps: checkSteps,
     reads,
     csp,
+    page_scripts: pageScripts,
     frameworks,
     agent_skills: agentSkills,
     view_patterns: viewPatterns,

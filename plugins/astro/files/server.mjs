@@ -454,12 +454,26 @@ export class PageRequest {
     this._vary = vary;
     this._form = input.form || null;
     this._json = input.json === undefined ? undefined : input.json;
+    this._country = input.country || null;
+    this._region = input.region || null;
   }
   /** The request's headers. Reading them makes the page this visitor's, so
    * the render cache does not keep it. */
   get headers() {
     visitorSpecific(this._vary);
     return new Headers(this._headers);
+  }
+  /** The visitor's country (ISO 3166-1, `"DE"`), when Settings → Visitors
+   * says where the server learns it; `null` otherwise. Reading it makes the
+   * page this visitor's. */
+  get country() {
+    visitorSpecific(this._vary);
+    return this._country;
+  }
+  /** The visitor's region (ISO 3166-2, `"US-CA"`), or `null`. */
+  get region() {
+    visitorSpecific(this._vary);
+    return this._region;
   }
   async formData() {
     if (!this._form) {
@@ -998,6 +1012,37 @@ export async function handle(site, input, who) {
 // ---------------------------------------------------------------------------
 // `feldspar:components` — what Saltcorn adds to Astro
 // ---------------------------------------------------------------------------
+
+// The framework-neutral browser events (TODO-web-analytics WA1.6), the same as
+// every code framework's generated `events.ts`: each dispatches a `feldspar:*`
+// event on `window` for whatever page script listens, keeping the last 50 in
+// `window.__feldsparEvents` for one that starts later. For a page's
+// `<script>`; on the server, where there is no `window`, they do nothing.
+function emitFeldsparEvent(type, detail) {
+  if (typeof window === "undefined" || typeof CustomEvent === "undefined") return;
+  const recorded = (window.__feldsparEvents ??= []);
+  recorded.push({ type, detail, at: Date.now() });
+  if (recorded.length > 50) recorded.splice(0, recorded.length - 50);
+  window.dispatchEvent(new CustomEvent(type, { detail }));
+}
+
+/** Count an event: `track("signup")`, `track("purchase", { value: 30, currency: "EUR" })`. */
+export function track(name, props) {
+  emitFeldsparEvent("feldspar:track", { name, props: props ?? {} });
+}
+
+/** Tell the page scripts the visitor's choice, from a consent manager of the site's own. */
+export function consent(choice) {
+  const detail = {};
+  if (typeof choice?.analytics === "boolean") detail.analytics = choice.analytics;
+  if (typeof choice?.advertising === "boolean") detail.advertising = choice.advertising;
+  emitFeldsparEvent("feldspar:consent", detail);
+}
+
+/** Open the consent choices again: what a "Privacy choices" link calls. */
+export function openConsent() {
+  emitFeldsparEvent("feldspar:open-consent", {});
+}
 
 /** `<Image src={imported} alt="…" width={400} />`: an image resized on the
  * server. `src` is an imported image (`import hero from "../hero.jpg"`, which

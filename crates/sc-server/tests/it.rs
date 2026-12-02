@@ -330,5 +330,7 @@ mod tutorial_payments_saas;
 mod tutorial_workflows;
 #[path = "view_app.rs"]
 mod view_app;
+#[path = "visits_module.rs"]
+mod visits_module;
 #[path = "workflow_admin_api.rs"]
 mod workflow_admin_api;

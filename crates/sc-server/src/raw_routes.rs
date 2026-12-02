@@ -473,6 +473,15 @@ pub const RAW_ROUTES: &[RawRoute] = &[
         auth: RouteAuth::ModuleVerifies,
         route: || module_route(crate::webhooks::hook_rest),
     },
+    // Module page scripts (TODO-web-analytics WA1.2): a module's JavaScript
+    // for an application's pages, on every host so it is same-origin, served
+    // from memory and `immutable` (the URL carries the source's hash).
+    RawRoute {
+        path: crate::page_scripts::SCRIPT_ROUTE,
+        methods: GET,
+        auth: RouteAuth::Public,
+        route: || get(crate::page_scripts::script),
+    },
     // v1 plugin routes: on the admin host, as the person calling, with
     // the webhook's body limit (`crate::module_routes`).
     RawRoute {

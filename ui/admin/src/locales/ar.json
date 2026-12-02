@@ -1958,5 +1958,9 @@
   "Could not save the branding.": "تعذّر حفظ العلامة التجارية.",
   "The icon is empty.": "الأيقونة فارغة.",
   "The icon is {size} KiB; the most an icon may be is {max} KiB.": "حجم الأيقونة {size} كيلوبايت؛ والحد الأقصى لحجم الأيقونة {max} كيلوبايت.",
-  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "يجب أن تكون الأيقونة صورة PNG أو JPEG أو GIF أو WebP أو SVG."
+  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "يجب أن تكون الأيقونة صورة PNG أو JPEG أو GIF أو WebP أو SVG.",
+  "Page scripts": "نصوص الصفحات البرمجية",
+  "Supplies scripts for an application's pages, which run only where an admin switches them on": "يوفّر نصوصًا برمجية لصفحات التطبيق، لا تعمل إلا حيث يفعّلها المسؤول",
+  "Added to every page of an application whose Security tab switches it on, and nowhere else.": "يُضاف إلى كل صفحة من صفحات التطبيق الذي يفعّله في تبويب الأمان، ولا يُضاف إلى أي مكان آخر.",
+  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "تشغيل نص برمجي لوحدة على كل صفحة من صفحات هذا التطبيق (مثل عدّ الزيارات أو شريط الموافقة). يُقدَّم من هذا الخادم، لذا لا تحتاج سياسة المحتوى إلى تغيير."
 }

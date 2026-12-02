@@ -299,6 +299,26 @@ fn module_schema() -> TypeSchema {
                 StructField::new("sources", TypeSchema::json()),
             ])),
         ),
+        // The scripts it supplies for an application's pages
+        // (TODO-web-analytics WA1.1): an application runs one when its admin
+        // puts the `key` in the application's `page_scripts` attribute. `path`
+        // is where it is served on every host; `cookies` are the ones whose
+        // values its tag carries.
+        StructField::new(
+            "page_scripts",
+            TypeSchema::array(TypeSchema::struct_of([
+                StructField::new("key", TypeSchema::text()),
+                StructField::new("name", TypeSchema::text()),
+                StructField::new("description", TypeSchema::text()),
+                StructField::new("path", TypeSchema::text()),
+                StructField::new("size", TypeSchema::int()),
+                StructField::new("cookies", TypeSchema::array(TypeSchema::text())),
+                // What the instance should be set up with for it
+                // (TODO-web-analytics WA2.11); the card's `issues` warn
+                // when it is switched on without.
+                StructField::new("needs", TypeSchema::array(TypeSchema::text())),
+            ])),
+        ),
         // What it also supplies and this version does not load: `{key, count}`,
         // so the tab can say "also supplies 1 table provider (not yet
         // supported)".
@@ -357,6 +377,10 @@ fn bundled_module_schema() -> TypeSchema {
                 StructField::new("path", TypeSchema::text()),
             ])),
         ),
+        // The scripts it supplies for an application's pages
+        // (TODO-web-analytics WA1.1), by name: the card says so before the
+        // click, and none runs until switched on for an application.
+        StructField::new("page_scripts", TypeSchema::array(TypeSchema::text())),
         // What it will be granted: the same `{ net, read, write, env }` shape a
         // module's own permissions have, so one renderer draws both. Always
         // closed for a Python module — there is nothing to enforce it (§10).

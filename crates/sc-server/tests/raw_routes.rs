@@ -57,6 +57,7 @@ const EXPECTED: &[(&str, &[&str], RouteAuth)] = &[
     ("/build-agent/jobs/{id}/failed", &["POST"], BuildHostToken),
     ("/_feldspar/admin-handoff", &["GET"], HandoffToken),
     ("/_feldspar/branding/icon", &["GET"], Public),
+    ("/_feldspar/s/{module}/{file}", &["GET"], Public),
     ("/_feldspar/oauth/providers", &["GET"], Public),
     ("/_feldspar/oauth/{provider}/start", &["GET"], Public),
     ("/_feldspar/oauth/callback", &["GET"], OAuthFlow),

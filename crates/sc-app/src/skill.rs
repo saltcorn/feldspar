@@ -176,6 +176,8 @@ fn skill_name(app: &Application) -> String {
 ///
 /// `client_file` is the client's own file name, because the two sit in one
 /// directory and the file's whole subject is which files are whose.
+// One document, written as one string: its length is its prose.
+#[allow(clippy::too_many_lines)]
 pub fn generate_skill(catalog: &Catalog, app: &Application, client_file: &str) -> String {
     let (always, triggers, applications) = tool_lines(catalog);
     let render = |lines: &[ToolLine]| lines.iter().map(ToolLine::render).collect::<String>();
@@ -239,6 +241,22 @@ pub fn generate_skill(catalog: &Catalog, app: &Application, client_file: &str) -
          locale, and `save_translations` writes the translations you produce — only the keys you name change, so \
          a correction is one key. Keep every `{{placeholder}}` name exactly; a \
          translation that changes one is refused.\n\
+         \n\
+         ## Analytics, conversions and consent\n\
+         \n\
+         **Never add a third-party analytics or ad tag** (the Google tag, the \
+         Meta pixel) to this repository. Counting visits, reporting conversions \
+         to ad platforms and asking for consent are done by a module's page \
+         script, which an administrator switches on for the application and the \
+         server adds to every page. The code's part is to say what happened, \
+         with the functions in `events.ts` beside `{client_file}`: \
+         `track(name, props?)`, `consent({{ analytics, advertising }})` (only for \
+         a consent manager of the site's own) and `openConsent()` (a \"Privacy \
+         choices\" link). Each does nothing unless a page script listens. A \
+         conversion that writes a row — an order, a sign-up — is better recorded \
+         by the server from that row than by `track()`: give the table a \
+         `visitor` field whose default is `visitor()` (the browser's visitor id, \
+         filled in by the server), so the row says whose visit it came from.\n\
          \n\
          ## Whether you have the tools\n\
          \n\

@@ -382,6 +382,9 @@ async fn a_rebuild_rewrites_both_generated_halves_and_nothing_else() -> Result<(
             "todo/src/feldspar/SKILL.md",
             "todo/src/feldspar/client.ts",
             "todo/src/feldspar/composables.ts",
+            // Framework-neutral too: `track()` and `consent()` dispatch
+            // events, whatever the framework (TODO-web-analytics WA1.6).
+            "todo/src/feldspar/events.ts",
             "todo/src/feldspar/helper.ts",
             // Framework-neutral, so a declared framework gets it unchanged and
             // writes its own provider over it (§16.1, 4.3).
