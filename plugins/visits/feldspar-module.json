@@ -4,11 +4,13 @@
   "title": "Visits & conversions",
   "description": "First-party analytics for every application of this instance, and the conversions your ads bring reported back to Meta and Google from the server, with no pixel or tag on any page.",
   "supplies": [
-    "Six tables, readable by admins only: vc_visitors (one per visitor identified by the visitor cookie, with where they first came from), vc_clicks (the ad click ids visitors landed with, kept 90 days), vc_pageviews and vc_events (what was viewed and done), vc_consents (each consent choice and what was asked) and vc_salts (the keys cookieless counting hashes with).",
+    "Ten tables, readable by admins only: vc_visitors (one per visitor identified by the visitor cookie, with where they first came from), vc_clicks (the ad click ids visitors landed with, kept 90 days), vc_pageviews and vc_events (what was viewed and done), vc_consents (each consent choice and what was asked), vc_salts (the keys cookieless counting hashes with), vc_conversions (each conversion, attributed to its visitor's ad clicks and sources), vc_destinations and vc_mappings (the ad platform accounts conversions go to, and which go where) and vc_deliveries (the outbox of conversions to send).",
     "Consent regimes decided per visitor by region: opt_in in the EEA, the UK and Switzerland (asked first: before a choice only cookieless counting), opt_out in the US states with privacy laws (Global Privacy Control honoured as an opt-out of advertising), none elsewhere; the rules are a setting.",
     "A webhook, e, that each application's page beacons reach on its own host: page views with their sessions and sources (campaign parameters, ad click ids, referrer), engagement, events and consent choices, storing only what the visitor's regime and choice allow.",
     "Two page scripts an admin switches on per application: v counts page views, SPA navigations, engagement, events, outbound links and downloads, with the landing page's campaign parameters and ad click ids; consent is the banner (Analytics and Advertising asked separately where the law asks first, a Your privacy choices button where visitors may opt out).",
-    "A service, retention, that makes the daily salts ahead of time and deletes page views and events (after 400 days), click ids (90 days) and consent records (the consent period and a year) in batches."
+    "A service, retention, that makes the daily salts ahead of time and deletes page views and events (after 400 days), click ids (90 days) and consent records (the consent period and a year) in batches.",
+    "A service, delivery, that sends the outbox to each destination in batches, retries with back-off and waits out rate limits, gives a conversion up past the platform's deadline (Meta: 7 days; Google: 90 days from the click) with the reason, and clears a conversion's matching data once its deliveries are done. The platforms' adapters (Meta, Google) are still to come: until then deliveries wait, saying so.",
+    "Three actions: Record conversion (record_conversion), run by a trigger on the table whose rows are conversions \u2014 an order, a lead, a sign-up, a payment \u2014 which finds the visitor from the row or the request that wrote it, attributes the conversion and queues it for each platform the visitor's consent allows; Link visitor (link_visitor), which ties a visitor to their signed-in user so a later conversion of theirs is still attributed; and Retract conversion (retract_conversion), run on a refund or a cancellation, which drops what was not sent yet and queues an adjustment where the platform takes one. A page's track(\"purchase\", \u2026) is recorded as a conversion too."
   ],
   "installs": [],
   "permissions": {
@@ -24,13 +26,18 @@
     "vc_pageviews",
     "vc_events",
     "vc_consents",
-    "vc_salts"
+    "vc_salts",
+    "vc_conversions",
+    "vc_destinations",
+    "vc_mappings",
+    "vc_deliveries"
   ],
   "webhooks": [
     "e"
   ],
   "services": [
-    "retention"
+    "retention",
+    "delivery"
   ],
   "page_scripts": [
     "v",

@@ -7,7 +7,8 @@
 //   deleted: `"key" < "2026-…"` is false, so no cut-off date matches it.
 // - **Retention**, by `created_at`: page views and events after `retention_days` (400); click ids
 //   after `click_days` (90, Google's longest click window); consent records after the consent
-//   period and a year more (what a regulator may ask to see).
+//   period and a year more (what a regulator may ask to see); a visitor's last address and user
+//   agent (WA3.2) after the click period without a visit.
 //
 // Deletes go in batches of `BATCH` rows, oldest first, so a first run on a large table neither
 // holds a long transaction nor goes over the row cap of one call; a sweep stops after
@@ -61,7 +62,24 @@ async function deleteInBatches(table, where) {
   return total;
 }
 
-/** One sweep at `now` (ms): answers what it deleted, by table. */
+/** Clear `fields` on the rows of `table` matching `where` (which must stop matching a row once it
+ * is cleared), in batches: how many were cleared. */
+async function clearInBatches(table, where, fields) {
+  const cleared = Object.fromEntries(fields.map((f) => [f, null]));
+  let total = 0;
+  for (let i = 0; i < MAX_BATCHES; i++) {
+    const ids = (await table.where(where).orderBy("id").limit(BATCH).rows()).map((r) => r.id);
+    if (!ids.length) break;
+    await table.where({ id: { in: ids } }).update(cleared);
+    total += ids.length;
+    if (ids.length < BATCH) break;
+  }
+  return total;
+}
+
+/** One sweep at `now` (ms): answers what it deleted, by table, and how many visitors' kept
+ * addresses it cleared (`vc_visitors`): an address is kept for a conversion attributed to a
+ * click, so no longer than a click id is. */
 async function sweep(db, configuration, now = Date.now()) {
   await secretFor(db, dayOf(now));
   await secretFor(db, dayOf(now + DAY_MS));
@@ -73,6 +91,11 @@ async function sweep(db, configuration, now = Date.now()) {
     vc_events: await deleteInBatches(db.vc_events, before(periods.pageviews)),
     vc_clicks: await deleteInBatches(db.vc_clicks, before(periods.clicks)),
     vc_consents: await deleteInBatches(db.vc_consents, before(periods.consents)),
+    vc_visitors: await clearInBatches(
+      db.vc_visitors,
+      { last_seen: { lt: new Date(now - periods.clicks * DAY_MS).toISOString() }, last_ip: { is_null: false } },
+      ["last_ip", "last_user_agent"],
+    ),
   };
 }
 

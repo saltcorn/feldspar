@@ -98,7 +98,8 @@ async function upsertObject(db, account, object) {
   const key = { account: account.id, provider_ref: String(object.ref) };
   const existing = await db.pay_objects.where(key).first();
   const values = mirrorValues(object);
-  const origin = { ref_table: null, ref_key: null, user_id: null, email: null };
+  // The visitor (TODO-web-analytics WA3.6) is never in the provider's metadata: only a parent has it.
+  const origin = { ref_table: null, ref_key: null, user_id: null, email: null, visitor: null };
   for (const parentRef of [object.checkout_ref, object.subscription_ref]) {
     if (!parentRef || parentRef === object.ref) continue;
     const parent = await db.pay_objects.where({ account: account.id, provider_ref: String(parentRef) }).first();

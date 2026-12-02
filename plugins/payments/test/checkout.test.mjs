@@ -125,6 +125,24 @@ test("a checkout paid is logged against the row it was for", async () => {
   assert.deepEqual([succeeded.ref_table, succeeded.ref_key, succeeded.user_id, succeeded.amount], ["orders", 12, 7, 1150]);
 });
 
+test("the visitor of the checkout's request is kept on its mirror and its payment, and never sent to the provider", async () => {
+  const visitor = "0123456789abcdef0123456789abcdef";
+  const paid = await run(children, { order: 12 }, { visitor });
+  const checkout = store.tables.pay_objects.find((o) => o.kind === "checkout");
+  assert.equal(checkout.visitor, visitor);
+  assert.ok(!JSON.stringify(await fake.fetch(account, { kind: "checkout", id: paid.checkout })).includes(visitor));
+  const ctx = { db: store.db, log: Object.assign(() => {}, { warn: () => {} }) };
+  const { deliverTo } = require("../webhooks.js");
+  await fake.settle(account, paid.checkout, "succeeded", deliverTo(account, ctx));
+  const payment = store.tables.pay_objects.find((o) => o.kind === "payment");
+  // Inherited from the checkout, as the webhook's payment names no visitor (TODO-web-analytics WA3.6).
+  assert.equal(payment.visitor, visitor);
+  assert.equal(payment.status, "succeeded");
+  // A checkout with no visitor (a webhook's, a scheduled run's) has none.
+  await run(children, { order: 12 });
+  assert.equal(store.tables.pay_objects.filter((o) => o.kind === "checkout")[1].visitor ?? null, null);
+});
+
 test("a basket changed after its checkout was made is a payment.mismatch, not a payment.succeeded", async () => {
   const ctx = { db: store.db, log: Object.assign(() => {}, { warn: () => {} }) };
   const { deliverTo } = require("../webhooks.js");

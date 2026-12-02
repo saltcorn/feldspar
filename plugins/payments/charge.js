@@ -72,6 +72,7 @@ async function recordPayment(db, prepared, object) {
     provider_data: object.provider_data || null,
     updated_at: now,
   };
+  if (prepared.visitor) values.visitor = prepared.visitor;
   const key = { account: prepared.account.id, provider_ref: String(object.ref) };
   const existing = await db.pay_objects.where(key).first();
   if (existing) {

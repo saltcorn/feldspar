@@ -2,6 +2,186 @@
 
 Changes in reverse chronological order.
 
+## Visits & conversions: the delivery service, retractions, and payments as conversions (TODO-web-analytics WA3.5–WA3.8)
+
+Conversions now leave the outbox. A new service, **delivery**, sends each pending delivery to its
+destination through the platform's adapter. The adapters themselves come next: Meta's
+Conversions API in WA4, the Google Ads API in WA5. Until then deliveries wait, saying why. A new
+action, **Retract conversion**, withdraws an order's conversion after a refund. The payments
+module now keeps the visitor who started a checkout, so a payment can be recorded as a
+conversion. No Rust code changed.
+
+- **The delivery service (WA3.5, `delivery.js`, `adapters.js`).**
+  - **Claiming.** A sweep reads the due deliveries a thousand at a time, up to four times. It
+    claims them in one conditional update: rows still pending and due get their next attempt
+    moved ten minutes ahead. Only the rows that update returns are sent. Two sweeps at once never
+    send a delivery twice, and a sweep that dies leaves its rows for the next one.
+  - **Batches.** Deliveries are grouped per destination and sent in batches of at most the
+    platform's limit: Meta 1000, Google 2000, or the adapter's own lower limit.
+  - **Each item's answer.** The adapter answers each item `sent`, `failed` (refused for good) or
+    `retry`.
+  - **Errors and rate limits.** A call that throws is retried after a wait that starts at a minute
+    and doubles, up to six hours. An error with `retryAfter` is a rate limit: every delivery to
+    that destination waits that long, and no attempt is counted. After 20 attempts a delivery
+    fails.
+  - **Deadlines.** A delivery past its platform's deadline fails with the reason. Meta's deadline
+    is 7 days after the conversion. Google's is 90 days after the click, or the destination's own
+    `click_window_days`. A retry that would land past the deadline fails at once.
+  - **Nothing to send through yet.** While a destination is disabled, or its platform has no
+    adapter, its deliveries wait an hour at a time, with the reason as the last error.
+  - **Skipped.** A delivery whose conversion was retracted, or whose name is no longer mapped, is
+    `skipped`.
+  - **Matching data.** Once a conversion's own deliveries are all final, its address, user agent
+    and hashed identifiers are cleared.
+  - **When it runs.** The service sweeps when it starts, every minute, and two seconds after a
+    pending delivery is inserted.
+  - **A retraction during a sweep wins.** The service's writes apply only to a delivery still
+    pending, except that one the platform took is recorded as `sent` whatever happened meanwhile.
+  - `PLATFORMS` gains each platform's batch size, deadline, and whether it accepts adjustments
+    (Google and Microsoft do). The secondary platforms' values are provisional.
+- **Retract conversion (WA3.5, `retract.js`).** It works by order, optionally limited to one
+  conversion name.
+  - With no value, or 0, it retracts. `retracted_at` is set and pending deliveries are skipped.
+    For a delivery already sent to a platform that adjusts, it queues a delivery of kind
+    `retraction`, sent through the adapter's `adjust`. Meta cannot withdraw an event, so its
+    destinations are listed in the answer's `unadjustable`.
+  - With a value, it restates. The value is kept as `restated_value`. A pending delivery is sent
+    with it. One already sent gets a `restatement` delivery, reused and queued again by a later
+    restatement.
+  - `vc_deliveries` gains `kind` (`conversion`, `retraction` or `restatement`) and `adjustment`.
+    Its unique key is now `(conversion, destination, kind)`. `vc_conversions` gains
+    `retracted_at` and `restated_value`.
+- **Payments (WA3.6).**
+  - `pay_objects` has a new nullable `visitor` field, which the table sync adds to an existing
+    instance.
+  - `pay_checkout` and `pay_charge_saved` store the action argument's `visitor` on the rows they
+    write. It is never put in the provider's metadata.
+  - A payment or subscription mirrored later inherits the visitor from its parent, as it already
+    inherits the row it is for and the user.
+  - Record conversion and Retract conversion have a new setting, *The value is in cents*. It
+    divides by the currency's minor unit, so `1150` EUR is 11.50 and `500` JPY is 500.
+- **The pattern for any table (WA3.7).**
+  - The new `docs/tutorial-visits.md` covers recording conversions. It has the steps for an
+    `orders` table (a `visitor` field defaulting to `visitor()`, and a trigger on insert or on
+    the update that makes a row a conversion), and the payments recipe and refunds. The rest of
+    that tutorial is WA7.3.
+  - `tutorial-payments.md` points to it.
+- **Fixed: a user's id is a UUID.** WA3.2's `userIdOf` accepted only whole numbers. So a
+  conversion, or a visitor link, for a signed-in user failed against `users.id`, which is a
+  UUID. It now takes a UUID only.
+- **Tests (WA3.8).**
+  - `plugins/visits/test/delivery.test.mjs` (12 tests) covers:
+    - batching per platform and per adapter;
+    - two sweeps at once, and a claim left by a sweep that died;
+    - backoff and rate limits;
+    - each item's answer, and giving up after the last attempt;
+    - Meta's and Google's deadlines and the destination's own click window;
+    - disabled destinations, platforms with no adapter, and conversions no longer mapped;
+    - matching data cleared;
+    - Record conversion through the service;
+    - retraction, restatement, and *The value is in cents*;
+    - the service waking after an insert.
+  - `plugins/payments/test/checkout.test.mjs` checks that the checkout's visitor is kept,
+    inherited by the payment and never sent to the provider.
+  - `conversions_on_postgres` and `conversions_on_sqlite` (`visits_module.rs`) now follow this
+    journey:
+    1. a REST insert into `orders` from the landing visitor, whose `visitor()` default holds
+       their id, records one conversion attributed to both clicks, queues two deliveries and
+       links the customer;
+    2. the update that confirms the order, and a call from code, are ignored as repeats;
+    3. a renewal for the customer alone is attributed through them;
+    4. an `opt_in` visitor who allowed analytics only gets no click and no delivery;
+    5. the running delivery service says it cannot send yet;
+    6. Retract conversion skips the pending deliveries.
+  - `a_paid_checkout_is_a_conversion_of_the_visitor_who_started_it` (`payments_module.rs`) runs
+    the payments recipe end to end with the fake provider, from checkout to refund.
+  - `bundled_visits.rs` checks the new action, service and unique key.
+
+## Visits & conversions: conversions recorded, attributed and queued (TODO-web-analytics WA3.1–WA3.4)
+
+The module now records conversions. A trigger on the table whose rows are conversions runs the
+new action **Record conversion**. Examples are an order, a lead, a sign-up or a payment. The
+action records one conversion per name and order. It attributes the conversion to the visitor's
+ad clicks and sources. It queues one delivery per mapped destination that the visitor's consent
+allows. Nothing is sent yet: the delivery service is WA3.5, and the Meta and Google adapters are
+WA4 and WA5. No Rust code changed. An instance without the module is unaffected.
+
+- **Tables (WA3.1, `tables.js`).**
+  - `vc_conversions` is unique on `(name, order_ref)`. A conversion with no order is never a
+    repeat.
+  - `vc_destinations` holds each platform account. Its credentials are a secret field, and
+    `base_url` lets a test use a fake server.
+  - `vc_mappings` says which conversion goes to which destination, and as which of the platform's
+    events.
+  - `vc_deliveries` is the outbox. It is unique on `(conversion, destination)` and refers to
+    both. Statuses are `pending`, `sent`, `failed` and `skipped`.
+  - `vc_visitors` gains `last_ip` and `last_user_agent`.
+- **Record conversion (WA3.2, `actions.js`, `conversions.js`).**
+  - Its settings are fields of the row, or values. A setting that names a field of the row reads
+    it. The conversion name, value and currency may also be written as values. The order, email,
+    phone, user and visitor are read from fields only. A caller's payload wins over the settings.
+  - The visitor is found in this order:
+    1. the visitor setting;
+    2. the row's field the module's *Visitor field* setting names (default `visitor`, with
+       default `=visitor()`);
+    3. the visitor of the request that wrote the row (WA1.10);
+    4. the visitor last seen with the user.
+  - It attributes the conversion to the last click of each platform within that platform's click
+    window: Meta 7 days, Google and Microsoft 90, TikTok 28, LinkedIn 90. It also keeps the
+    source of the session's entry page, the visitor's first source and Meta's `fbp`.
+  - With no request at hand, the consent is the regime of the visitor's last page view, plus
+    their last choice in `vc_consents` within the consent period. A GPC opt-out counts, since it
+    is recorded there.
+  - Click ids are attributed only with advertising allowed. Without it, the conversion is still
+    recorded, for reporting, but nothing is queued.
+  - A destination whose platform needs its own click id is queued `skipped` with the reason when
+    there is none. Google and Microsoft are such platforms. A disabled destination is not queued.
+  - Email and phone are normalised per platform and hashed with SHA-256:
+    - Meta's phone is digits only;
+    - Google's phone is E.164;
+    - Google's Gmail address loses its dots;
+    - a national number gets the *Default calling code* setting.
+    With a user and no email, the user's email is used. A signed-in user is also hashed as Meta's
+    `external_id`.
+  - The address, user agent and hashed identifiers are stored only when a delivery is pending.
+  - **Deviation from the plan.** An action's argument carries the visitor, not the request's
+    address or user agent. So the server path uses the visitor's last address and user agent.
+    The webhook keeps these on `vc_visitors` only while advertising is allowed. The retention
+    service clears them once the visitor has not been seen for the click period.
+- **Linking visitors to users (WA3.3).** A Record conversion call that has both a visitor and a
+  user sets `vc_visitors.user_id`. A second action, **Link visitor** (`link_visitor`), does the
+  same from any trigger on something users do once signed in. A conversion recorded later for the
+  user alone, such as a renewal from the provider's webhook, then finds the visitor's clicks.
+- **Browser conversions (WA3.4).** A tracked event becomes a conversion with `via: browser` when
+  either:
+  - the *Conversions from pages* setting names it (default `purchase`); or
+  - a mapping names it.
+  The order is the event's `order`, `order_ref` or `order_id` property. The consent comes from
+  the page view's regime and the request's consent cookie. The address and user agent are the
+  request's. A browser and a server recording the same order are one conversion.
+- **Settings.** A sixth step, Conversions, has *Visitor field*, *Default currency* (USD),
+  *Default calling code* and *Conversions from pages*.
+- **Tests.**
+  - `plugins/visits/test/conversions.test.mjs` covers:
+    - normalisation and hashing;
+    - settings as fields or values;
+    - an order attributed to a Google and a Meta click, with two deliveries, and the repeat
+      ignored;
+    - click windows;
+    - skipped and disabled destinations;
+    - `opt_in` without and then with advertising consent;
+    - `opt_out` with GPC;
+    - linking, and a later conversion found through the user;
+    - a conversion with no visitor;
+    - browser conversions.
+  - The retention test covers clearing the kept addresses. The Node suite now has 93 tests.
+  - `crates/sc-server/tests/visits_module.rs` adds `conversions_on_postgres` and
+    `conversions_on_sqlite`. Each runs a landing beacon with `gclid` and `fbclid`, then an
+    `orders` insert whose trigger runs Record conversion, and checks attribution, consent,
+    matching data and two pending deliveries. It then checks a `track("purchase")` from the page.
+  - `bundled_visits.rs` checks the four new tables on both databases, the new settings and the
+    two typed actions.
+
 ## Visits & conversions: devices, the page script, the consent banner, retention and settings (TODO-web-analytics WA2.7–WA2.12)
 
 The module now counts: an admin switches its page script `v` on for an application, and that

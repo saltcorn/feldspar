@@ -60,11 +60,15 @@ export function fakeDb() {
       },
       insert: async (values) => {
         const row = { id: nextId++ };
-        for (const f of table.fields) row[f.name] = values[f.name] === undefined ? null : values[f.name];
+        for (const f of table.fields) {
+          row[f.name] = values[f.name] !== undefined ? values[f.name] : f.default !== undefined ? f.default : null;
+        }
         for (const f of table.fields) {
           if (f.required && (row[f.name] === null || row[f.name] === "")) throw new Error(`${table.name}.${f.name} is required`);
         }
         for (const key of uniques) {
+          // As SQL: a key with a null in it is no key.
+          if (key.some((k) => row[k] === null)) continue;
           if (data[table.name].some((r) => key.every((k) => r[k] === row[k]))) {
             throw new Error(`duplicate key ${table.name}(${key.join(", ")})`);
           }

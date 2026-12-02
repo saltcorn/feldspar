@@ -16,7 +16,11 @@
 //!   under the base domain as one visitor and one session whose source is the campaign; the region
 //!   from a trusted header, a GeoIP file, the time zone and the unknown-region default; an
 //!   `opt_out` visitor with Global Privacy Control; a host the cookie does not reach joined by
-//!   `_vs`; the banner's choice as a base-domain cookie; and the retention service's salts.
+//!   `_vs`; the banner's choice as a base-domain cookie; and the retention service's salts;
+//! - conversions (WA3.1–WA3.4, [`conversions_from_an_order`]): an order inserted by a visitor who
+//!   landed from a Google and a Meta ad, recorded by Record conversion from its insert trigger,
+//!   attributed to both clicks and queued for each mapped destination, once; and a page's
+//!   `track("purchase")` recorded from the browser.
 //!
 //! The browser side of the page scripts (`v`, the banner) is tested in `plugins/visits/test/`
 //! against a fake page whose beacons this same webhook answers. [`benchmark_page_views`] measures
@@ -94,6 +98,57 @@ impl Server {
             .await
             .unwrap_or_else(|e| panic!("reading {table}: {e}"));
         rows.as_array().cloned().unwrap_or_default()
+    }
+
+    /// Run a code body as the system, and answer what it returns.
+    async fn code(&self, body: &str) -> Value {
+        self.dispatcher
+            .run_code(
+                &self.catalog,
+                "run_js_code",
+                "test",
+                body,
+                Attrs::new(),
+                Authority::system("test"),
+                None,
+                None,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("running {body}: {e}"))
+    }
+
+    /// A table's rows once there are at least `n`, or as they are after ten seconds: what a
+    /// trigger run after the write that raised it has done.
+    async fn rows_eventually(&self, table: &str, n: usize) -> Vec<Value> {
+        let mut rows = Vec::new();
+        for _ in 0..200 {
+            rows = self.rows(table).await;
+            if rows.len() >= n {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        rows
+    }
+
+    /// A REST call to the shop's API from a browser, with its CSRF pair and, or not, a visitor
+    /// cookie.
+    async fn rest(&self, method: &str, path: &str, visitor: Option<&str>, body: Value) -> Answer {
+        use sc_api::auth::{CSRF_COOKIE, CSRF_HEADER};
+        let mut cookies = HashMap::from([(CSRF_COOKIE.to_owned(), "tok".to_owned())]);
+        if let Some(id) = visitor {
+            cookies.insert("sc_visitor".to_owned(), id.to_owned());
+        }
+        self.from(
+            method,
+            SHOP,
+            path,
+            &cookies,
+            &[(CSRF_HEADER, "tok"), ("content-type", "application/json")],
+            serde_json::to_vec(&body).unwrap(),
+            None,
+        )
+        .await
     }
 
     /// An admin API call.
@@ -241,6 +296,18 @@ async fn setup(
     tag: &str,
     apps_with: &[(&str, &[&str])],
 ) -> sc_error::Result<Server> {
+    setup_with(backend, tag, apps_with, false).await
+}
+
+/// [`setup`], and with `orders`, the shop's `orders` table (WA3.7: a `visitor` field with default
+/// `visitor()`), which anyone may write and every application serves over REST at `/api`.
+#[allow(clippy::too_many_lines)]
+async fn setup_with(
+    backend: Backend,
+    tag: &str,
+    apps_with: &[(&str, &[&str])],
+    orders: bool,
+) -> sc_error::Result<Server> {
     let root = std::env::temp_dir().join(format!("sc-visits-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -341,6 +408,44 @@ async fn setup(
     .await;
     assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
 
+    if orders {
+        use sc_api::schema_edit::{self, ApplyOptions, FieldSpec, Operation, TableSettings};
+        let field = |name: &str, type_name: &str| FieldSpec {
+            name: name.into(),
+            type_name: type_name.into(),
+            ..FieldSpec::default()
+        };
+        schema_edit::apply(
+            &catalog,
+            &[Operation::CreateTable {
+                name: "orders".into(),
+                database: String::new(),
+                settings: TableSettings {
+                    min_role_read: Some(sc_types::Role::PUBLIC),
+                    min_role_write: Some(sc_types::Role::PUBLIC),
+                    ..TableSettings::default()
+                },
+                fields: vec![
+                    FieldSpec {
+                        primary_key: true,
+                        ..field("id", "int")
+                    },
+                    field("total", "float"),
+                    field("currency", "text"),
+                    field("email", "text"),
+                    field("customer", "text"),
+                    field("status", "text"),
+                    FieldSpec {
+                        default_expression: Some("visitor()".into()),
+                        ..field("visitor", "text")
+                    },
+                ],
+            }],
+            &ApplyOptions::default(),
+        )
+        .await?;
+    }
+
     // Saved, so the module's card sees which applications switched a script on, and mounted.
     for (name, scripts) in apps_with {
         let keys: Vec<String> = scripts
@@ -352,8 +457,13 @@ async fn setup(
             .with("store", "site")
             .with("output", "dist")
             .with("command", "npm run build");
-        let app = Application::new(*name, *name, framework)
+        let mut app = Application::new(*name, *name, framework)
             .attribute(sc_app::PAGE_SCRIPTS_ATTRIBUTE, json!(keys));
+        if orders {
+            app = app
+                .with_table("orders".to_owned())
+                .with_api(sc_app::ApiConfig::new("rest", "/api"));
+        }
         let app = sc_app::save_application(&catalog, &app).await?;
         apps.mount(MountedApp::new_with(
             app,
@@ -575,6 +685,310 @@ async fn beacons_on_sqlite() {
         return;
     }
     beacons_are_stored_with_sessions_and_consent(Backend::Sqlite, "sqlite").await;
+}
+
+/// TODO-web-analytics WA3.1–WA3.8, on a running server:
+/// - a visitor lands from an ad carrying a `gclid` and an `fbclid`, and orders through the shop's
+///   REST API: the `orders.visitor` default (`visitor()`) keeps their visitor id (WA3.7), and the
+///   insert trigger's Record conversion records one conversion attributed to both clicks, links
+///   the visitor to the order's customer, and queues one delivery per mapped destination;
+/// - the update that confirms the order runs it again, and the repeat is ignored;
+/// - a renewal recorded later for the customer alone is found through them (WA3.3);
+/// - an `opt_in` visitor who allowed analytics and not advertising converts, with no click and
+///   no delivery;
+/// - a page's `track("purchase")` is a conversion from the browser (WA3.4);
+/// - the delivery service runs, and says why it cannot send yet (no platform adapter, WA3.5);
+/// - Retract conversion drops the deliveries not yet sent.
+#[allow(clippy::too_many_lines)]
+async fn conversions_from_an_order(backend: Backend, tag: &str) {
+    let server = setup_with(backend, tag, &[("shop", &["v"])], true)
+        .await
+        .unwrap();
+    server.modules.start_services().await;
+    let origin = format!("http://{SHOP}");
+    let landing = format!(
+        "http://{SHOP}/offer?utm_source=google&utm_medium=cpc&utm_campaign=spring\
+         &gclid=Cj0KCQabc&fbclid=IwAR2xyz"
+    );
+    let landed = server
+        .beacon(
+            SHOP,
+            &origin,
+            &HashMap::new(),
+            view("pv-conv01", &landing, json!({ "tz": "Asia/Tokyo" })),
+        )
+        .await;
+    assert_eq!(landed.status, StatusCode::OK, "{}", landed.text);
+    let session = landed.json()["session"].as_str().unwrap().to_owned();
+    let visitor = set_cookie(&landed, "sc_visitor").expect("the visitor cookie");
+    let visitors = server.rows("vc_visitors").await;
+    assert_eq!(
+        visitors[0]["last_user_agent"], UA,
+        "kept for a later conversion"
+    );
+
+    // A Meta and a Google destination, `purchase` mapped to both.
+    server
+        .code(
+            r#"const meta = await db.vc_destinations.insert({ name: "meta", platform: "meta", enabled: true });
+               const google = await db.vc_destinations.insert({ name: "google", platform: "google", enabled: true });
+               await db.vc_mappings.insert({ event: "purchase", destination: meta.id, platform_event: "Purchase", send_value: true });
+               await db.vc_mappings.insert({ event: "purchase", destination: google.id, platform_event: "123", send_value: true });
+               return null;"#,
+        )
+        .await;
+
+    // The pattern for any table (WA3.7): Record conversion on the insert, and on the update
+    // that makes a row a conversion; a renewal recorded from code; a refund retracting.
+    let record = |name: &str, event: sc_action::EventKind| {
+        sc_action::Trigger::new(name, event, "record_conversion")
+            .on("orders")
+            .config("name", "purchase")
+            .config("value", "total")
+            .config("currency", "currency")
+            .config("order_ref", "id")
+            .config("email", "email")
+            .config("user", "customer")
+    };
+    let triggers = [
+        record("a purchase", sc_action::EventKind::Insert),
+        record("a purchase confirmed", sc_action::EventKind::Update)
+            .only_if("row.status === \"paid\""),
+        sc_action::Trigger::new("a renewal", sc_action::EventKind::None, "record_conversion")
+            .config("name", "renewal"),
+        sc_action::Trigger::new("a refund", sc_action::EventKind::None, "retract_conversion"),
+    ];
+    for trigger in &triggers {
+        sc_action::save_trigger(&server.catalog, &server.dispatcher.registry(), trigger)
+            .await
+            .unwrap();
+    }
+    server.dispatcher.reload(&server.catalog).await.unwrap();
+
+    // The order, through the shop's REST API, from the browser with the visitor cookie; its
+    // customer is a user (the admin, here).
+    let customer = server
+        .code(r#"return (await db.users.where({ email: "admin@example.com" }).first()).id;"#)
+        .await;
+    let ordered = server
+        .rest(
+            "POST",
+            "/api/orders",
+            Some(&visitor),
+            json!({ "total": 49.9, "currency": "eur", "email": " Jane@Example.com", "customer": customer }),
+        )
+        .await;
+    assert!(ordered.status.is_success(), "{}", ordered.text);
+    let order = ordered.json();
+    assert_eq!(order["visitor"], json!(visitor), "the visitor() default");
+    let conversions = server.rows_eventually("vc_conversions", 1).await;
+    assert_eq!(conversions.len(), 1, "{conversions:?}");
+    let conversion = &conversions[0];
+    assert_eq!(conversion["name"], "purchase");
+    assert_eq!(conversion["value"], json!(49.9));
+    assert_eq!(conversion["currency"], "EUR");
+    assert_eq!(conversion["order_ref"], json!(order["id"].to_string()));
+    assert_eq!(conversion["visitor"], json!(visitor));
+    assert_eq!(conversion["user_id"], customer);
+    assert_eq!(conversion["session"], json!(session));
+    assert_eq!(conversion["site"], "shop");
+    assert_eq!(conversion["via"], "server");
+    assert_eq!(
+        conversion["consent"],
+        json!({ "regime": "none", "analytics": true, "advertising": true })
+    );
+    assert_eq!(
+        conversion["source"]["clicks"]["google"]["click_id"],
+        "Cj0KCQabc"
+    );
+    assert_eq!(conversion["source"]["clicks"]["meta"]["kind"], "fbclid");
+    assert_eq!(conversion["source"]["session"]["campaign"], "spring");
+    assert!(
+        conversion["hashed"]["meta"]["em"]
+            .as_str()
+            .is_some_and(|h| h.len() == 64),
+        "{conversion}"
+    );
+    let deliveries = server.rows("vc_deliveries").await;
+    assert_eq!(deliveries.len(), 2, "{deliveries:?}");
+    assert!(
+        deliveries
+            .iter()
+            .all(|d| d["status"] == "pending" && d["conversion"] == conversion["id"])
+    );
+    // Linked: the customer's visitor is the one who landed from the ads.
+    assert_eq!(server.rows("vc_visitors").await[0]["user_id"], customer);
+
+    // The order confirmed: its update trigger records it again, and the repeat is ignored.
+    let confirmed = server
+        .rest(
+            "PUT",
+            &format!("/api/orders/{}", order["id"]),
+            Some(&visitor),
+            json!({ "status": "paid" }),
+        )
+        .await;
+    assert!(confirmed.status.is_success(), "{}", confirmed.text);
+    let repeat = server
+        .dispatcher
+        .run_trigger(
+            &server.catalog,
+            "a renewal",
+            json!({ "name": "purchase", "order_ref": order["id"] }),
+            sc_catalog::Authority::system("test"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeat["duplicate"], json!(true), "{repeat}");
+
+    // A renewal, recorded with no request and no visitor: found through the customer.
+    let renewal = server
+        .dispatcher
+        .run_trigger(
+            &server.catalog,
+            "a renewal",
+            json!({ "order_ref": "renewal-1", "value": 9, "user": customer }),
+            sc_catalog::Authority::system("test"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renewal["visitor"], json!(true), "{renewal}");
+    let mut attributed: Vec<&str> = renewal["attributed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    attributed.sort_unstable();
+    assert_eq!(attributed, ["google", "meta"]);
+
+    // An opt_in visitor who allows analytics and not advertising: counted, and converts with no
+    // click and nothing sent.
+    let berlin = format!("http://{SHOP}/offer?gclid=EUclick");
+    let none = HashMap::new();
+    server
+        .beacon(
+            SHOP,
+            &origin,
+            &none,
+            view("pv-conv02", &berlin, json!({ "tz": "Europe/Berlin" })),
+        )
+        .await;
+    let chose = server
+        .beacon(
+            SHOP,
+            &origin,
+            &none,
+            json!({ "kind": "consent", "analytics": true, "advertising": false,
+                    "method": "banner", "url": berlin, "tz": "Europe/Berlin" }),
+        )
+        .await;
+    assert_eq!(set_cookie(&chose, "vc_consent").as_deref(), Some("a1d0"));
+    let eu = set_cookie(&chose, "sc_visitor").expect("analytics allows the cookie");
+    let ordered = server
+        .rest(
+            "POST",
+            "/api/orders",
+            Some(&eu),
+            json!({ "total": 20, "currency": "EUR" }),
+        )
+        .await;
+    assert!(ordered.status.is_success(), "{}", ordered.text);
+    let conversions = server.rows_eventually("vc_conversions", 3).await;
+    let unconsented = conversions
+        .iter()
+        .find(|c| c["visitor"] == json!(eu))
+        .expect("recorded, for reporting");
+    assert_eq!(unconsented["consent"]["regime"], "opt_in");
+    assert_eq!(unconsented["consent"]["advertising"], json!(false));
+    assert_eq!(unconsented["source"]["clicks"], json!({}));
+    assert_eq!(unconsented["hashed"], Value::Null);
+    assert_eq!(server.rows("vc_deliveries").await.len(), 2, "none for it");
+
+    // A page's track("purchase"): a conversion from the browser, with the request's address.
+    let with_cookie = HashMap::from([("sc_visitor".to_owned(), visitor.clone())]);
+    let tracked = server
+        .beacon(
+            SHOP,
+            &origin,
+            &with_cookie,
+            json!({ "kind": "event", "page": "pv-conv01", "name": "purchase",
+                    "props": { "value": 12, "currency": "USD", "order": "web-1" },
+                    "value": 12, "currency": "USD" }),
+        )
+        .await;
+    assert_eq!(tracked.status, StatusCode::NO_CONTENT);
+    let conversions = server.rows("vc_conversions").await;
+    assert_eq!(conversions.len(), 4, "{conversions:?}");
+    let browser = conversions.iter().find(|c| c["via"] == "browser").unwrap();
+    assert_eq!(browser["order_ref"], "web-1");
+    assert_eq!(server.rows("vc_deliveries").await.len(), 4);
+
+    // The delivery service has looked at them: there is no adapter for either platform yet, so
+    // they wait, saying so.
+    let mut waiting = Vec::new();
+    for _ in 0..200 {
+        waiting = server.rows("vc_deliveries").await;
+        if waiting.iter().all(|d| !d["last_error"].is_null()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        waiting.iter().all(|d| d["status"] == "pending"
+            && d["last_error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("this module cannot send to"))),
+        "{waiting:?}"
+    );
+
+    // The order refunded: what was not sent is dropped, and its matching data with it.
+    let retracted = server
+        .dispatcher
+        .run_trigger(
+            &server.catalog,
+            "a refund",
+            json!({ "order_ref": order["id"] }),
+            sc_catalog::Authority::system("test"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retracted["retracted"], json!(1), "{retracted}");
+    let conversions = server.rows("vc_conversions").await;
+    let first = conversions
+        .iter()
+        .find(|c| c["id"] == conversion["id"])
+        .unwrap();
+    assert!(!first["retracted_at"].is_null());
+    assert_eq!(first["hashed"], Value::Null);
+    let dropped: Vec<Value> = server
+        .rows("vc_deliveries")
+        .await
+        .into_iter()
+        .filter(|d| d["conversion"] == conversion["id"])
+        .collect();
+    assert!(
+        dropped.iter().all(|d| d["status"] == "skipped"),
+        "{dropped:?}"
+    );
+}
+
+#[tokio::test]
+async fn conversions_on_postgres() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    conversions_from_an_order(Backend::Postgres, "conv-pg").await;
+}
+
+#[tokio::test]
+async fn conversions_on_sqlite() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    conversions_from_an_order(Backend::Sqlite, "conv-sqlite").await;
 }
 
 const WWW: &str = "www.example.com";

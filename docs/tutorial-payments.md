@@ -488,6 +488,14 @@ the account's keys and neither showing them:
 
 Both reach only `api.stripe.com`: that is all the module may connect to.
 
+### Reporting a paid order to your ads
+
+With the *Visits & conversions* module installed, a payment can be a conversion reported to Meta
+and Google. A checkout keeps the visitor id of the browser that started it, as `visitor` on its
+`pay_objects` row. The payment the provider reports later inherits it. A trigger on `pay_objects`
+then records the payment, and another retracts it when it is refunded:
+[the visits tutorial](tutorial-visits.md#2--payments) has the settings.
+
 ## Step 9 — When a webhook never arrives
 
 Providers retry a webhook that fails, for days. One can still be lost — a server down for longer,

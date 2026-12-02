@@ -43,7 +43,7 @@ test("page views, events, click ids and consent records are deleted by age, in b
   const deleted = await sweep(db, {}, NOW);
   assert.deepEqual(
     { ...deleted, vc_salts: undefined },
-    { vc_salts: undefined, vc_pageviews: many, vc_events: 1, vc_clicks: 1, vc_consents: 1 },
+    { vc_salts: undefined, vc_pageviews: many, vc_events: 1, vc_clicks: 1, vc_consents: 1, vc_visitors: 0 },
   );
   assert.deepEqual(db.data.vc_pageviews.map((r) => r.page_id), ["recent"]);
   assert.deepEqual(db.data.vc_events.map((r) => r.name), ["new"]);
@@ -53,6 +53,19 @@ test("page views, events, click ids and consent records are deleted by age, in b
   await sweep(db, { retention_days: 1, click_days: 30 }, NOW);
   assert.equal(db.data.vc_pageviews.length, 0);
   assert.equal(db.data.vc_clicks.length, 0);
+});
+
+test("a visitor's kept address and user agent are cleared after the click period without a visit", async () => {
+  const db = fakeDb();
+  const kept = { last_ip: "203.0.113.5", last_user_agent: "UA" };
+  for (let i = 0; i < BATCH + 3; i++) await db.vc_visitors.insert({ visitor: `old-${i}`, last_seen: daysAgo(91), ...kept });
+  await db.vc_visitors.insert({ visitor: "recent", last_seen: daysAgo(89), ...kept });
+  const swept = await sweep(db, {}, NOW);
+  assert.equal(swept.vc_visitors, BATCH + 3);
+  assert.equal(db.data.vc_visitors.length, BATCH + 4, "the visitors themselves are kept");
+  const withAddress = db.data.vc_visitors.filter((r) => r.last_ip !== null || r.last_user_agent !== null);
+  assert.deepEqual(withAddress.map((r) => r.visitor), ["recent"]);
+  assert.equal((await sweep(db, {}, NOW)).vc_visitors, 0);
 });
 
 test("the service sweeps when it starts and stops when told", async () => {

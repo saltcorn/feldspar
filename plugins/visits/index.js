@@ -20,10 +20,13 @@
 //
 // - `useragent.js`: browser, operating system and device class (WA2.7);
 // - `pagescript.js` and `banner.js`: the page scripts `v` and `consent` (WA2.8, WA2.10);
-// - `retention.js`: the service that makes salts and deletes by age (WA2.9).
+// - `retention.js`: the service that makes salts and deletes by age (WA2.9);
+// - `conversions.js`: conversions recorded, attributed and queued for delivery (WA3.1–WA3.4),
+//   and `actions.js`: Record conversion, Link visitor and Retract conversion (`retract.js`), the
+//   actions a trigger runs;
+// - `delivery.js`: the service that sends the outbox (WA3.5), through `adapters.js`.
 //
-// Still to come: conversions (WA3) and their delivery to Meta (WA4) and Google (WA5). Each adds
-// itself to `feldspar-module.json` when it does.
+// Still to come: the platforms' adapters, Meta (WA4) and Google (WA5).
 
 "use strict";
 
@@ -35,6 +38,9 @@ const { exclusionsOf } = require("./exclusions.js");
 const { pageScriptSource } = require("./pagescript.js");
 const { BANNER_FIELDS, bannerSource, textsOf } = require("./banner.js");
 const { RETENTION_FIELDS, start } = require("./retention.js");
+const { CONVERSION_FIELDS } = require("./conversions.js");
+const { actionsFor } = require("./actions.js");
+const delivery = require("./delivery.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
@@ -46,8 +52,10 @@ module.exports = {
       { name: "Collection", form: { fields: COLLECTION_FIELDS } },
       { name: "Retention", form: { fields: RETENTION_FIELDS } },
       { name: "Banner", form: { fields: BANNER_FIELDS } },
+      { name: "Conversions", form: { fields: CONVERSION_FIELDS } },
     ],
   }),
+  actions: (configuration) => actionsFor(configuration),
   // The scripts an admin switches on per application (Security → Page scripts). Built from the
   // configuration, so a saved setting is a new version at a new URL. `needs` asks the server to
   // warn on the card when the instance is not set up for them (WA2.11).
@@ -70,6 +78,12 @@ module.exports = {
     retention: {
       description: "Makes the daily salts ahead of time, and deletes page views, events, click ids and consent records by age",
       start: (ctx) => start(ctx),
+    },
+    delivery: {
+      description:
+        "Sends the conversions in the outbox to each ad platform they are mapped to, with retries, " +
+        "and gives up on one past the platform's deadline",
+      start: (ctx) => delivery.start(ctx),
     },
   },
   webhooks: {

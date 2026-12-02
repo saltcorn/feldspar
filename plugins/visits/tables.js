@@ -1,10 +1,12 @@
-// The module's tables (TODO-web-analytics WA2.2), all readable and writable by admins only: what
-// is in them is about visitors, not for them. WA3 adds the conversion tables.
+// The module's tables (TODO-web-analytics WA2.2, WA3.1), all readable and writable by admins only:
+// what is in them is about visitors, not for them.
 //
 // Nothing here is a reference between the module's own tables except where a row cannot outlive
 // what it points at: page views, events and click ids are deleted by age in batches (WA2.9), and
 // a foreign key between them would make the order of those deletes matter. An event names its
-// page view by `page_id` instead.
+// page view by `page_id` instead, and a conversion its visitor and session by their ids. A
+// delivery cannot outlive its conversion, nor a delivery or a mapping its destination: those
+// three are references.
 
 "use strict";
 
@@ -34,8 +36,17 @@ const tables = [
         description: "fb.1.<ms>.<random>, made when the visitor is first seen with advertising allowed",
       },
       { name: "user_id", references: "users", label: "User", description: "The signed-in user last seen with this visitor (WA3.3)" },
+      {
+        name: "last_ip",
+        type: "text",
+        label: "Last address",
+        description:
+          "The address of the visitor's last page view, kept only with advertising allowed and only " +
+          "for a conversion recorded later from the server (WA3.2); cleared after the click period",
+      },
+      { name: "last_user_agent", type: "text", label: "Last user agent", description: "As the last address" },
     ],
-    indexes: [["user_id"]],
+    indexes: [["user_id"], ["last_seen"]],
     ...ADMIN,
   },
   {
@@ -149,6 +160,132 @@ const tables = [
       { name: "day", type: "text", required: true, unique: true, label: "Day", description: "YYYY-MM-DD (UTC), or key" },
       { name: "salt", secret: true, label: "Salt" },
     ],
+    ...ADMIN,
+  },
+  {
+    name: "vc_conversions",
+    label: "Conversions",
+    description:
+      "One row per conversion (an order, a lead, a sign-up), recorded by the Record conversion " +
+      "action from the row that made it, or by a page's track() call: what it was worth, whose " +
+      "visit it was, the ad clicks and sources it is attributed to, and the consent it was made under.",
+    fields: [
+      { name: "name", type: "text", required: true, label: "Conversion", description: "purchase, lead, sign_up, …: what vc_mappings maps to each platform's event" },
+      { name: "value", type: "float", label: "Value", description: "In the currency's major unit (49.90)" },
+      { name: "currency", type: "text", label: "Currency", description: "ISO 4217" },
+      { name: "order_ref", type: "text", label: "Order", description: "What the conversion is of (an order id): one conversion of each name per order" },
+      { name: "visitor", type: "text", label: "Visitor" },
+      { name: "session", type: "text", label: "Session", description: "The session of the visitor's last page view" },
+      { name: "user_id", references: "users", label: "User" },
+      { name: "site", type: "text", label: "Application", description: "The application of the visitor's last page view" },
+      {
+        name: "via",
+        type: "text",
+        label: "Recorded by",
+        description: "server (the Record conversion action, from a row) or browser (a page's track() call)",
+      },
+      {
+        name: "source",
+        type: "json",
+        label: "Attribution",
+        description:
+          "clicks: the last ad click of each platform within its window; session: the source of the " +
+          "session's entry page; first: the visitor's first source; fbp: Meta's browser id",
+      },
+      { name: "consent", type: "json", label: "Consent", description: "regime, analytics and advertising, when it was recorded" },
+      {
+        name: "ip",
+        type: "text",
+        label: "Address",
+        description: "For the platforms' matching: kept only while a delivery is pending",
+      },
+      { name: "user_agent", type: "text", label: "User agent", description: "As the address" },
+      {
+        name: "hashed",
+        type: "json",
+        label: "Hashed identifiers",
+        description:
+          "SHA-256 of the email, the phone and an external id, normalised as each platform asks: " +
+          "kept only while a delivery is pending",
+      },
+      { name: "created_at", type: "timestamp", label: "Converted" },
+      {
+        name: "retracted_at",
+        type: "timestamp",
+        label: "Retracted",
+        description: "When the Retract conversion action withdrew it (a refund, a cancellation)",
+      },
+      {
+        name: "restated_value",
+        type: "float",
+        label: "Restated value",
+        description: "What it is worth after a partial refund, as Retract conversion restated it",
+      },
+    ],
+    unique: [["name", "order_ref"]],
+    indexes: [["created_at"], ["visitor", "created_at"], ["user_id"], ["session"]],
+    ...ADMIN,
+  },
+  {
+    name: "vc_destinations",
+    label: "Conversion destinations",
+    description:
+      "The ad platform accounts conversions are reported to: a Meta dataset, a Google Ads account. " +
+      "Each with the admin's own credentials.",
+    fields: [
+      { name: "name", type: "text", required: true, unique: true, label: "Name" },
+      { name: "platform", type: "text", required: true, label: "Platform", description: "meta or google (later microsoft, tiktok, linkedin)" },
+      { name: "enabled", type: "bool", required: true, default: true, label: "Enabled" },
+      { name: "settings", type: "json", label: "Settings", description: "What the platform asks for beyond the credentials: a dataset id, a customer id" },
+      { name: "credentials", secret: true, label: "Credentials", description: "Access tokens and secrets, as JSON" },
+      { name: "base_url", type: "text", label: "API address", description: "Empty for the platform's own; a test points it at a fake server" },
+    ],
+    ...ADMIN,
+  },
+  {
+    name: "vc_mappings",
+    label: "Conversion mappings",
+    description:
+      "Which conversions go to which destination, and as what: purchase to Meta's Purchase, to " +
+      "Google's conversion action 123. A conversion no mapping names is recorded and not sent.",
+    fields: [
+      { name: "event", type: "text", required: true, label: "Conversion", description: "The conversion's name (vc_conversions.name)" },
+      { name: "destination", references: "vc_destinations", required: true, label: "Destination" },
+      { name: "platform_event", type: "text", label: "Platform event", description: "Meta's event name, or Google's conversion action id" },
+      { name: "send_value", type: "bool", default: true, label: "Send the value" },
+    ],
+    unique: [["event", "destination"]],
+    ...ADMIN,
+  },
+  {
+    name: "vc_deliveries",
+    label: "Conversion deliveries",
+    description:
+      "The outbox: one row per conversion and destination, and per adjustment of it, delivered by " +
+      "the delivery service with retries until it is sent, fails past the platform's deadline, or " +
+      "is skipped.",
+    fields: [
+      { name: "conversion", references: "vc_conversions", required: true, label: "Conversion" },
+      { name: "destination", references: "vc_destinations", required: true, label: "Destination" },
+      {
+        name: "kind",
+        type: "text",
+        required: true,
+        default: "conversion",
+        label: "Kind",
+        description: "conversion; or retraction or restatement, an adjustment of one already sent",
+      },
+      { name: "adjustment", type: "json", label: "Adjustment", description: "A restatement's new value and currency" },
+      { name: "status", type: "text", required: true, label: "Status", description: "pending, sent, failed or skipped" },
+      { name: "attempts", type: "int", required: true, default: 0, label: "Attempts" },
+      { name: "next_attempt", type: "timestamp", label: "Next attempt" },
+      { name: "last_error", type: "text", label: "Last error", description: "Or why it was skipped" },
+      { name: "response", type: "json", label: "Response", description: "The platform's answer, such as Meta's match quality" },
+      { name: "sent_at", type: "timestamp", label: "Sent" },
+      { name: "created_at", type: "timestamp", label: "Queued" },
+    ],
+    unique: [["conversion", "destination", "kind"]],
+    indexes: [["status", "next_attempt"]],
     ...ADMIN,
   },
 ];

@@ -204,7 +204,7 @@ async function chargedLines(db, configuration, table, key) {
  * the row it is for. Refuses, by name, an account that cannot be used, a capability its adapter
  * lacks, a row the caller cannot read, and a total of nothing.
  */
-async function prepareCheckout({ configuration = {}, payload, row, user, session, app, db, moduleConfiguration }) {
+async function prepareCheckout({ configuration = {}, payload, row, user, session, app, db, visitor, moduleConfiguration }) {
   const { account, adapter } = await usableAccount(db, configuration.account);
   const mode = configuration.mode || "payment";
   if (mode !== "payment" && mode !== "subscription") throw new Error(`a checkout's mode is payment or subscription, not "${mode}"`);
@@ -324,6 +324,9 @@ async function prepareCheckout({ configuration = {}, payload, row, user, session
     currency,
     customer: { email, user_id: signedIn ? user.id : null, ref: known ? known.provider_ref : null },
     session: session ? session.id : null,
+    // The browser's visitor id (TODO-web-analytics WA3.6), kept on the mirror only — never sent to
+    // the provider — so the payment its webhook reports later still names the visitor.
+    visitor: typeof visitor === "string" && visitor ? visitor : null,
     tax,
     shipping: shipping ? { countries } : null,
     save_card: mode === "payment" && configuration.save_card === true,
@@ -401,6 +404,7 @@ async function recordCheckout(db, prepared, created) {
     provider_data: object.provider_data || null,
     updated_at: now,
   };
+  if (prepared.visitor) values.visitor = prepared.visitor;
   const key = { account: prepared.account.id, provider_ref: String(created.id) };
   const existing = await db.pay_objects.where(key).first();
   if (existing) {

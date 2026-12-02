@@ -1,4 +1,4 @@
-//! `plugins/visits` — the bundled Visits & conversions module (TODO-web-analytics WA2.1–WA2.6) —
+//! `plugins/visits` — the bundled Visits & conversions module (TODO-web-analytics WA2.1–WA3.4) —
 //! installed from the directory it ships in and loaded on a worker, and its tables created on
 //! Postgres and on SQLite.
 //!
@@ -26,13 +26,17 @@ use sc_module::{
 use sc_types::Role;
 use serde_json::{Value as Json, json};
 
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 10] = [
     "vc_visitors",
     "vc_clicks",
     "vc_pageviews",
     "vc_events",
     "vc_consents",
     "vc_salts",
+    "vc_conversions",
+    "vc_destinations",
+    "vc_mappings",
+    "vc_deliveries",
 ];
 
 /// The bundled module, installed into a throwaway root and loaded with `configuration`.
@@ -125,6 +129,42 @@ async fn check_tables(catalog: &Catalog, decls: &[TableDecl]) {
     assert!(indexed("vc_pageviews", &["site", "created_at"]));
     assert!(indexed("vc_pageviews", &["identity", "created_at"]));
     assert!(indexed("vc_events", &["name", "created_at"]));
+
+    // The conversions (WA3.1): one per name and order; a delivery per conversion and
+    // destination, referring to both; a destination's credentials kept secret.
+    let unique = |table: &str, fields: &[&str]| {
+        catalog
+            .require(table)
+            .unwrap()
+            .constraints
+            .iter()
+            .any(|c| matches!(&c.kind, ConstraintKind::Unique { fields: f } if f == fields))
+    };
+    assert!(unique("vc_conversions", &["name", "order_ref"]));
+    assert!(unique(
+        "vc_deliveries",
+        &["conversion", "destination", "kind"]
+    ));
+    assert!(unique("vc_mappings", &["event", "destination"]));
+    let refers = |table: &str, field: &str, target: &str| {
+        matches!(
+            &catalog.require(table).unwrap().field(field).unwrap().kind,
+            DataFieldKind::Key { target_table, .. } if target_table == target
+        )
+    };
+    assert!(refers("vc_deliveries", "conversion", "vc_conversions"));
+    assert!(refers("vc_deliveries", "destination", "vc_destinations"));
+    assert!(refers("vc_mappings", "destination", "vc_destinations"));
+    assert!(refers("vc_conversions", "user_id", "users"));
+    assert!(
+        catalog
+            .require("vc_destinations")
+            .unwrap()
+            .field("credentials")
+            .unwrap()
+            .is_secret()
+    );
+    assert!(indexed("vc_deliveries", &["status", "next_attempt"]));
 }
 
 #[tokio::test]
@@ -138,7 +178,7 @@ async fn the_visits_module_loads_and_its_tables_are_created_on_both_databases() 
         TABLES
     );
     // The settings: regions (WA2.3), consent (WA2.4), collection (WA2.5, WA2.6, WA2.11),
-    // retention (WA2.9) and the banner (WA2.10).
+    // retention (WA2.9), the banner (WA2.10) and conversions (WA3).
     let fields: Vec<&str> = manifest
         .config_fields
         .iter()
@@ -169,7 +209,43 @@ async fn the_visits_module_loads_and_its_tables_are_created_on_both_databases() 
             "banner_text",
             "banner_accent",
             "banner_texts",
+            "visitor_field",
+            "default_currency",
+            "calling_code",
+            "browser_conversions",
         ]
+    );
+    // The actions (WA3.2, WA3.3, WA3.5), typed for a caller.
+    assert_eq!(
+        manifest
+            .actions
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>(),
+        ["record_conversion", "link_visitor", "retract_conversion"]
+    );
+    let record = &manifest.actions[0];
+    assert!(record.payload.is_some() && record.returns.is_some());
+    assert!(
+        record
+            .config_fields
+            .iter()
+            .any(|f| f["name"] == "name" && f["required"] == true)
+    );
+    // A payment's amount is in cents (WA3.6).
+    assert!(
+        record
+            .config_fields
+            .iter()
+            .any(|f| f["name"] == "minor_units")
+    );
+    let retract = &manifest.actions[2];
+    assert!(retract.payload.is_some() && retract.returns.is_some());
+    assert!(
+        retract
+            .config_fields
+            .iter()
+            .any(|f| f["name"] == "order_ref" && f["default"] == "id")
     );
     // The page scripts (WA2.8, WA2.10): `v`, which asks the card to warn without a shared
     // visitor cookie or a location source, and the banner; each parses and is well under the cap.
@@ -197,14 +273,14 @@ async fn the_visits_module_loads_and_its_tables_are_created_on_both_databases() 
             "the tag carries no cookie: pages stay cacheable"
         );
     }
-    // The service (WA2.9).
+    // The services: retention (WA2.9) and delivery (WA3.5).
     assert_eq!(
         manifest
             .services
             .iter()
             .map(|s| s.name.as_str())
             .collect::<Vec<_>>(),
-        ["retention"]
+        ["retention", "delivery"]
     );
     // The beacons' webhook (WA2.5): told the visitor, and its own consent cookie, which its
     // `vc_` prefix lets it have.

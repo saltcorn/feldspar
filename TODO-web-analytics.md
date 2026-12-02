@@ -1,7 +1,8 @@
 # Saltcorn v2 — Visits & conversions: first-party analytics and ad conversions (milestones WA1–WA8)
 
-**Status: in progress.** WA1 (the core seams) and WA2 (collection, identity and consent) are
-implemented; WA3 onwards is not.
+**Status: in progress.** WA1 (the core seams), WA2 (collection, identity and consent) and WA3
+(conversions recorded, attributed, queued, delivered through adapters, and retracted) are
+implemented; WA4 (the Meta adapter) onwards is not.
 
 A bundled module for the commercial case: **paid ads drive visitors to an application, some of them
 convert, and the conversion is reported back to the ad platform so it can optimise toward the ads
@@ -361,7 +362,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # WA3 — Conversions
 
-- [ ] WA3.1 **Tables:**
+- [x] WA3.1 **Tables:**
   - `vc_conversions(name, value, currency, order_ref, visitor, session, user → users, site,
     source (JSON: the attributed click ids, utm, first source), consent (JSON: regime, analytics,
     advertising), ip, user_agent, hashed (JSON: email, phone, external id — SHA-256, normalised per
@@ -374,7 +375,15 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
   - `vc_destinations(name, platform, enabled, settings (JSON), credentials (secrets), base_url)`,
     and `vc_mappings(event, destination, platform_event, send_value)`: which of our conversion names
     goes where, as what (`purchase` → Meta `Purchase`, Google conversion action N).
-- [ ] WA3.2 **The Record conversion action** (a module action, used in a trigger on any table, and
+
+  *(Done: `tables.js`. Four changes from the list above:*
+  - *`user` is `user_id`, as on `vc_visitors`.*
+  - *`vc_conversions` has `via` (`server` | `browser`). The plan's "marked `source: browser`"
+    would have clashed with the attribution field `source`.*
+  - *`vc_mappings.destination` and `vc_deliveries.destination` refer to `vc_destinations`.
+    `vc_deliveries` has `created_at`.*
+  - *`vc_visitors` gains `last_ip` and `last_user_agent` (see WA3.2).)*
+- [x] WA3.2 **The Record conversion action** (a module action, used in a trigger on any table, and
   callable from code): `name`, `value`, `currency`, `order_ref`, and optional `email`, `phone`,
   `user`, `visitor` — each a value or a field of the triggering row. The visitor is, in order: the
   argument; the row's field named in the settings; the action argument's `visitor` (WA1.10); the
@@ -384,33 +393,98 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
   the visitor's last page view's, which then must be kept — the conversion path is the only reason
   it is), hashes `email`/`phone` (and, with a user, the user's email when none is given), and queues
   one delivery per mapped destination the consent allows. A repeated `order_ref` is ignored.
-- [ ] WA3.3 **Linking visitors to users.** When the module sees a signed-in user and a visitor
+  *(Done: `record_conversion`, in `actions.js` and `conversions.js`.*
+  - *The name, value and currency may be a field or a value. The order, email, phone, user and
+    visitor are fields only: a value typed into a trigger would be the same for every row. A
+    payload wins over the settings, for code that has no row.*
+  - *The row's visitor field is the setting `visitor_field` (default `visitor`).*
+  - *Click windows: Meta 7 days, Google and Microsoft 90, TikTok 28, LinkedIn 90.*
+  - *Consent without a request: the regime of the visitor's last page view (or the unknown
+    region's), and their last `vc_consents` choice within the consent period. GPC is recorded
+    there, so it counts.*
+  - *A conversion is recorded whatever the consent, for reporting. Clicks, `fbp` and matching
+    data are kept only with advertising allowed, and only while a delivery is pending.*
+  - *A Google (or Microsoft) destination with no click id of its own is queued `skipped`, with
+    the reason.*
+  - *Hashing follows each platform's normalisation. A national phone number takes the
+    `calling_code` setting. A user's id is hashed as Meta's `external_id`.*
+  - ***The request's IP and user agent are not available.** An action's argument carries
+    `visitor` but not the request's address. So the server path always uses the visitor's last
+    page view's. That is `vc_visitors.last_ip`/`last_user_agent`, kept only with advertising
+    allowed, and cleared by the retention service after the click period without a visit.
+    Carrying them through `Origin`/`Event` like `visitor` is a possible follow-up.)*
+- [x] WA3.3 **Linking visitors to users.** When the module sees a signed-in user and a visitor
   together — a Record conversion call, an action argument carrying both — it sets
   `vc_visitors.user`, so a conversion recorded later for that user (a trial that converts after 14
-  days, a renewal) finds the click.
-- [ ] WA3.4 **Browser conversions.** `track("purchase", { value, currency, order })` and any mapped
+  days, a renewal) finds the click. *(Done: Record conversion links them when it has both.
+  A second action, `link_visitor`, does it from any trigger on something a signed-in user does.
+  A `Login` trigger would be the natural place, but no `Login` event is raised yet. Only a
+  visitor with a `vc_visitors` row, one the module identifies, is linked.)*
+- [x] WA3.4 **Browser conversions.** `track("purchase", { value, currency, order })` and any mapped
   event become conversions through the same code, marked `source: browser`; the docs recommend the
-  server path for anything that writes a row.
-- [ ] WA3.5 **The delivery service**: claims pending deliveries, batches them per destination (Meta
+  server path for anything that writes a row. *(Done, in `collect.js`'s `event`.*
+  - *The names, beside every mapped one, are the setting `browser_conversions` (default
+    `purchase`).*
+  - *The order is the `order`, `order_ref` or `order_id` property.*
+  - *The consent is the page view's regime and the request's consent cookie. The address and
+    user agent are the request's.*
+  - *Tests: `plugins/visits/test/conversions.test.mjs`, and `conversions_on_postgres` and
+    `conversions_on_sqlite` in `crates/sc-server/tests/visits_module.rs`.)*
+- [x] WA3.5 **The delivery service**: claims pending deliveries, batches them per destination (Meta
   up to 1000 events per call, Google up to 2000 conversions), backs off on errors and rate limits,
   marks a delivery `failed` past the platform's deadline (Meta: event time older than 7 days; Google:
   click older than the conversion action's window, at most 90 days) with the reason, and clears the
   matching data once a conversion's deliveries are all final. Refunds and cancellations: a **Retract
   conversion** action (by `order_ref`) queues the platform's adjustment where one exists (WA5.4).
-- [ ] WA3.6 **The payments module.** Its checkout action stores the action argument's `visitor` on
+  *(Done: the service `delivery` in `delivery.js`, `retract_conversion` in `retract.js`.*
+  - *Platforms plug in through `adapters.js`: `{ batch?, send, adjust? }`, answering each item
+    `sent`, `failed` or `retry`. The registry is empty until WA4 and WA5. Until then deliveries
+    wait an hour at a time ("this module cannot send to meta yet") and fail at the deadline.*
+  - *Claiming is one conditional update (still pending, still due) that moves the next attempt
+    a 10-minute lease ahead. Up to 4 × 1000 rows per sweep, so a Google batch can fill.*
+  - *Back-off: 1 minute doubling to 6 hours; 20 attempts. A thrown `retryAfter` puts the whole
+    destination off without counting an attempt. A retry that would land past the deadline
+    fails at once.*
+  - *Google's window is the destination's `click_window_days` setting when shorter, until WA5.2
+    reads it from the conversion action.*
+  - *Retractions and restatements are deliveries of kind `retraction`/`restatement`. The unique
+    key is now `(conversion, destination, kind)`. A partial refund is a restatement (a value);
+    a pending conversion is then sent with `restated_value`. Meta has no adjustment, and its
+    destinations are listed as `unadjustable`.)*
+- [x] WA3.6 **The payments module.** Its checkout action stores the action argument's `visitor` on
   `pay_objects` (a new nullable `visitor` field), so a payment completed later by the provider's
   webhook still names the visitor. The tutorial's recipe, and a test: a trigger on `pay_objects`
   when a payment succeeds runs Record conversion with `value` from `amount` (minor units, divided by
   the currency's exponent, which the payments module already knows), `currency`, `order_ref` from
   `provider_ref`, `email` from `email`. A refund in the payments module runs Retract conversion.
-- [ ] WA3.7 **The pattern for any other table**, documented and tested: an `orders` (or `leads`,
+  *(Done.*
+  - *`pay_checkout` and `pay_charge_saved` keep `visitor` on the rows they write. A payment or
+    subscription inherits it from its parent; it is never sent to the provider.*
+  - *Modules cannot share code, so "divided by the currency's exponent" is a Record/Retract
+    conversion setting, *The value is in cents*, with the visits module's own copy of ISO 4217's
+    zero- and three-decimal currencies.*
+  - *The recipe uses two Record conversion triggers on `pay_objects` (insert and update, *Only
+    if* the payment succeeded; the order makes them one), and one Retract conversion trigger on
+    the update to `refunded`. It is in `docs/tutorial-visits.md`, with a pointer from
+    `tutorial-payments.md`.)*
+- [x] WA3.7 **The pattern for any other table**, documented and tested: an `orders` (or `leads`,
   `signups`, `bookings`) table gets a `visitor` field with default `=visitor()`, and a trigger on
-  insert (or on the update that makes it a conversion) runs Record conversion.
-- [ ] WA3.8 Tests: a REST insert into `orders` from a page that landed from a `gclid` and an
+  insert (or on the update that makes it a conversion) runs Record conversion. *(Done:
+  `docs/tutorial-visits.md` §1, the conversion part of WA7.3's tutorial; tested in
+  `conversions_on_postgres`/`_sqlite`.)*
+- [x] WA3.8 Tests: a REST insert into `orders` from a page that landed from a `gclid` and an
   `fbclid` records one conversion attributed to both clicks and queues one delivery per mapped
   destination; a repeated order is ignored; an `opt_in` visitor without advertising consent gets no
   deliveries; a conversion found through the user (WA3.3); the payments recipe end to end with the
   fake provider; matching data is cleared after delivery; retraction queues an adjustment.
+  *(Done.*
+  - *`conversions_on_postgres` and `conversions_on_sqlite` cover the REST insert, the repeat, the
+    `opt_in` visitor, the user lookup, the running service and a retraction.*
+  - *`a_paid_checkout_is_a_conversion_of_the_visitor_who_started_it` in `payments_module.rs`
+    covers the payments recipe. It is Postgres only, like that file.*
+  - *`plugins/visits/test/delivery.test.mjs` covers delivery, clearing and adjustments with fake
+    adapters, since no platform adapter exists until WA4/WA5.*
+  - *These tests found that `userIdOf` assumed integer user ids; `users.id` is a UUID. Fixed.)*
 
 # WA4 — Meta Conversions API
 

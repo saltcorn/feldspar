@@ -38,6 +38,7 @@ const { visitorRegime } = require("./regions.js");
 const { dayJustTurned, resolveSession, timeoutOf } = require("./sessions.js");
 const { deviceOf } = require("./useragent.js");
 const { DEFAULT_DOWNLOADS } = require("./pagescript.js");
+const { CONVERSION_NAME, consentUnder, isBrowserConversion, recordConversion } = require("./conversions.js");
 const { DEFAULT_PARAMS, cap, firstSourceOf, hostname, keptParams, landingOf, parseUrl, referrerOf } = require("./sources.js");
 
 /** The webhook's name: its URL is `/_feldspar/hooks/visits/e`. */
@@ -110,18 +111,32 @@ async function insertOnce(table, key, row) {
 }
 
 /** The visitor's row: made with their first source the first time they are seen, `last_seen`
- * moved on afterwards; `fbp` made once advertising is allowed. */
-async function touchVisitor(db, visitor, { now, firstSource, advertising }) {
+ * moved on afterwards; `fbp` made once advertising is allowed. With advertising allowed it also
+ * keeps the request's address and user agent, for a conversion the server records later with
+ * no request of its own (WA3.2); without, it keeps neither. */
+async function touchVisitor(db, visitor, { now, firstSource, advertising, req }) {
   const at = new Date(now).toISOString();
+  const ip = advertising && req && req.ip ? String(req.ip) : null;
+  const userAgent = advertising && req ? cap((req.headers || {})["user-agent"], 512) : null;
   const { row, inserted } = await insertOnce(
     db.vc_visitors,
     { visitor },
-    { visitor, first_seen: at, last_seen: at, first_source: firstSource, fbp: advertising ? fbp(now) : null },
+    {
+      visitor,
+      first_seen: at,
+      last_seen: at,
+      first_source: firstSource,
+      fbp: advertising ? fbp(now) : null,
+      last_ip: ip,
+      last_user_agent: userAgent,
+    },
   );
   if (inserted) return row;
   const changes = { last_seen: at };
   if (!row.first_source && firstSource) changes.first_source = firstSource;
   if (advertising && !row.fbp) changes.fbp = fbp(now);
+  if (ip !== row.last_ip) changes.last_ip = ip;
+  if (userAgent !== row.last_user_agent) changes.last_user_agent = userAgent;
   await db.vc_visitors.where({ id: row.id }).update(changes);
   return { ...row, ...changes };
 }
@@ -236,6 +251,7 @@ async function pageview(req, ctx, body, now) {
       now,
       firstSource: firstSourceOf(row, landing.clicks),
       advertising: allowed.advertising,
+      req,
     });
     if (allowed.advertising && landing.clicks.length) await storeClicks(db, visitor, landing, now);
   }
@@ -286,7 +302,7 @@ async function consentBeacon(req, ctx, body, now) {
           landing.clicks,
         )
       : null;
-    await touchVisitor(db, visitor, { now, firstSource, advertising: allowed.advertising });
+    await touchVisitor(db, visitor, { now, firstSource, advertising: allowed.advertising, req });
     if (landing && allowed.advertising && landing.clicks.length) await storeClicks(db, visitor, landing, now);
   }
   const answer = reply(
@@ -326,7 +342,9 @@ async function leave(req, ctx, body) {
   return NOTHING;
 }
 
-/** `event`: on a stored page view, as its visitor and session. */
+/** `event`: on a stored page view, as its visitor and session. An event the settings name as a
+ * conversion, or that a mapping sends to a platform, is also a conversion (WA3.4), recorded as
+ * the server records one, under the regime of its page view and the choice the request carries. */
 async function event(req, ctx, body, now) {
   const row = await pageviewOf(ctx.db, req.app, body.page);
   const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -338,7 +356,7 @@ async function event(req, ctx, body, now) {
   }
   const value = Number(body.value);
   const currency = typeof body.currency === "string" ? body.currency.trim().toUpperCase() : "";
-  await ctx.db.vc_events.insert({
+  const stored = await ctx.db.vc_events.insert({
     site: row.site,
     visitor: row.visitor,
     session: row.session,
@@ -350,7 +368,42 @@ async function event(req, ctx, body, now) {
     path: row.path,
     created_at: new Date(now).toISOString(),
   });
+  if (CONVERSION_NAME.test(name) && (await isBrowserConversion(ctx.db, ctx.configuration, name))) {
+    await browserConversion(req, ctx, row, stored, now);
+  }
   return NOTHING;
+}
+
+/** A tracked event recorded as a conversion (WA3.4): `track("purchase", { value, currency,
+ * order })`. The order is `order`, `order_ref` or `order_id` of its properties. */
+async function browserConversion(req, ctx, pageviewRow, stored, now) {
+  const settings = ctx.configuration || {};
+  const props = stored.props || {};
+  const order = [props.order, props.order_ref, props.order_id].find((v) => typeof v === "string" || typeof v === "number");
+  const choice = parseConsent((req.cookies || {})[CONSENT_COOKIE]);
+  const consent = consentUnder(pageviewRow.regime || visitorRegime(settings, {}).regime, choice, req.headers, settings);
+  try {
+    await recordConversion(ctx.db, settings, {
+      name: stored.name,
+      value: stored.value,
+      currency: stored.currency,
+      order_ref: order,
+      email: typeof props.email === "string" ? props.email : undefined,
+      phone: typeof props.phone === "string" ? props.phone : undefined,
+      // Only a visitor the page view was counted under: one cookieless is nobody's.
+      visitor: pageviewRow.visitor,
+      session: pageviewRow.session,
+      site: pageviewRow.site,
+      via: "browser",
+      consent,
+      ip: req.ip || null,
+      user_agent: cap((req.headers || {})["user-agent"], 512),
+      now,
+    });
+  } catch (e) {
+    // A beacon is answered the same whatever happened; what went wrong is the log's.
+    if (ctx.log && ctx.log.error) ctx.log.error(`visits: a conversion from ${pageviewRow.site}: ${(e && e.message) || e}`);
+  }
 }
 
 /** The webhook's handler. `now` is for tests. */
