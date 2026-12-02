@@ -15381,7 +15381,21 @@ every created table, unless the operation states them: row history (`history_ena
 refused on a table with row-level security). There is no check in the module's JavaScript: every
 bound is the server's.
 
-### 15.1i Visits & conversions: the core seams (TODO-web-analytics WA1)
+### 15.1i Visits & conversions (`plugins/visits`, TODO-web-analytics)
+
+The sections below follow the order the parts were built in. How to use the module is
+`docs/tutorial-visits.md`. The path of one sale:
+
+1. **Landing.** The router adds the page script to the page (WA1). The script sends a beacon to the
+   module's webhook, which stores what the visitor's regime allows (WA2).
+2. **Converting.** The application writes a row. The visitor id of that request is in the row's
+   `visitor()` default and in the argument of the action its trigger runs (WA1.10, WA3).
+3. **Queueing.** `record_conversion` links the conversion to its ad clicks and queues one delivery per
+   mapped destination, if advertising is allowed (WA3).
+4. **Sending.** The `delivery` service sends it through the platform's adapter (WA3, WA4, WA5).
+5. **Reporting.** Datasets over the module's tables (WA6).
+
+#### The core seams (WA1)
 
 The first-party analytics and ad-conversion module (`plugins/visits`, WA2 onwards) needs a few
 things from the server that are not about analytics at all. They are built as generic seams, so
@@ -15521,9 +15535,7 @@ with a column called `visitor`, so `orders.visitor` can default to `visitor()`.
 
 `plugins/visits` (`@feldspar/visits`, "Visits & conversions") is an ordinary bundled JavaScript
 module with no dependencies. Its manifest asks for the network hosts its destinations will need
-(`graph.facebook.com`, `datamanager.googleapis.com`, `oauth2.googleapis.com`) by name. Its
-webhook, page scripts, service and actions are added to the manifest by the items that build
-them (WA2.5 onwards).
+(`graph.facebook.com`, `datamanager.googleapis.com`, `oauth2.googleapis.com`) by name.
 
 **Tables** (`tables.js`), all `min_role_read`/`min_role_write` admin:
 - `vc_visitors`: one row per cookie-identified visitor (`visitor` unique), with `first_source`
@@ -15764,6 +15776,41 @@ than a capacity, since a release build and a pool sized for the load would both 
 are well above what a single instance's traffic needs, so the Rust ingest path (decision 8)
 stays a follow-up.
 
+#### Conversions and the outbox (WA3)
+
+**Recording** (`conversions.js`, `actions.js`). A trigger runs `record_conversion`; its settings name
+fields of the row. A page's `track()` reaches the same code from the webhook (`via: "browser"`).
+- **The visitor** is the first of: the setting or payload; the row's `visitor` field; the visitor of the
+  request that wrote the row; the visitor last seen with the user. A visitor and a user seen together are
+  linked (`vc_visitors.user_id`), as `link_visitor` also does.
+- **Once.** `(name, order_ref)` is unique, so a repeat is ignored, whichever path it came by.
+- **Attribution.** The last click of each platform within its window: Meta 7 days, Google and Microsoft
+  90, TikTok 28, LinkedIn 90. Beside it are the session's source and the visitor's first source.
+- **Consent.** With no request to read it from: the regime of the visitor's last page view, and their
+  last `vc_consents` row within the consent period. A conversion is always recorded. Clicks and
+  matching data are kept only with advertising allowed.
+- **Matching data.** The address and user agent are those of the visitor's last page view
+  (`vc_visitors.last_*`), because an action's argument does not carry the request's. Emails and phones
+  are hashed at once, as each platform normalises them.
+
+**The outbox** (`vc_deliveries`, unique on `(conversion, destination, kind)`). The service `delivery`
+(`delivery.js`) sweeps every minute, and soon after something is queued.
+- **Claiming** is one conditional update that moves `next_attempt` ten minutes ahead, so two sweeps never
+  send the same row, and a sweep that dies leaves its rows to be tried again.
+- **Retries** wait 1 minute, doubling to 6 hours, for 20 attempts. A retry that would land past the
+  platform's deadline fails at once. A rate limit, or a problem only an admin can fix, puts off the whole
+  destination and counts no attempt.
+- **Adapters** (`adapters.js`) are one per platform. The comment there is the contract.
+- **Clearing.** Once no delivery of a conversion is `pending` or `accepted`, its matching data goes.
+
+**Refunds** (`retract.js`). `retract_conversion` drops a delivery that was not sent. For one that was, it
+queues an adjustment of kind `retraction` or `restatement`, where the platform `adjusts`.
+
+**Payments.** `pay_objects.visitor` holds the visitor of the browser that started a checkout, and a
+payment inherits it. A payment the provider reports hours later is recorded by an ordinary trigger on
+that table. Modules share no code, so *The value is in cents* (`fromMinorUnits`) has its own list of
+currencies without two decimals.
+
 #### Sending to Meta (WA4)
 
 **The adapter** (`meta.js`) posts to `<base>/v27.0/<dataset>/events`. The version is pinned there.
@@ -15884,6 +15931,24 @@ makes them; a failure there is only logged.
 
 In dataset formulas, date and timestamp columns now have a known kind, so `created_at >= new Date(…)`
 translates (it was an error), and the whole numbers of `x ? 1 : 0` are typed for Postgres.
+
+#### What a coding agent is told (WA7)
+
+An agent that adds a shop should not add a pixel, and should wire the sale the server-side way. So the
+React, Vue and Astro builder prompts, each framework's `AGENTS.md` and the generated `SKILL.md` say the
+same four things:
+- no third-party analytics or ad tag;
+- `track()` is for events that write no row, and `consent()` only for a consent tool the site already has;
+- a conversion that writes a row needs a `visitor` text field with the default `visitor()`, which the page
+  never sends, and a trigger that runs `record_conversion`;
+- an agent that cannot change the schema or the triggers names them in its report.
+
+`SKILL.md`, which is rewritten by every build, has the tools' details. `AGENTS.md` is written once, so an
+existing project keeps its own. Runtime code (`events.ts`) still names no module.
+
+`bundled_catalog.rs` holds the manifest to the package: tables, webhook, services, page scripts, actions,
+and exactly the hosts the adapters call. It also checks that `OPERATIONS.md` names each adapter's API
+version.
 
 ### 15.2 Python: one interpreter, code bodies and plugin modules (`sc-python`)
 

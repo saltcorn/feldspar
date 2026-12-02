@@ -2,6 +2,25 @@
 
 Changes in reverse chronological order.
 
+## Visits & conversions: instructions for agents, and documentation (TODO-web-analytics WA7)
+
+A coding agent building a shop is now told to record its sales on the server and not to add a pixel. The
+tutorial is complete. Running applications are not changed.
+
+- **Agents (WA7.2).** The React, Vue and Astro builder prompts, the `AGENTS.md` of new projects and the
+  generated `SKILL.md` describe `track()`, `consent()`, the `visitor` field and the `record_conversion`
+  trigger. `SKILL.md` changes at an application's next build. An existing `AGENTS.md` is left alone, and
+  so is an existing builder agent's prompt.
+- **Tutorial (WA7.3, `docs/tutorial-visits.md`).** New: installing, sharing visitors, locations, privacy
+  regions and the banner, tagging ads, one whole journey, and what cannot be measured without pixels.
+- **Operations manual.** New: trusted proxies and visitor locations. Added to: moving to a newer platform
+  API version.
+- **Design document.** §15.1i starts with the path of one sale, and describes conversions and the outbox.
+- **Tests (WA7.2, WA7.4).** `bundled_catalog.rs` holds the visits manifest to its package and the hosts its
+  adapters call. `app_server_render.rs`: a row that a page inserts keeps its visitor. The prompts and
+  scaffolds are checked for each framework. The React builder prompt was at its limit of 4,000 tokens; the
+  limit is now 4,200 (`coding_prompt.rs`).
+
 ## Visits & conversions: reports (TODO-web-analytics WA6)
 
 Two dashboards in the Analytics UI, **Visits: traffic** and **Visits: conversions**, cover every

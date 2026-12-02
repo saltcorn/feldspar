@@ -98,6 +98,10 @@ if (request.path === "/visit") {
   await db.visits.insert({ id: String(Math.random()) });
   return html("<p>" + (await db.visits.count()) + " visits</p>");
 }
+if (request.path === "/order") {
+  await db.orders.insert({ id: 1 });
+  return html("<p>ordered</p>", 200, false);
+}
 if (request.path === "/posts") {
   const posts = await db.posts.orderBy("id").rows();
   return html("<ul>" + posts.map((p) => "<li>" + p.title + "</li>").join("") + "</ul>");
@@ -1210,5 +1214,53 @@ async fn a_page_knows_where_the_visitor_is_and_shares_their_id() -> sc_error::Re
     assert_eq!(body["visitor"], id);
     assert_eq!(shared_cookie(&back), None);
     assert_eq!(visitor_set(&back), None);
+    Ok(())
+}
+
+/// TODO-web-analytics WA7.2: what Astro's AGENTS.md says of a page that inserts
+/// a row itself: a `visitor()` default holds the visitor of the page's request.
+#[tokio::test]
+async fn a_row_a_page_inserts_keeps_its_visitor() -> sc_error::Result<()> {
+    use sc_api::schema_edit::{ApplyOptions, FieldSpec, Operation, TableSettings};
+    let tmp = TempDir::new("order-visitor");
+    let server = setup(&tmp).await?;
+    let field = |name: &str, type_name: &str| FieldSpec {
+        name: name.into(),
+        type_name: type_name.into(),
+        ..FieldSpec::default()
+    };
+    sc_api::schema_edit::apply(
+        &server.catalog,
+        &[Operation::CreateTable {
+            name: "orders".into(),
+            database: String::new(),
+            settings: TableSettings::default(),
+            fields: vec![
+                FieldSpec {
+                    primary_key: true,
+                    ..field("id", "int")
+                },
+                FieldSpec {
+                    default_expression: Some("visitor()".into()),
+                    ..field("visitor", "text")
+                },
+            ],
+        }],
+        &ApplyOptions::default(),
+    )
+    .await?;
+    let id = "0123456789abcdef0123456789abcdef";
+    let order = Request::builder()
+        .uri("/order")
+        .header(header::HOST, HOST)
+        .header(header::COOKIE, format!("{VISITOR_COOKIE}={id}"))
+        .body(Body::empty())
+        .unwrap();
+    let answer = send(&server.router, order).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let stored = server
+        .code("return (await db.orders.first()).visitor")
+        .await?;
+    assert_eq!(stored, serde_json::json!(id));
     Ok(())
 }

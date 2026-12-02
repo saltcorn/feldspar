@@ -2,8 +2,8 @@
 
 **Status: in progress.** WA1 (the core seams), WA2 (collection, identity and consent), WA3
 (conversions recorded, attributed, queued, delivered through adapters, and retracted), WA4 (the Meta
-adapter, with destination health), WA5 (the Google adapter) and WA6 (reporting) are implemented; WA9,
-WA7 and WA10 are not.
+adapter, with destination health), WA5 (the Google adapter), WA6 (reporting) and WA7 (agents' instructions
+and documentation) are implemented; WA9 and WA10 are not.
 
 A bundled module for the commercial case: **paid ads drive visitors to an application, some of them
 convert, and the conversion is reported back to the ad platform so it can optimise toward the ads
@@ -482,7 +482,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 - [x] WA3.7 **The pattern for any other table**, documented and tested: an `orders` (or `leads`,
   `signups`, `bookings`) table gets a `visitor` field with default `=visitor()`, and a trigger on
   insert (or on the update that makes it a conversion) runs Record conversion. *(Done:
-  `docs/tutorial-visits.md` §1, the conversion part of WA7.3's tutorial; tested in
+  `docs/tutorial-visits.md` §5, the conversion part of WA7.3's tutorial; tested in
   `conversions_on_postgres`/`_sqlite`.)*
 - [x] WA3.8 Tests: a REST insert into `orders` from a page that landed from a `gclid` and an
   `fbclid` records one conversion attributed to both clicks and queues one delivery per mapped
@@ -643,10 +643,12 @@ needed.*
 # WA7 — Integration and documentation
 
 - WA7.1 *(Moved to WA9.4; not done yet.)*
-- [ ] WA7.2 Scaffolds and builder prompts for `react`, `vue` and `astro` mention `track()`,
+- [x] WA7.2 Scaffolds and builder prompts for `react`, `vue` and `astro` mention `track()`,
   `consent()`, and the `visitor` field + Record conversion pattern, so the coding agent wires a new
-  application's conversions the server-side way.
-- [ ] WA7.3 `docs/TECHNICAL_DESIGN.md` §15.1i; `docs/tutorial-visits.md`: install; switch on; the
+  application's conversions the server-side way. *(Done: also `SKILL.md`, which every build rewrites.
+  `AGENTS.md` is written once, so existing projects keep theirs. A page's own insert was checked to
+  fill in `visitor()`.)*
+- [x] WA7.3 `docs/TECHNICAL_DESIGN.md` §15.1i; `docs/tutorial-visits.md`: install; switch on; the
   shared cookie and a location source; tagging Meta ads (URL parameters:
   `utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.name}}&utm_id={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}`)
   and Google ads (auto-tagging on, final URL suffix
@@ -654,8 +656,8 @@ needed.*
   connecting Meta and Google; a landing page and a shop as one journey; an `orders` conversion and a
   payments conversion; reading the dashboards; regions, regimes and the banner, and what each stores;
   what cannot be measured without pixels. `docs/OPERATIONS.md`: `trusted_proxies`, location sources,
-  API version upgrades.
-- [ ] WA7.4 `bundled_catalog.rs` covers the new manifest.
+  API version upgrades. *(Done. §15.1i also gained the conversions part (WA3), which it lacked.)*
+- [x] WA7.4 `bundled_catalog.rs` covers the new manifest. *(Done.)*
 
 # WA9 — A/B tests and Visits together (before WA6)
 

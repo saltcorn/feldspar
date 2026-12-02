@@ -253,10 +253,23 @@ pub fn generate_skill(catalog: &Catalog, app: &Application, client_file: &str) -
          `track(name, props?)`, `consent({{ analytics, advertising }})` (only for \
          a consent manager of the site's own) and `openConsent()` (a \"Privacy \
          choices\" link). Each does nothing unless a page script listens. A \
-         conversion that writes a row — an order, a sign-up — is better recorded \
-         by the server from that row than by `track()`: give the table a \
-         `visitor` field whose default is `visitor()` (the browser's visitor id, \
-         filled in by the server), so the row says whose visit it came from.\n\
+         conversion that writes a row (an order, a lead, a sign-up) is recorded by \
+         the server from that row, not by `track()`, which a browser can block or \
+         forge:\n\
+         \n\
+         1. With `edit_schema`, give the table a text field `visitor` whose \
+         `default_expression` is `visitor()`. The server fills it with the \
+         browser's visitor id. The page never sends it.\n\
+         2. With `save_trigger`, run the action `record_conversion` when a row is \
+         inserted, or on the update that makes it a conversion. Its settings are \
+         `name` (such as `purchase`) and fields of the row: `value`, `currency`, \
+         `order_ref` (usually `id`; it stops one order counting twice), `email`, \
+         `user`. On a refund or a cancellation, run `retract_conversion` with the \
+         same `order_ref`.\n\
+         \n\
+         Both actions come with the Visits & conversions module \
+         (`@feldspar/visits`). If it is not installed, still add the `visitor` \
+         field, and tell the user that an administrator has to install it.\n\
          \n\
          ## Whether you have the tools\n\
          \n\

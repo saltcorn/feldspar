@@ -1,20 +1,173 @@
 # Tutorial: Visits & conversions
 
-> **In progress.** This tutorial grows with the module (TODO-web-analytics). Installing it,
-> switching the page script on, tagging ads and reading the dashboards come with
-> WA7.3. What is here now is **recording conversions**, the part an application's own tables and
-> triggers do, and **sending them to Meta and Google**.
+You pay for ads. Some people who click them buy something. This module records the sale and
+tells Meta or Google which click it came from, so they can find more people like that. Your server
+does this. **No Meta pixel and no Google tag goes on your pages.** The module also counts visits,
+for every application you have.
 
-A **conversion** is what an ad is paid to bring: an order, a lead, a sign-up, a booking, a
-payment. The *Visits & conversions* module (`@feldspar/visits`) records each one once, attributes
-it to the ad clicks and sources of the visitor who made it, and queues it for each ad platform
-it is mapped to, as far as the visitor's consent allows. A service then delivers it.
+| Word | Meaning |
+|---|---|
+| **Visitor** | one browser, known by a cookie your server sets |
+| **Session** | one visit: page views with no gap longer than 30 minutes |
+| **Conversion** | what an ad is paid to bring: an order, a lead, a sign-up, a booking, a payment |
+| **Click id** | what the ad platform adds to your page's address when someone clicks an ad (`gclid`, `fbclid`) |
+| **Destination** | an ad platform account that conversions are sent to |
+
+**The quick path:** do sections 1 to 5, then 9 (Meta) or 10 (Google), then 12.
+
+1. [Install it and switch it on](#1--install-it-and-switch-it-on)
+2. [One visitor on every application](#2--one-visitor-on-every-application)
+3. [Privacy: regions and the banner](#3--privacy-regions-and-the-banner)
+4. [Tag your ads](#4--tag-your-ads)
+5. [Record conversions from any table](#5--any-table-a-visitor-field-and-a-trigger)
+6. [Payments](#6--payments)
+7. [Refunds and cancellations](#7--refunds-and-cancellations)
+8. [What happens next: the outbox](#8--what-happens-next-the-outbox)
+9. [Send conversions to Meta](#9--send-conversions-to-meta)
+10. [Send conversions to Google](#10--send-conversions-to-google)
+11. [One journey, start to finish](#11--one-journey-start-to-finish)
+12. [Read the reports](#12--read-the-reports)
+13. [What cannot be measured](#13--what-cannot-be-measured)
+
+## 1 — Install it and switch it on
+
+1. Go to **Modules**, find **Visits & conversions**, and choose **Install**. This makes its tables,
+   whose names start with `vc_`. Only admins can read them.
+2. Open each application you want to count. On its **Security** tab, under **Page scripts**, switch on:
+   - `v`, which counts visits;
+   - `consent`, the privacy banner (section 3). It needs `v`.
+3. Save. You do not have to change the application's code or build it again.
+
+**Check it.** Open the application at its real address, in an ordinary browser window, and look at
+two or three pages. Rows appear in `vc_pageviews`.
+
+It deliberately counts nothing on `localhost`, for search engine crawlers, or for automated
+browsers. To leave out your own office or an admin area, use the module's settings *Addresses not
+counted* and *Paths not counted*.
+
+**Events.** Clicks on links to other sites and downloads are counted already. A page can count
+anything else:
+
+```ts
+import { track } from "./feldspar/events"; // in Astro: from "feldspar:components"
+
+track("add_to_cart", { value: 12.5, currency: "EUR" });
+```
+
+## 2 — One visitor on every application
+
+Someone may land on your website and buy in your shop, which is another application. Two settings
+make that work well.
+
+**Share visitor ids.** In **Settings → Authentication**, switch on **Share visitor ids between
+applications**. A visitor is then the same visitor on every application under your base domain
+(`www.example.com` and `shop.example.com`). Without it, each application has its own visitors, and
+the shop does not know about the ad that was clicked. A running A/B test may show a returning
+visitor a different version once.
+
+An application on a domain the cookie does not reach is joined only for one visit, when the visitor
+follows a link from one application to the other.
+
+**Say where visitors are.** Privacy rules depend on the country. In **Settings → Visitors**, choose:
+
+| Visitor location | When to use it |
+|---|---|
+| From a proxy or CDN header | you are behind Cloudflare, CloudFront or similar |
+| From a GeoIP database file | you are not; you download the file yourself |
+| Not known | the country is guessed from the browser's time zone, which never gives a US state |
+
+[OPERATIONS.md](OPERATIONS.md#visitor-addresses-and-locations) says how to set up the first two. The
+module's card warns you if either setting on this page is missing and would help.
+
+## 3 — Privacy: regions and the banner
+
+> This section says what the module does. It is not legal advice. Check the rules for your visitors.
+
+Each visitor is under one of three **regimes** (sets of rules), chosen by where they are:
+
+| Regime | Where, unless you change it | In short |
+|---|---|---|
+| `opt_in` | EU and EEA, UK, Switzerland, and anyone nobody can locate | ask first |
+| `opt_out` | US states with a privacy law | allowed until the visitor says no |
+| `none` | everywhere else | allowed, no banner |
+
+The US states are California, Colorado, Connecticut, Delaware, Indiana, Iowa, Kentucky, Maryland,
+Minnesota, Montana, Nebraska, New Hampshire, New Jersey, Oregon, Rhode Island, Tennessee, Texas, Utah
+and Virginia. A US visitor whose state is not known is under `opt_out`.
+
+**What is stored and sent:**
+
+| | Page views | Visitor cookie | Ad click ids | Sent to ad platforms |
+|---|---|---|---|---|
+| `opt_in`, not asked yet | yes, without a cookie | no | no | no |
+| `opt_in`, accepted Analytics only | yes | yes | no | no |
+| `opt_in`, accepted Advertising only | yes | yes | yes | yes |
+| `opt_in`, rejected all | yes, without a cookie | no | no | no |
+| `opt_out`, no choice made | yes | yes | yes | yes |
+| `opt_out`, opted out of Advertising | yes | yes | no | no |
+| `opt_out`, opted out of both | yes, without a cookie | no | no | no |
+| `none` | yes | yes | yes | yes |
+
+- **Without a cookie** means counted by a scrambled code that changes every day. The same person
+  tomorrow is a new visitor. The setting *Before an opt_in visitor chooses* can turn this off.
+- **Global Privacy Control**, a browser setting, counts as opting out of Advertising under `opt_out`.
+- **Do Not Track** is ignored unless you switch it on, for each regime, in the settings.
+- **A conversion is always recorded** for your own reports. Without permission for advertising it is
+  not linked to an ad and not sent.
+
+**The banner** is the page script `consent`:
+
+- Under `opt_in` it asks about Analytics and Advertising separately. *Accept all* and *Reject all*
+  look the same.
+- Under `opt_out` it is a small *Your privacy choices* button.
+- Under `none` it shows nothing.
+
+A choice is kept for 182 days. Put a link in your footer so people can change it:
+`<a href="#" data-feldspar-consent>Privacy choices</a>`, or call `openConsent()`.
+
+Colours, position and texts are in the module's settings. Texts are in English unless you add your own,
+one per line: `de.title = Ihre Privatsphäre`.
+
+**You already have a consent tool?** Leave `consent` off, and call this when a visitor chooses:
+`consent({ analytics: true, advertising: false })`.
+
+**Change the rules** in the setting *Regions and regimes*. Each line is places, `=`, and a regime. A
+later line wins. For example, to ask everyone first: `* = opt_in`.
+
+**How long things are kept:** page views and events for 400 days, ad click ids for 90 days, consent
+choices for 182 days plus a year. You can change 400, 90 (only to less) and 182 in the settings.
+Conversions and the rows in `vc_visitors` are kept until you delete them.
+
+## 4 — Tag your ads
+
+Add these to your ads, so that reports can name the campaign and the ad.
+
+**Meta**: in the ad, under *Tracking → URL parameters*:
+
+```
+utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.name}}&utm_id={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}
+```
+
+**Google**: in the account's settings, turn on *auto-tagging*, and set the *Final URL suffix* to:
+
+```
+utm_source=google&utm_medium=cpc&utm_id={campaignid}&utm_content={creative}&utm_term={adgroupid}
+```
+
+The platform fills in the parts in braces. Google has no code for a campaign's name, so Google
+campaigns appear by their id.
+
+**Check it.** Open your page with `?utm_source=test&utm_medium=cpc&utm_campaign=hello` added to its
+address. The new row in `vc_pageviews` has those values.
+
+## 5 — Any table: a `visitor` field and a trigger
 
 Record conversions **on the server**, from the row that makes them. A page's
 `track("purchase", …)` works too, but anything a browser sends can be blocked or forged. A row
-your application writes cannot be.
+your application writes cannot be. If you use both for one sale, give both the same order. It is then
+counted once.
 
-## 1 — Any table: a `visitor` field and a trigger
+The module records each conversion once and links it to the visitor's ad clicks and sources.
 
 Take a shop whose `orders` table is written through its REST API.
 
@@ -67,7 +220,7 @@ converts after 14 days, finds the visitor through the user. The module links a v
 whenever it sees both together: a Record conversion with both, or a trigger on something a
 signed-in user does that runs **Link visitor** (`link_visitor`).
 
-## 2 — Payments
+## 6 — Payments
 
 The payments module keeps the visitor of the browser that started a checkout on the checkout's
 row in `pay_objects` (`visitor`). It is kept there and never sent to the provider. The payment
@@ -94,7 +247,7 @@ two triggers record it once.
 A payment's `amount` is in the currency's smallest unit (`1150` is 11.50 EUR, `500` is 500 JPY):
 *The value is in cents* divides it accordingly.
 
-## 3 — Refunds and cancellations
+## 7 — Refunds and cancellations
 
 **Retract conversion** (`retract_conversion`) withdraws an order's conversion:
 
@@ -115,7 +268,7 @@ For an `orders` table, use the update that cancels the order, with *Order* `id`.
   worth (a field, with *The value is in cents* for a payment). A conversion not yet sent is sent
   with the new value. Google is sent a restatement of one already sent.
 
-## 4 — What happens next: the outbox
+## 8 — What happens next: the outbox
 
 Each conversion gets one row in **`vc_deliveries`** per destination its name is mapped to (in
 `vc_mappings`), as long as the visitor's consent allows advertising. The **delivery** service
@@ -126,7 +279,7 @@ sends them:
 
 A delivery is then one of:
 - `sent`;
-- `accepted`, for Google only: Google has it, and says later what became of it (section 6);
+- `accepted`, for Google only: Google has it, and says later what became of it (section 10);
 - `failed`, with the reason. Either the platform refused it, or it is past the platform's
   deadline: Meta refuses an event more than 7 days old, and Google refuses a click older than
   the conversion window, at most 90 days;
@@ -136,7 +289,7 @@ A delivery is then one of:
 Once a conversion's deliveries are all final, its address, user agent, page and hashed identifiers
 are cleared.
 
-## 5 — Send conversions to Meta
+## 9 — Send conversions to Meta
 
 1. **Get a token.** In Meta's Events Manager, open your dataset, then *Settings → Conversions API*,
    and generate an access token. Copy the dataset id too. No pixel goes on your pages.
@@ -181,7 +334,7 @@ The page (without its URL parameters), the visitor's address and browser, Meta's
 browser ids, the value and the order. Email, phone and user id are sent only as hashes. Page paths
 are sent as they are, so do not put personal data in them.
 
-## 6 — Send conversions to Google
+## 10 — Send conversions to Google
 
 You need a Google Ads account and a Google Cloud project. You do not need to sign in to Google from
 Feldspar, and no Google tag goes on your pages.
@@ -233,7 +386,31 @@ visitor has since refused advertising.
 The click id, the time, the value, the order, that the visitor allowed advertising, and the email and
 phone as hashes. Google is not told the page, the address or the browser.
 
-## 7 — Read the reports
+## 11 — One journey, start to finish
+
+The website is `www.example.com` (Astro). The shop is `shop.example.com` (React). Both have `v` and
+`consent` switched on, and visitor ids are shared (section 2). The shop's `orders` table is set up as in
+section 5, and `purchase` is sent to Google.
+
+| What happens | What is stored |
+|---|---|
+| Monday: Ana, in Canada, clicks a Google ad and lands on `www.example.com/boots?gclid=…&utm_source=google…` | a visitor, a page view, a session from the campaign, and the click id |
+| She follows a link to the shop and looks around | page views in the same session |
+| Thursday: she types the shop's address and orders | a row in `orders`, with her visitor id in `visitor` |
+| A moment later the trigger runs | a conversion, linked to Monday's click, and a delivery to Google |
+| Later that day Google confirms it | the delivery is `sent`, and the matching data is cleared |
+
+Thursday's visit was direct, but the sale still belongs to Monday's ad.
+
+If Ana were in Germany, all of this would need her to accept Advertising on Monday. If she
+rejected, the order would still be a conversion in your reports, but linked to no ad.
+
+**Try it yourself.** Open your website with `?gclid=test-1&utm_source=google&utm_medium=cpc&utm_id=1` at the
+end of its address, accept in the banner if it appears, and place an order in the shop. Then look at
+`vc_clicks` and `vc_conversions`. Do this while the Google destination is not enabled: Google would
+refuse a made-up click id.
+
+## 12 — Read the reports
 
 Open the application's page. With the visits script on, it links to **Traffic** and **Conversions**,
 filtered to that application. With the Astro module installed there is also **A/B tests**. Remove the
@@ -250,11 +427,29 @@ filter in the bar at the top to see all applications together.
 
 Days are UTC. Amounts in different currencies are never added together.
 
+## 13 — What cannot be measured
+
+Without a pixel, some things are lost. Expect your numbers to be lower than a pixel's.
+
+- **Ads seen but not clicked.** Nobody landed on your page, so there is nothing to record. This matters
+  most for Google Display. Meta can recover some of it from the hashed email and phone.
+- **Retargeting.** You cannot make audiences from your visits, to show ads to people who came before.
+- **Click ids that Safari removes**, in private browsing and in links opened from Mail or Messages.
+- **People who did not agree**, where you have to ask first. *Visits: conversions* shows the share.
+- **Another device.** An ad clicked on a phone and an order made on a laptop are two visitors, unless the
+  person signs in on both and the module has linked them (*Link visitor*, section 5).
+
 ## Things that trip people up
 
+- **No page views.** Check that `v` is switched on for that application, and that you are not on
+  `localhost`. Some ad blockers stop the script too.
+- **The banner does not appear.** Switch on both `v` and `consent`. You may also have chosen already, or
+  be somewhere that needs no banner.
+- **Everybody is treated as `opt_in`, or has the wrong country.** The server cannot tell where visitors
+  are. See section 2.
+- **The shop's orders have no ad clicks.** Share visitor ids (section 2).
 - **"This module may not reach datamanager.googleapis.com".** The module was installed before it could
   send to Google. Allow `datamanager.googleapis.com` and `oauth2.googleapis.com` on its card.
-
 - **No conversion appears.** Check that the trigger ran: look at its log. A conversion's
   *Conversion* name must be letters, digits and `_ .:/-`. An empty name is refused.
 - **A conversion with no visitor.** The order was written with no browser behind it and with no

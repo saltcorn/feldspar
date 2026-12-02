@@ -181,6 +181,23 @@ async fn the_scaffold_ships_the_build_and_runtime_and_a_page_per_table() {
     );
     assert!(file("package.json").contains("\"@astrojs/compiler\": \"4.0.0\""));
 
+    // A conversion is recorded from its row (TODO-web-analytics WA7.2).
+    let agents = file("AGENTS.md");
+    for said in ["track(", "consent(", "`visitor()`", "`record_conversion`"] {
+        assert!(agents.contains(said), "{said}: {agents}");
+    }
+    let declared = frameworks.frameworks();
+    let astro = declared.iter().find(|f| f.name == "astro").expect("astro");
+    let prompt = format!("{:?}", astro.builder_prompt);
+    for said in [
+        "`track(",
+        "`consent()`",
+        "`visitor()`",
+        "`record_conversion`",
+    ] {
+        assert!(prompt.contains(said), "{said}: {prompt}");
+    }
+
     // A rebuild rewrites the generated directory and nothing of the author's.
     let runtime = frameworks
         .framework_files("astro", FilePhase::Runtime, context(""))

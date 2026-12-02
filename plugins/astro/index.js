@@ -131,7 +131,15 @@ Saltcorn server, so a page's frontmatter is a JavaScript code body — read data
 runtime, no integrations, no \`client:*\` islands and no Markdown pages. Put \
 \`export const prerender = true\` on a page that shows no live data, so it is served as a \
 static file. Read AGENTS.md and src/feldspar/README.md before you start; \`src/feldspar/\` \
-is generated and must not be edited.`;
+is generated and must not be edited.
+
+Never add a third-party analytics or ad tag. In a page's \`<script>\`, \`feldspar:components\` has \
+\`track(name, props?)\` for an event worth counting that writes no row, and \`openConsent()\` for a \
+"Privacy choices" link; \`consent()\` is only for a consent manager the site already has. A \
+conversion that writes a row (an order, a lead, a sign-up) is recorded by the server from that \
+row, not by \`track()\`: the table needs a text field \`visitor\` with default \`visitor()\`, which \
+the page never sets, and a trigger running \`record_conversion\`. If you cannot add them, name \
+them in your report.`;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -594,9 +602,19 @@ Everything a visitor sees is rendered on the server.
   module's page script on for the application. **Never add a third-party
   analytics or ad tag** (Google tag, Meta pixel). In a page's \`<script>\`,
   \`import { track, openConsent } from "feldspar:components"\` and call
-  \`track("signup")\` or \`track("purchase", { value: 30, currency: "EUR" })\`
-  when something worth counting happens, and \`openConsent()\` from a "Privacy
-  choices" link. They do nothing unless a page script listens.
+  \`track("add_to_cart", { value: 12.5, currency: "EUR" })\` when something
+  worth counting happens, and \`openConsent()\` from a "Privacy choices" link.
+  \`consent({ analytics, advertising })\` is only for a consent manager the site
+  already has. They do nothing unless a page script listens.
+- **A conversion that writes a row** (an order, a lead, a sign-up, a booking) is
+  recorded by the server, from the row. A browser's \`track()\` can be blocked or
+  forged; the row cannot. The wiring is in the server, not here: the table has a
+  text field \`visitor\` with the default expression \`visitor()\`, which the
+  server fills in when a page (or its frontmatter) inserts a row, and a trigger
+  on the table runs the action \`record_conversion\` of the Visits & conversions
+  module. Never set \`visitor\` yourself. If the tools let you, do both (see
+  \`${ctx.runtime}/SKILL.md\`). Otherwise name them in your report. Do not also
+  \`track()\` a conversion the server records.
 - **Forms** post back to their page as \`application/x-www-form-urlencoded\` and
   must include \`<Csrf />\` from \`feldspar:components\`. See
   \`src/pages/contact.astro\`.

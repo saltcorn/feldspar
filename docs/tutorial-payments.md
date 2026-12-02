@@ -494,7 +494,7 @@ With the *Visits & conversions* module installed, a payment can be a conversion 
 and Google. A checkout keeps the visitor id of the browser that started it, as `visitor` on its
 `pay_objects` row. The payment the provider reports later inherits it. A trigger on `pay_objects`
 then records the payment, and another retracts it when it is refunded:
-[the visits tutorial](tutorial-visits.md#2--payments) has the settings.
+[the visits tutorial](tutorial-visits.md#6--payments) has the settings.
 
 ## Step 9 — When a webhook never arrives
 

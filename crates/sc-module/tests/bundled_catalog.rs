@@ -404,6 +404,95 @@ fn the_payments_module_ships_and_may_reach_only_its_adapters_hosts() {
     );
 }
 
+/// TODO-web-analytics WA7.4: what the visits module's card promises is what its package
+/// declares: the tables, webhook, services and page scripts, the actions its card names, and a
+/// network permission for **exactly** the hosts its platforms' adapters call. Its documents are
+/// where the card and the platforms' versions say they are.
+#[test]
+fn the_visits_module_ships_and_declares_what_its_card_lists() {
+    let catalog = catalog();
+    let visits = catalog.get("visits").expect("the visits module ships");
+    assert_eq!(visits.name, "@feldspar/visits");
+    assert_eq!(visits.language, ModuleLanguage::JavaScript);
+    assert!(visits.unsafe_reason.is_none());
+    assert!(visits.installs.is_empty(), "it depends on nothing");
+    assert_eq!(visits.tables.len(), 10, "{:?}", visits.tables);
+    assert!(visits.tables.iter().all(|t| t.starts_with("vc_")));
+    let mut net = visits.permissions.net.clone();
+    net.sort();
+    assert_eq!(
+        net,
+        [
+            "datamanager.googleapis.com",
+            "graph.facebook.com",
+            "oauth2.googleapis.com"
+        ]
+    );
+    // Every host an adapter writes is one the manifest asks for, and the other way round.
+    let adapters = ["meta.js", "google.js"].map(|f| read(&visits.directory.join(f)));
+    for host in &net {
+        assert!(
+            adapters
+                .iter()
+                .any(|a| a.contains(&format!("https://{host}"))),
+            "no adapter calls {host}"
+        );
+    }
+
+    // The operations manual names the API version each adapter is pinned to.
+    let operations = read(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/OPERATIONS.md"
+    )));
+    for adapter in &adapters {
+        let version = adapter
+            .split("const API_VERSION = \"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("the adapter pins its API version");
+        assert!(
+            operations.contains(&format!("`{version}`")),
+            "docs/OPERATIONS.md does not name {version}"
+        );
+    }
+
+    let script = "const m = require(process.argv[1]); const c = {}; \
+                  console.log(JSON.stringify({ tables: m.tables, \
+                    webhooks: Object.keys(m.webhooks), services: Object.keys(m.services), \
+                    page_scripts: Object.keys(m.page_scripts(c)), \
+                    actions: Object.keys(m.actions(c)) }))";
+    let Some(out) = node(
+        script,
+        &visits.directory.join("index.js"),
+        "the visits module",
+    ) else {
+        return;
+    };
+    let declared: serde_json::Value = serde_json::from_str(&out).expect("JSON");
+    let tables: Vec<serde_json::Value> = declared["tables"].as_array().unwrap().clone();
+    let (decls, issues) = sc_module::tables::parse_declarations(&tables);
+    assert!(issues.is_empty(), "{issues:?}");
+    let names: Vec<String> = decls.iter().map(|d| d.name.clone()).collect();
+    assert_eq!(names, visits.tables);
+    assert_eq!(declared["webhooks"], serde_json::json!(visits.webhooks));
+    assert_eq!(declared["services"], serde_json::json!(visits.services));
+    assert_eq!(
+        declared["page_scripts"],
+        serde_json::json!(visits.page_scripts)
+    );
+    let actions: Vec<String> = serde_json::from_value(declared["actions"].clone()).unwrap();
+    assert_eq!(
+        actions,
+        ["record_conversion", "link_visitor", "retract_conversion"]
+    );
+    for action in &actions {
+        assert!(
+            visits.supplies.iter().any(|line| line.contains(action)),
+            "the card does not name the action `{action}`"
+        );
+    }
+}
+
 /// The payments module's own tests (`plugins/payments/test`): the money, the
 /// capabilities, the fake provider, the webhook processing, the checkout's
 /// configuration, the Stripe adapter against recorded responses, refunds and

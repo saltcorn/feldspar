@@ -333,9 +333,14 @@ async fn every_mode_says_to_ask_the_api_where_there_is_an_application() -> Resul
 /// `call_api`. That costs about 950 tokens. Measured: `act` 3 130 on Claude,
 /// 3 105 on GPT; `plan` 3 038 on both. The headroom is deliberate, so the next
 /// tool is described properly rather than squeezed.
+///
+/// **4 200 since the builder is told about conversions** (TODO-web-analytics
+/// WA7.2). The prompt had grown to exactly 4 000. The new part, about 120 tokens,
+/// says not to add an ad tag and to record a sale from its row. Measured: `act`
+/// 4 122 on Claude, 4 098 on GPT; `plan` 3 978 on both.
 #[tokio::test]
-async fn the_react_builder_agents_stable_prefix_is_at_most_4000_tokens() -> Result<()> {
-    const LIMIT: u64 = 4_000;
+async fn the_react_builder_agents_stable_prefix_is_at_most_4200_tokens() -> Result<()> {
+    const LIMIT: u64 = 4_200;
     let env = Env::new().await?;
     let app = Application::new(
         "Todo",

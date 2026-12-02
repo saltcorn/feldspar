@@ -1143,9 +1143,23 @@ fn agents_md(ctx: &ProjectContext<'_>) -> String {
          consent({{ analytics: true, advertising: false }}); // only with a consent manager of your own\n\
          ```\n\
          \n\
-         Each does nothing unless a page script listens. A conversion that writes \
-         a row (an order, a sign-up) is better recorded by the server, from the \
-         row, than by `track()`.\n\
+         Each does nothing unless a page script listens.\n\
+         \n\
+         **A conversion that writes a row** (an order, a lead, a sign-up, a \
+         booking) is recorded by the server, from the row. A browser's `track()` \
+         can be blocked or forged; the row cannot. The wiring is in the server, \
+         not here:\n\
+         \n\
+         1. The table has a text field `visitor` with the default expression \
+         `visitor()`. The server fills it in when a page inserts a row. Never \
+         send it from the page.\n\
+         2. A trigger on the table runs the action `record_conversion`, on \
+         insert or on the update that makes the row a conversion. The action \
+         comes with the Visits & conversions module.\n\
+         \n\
+         If the tools let you, do both (see `{REACT_RUNTIME_SUBDIR}/{RUNTIME_SKILL_FILE}`). Otherwise \
+         name them in your report. Use `track()` for what writes no row, and do \
+         not also `track()` a conversion the server records.\n\
          \n\
          ## Translating this application\n\
          \n\
@@ -5995,6 +6009,15 @@ export function Board({ id }: { id: number }) {
             agents.contains(r#"from "./src/feldspar/events""#),
             "{agents}"
         );
+        // A conversion is recorded from its row (WA7.2).
+        for said in [
+            "`visitor()`",
+            "`record_conversion`",
+            "(see `src/feldspar/SKILL.md`)",
+            "Never send it from the page",
+        ] {
+            assert!(agents.contains(said), "{said}: {agents}");
+        }
     }
 
     #[test]

@@ -97,7 +97,15 @@ Three conventions of this framework: \`src/feldspar/\` is generated from the app
 API — its typed client and composables are rewritten on every build, so read it to learn what \
 data is available but never edit it; the application's data is reached through that client, \
 never by talking to a database; and pages are single-file components under \`src/pages/\`, \
-registered in \`src/router.ts\`.`;
+registered in \`src/router.ts\`.
+
+Never add a third-party analytics or ad tag. \`src/feldspar/events.ts\` has \
+\`track(name, props?)\` for an event worth counting that writes no row, and \`openConsent()\` for a \
+"Privacy choices" link; \`consent()\` is only for a consent manager the site already has. A \
+conversion that writes a row (an order, a lead, a sign-up) is recorded by the server from that \
+row, not by \`track()\`: the table needs a text field \`visitor\` with default \`visitor()\`, which \
+the page never sends, and a trigger running \`record_conversion\`. If you cannot add them, name \
+them in your report.`;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -797,9 +805,26 @@ ${
 Analytics and ad conversions are the server's business: an admin switches a
 module's page script on for the application. **Never add a third-party
 analytics or ad tag** (Google tag, Meta pixel). A page says what happened with
-\`track("signup")\` or \`track("purchase", { value: 30, currency: "EUR" })\`,
+\`track("add_to_cart", { product: row.id, value: 12.5, currency: "EUR" })\`,
 and a "Privacy choices" link calls \`openConsent()\`, both from
-\`${ctx.runtime}/events.ts\`. They do nothing unless a page script listens.
+\`${ctx.runtime}/events.ts\`. \`consent({ analytics, advertising })\` there is only
+for a consent manager the site already has. They do nothing unless a page script
+listens.
+
+**A conversion that writes a row** (an order, a lead, a sign-up, a booking) is
+recorded by the server, from the row. A browser's \`track()\` can be blocked or
+forged; the row cannot. The wiring is in the server, not here:
+
+1. The table has a text field \`visitor\` with the default expression
+   \`visitor()\`. The server fills it in when a page inserts a row. Never send it
+   from the page.
+2. A trigger on the table runs the action \`record_conversion\`, on insert or on
+   the update that makes the row a conversion. The action comes with the Visits
+   & conversions module.
+
+If the tools let you, do both (see \`${ctx.runtime}/SKILL.md\`). Otherwise name
+them in your report. Use \`track()\` for what writes no row, and do not also
+\`track()\` a conversion the server records.
 
 ## Adding data the API does not have
 
