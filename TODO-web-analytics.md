@@ -1,0 +1,406 @@
+# Saltcorn v2 — Visits & conversions: first-party analytics and ad conversions (milestones WA1–WA8)
+
+**Status: proposal, awaiting approval.** Nothing here is implemented yet.
+
+A bundled module for the commercial case: **paid ads drive visitors to an application, some of them
+convert, and the conversion is reported back to the ad platform so it can optimise toward the ads
+that convert** — without the Meta pixel or the Google tag on any page. Primary channels: Meta
+(Facebook, Instagram, Audience Network), Google Search and Google Display (and Performance Max,
+which uses the same conversions). Secondary: Microsoft Ads, TikTok, LinkedIn. Around that, ordinary
+first-party analytics (page views, visitors, sessions, sources, devices, events) for every
+application of the instance, Astro, React, Vue or Saltcorn UI.
+
+It is a facility shipped to many instances: some serve mostly EU/UK visitors, some none. Everything
+that depends on the law is a setting, decided **per visitor by region** (WA2.3), not per instance.
+
+Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
+
+---
+
+## The shape
+
+- **The module**, `plugins/visits` (`@feldspar/visits`, card title "Visits & conversions"). The name
+  and every path it serves are deliberately neutral: blocking lists match `analytics`, `collect`,
+  `track` and the like in URLs. Its tables are `vc_*`.
+- **Collection.** An admin switches the module's page script on per application; the server adds it
+  to every HTML page that application serves (WA1). The script sends page views, SPA navigations,
+  engagement and events to the module's webhook, and carries the ad click identifiers it finds on
+  the landing URL.
+- **Identity.** All applications of an instance are **one property**. The recommended setup for
+  ads is the **shared visitor cookie** on the base domain (WA1.8), so a visitor who lands on an Astro
+  page from an ad and buys in a React application days later is one visitor, and the ad click is
+  still known when they convert. Cookieless counting remains for visitors who have not consented and
+  for instances that only want analytics.
+- **Conversions are recorded on the server.** Most conversions are rows the application writes (an
+  order, a lead, a sign-up, a booking), not payments. A module action, **Record conversion**, run by
+  an ordinary trigger on that table, records one; it knows the visitor because the write's request
+  carried the visitor cookie (WA1.10), or from a field on the row, or from the user. Payments are one
+  such table (WA3.6). A browser `track()` call is the fallback for conversions that write no row.
+- **Delivery.** Conversions go into an outbox; a service delivers each to each configured destination
+  — Google Ads API, Meta Conversions API, later the secondary channels — with retries, deduplication,
+  the consent signals each platform requires, and the deadline each platform imposes. Delivery status
+  and match quality are reported.
+- **Reporting** in the Analytics UI: traffic, and conversions and revenue by campaign, ad set and
+  ad, by first and last source, with delivery health and consent rates.
+
+## Decisions this plan makes (please confirm or overrule)
+
+1. **One property per instance**, no property setting. Visitor ids and sessions span every
+   application; a referrer on any of the instance's hosts is internal.
+2. **Identity follows consent, by region.** A visitor in a region whose regime allows it (or who has
+   consented) is identified by the visitor cookie; otherwise by a daily-salted hash (cookieless,
+   approximate, never linked across days), or not counted at all, by setting. The `extended`
+   fingerprinting option stays, for the cookieless case only.
+3. **Consent regimes are settings, chosen per visitor by region** (WA2.3): `opt_in` (EU/EEA, UK,
+   Switzerland by default: nothing beyond cookieless counting before a choice, separate `analytics`
+   and `advertising` choices), `opt_out` (by default the US states with privacy laws: tracked and
+   sent, with a "Your privacy choices" option and Global Privacy Control honoured as an opt-out), and
+   `none` (everywhere else). Regions come from a CDN/proxy header or a GeoIP database when the server
+   has one, else from the browser's time zone. An unknown region is treated as `opt_in` (a setting).
+4. **Conversions are server-side first.** The browser path exists, but a purchase recorded from the
+   order row cannot be blocked or forged.
+5. **The Google Ads API, not a CSV import**, is Google's first path. Meta and Google are both
+   primary; Meta's Conversions API is built first only because it is quicker and proves the outbox
+   (WA4), then Google (WA5). The scheduled CSV import is a later alternative for instances that
+   cannot get a developer token (WA8).
+6. **The admin brings their own platform credentials**: a Meta dataset and access token; a Google Ads
+   developer token, an OAuth client and a connected Google account. There is no shared Saltcorn
+   token and no relay: a developer token must stay confidential under Google's API terms, so it
+   cannot ship in open-source code, and Saltcorn will not operate a service holding one. Google's
+   setup is therefore the admin's, and the product makes it as short as it can (WA5.1).
+7. **Injection through a generic seam** (module page scripts), so existing projects need no change.
+8. **Ingest runs in the module's webhook (JavaScript)**, benchmarked (WA2.12); a Rust path is a
+   follow-up if needed.
+9. **What is not possible without pixels, said plainly** in the docs: view-through attribution
+   (mostly Google Display; partly recovered by Meta and Google from hashed email/phone), retargeting
+   audiences built from visits, and click ids Safari strips (private browsing, links in Mail and
+   Messages). In `opt_in` regions, the consent rate caps how many conversions can be attributed.
+
+## Ground rules
+
+- No migration. The module's tables are created by `sc-module::tables`; the new application
+  attribute (`page_scripts`) is stored like `csp_sources`; new server settings like
+  `shared_session_cookie`; the payments module's new field is a nullable column its table sync adds.
+  An instance that switches nothing on serves exactly the bytes, and sets exactly the cookies, it did
+  before.
+- Both databases (Postgres and SQLite).
+- Each milestone ends runnable, with tests; catalogs built in tests register their teardown.
+- **No test calls a real ad platform.** Each destination's base URL is a setting the tests point at a
+  fake server that checks the request shape; the admin's "Send a test conversion" uses the
+  platforms' own test modes (Meta `test_event_code`, Google `validate_only`).
+- Platform API versions (Graph API `vNN`, Google Ads API `vNN`) are pinned in one place per adapter,
+  with the sunset date in a comment and in `OPERATIONS.md`, because both platforms retire versions on
+  a schedule.
+- `docs/TECHNICAL_DESIGN.md` gets a new §15.1i; `docs/tutorial-visits.md` is the tutorial.
+
+---
+
+# WA1 — Core seams (Rust, generic; nothing analytics-specific)
+
+- [ ] WA1.1 **Module page scripts.** A module may export
+  `page_scripts: { name: { description, source, cookies? } }` (or a function of its configuration).
+  `sc_module::page_scripts` reads and checks them (JavaScript source, size cap 32 KiB, name an
+  identifier); problems are issues on the card. The manifest carries them; the set is installed on
+  the catalog with the module set, like CSP suggestions. A bundled manifest's `page_scripts: [names]`
+  is printed on the catalog card.
+- [ ] WA1.2 **Serving them** at `/_feldspar/s/<module segment>/<name>.<hash>.js` on every host,
+  `Cache-Control: immutable`, from memory (no worker call). A stale hash is a 404. Same-origin, so
+  `script-src 'self'` already allows it.
+- [ ] WA1.3 **The application switch.** Application attribute `page_scripts: ["<module>:<name>"]`,
+  validated on save against the loaded set (an uninstalled module's key adds nothing). Admin UI: a
+  "Page scripts" group on the Security tab beside CSP suggestions.
+- [ ] WA1.4 **Injection.** Every `text/html` answer from an application's framework — an SPA's
+  `index.html` and fallback, Astro rendered, prerendered and refreshable pages, 404/500 pages,
+  Saltcorn UI pages — gets `<script defer src="…">` per enabled script before `</head>` (or at the
+  start of `<body>`). Done once, in the router after the framework answers. The tag carries, as data
+  attributes, the values of the cookies the script declared (WA1.7a) and the visitor's country and
+  region when the server knows them (WA1.9). ETags are suffixed with a hash of the enabled set; the
+  render cache stores the page before injection; a page whose tag carries per-visitor values is
+  `private`. Fragments and non-HTML answers are untouched.
+- [ ] WA1.5 **What a webhook knows about its request**: `req.app` (`{ name, id, url }` of the
+  application whose host it came to, or `null` on the admin host), `req.ip` (resolved through
+  `trusted_proxies`), `req.hosts` (every host the instance serves), and `req.country`/`req.region`
+  (WA1.9).
+- [ ] WA1.6 **Framework-neutral calls in the generated runtime.** Every code framework's runtime gets
+  `events.ts`: `track(name, props?)`, `consent({ analytics?, advertising? })` and `openConsent()`,
+  each dispatching a `feldspar:*` `CustomEvent` on `window`. They do nothing unless a page script
+  listens, and name no module. Astro's `feldspar:components` re-exports them. `AGENTS.md`/`SKILL.md`
+  describe them.
+- [ ] WA1.7 **The visitor cookie for a webhook that asks.** A webhook declaring `visitor: true` gets
+  `req.visitor` (the router's visitor id, with WA1.8's scope) or `null`, and may answer
+  `visitor: "keep"` (mint and set if absent) or `"forget"` (expire, in both scopes). Server-set and
+  `HttpOnly`: Safari deletes script-written storage after 7 days without a visit.
+- [ ] WA1.7a **A module's own cookies.** A webhook may declare `cookies: [names]`, each starting with
+  the module's prefix (`vc_`); it reads only those (`req.cookies`) and may answer
+  `cookies: { name: { value, max_age } | null }`. The router sets them `HttpOnly`, `SameSite=Lax`,
+  `Secure` on HTTPS, host-only or on the base domain when `shared_visitor_cookie` is on; an
+  undeclared name is dropped.
+- [ ] WA1.8 **A shared visitor cookie** (`shared_visitor_cookie`, Settings → Authentication, off by
+  default): the visitor id in `sc_visitor_shared` with `Domain=<base domain>` (as the shared session
+  cookie decides it), otherwise as `sc_visitor`. A host under no base domain keeps the host-only
+  cookie. A different name, because a host-only and a domain cookie of one name are both sent, in no
+  reliable order. Reading prefers the shared cookie; a request with only a host-only id **adopts** it
+  (so a running A/B test keeps its arm). The same id is `request.visitor` for Astro, so A/B
+  assignments become consistent across applications (a visitor with different ids on two
+  applications may change arm once; the help says so). Off: the shared cookie is ignored and expired
+  on the next response that sets a visitor cookie. A framework or module `Set-Cookie` for an `sc_*`
+  name is dropped (checked, added if not already so).
+- [ ] WA1.9 **The visitor's country and region**, a server setting `visitor_location`: `none`
+  (default), `header` (named headers from a trusted proxy or CDN, e.g. Cloudflare's `CF-IPCountry`
+  and region header, CloudFront's `CloudFront-Viewer-Country`/`-Country-Region`; honoured only from
+  a `trusted_proxies` address), or `geoip` (an MMDB file the admin provides — GeoLite2 or DB-IP
+  Lite, Country or City — read with the `maxminddb` crate and reloaded when the file changes; nothing
+  is downloaded). ISO 3166-1 country and ISO 3166-2 region. Exposed as `req.country`/`req.region`
+  to webhooks, `request.country`/`request.region` to Astro pages, and on the page-script tag.
+- [ ] WA1.10 **The visitor of a write.** The visitor id of the request that caused a write travels
+  with it, like `app` and `session` already do: an action's argument gets `visitor` (null when the
+  write had no browser request — a webhook, a schedule, a service), and a field default may use the
+  new expression function `visitor()`, so a table can keep it on the row (an `orders.visitor` field
+  with default `=visitor()`) for a conversion recorded later.
+- [ ] WA1.11 Tests: page scripts (tag present on a React, an Astro rendered and prerendered, and a
+  Saltcorn UI page; served with the right type and caching; absent when off and after uninstall;
+  ETags differ); webhook `app`/`ip`/`hosts`/`country`/`region`/`visitor`/`cookies` with and without
+  a trusted proxy; the shared cookie (one id across two applications under a base domain, adoption,
+  a custom domain host-only, off ignores and expires, `sc_*` `Set-Cookie` dropped); location from a
+  header (ignored from an untrusted address) and from a test MMDB; `visitor` on an action's argument
+  for a REST insert carrying the cookie, null for a scheduled run; a `=visitor()` default.
+
+# WA2 — Collection, identity and consent
+
+- [ ] WA2.1 `plugins/visits`: `feldspar-module.json` (supplies, tables, webhooks, services, page
+  scripts, actions, and the network hosts it needs — `graph.facebook.com`,
+  `googleads.googleapis.com`, `oauth2.googleapis.com`, later the secondary channels' — requested by
+  name, never `*`), `package.json` (no dependencies), `index.js`.
+- [ ] WA2.2 **Tables** (admin-readable only):
+  - `vc_visitors(visitor, first_seen, last_seen, first_source (JSON: referrer, utm, click ids),
+    fbp, user → users)`, unique `visitor`: one row per cookie-identified visitor, for first-touch
+    attribution and the Meta browser id. `fbp` is generated in Meta's format (`fb.1.<ms>.<random>`)
+    when the visitor is first seen with advertising allowed.
+  - `vc_clicks(visitor, platform, click_id, kind, landing_path, created_at)`: ad click ids
+    (`gclid`, `gbraid`, `wbraid`, `fbclid` with the `fbc` built from it, `msclkid`, `ttclid`,
+    `li_fat_id`), kept only with advertising allowed, deleted after 90 days (Google's longest
+    click window).
+  - `vc_pageviews(site, visitor, identity, session, page_id, path, title, referrer_host,
+    referrer_path, utm_source, utm_medium, utm_campaign, utm_term, utm_content, utm_id, params (JSON:
+    the extra parameters the settings name), click_platform, country, region, regime, browser, os,
+    device, screen_width, entry, engaged_ms, scroll_pct, created_at)`, unique `page_id`.
+  - `vc_events(site, visitor, session, pageview, name, props (JSON), value, currency, path,
+    created_at)`.
+  - `vc_consents(visitor, analytics, advertising, regime, created_at)`: the record of each choice
+    (what was asked, what was answered), kept for the consent period.
+  - `vc_salts(day, salt)`; a row with no `day` holds the permanent key cookie ids are hashed with.
+  - WA3 adds the conversion tables.
+- [ ] WA2.3 **Regions and regimes.** Settings: a list of rules `region → regime`, matched by
+  ISO 3166-2 region, then country, then `*`. Defaults: the EEA countries, `GB`, `CH` → `opt_in`; the
+  US states with comprehensive privacy laws (`US-CA`, `US-CO`, `US-CT`, `US-VA`, `US-UT`, `US-TX`,
+  `US-OR`, …, kept in one list in the module and in the docs) → `opt_out`; `*` → `none`; unknown
+  region → `opt_in` (a setting). The visitor's region is the server's (WA1.9) when it has one, else
+  the country of the browser's time zone (sent by the script; coarse: `America/Los_Angeles` is
+  several states, and the docs say so). An admin can make the whole instance one regime with a
+  single `*` rule.
+- [ ] WA2.4 **What each regime does:**
+  - `opt_in`: before a choice, counting follows `before_consent` (`cookieless` default, or `none`);
+    no cookie, no click id stored, nothing sent to a platform. The banner offers **Analytics** and
+    **Advertising** separately, with Accept all / Reject all equally prominent. Analytics consent
+    allows the visitor cookie; advertising consent allows storing click ids, `fbp`, and sending
+    conversions, with the consent signals Google requires.
+  - `opt_out`: counted and identified by cookie from the first page; click ids stored and
+    conversions sent. A "Your privacy choices" link (the banner in a small form, WA2.10) and Global
+    Privacy Control both opt the visitor out of **advertising** (no further sends; Meta's Limited Data
+    Use flag on anything already queued); analytics continues.
+  - `none`: counted, identified by cookie, click ids stored, conversions sent; no banner.
+  - A setting per regime decides whether Do Not Track is honoured.
+- [ ] WA2.5 **The `collect` webhook** at a short neutral path (`/_feldspar/hooks/visits/e`), `POST`,
+  body `text/plain` JSON (no preflight for `sendBeacon`), `visitor: true`, cookies `vc_consent`.
+  Refuses (always answering `204`): no `req.app`, an `Origin` not the application's host, a body over
+  4 KiB, an application without the script switched on, a crawler user agent (shared list with the
+  Astro module), excluded paths and IPs. Kinds: `pageview`, `leave`, `event`, `consent`. Decides the
+  regime, the identity and what may be stored for each beacon, from the region and `vc_consent`.
+- [ ] WA2.6 **Sessions and sources.** Session, in order: the id the script holds in memory for the
+  page; the id carried by a cross-domain link (`?_vs=`, for hosts the cookie does not reach); the
+  visitor's last page view on any application within the timeout (30 min); cookieless only, the
+  previous day's hash within 30 minutes of the salt rotating; else a new session, `entry`. A
+  referrer on one of `req.hosts` is internal. A session's source is its entry page view's: `utm_*`
+  when present; else a click id decides it (`gclid`/`gbraid`/`wbraid` → `google` / `cpc`, `msclkid`
+  → `bing` / `cpc`, `ttclid` → `tiktok` / `paid`, `li_fat_id` → `linkedin` / `paid`; `fbclid` →
+  `facebook` with the medium unknown, since Meta adds it to organic links too); else the referrer.
+  A visitor's first source is kept on `vc_visitors`.
+- [ ] WA2.7 **User agent parsing** to browser / OS / device class, preferring the low-entropy client
+  hints, with tests over real requests.
+- [ ] WA2.8 **The page script** (under ~4 KiB minified): page views on load and on SPA navigation;
+  `leave` with engaged time and scroll depth; `feldspar:track` events; outbound links and downloads
+  (setting); the landing URL's click ids and campaign parameters, held in memory until the beacon
+  says they may be stored; the `_vs` link parameter added and removed; nothing under
+  `navigator.webdriver` or on `localhost`.
+- [ ] WA2.9 **The service**: salts (tomorrow's ahead of midnight UTC; older than two days deleted),
+  retention of page views and events (default 400 days), click ids (90 days), consent records (the
+  consent period plus a year), in batches.
+- [ ] WA2.10 **The consent banner**, the module's second page script (`consent`), switched on per
+  application. It shows for `opt_in` visitors without a stored choice (two categories), and as a
+  small "Your privacy choices" link or button for `opt_out` visitors; for `none` it renders nothing.
+  Reopened by `data-feldspar-consent` elements and `openConsent()`. The choice is `vc_consent`, set
+  by the webhook (WA1.7a), on the base domain with the shared cookie, kept 6 months (setting), and
+  recorded in `vc_consents`. Drawn in a shadow root with constructed stylesheets (no CSP change);
+  position, colours and texts per locale are settings, with English defaults. A site with its own
+  consent manager leaves it off and calls `consent()`.
+- [ ] WA2.11 **Module settings**: the regions and regimes (WA2.3–2.4), `before_consent`,
+  `fingerprinting` (`basic` | `extended`, cookieless only), session timeout, retention periods,
+  extra URL parameters to keep (e.g. `campaignid`, `adgroupid`, `adset_id`), excluded paths and IPs,
+  outbound links and downloads. The card warns when the shared visitor cookie is off and more than
+  one application has the script on, and when no location source is configured (time zone only).
+- [ ] WA2.12 Tests: page views from a React and an Astro app, with sessions, sources and first
+  source; for each regime, what is stored and set before and after each choice (an `opt_in` visitor
+  stores no click id before advertising consent and stores it after; an `opt_out` visitor with GPC
+  stores none); region from a header, an MMDB and the time zone, and the unknown-region default;
+  **an ad click with `utm_*` and `gclid` landing on an Astro page, then a sign-up in a React app under
+  the same base domain, is one visitor and one session whose source is the campaign**; a
+  custom-domain application joined by `_vs`; the banner's choices and cookies; benchmark of sustained
+  page views per second through one worker on Postgres and SQLite, recorded in §15.1i.
+
+# WA3 — Conversions
+
+- [ ] WA3.1 **Tables:**
+  - `vc_conversions(name, value, currency, order_ref, visitor, session, user → users, site,
+    source (JSON: the attributed click ids, utm, first source), consent (JSON: regime, analytics,
+    advertising), ip, user_agent, hashed (JSON: email, phone, external id — SHA-256, normalised per
+    platform), created_at)`, unique `(name, order_ref)`. `ip`, `user_agent` and `hashed` are the
+    only raw-ish matching data the module keeps; they are cleared once every destination has
+    delivered or given up.
+  - `vc_deliveries(conversion → vc_conversions, destination, status (pending | sent | failed |
+    skipped), attempts, next_attempt, last_error, response (JSON, e.g. Meta's match quality),
+    sent_at)`, unique `(conversion, destination)`.
+  - `vc_destinations(name, platform, enabled, settings (JSON), credentials (secrets), base_url)`,
+    and `vc_mappings(event, destination, platform_event, send_value)`: which of our conversion names
+    goes where, as what (`purchase` → Meta `Purchase`, Google conversion action N).
+- [ ] WA3.2 **The Record conversion action** (a module action, used in a trigger on any table, and
+  callable from code): `name`, `value`, `currency`, `order_ref`, and optional `email`, `phone`,
+  `user`, `visitor` — each a value or a field of the triggering row. The visitor is, in order: the
+  argument; the row's field named in the settings; the action argument's `visitor` (WA1.10); the
+  user's most recently seen visitor (`vc_visitors.user`). It attributes the conversion to the
+  visitor's last ad click within each platform's window and to the session's and the visitor's first
+  source, records the consent state, copies the request's IP and user agent when there is one (else
+  the visitor's last page view's, which then must be kept — the conversion path is the only reason
+  it is), hashes `email`/`phone` (and, with a user, the user's email when none is given), and queues
+  one delivery per mapped destination the consent allows. A repeated `order_ref` is ignored.
+- [ ] WA3.3 **Linking visitors to users.** When the module sees a signed-in user and a visitor
+  together — a Record conversion call, an action argument carrying both — it sets
+  `vc_visitors.user`, so a conversion recorded later for that user (a trial that converts after 14
+  days, a renewal) finds the click.
+- [ ] WA3.4 **Browser conversions.** `track("purchase", { value, currency, order })` and any mapped
+  event become conversions through the same code, marked `source: browser`; the docs recommend the
+  server path for anything that writes a row.
+- [ ] WA3.5 **The delivery service**: claims pending deliveries, batches them per destination (Meta
+  up to 1000 events per call, Google up to 2000 conversions), backs off on errors and rate limits,
+  marks a delivery `failed` past the platform's deadline (Meta: event time older than 7 days; Google:
+  click older than the conversion action's window, at most 90 days) with the reason, and clears the
+  matching data once a conversion's deliveries are all final. Refunds and cancellations: a **Retract
+  conversion** action (by `order_ref`) queues the platform's adjustment where one exists (WA5.4).
+- [ ] WA3.6 **The payments module.** Its checkout action stores the action argument's `visitor` on
+  `pay_objects` (a new nullable `visitor` field), so a payment completed later by the provider's
+  webhook still names the visitor. The tutorial's recipe, and a test: a trigger on `pay_objects`
+  when a payment succeeds runs Record conversion with `value` from `amount` (minor units, divided by
+  the currency's exponent, which the payments module already knows), `currency`, `order_ref` from
+  `provider_ref`, `email` from `email`. A refund in the payments module runs Retract conversion.
+- [ ] WA3.7 **The pattern for any other table**, documented and tested: an `orders` (or `leads`,
+  `signups`, `bookings`) table gets a `visitor` field with default `=visitor()`, and a trigger on
+  insert (or on the update that makes it a conversion) runs Record conversion.
+- [ ] WA3.8 Tests: a REST insert into `orders` from a page that landed from a `gclid` and an
+  `fbclid` records one conversion attributed to both clicks and queues one delivery per mapped
+  destination; a repeated order is ignored; an `opt_in` visitor without advertising consent gets no
+  deliveries; a conversion found through the user (WA3.3); the payments recipe end to end with the
+  fake provider; matching data is cleared after delivery; retraction queues an adjustment.
+
+# WA4 — Meta Conversions API
+
+- [ ] WA4.1 **The destination**: dataset (pixel) id, a system-user access token (secret), the Graph
+  API version (pinned), optional test event code. No browser pixel is needed or loaded.
+- [ ] WA4.2 **The event**: `event_name` from the mapping, `event_time`, `event_id` = our conversion
+  id (deduplication), `action_source: website`, `event_source_url`, `user_data` (`client_ip_address`,
+  `client_user_agent`, `fbc`, `fbp`, `em`, `ph`, `external_id` hashed per Meta's normalisation),
+  `custom_data` (`value`, `currency`, `order_id`), and `data_processing_options: ["LDU"]` with
+  country/state for `opt_out` visitors who opted out after it was queued (WA2.4).
+- [ ] WA4.3 **Funnel events.** Optional mappings from page views and events to Meta's standard
+  events (`PageView`, `ViewContent`, `AddToCart`, `InitiateCheckout`, `Lead`, …) by path pattern or
+  event name, sent through the same outbox with the same consent rules, so a campaign can optimise on
+  them while conversions are few (Meta needs ~50 a week per ad set to leave its learning phase).
+- [ ] WA4.4 **Health**: each delivery keeps Meta's response; the destination page shows events sent,
+  failures with Meta's message, and the share of events carrying `fbc`, `fbp`, IP/UA and hashed
+  email — the inputs to Meta's Event Match Quality — with a sentence on improving each.
+- [ ] WA4.5 Tests against a fake Graph endpoint: request shape, hashing and normalisation, batching,
+  `event_id`, LDU, retry on 5xx and rate limits, the 7-day deadline, a test conversion with
+  `test_event_code`.
+
+# WA5 — Google Ads API
+
+- [ ] WA5.1 **The destination**: developer token (secret), OAuth client id and secret, the customer
+  id and, for a manager account, the login customer id; the Google account connected through the
+  module consent flow (`sc_auth::consent`, tokens in a module table). Each instance uses its own
+  credentials. Because that setup is the main hurdle, the destination page is a **setup checklist**
+  that checks each step as it is done: the manager account and the developer token's access level
+  (read back from a test call, with what that level allows), the Google Cloud project with the
+  Google Ads API enabled, the OAuth client with this instance's redirect address shown for copying,
+  the consent screen's publishing status (an app left in "Testing" has its refresh tokens expire
+  after 7 days, which the page detects and explains), the connected account, and at least one
+  conversion action. The tutorial walks through the same steps with what to write in the developer
+  token application for a conversion-upload tool.
+- [ ] WA5.2 **Conversion actions**: the destination page lists the account's conversion actions of
+  the "import from clicks" kind (Google Ads API search), to map our names onto, and can create one.
+- [ ] WA5.3 **Uploads**: `UploadClickConversions` with `partial_failure`, one of `gclid`, `gbraid`,
+  `wbraid`, the conversion action, `conversion_date_time` with the instance's offset, value and
+  currency, `order_id`, `user_identifiers` (hashed email and phone, Google's normalisation —
+  enhanced conversions) when the account has accepted the customer data terms, and `consent`
+  (`ad_user_data`, `ad_personalization`) from the visitor's regime and choice. Uploaded promptly
+  (Smart Bidding prefers conversions within a day); per-row partial failures go to that delivery.
+- [ ] WA5.4 **Adjustments**: Retract conversion becomes `UploadConversionAdjustments` (retraction,
+  or restatement for a partial refund) by `order_id`.
+- [ ] WA5.5 **Health**: uploads, per-row failures with Google's error, and the share with a click
+  id and with user identifiers; Google's own diagnostics are linked, not copied.
+- [ ] WA5.6 Tests against a fake Google Ads endpoint: OAuth refresh, request shape, the three click
+  id kinds, consent fields, partial failure, adjustments, `validate_only` for a test conversion.
+
+# WA6 — Reporting
+
+- [ ] WA6.1 `sc_analytics::visits` (beside `ab`): datasets and two dashboards, **Traffic** and
+  **Conversions**, made once and found by name afterwards. The application is a cross-filter.
+- [ ] WA6.2 Traffic: visitors, page views, sessions, bounce rate, engaged time; over time; pages,
+  entry pages, referrers, campaigns, countries, devices, events; live visitors (the `table_changes`
+  stream of `vc_pageviews`).
+- [ ] WA6.3 Conversions: count, revenue, conversion rate; by platform, campaign, ad set / ad group
+  and ad (from `utm_*`, `utm_id` and the kept URL parameters), by **last click** and by **first
+  source**; journeys across applications; a funnel over chosen steps.
+- [ ] WA6.4 Delivery and consent: deliveries by destination and status, match-input coverage
+  (WA4.4, WA5.5), consent rates by regime and category, and the share of conversions that could not
+  be attributed because advertising was not consented to.
+- [ ] WA6.5 Each application's page links to both dashboards, filtered to it. Tests over a fixture
+  spanning two applications and two platforms.
+
+# WA7 — Integration and documentation
+
+- [ ] WA7.1 Astro: `goal()` and `<Goal>` also record an event (and a conversion when mapped).
+- [ ] WA7.2 Scaffolds and builder prompts for `react`, `vue` and `astro` mention `track()`,
+  `consent()`, and the `visitor` field + Record conversion pattern, so the coding agent wires a new
+  application's conversions the server-side way.
+- [ ] WA7.3 `docs/TECHNICAL_DESIGN.md` §15.1i; `docs/tutorial-visits.md`: install; switch on; the
+  shared cookie and a location source; tagging Meta ads (URL parameters:
+  `utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.name}}&utm_id={{campaign.id}}&utm_content={{ad.id}}`)
+  and Google ads (auto-tagging on, final URL suffix
+  `utm_source=google&utm_medium=cpc&utm_id={campaignid}&utm_content={creative}&utm_term={keyword}`);
+  connecting Meta and Google; a landing page and a shop as one journey; an `orders` conversion and a
+  payments conversion; reading the dashboards; regions, regimes and the banner, and what each stores;
+  what cannot be measured without pixels. `docs/OPERATIONS.md`: `trusted_proxies`, location sources,
+  API version upgrades.
+- [ ] WA7.4 `bundled_catalog.rs` covers the new manifest.
+
+# WA8 — Later (not part of this approval)
+
+- Secondary destinations: Microsoft Ads offline conversions (`msclkid`), TikTok Events API
+  (`ttclid`), LinkedIn Conversions API (`li_fat_id`). The click ids are already collected (WA2.2).
+- Spend import from each platform, for cost per conversion and return on ad spend.
+- Google Ads scheduled import from an HTTPS CSV feed, for instances without a developer token
+  (daily, no enhanced conversions, but no Google API setup beyond a URL and a password). Before
+  building it, check whether Google's Data Manager offers a conversion-import path that needs no
+  developer token; if it does, that replaces this item.
+- Not planned: a Saltcorn-operated relay or shared developer token.
+- Audience uploads (Google Customer Match, Meta Custom Audiences) from consented users, as the
+  pixel-free substitute for retargeting.
+- Daily roll-ups; a Rust ingest path if the benchmark needs one.
