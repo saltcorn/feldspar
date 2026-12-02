@@ -1,9 +1,9 @@
 # Tutorial: Visits & conversions
 
 > **In progress.** This tutorial grows with the module (TODO-web-analytics). Installing it,
-> switching the page script on, tagging ads, connecting Meta and Google and reading the dashboards
-> come with WA7.3. What is here now is **recording conversions**: the part an application's own
-> tables and triggers do.
+> switching the page script on, tagging ads, connecting Google and reading the dashboards come with
+> WA7.3. What is here now is **recording conversions**, the part an application's own tables and
+> triggers do, and **sending them to Meta**.
 
 A **conversion** is what an ad is paid to bring: an order, a lead, a sign-up, a booking, a
 payment. The *Visits & conversions* module (`@feldspar/visits`) records each one once, attributes
@@ -130,13 +130,58 @@ A delivery ends as one of:
   deadline: Meta refuses an event more than 7 days old, and Google refuses a click older than
   the conversion window, at most 90 days;
 - `skipped`, with the reason. For example, a Google destination is skipped for a conversion
-  with no Google click.
+  with no Google click, and a conversion is skipped if the visitor has since refused advertising.
 
-Once a conversion's deliveries are all final, its address, user agent and hashed identifiers are
-cleared.
+Once a conversion's deliveries are all final, its address, user agent, page and hashed identifiers
+are cleared.
 
-> The Meta and Google connections are being built (WA4, WA5). Until then, deliveries wait, with
-> "this module cannot send to meta yet" as their last error, and fail at the platform's deadline.
+> The Google connection is being built (WA5). Until then, its deliveries wait, with "this module
+> cannot send to google yet" as their last error, and fail at Google's deadline.
+
+## 5 — Send conversions to Meta
+
+1. **Get a token.** In Meta's Events Manager, open your dataset, then *Settings → Conversions API*,
+   and generate an access token. Copy the dataset id too. No pixel goes on your pages.
+2. **Add the destination**: a row in `vc_destinations`.
+
+   | Field | Value |
+   |---|---|
+   | Name | `Meta` |
+   | Platform | `meta` |
+   | Enabled | yes |
+   | Settings | `{"dataset_id": "1234567890", "test_event_code": "TEST12345"}` |
+   | Credentials | the access token |
+
+   The test code is optional. It is on the *Test events* tab in Events Manager.
+3. **Say what to send**: a row in `vc_mappings`, for example Conversion `purchase`, Destination
+   `Meta`, Platform event `Purchase`.
+4. **Try it.** Tick *Send a test conversion* on the destination and save. A moment later, *Test
+   result* says what happened, and the event is on Meta's *Test events* tab. Only test conversions
+   use the test code.
+
+**How it is doing.** Open the module's card and follow its link to `/destinations`. The page shows
+what was sent, what failed and why, and what share of events had each thing Meta matches people
+with. If a token expires, the page says so, and conversions wait until you replace it. They are
+tried again within an hour. Meta refuses anything more than 7 days old.
+
+### Funnel events
+
+While you have few conversions, Meta may learn faster from earlier steps. A mapping can send those
+too. Set *Applies to*:
+
+| Applies to | Conversion field | Platform event | What is sent |
+|---|---|---|---|
+| `page` | `/products/*` | `ViewContent` | each view of a page whose path matches |
+| `event` | `add_to_cart` | `AddToCart` | each `track("add_to_cart", …)` |
+| empty | `purchase` | `Purchase` | each conversion |
+
+Funnel events follow the same consent rules. They are not counted as your conversions.
+
+### What Meta is told
+
+The page (without its URL parameters), the visitor's address and browser, Meta's own click and
+browser ids, the value and the order. Email, phone and user id are sent only as hashes. Page paths
+are sent as they are, so do not put personal data in them.
 
 ## Things that trip people up
 

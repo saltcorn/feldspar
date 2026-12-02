@@ -46,10 +46,13 @@ export function fakeDb() {
         for (const [field, dir] of [...order].reverse()) {
           rows.sort((a, b) => (a[field] < b[field] ? -1 : a[field] > b[field] ? 1 : 0) * (dir === "desc" ? -1 : 1));
         }
-        return (limit === null ? rows : rows.slice(0, limit)).map((r) => ({ ...r }));
+        const read = limit === null ? rows : rows.slice(0, limit);
+        // As the server: a read over the row cap is refused, not truncated.
+        if (read.length > 1000) throw new Error("read over the row cap");
+        return read.map((r) => ({ ...r }));
       },
-      first: async () => (await query(conds, order).rows())[0] || null,
-      count: async () => (await query(conds, order).rows()).length,
+      first: async () => (await query(conds, order, 1).rows())[0] || null,
+      count: async () => data[table.name].filter((r) => conds.every((c) => matches(r, c))).length,
       delete: async () => {
         if (!conds.length) throw new Error("delete without where");
         const ids = new Set((await query(conds, order, limit).rows()).map((r) => r.id));

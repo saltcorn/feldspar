@@ -282,6 +282,14 @@ async fn the_visits_module_loads_and_its_tables_are_created_on_both_databases() 
             .collect::<Vec<_>>(),
         ["retention", "delivery"]
     );
+    // The destinations page (WA4.5).
+    let [page] = manifest.routes.as_slice() else {
+        panic!("one route: {:?}", manifest.routes);
+    };
+    assert_eq!(
+        (page.method.as_str(), page.url.as_str()),
+        ("GET", "/destinations")
+    );
     // The beacons' webhook (WA2.5): told the visitor, and its own consent cookie, which its
     // `vc_` prefix lets it have.
     let [hook] = manifest.webhooks.as_slice() else {

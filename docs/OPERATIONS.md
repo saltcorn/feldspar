@@ -1709,6 +1709,18 @@ runs `ssh -o BatchMode=yes …` as the server's user. It uses that user's keys a
 `~/.ssh/known_hosts` (`/var/lib/feldspar/.ssh` under the unit) and the `SSH_AUTH_SOCK` the server
 was started with, and never prompts for a password.
 
+#### Ad platform API versions
+
+The visits module sends conversions to ad platforms. The platforms retire old versions of their
+APIs, and then refuse what is sent. The version is set in one place for each platform:
+
+| Platform | Version | Set in | Move to a newer one by |
+|---|---|---|---|
+| Meta (Conversions API) | `v27.0`, introduced 4 November 2026 | `API_VERSION` in `plugins/visits/meta.js` | about November 2028; check Meta's changelog |
+
+Updating Feldspar updates it. The destinations page (linked from the module's card) shows what a
+platform says when it refuses.
+
 #### A token for module routes only
 
 An ordinary API token is an administrator's credential: the MCP server accepts it

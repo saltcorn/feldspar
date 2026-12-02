@@ -25,8 +25,10 @@
 //   and `actions.js`: Record conversion, Link visitor and Retract conversion (`retract.js`), the
 //   actions a trigger runs;
 // - `delivery.js`: the service that sends the outbox (WA3.5), through `adapters.js`.
+// - `meta.js`: Meta's Conversions API (WA4), with `health.js` and `page.js`: how each destination
+//   is doing, on its row and on a page for admins.
 //
-// Still to come: the platforms' adapters, Meta (WA4) and Google (WA5).
+// Still to come: Google's adapter (WA5).
 
 "use strict";
 
@@ -41,6 +43,7 @@ const { RETENTION_FIELDS, start } = require("./retention.js");
 const { CONVERSION_FIELDS } = require("./conversions.js");
 const { actionsFor } = require("./actions.js");
 const delivery = require("./delivery.js");
+const { routes } = require("./page.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
@@ -96,6 +99,8 @@ module.exports = {
       handle: (req, ctx) => collect(req, ctx),
     },
   },
+  // The destinations page (WA4.5), linked from the module's card.
+  routes,
   // A setting the module cannot read is left out, and said on the card: the module's onLoad
   // failing is how a setting's problem reaches it.
   onLoad: async (configuration) => {

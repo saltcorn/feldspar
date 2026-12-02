@@ -17,7 +17,7 @@
 //   says what the visitor's cookie holds, so it is the regime of their last page view and their
 //   last choice (`vc_consents`) within the consent period — the record the webhook keeps of each
 //   choice, Global Privacy Control included;
-// - **matching data** — the address, the user agent and the hashed email and phone — only while a
+// - **matching data** — the address, the user agent, the page and the hashed email and phone — only while a
 //   delivery is pending: none is kept for a conversion that goes nowhere. On the server path there
 //   is no request whose address to copy (an action's argument carries the visitor, not the
 //   request), so it is the visitor's last page view's, which `vc_visitors` keeps for that reason
@@ -30,6 +30,7 @@
 
 const crypto = require("node:crypto");
 const { DEFAULT_CONSENT_DAYS, permissions } = require("./consent.js");
+const { pathPattern } = require("./exclusions.js");
 const { visitorRegime } = require("./regions.js");
 const { firstSourceOf } = require("./sources.js");
 
@@ -40,7 +41,8 @@ const { firstSourceOf } = require("./sources.js");
  * - `batch`: the most conversions one call to its API may carry;
  * - `deadline`: how late a conversion may still be sent: `days` after the conversion (`event`)
  *   or after the ad click it is attributed to (`click`). Past it a delivery is `failed`;
- * - `adjusts`: whether a conversion already sent can be retracted or restated (WA5.4).
+ * - `adjusts`: whether a conversion already sent can be retracted or restated (WA5.4);
+ * - `funnel`: whether it takes funnel events (WA4.4): page views and steps before a conversion.
  *
  * Meta's and Google's are their documented limits; the secondary platforms' are provisional,
  * until their adapters are built against their APIs.
@@ -50,7 +52,7 @@ const PLATFORMS = {
   // agent, hashed email), so a conversion with no Meta click is still worth sending. The
   // Conversions API refuses an event whose time is more than 7 days ago, and takes 1000 a call.
   // It has no retraction.
-  meta: { window: 7, needsClick: false, batch: 1000, deadline: { from: "event", days: 7 }, adjusts: false },
+  meta: { window: 7, needsClick: false, batch: 1000, deadline: { from: "event", days: 7 }, adjusts: false, funnel: true },
   // Google's longest conversion window is 90 days; an upload names a gclid, gbraid or wbraid, is
   // refused once that click is older than the conversion action's window, and carries up to 2000
   // conversions. Adjustments retract or restate one by its order id.
@@ -308,13 +310,19 @@ async function insertConversion(db, row) {
   }
 }
 
+/** What a conversion's row is, and what a mapping is for: `conversion`, or a funnel event (WA4.4),
+ * `event` or `page`. A row with none is a conversion. */
+const kindOf = (conversion) => conversion.kind || "conversion";
+const mappingKind = (mapping) => (mapping.applies_to || "").trim() || "conversion";
+
 /**
  * The deliveries a conversion is queued for: one per enabled destination a mapping of its name
  * names, if advertising is allowed. A destination whose platform needs one of its own click ids
  * and has none is `skipped`, with the reason, so the delivery report says why it was not sent.
  */
 async function queueDeliveries(db, conversion, clicks, now) {
-  const mappings = await db.vc_mappings.where({ event: conversion.name }).rows();
+  const kind = kindOf(conversion);
+  const mappings = (await db.vc_mappings.where({ event: conversion.name }).rows()).filter((m) => mappingKind(m) === kind);
   if (!mappings.length) return [];
   const at = new Date(now).toISOString();
   const queued = [];
@@ -322,7 +330,7 @@ async function queueDeliveries(db, conversion, clicks, now) {
     const destination = await db.vc_destinations.where({ id: mapping.destination }).first();
     if (!destination || !destination.enabled) continue;
     const platform = PLATFORMS[destination.platform];
-    if (!platform) continue;
+    if (!platform || (kind !== "conversion" && !platform.funnel)) continue;
     const skip = platform.needsClick && !clicks[destination.platform] ? `no ${destination.platform} ad click within ${platform.window} days` : null;
     const row = {
       conversion: conversion.id,
@@ -349,7 +357,7 @@ async function queueDeliveries(db, conversion, clicks, now) {
  * - `user`: an id or a user object; `visitor`: the visitor id, if known;
  * - `via`: `server` or `browser`;
  * - the browser path also gives `session`, `site`, `consent` (`{ regime, analytics, advertising }`
- *   from the request), `ip` and `user_agent`; the server path finds them.
+ *   from the request), `ip`, `user_agent` and `url`; the server path finds them.
  * - `now`, for tests.
  *
  * Answers `{ conversion, duplicate, visitor, attributed, deliveries }`: the row's id, whether it
@@ -393,6 +401,7 @@ async function recordConversion(db, settings, input) {
 
   let email = typeof input.email === "string" && input.email.trim() ? input.email : null;
   if (!email && userId) email = await emailOfUser(db, input.user);
+  const matching = (given, kept) => (consent.advertising ? (input[given] !== undefined ? input[given] : known ? known[kept] : null) || null : null);
   const row = {
     name,
     value,
@@ -405,9 +414,12 @@ async function recordConversion(db, settings, input) {
     via,
     source,
     consent: { regime: consent.regime, analytics: Boolean(consent.analytics), advertising: Boolean(consent.advertising) },
-    ip: null,
-    user_agent: null,
-    hashed: null,
+    // The matching data, stored with the row: the delivery service may claim a delivery the moment
+    // it is queued, and what it would find missing then is missing for good.
+    ip: matching("ip", "last_ip"),
+    user_agent: matching("user_agent", "last_user_agent"),
+    url: matching("url", "last_url"),
+    hashed: consent.advertising ? hashIdentifiers({ email, phone: input.phone, externalId: userId ? `user:${userId}` : null }, s) : null,
     created_at: new Date(now).toISOString(),
   };
   const stored = await insertConversion(db, row);
@@ -417,19 +429,67 @@ async function recordConversion(db, settings, input) {
   const conversion = stored.row;
   const queued = consent.advertising ? await queueDeliveries(db, conversion, clicks, now) : [];
   const pending = queued.filter((d) => d.status === "pending").length;
-  // The matching data, only for a delivery still to be made.
-  if (pending) {
-    const ip = input.ip !== undefined ? input.ip : known ? known.last_ip : null;
-    const userAgent = input.user_agent !== undefined ? input.user_agent : known ? known.last_user_agent : null;
-    const hashed = hashIdentifiers({ email, phone: input.phone, externalId: userId ? `user:${userId}` : null }, s);
-    await db.vc_conversions.where({ id: conversion.id }).update({ ip: ip || null, user_agent: userAgent || null, hashed });
-  }
+  // Nothing to send: nothing of it is kept.
+  if (!pending && consent.advertising) await clearMatching(db, [conversion.id]);
   return { conversion: conversion.id, duplicate: false, visitor: Boolean(visitor), attributed: Object.keys(clicks), deliveries: pending };
 }
 
+/** A path pattern: as the excluded paths', `*` matching anything. */
+const pathMatches = (pattern, path) => typeof path === "string" && pathPattern(String(pattern).trim()).test(path);
+
+/**
+ * **Funnel events** (WA4.4): a page view or a tracked event that a mapping sends to a platform,
+ * so a campaign can optimise on it while conversions are few. Sent through the same outbox under
+ * the same consent, as a `vc_conversions` row with a `kind`, so it is not counted as a conversion.
+ * One row per mapping that matches: a page may be both a PageView and a ViewContent.
+ *
+ * `input`: `kind` (`page` or `event`), `path` and `name`, `visitor`, `session`, `site`, `consent`,
+ * `url`, `ip`, `user_agent`, `value`, `currency`, `now`. Answers how many rows were queued.
+ */
+async function recordFunnel(db, settings, input) {
+  if (!input.consent.advertising || !input.visitor) return 0;
+  const mappings = (await db.vc_mappings.where({ applies_to: input.kind }).rows()).filter((m) =>
+    input.kind === "page" ? pathMatches(m.event, input.path) : m.event === input.name,
+  );
+  if (!mappings.length) return 0;
+  const destinations = await db.vc_destinations.where({ id: { in: [...new Set(mappings.map((m) => m.destination))] } }).rows();
+  const open = new Set(destinations.filter((d) => d.enabled && PLATFORMS[d.platform] && PLATFORMS[d.platform].funnel).map((d) => d.id));
+  const names = [...new Set(mappings.filter((m) => open.has(m.destination)).map((m) => m.event))];
+  if (!names.length) return 0;
+  const known = await db.vc_visitors.where({ visitor: input.visitor }).first();
+  const clicks = await attributedClicks(db, input.visitor, input.now);
+  const { regime, analytics, advertising } = input.consent;
+  const value = valueOf(input.value);
+  for (const name of names) {
+    const row = await db.vc_conversions.insert({
+      kind: input.kind,
+      name,
+      value,
+      currency: value === null ? null : currencyOf(input.currency) || currencyOf((settings || {}).default_currency) || DEFAULT_CURRENCY,
+      order_ref: null,
+      visitor: input.visitor,
+      session: input.session,
+      site: input.site,
+      via: "browser",
+      source: { clicks, ...(known && known.fbp ? { fbp: known.fbp } : {}) },
+      consent: { regime, analytics: Boolean(analytics), advertising: Boolean(advertising) },
+      ip: input.ip || null,
+      user_agent: input.user_agent || null,
+      url: input.url || null,
+      hashed: known && known.user_id ? hashIdentifiers({ externalId: `user:${known.user_id}` }, settings) : null,
+      created_at: new Date(input.now).toISOString(),
+    });
+    await queueDeliveries(db, row, clicks, input.now);
+  }
+  return names.length;
+}
+
+/** The fields of a conversion kept only to be sent. */
+const MATCHING = ["ip", "user_agent", "url", "hashed"];
+
 /**
  * The matching data of each conversion whose deliveries are all final, cleared: the address, the
- * user agent and the hashed identifiers were kept only to be sent. An adjustment is sent by the
+ * user agent, the page and the hashed identifiers were kept only to be sent. An adjustment is sent by the
  * order alone, so only a conversion's own deliveries count. Answers how many were cleared.
  */
 async function clearMatching(db, conversionIds) {
@@ -438,8 +498,8 @@ async function clearMatching(db, conversionIds) {
     const pending = await db.vc_deliveries.where({ conversion: id, kind: "conversion", status: "pending" }).count();
     if (pending) continue;
     const row = await db.vc_conversions.where({ id }).first();
-    if (!row || (row.ip === null && row.user_agent === null && row.hashed === null)) continue;
-    await db.vc_conversions.where({ id }).update({ ip: null, user_agent: null, hashed: null });
+    if (!row || (MATCHING.every((f) => row[f] === null))) continue;
+    await db.vc_conversions.where({ id }).update(Object.fromEntries(MATCHING.map((f) => [f, null])));
     cleared += 1;
   }
   return cleared;
@@ -459,7 +519,7 @@ function browserConversionNames(settings) {
 /** Whether a tracked event is a conversion: named in the settings, or mapped to a destination. */
 async function isBrowserConversion(db, settings, name) {
   if (browserConversionNames(settings).has(name)) return true;
-  return Boolean(await db.vc_mappings.where({ event: name }).first());
+  return (await db.vc_mappings.where({ event: name }).rows()).some((m) => mappingKind(m) === "conversion");
 }
 
 /** The settings form's fields for conversions (WA3). */
@@ -518,6 +578,9 @@ module.exports = {
   attributedClicks,
   linkVisitor,
   recordConversion,
+  recordFunnel,
+  kindOf,
+  mappingKind,
   isBrowserConversion,
   visitorIdOf,
   userIdOf,

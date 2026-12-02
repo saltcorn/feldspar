@@ -8,7 +8,7 @@
 // - **Retention**, by `created_at`: page views and events after `retention_days` (400); click ids
 //   after `click_days` (90, Google's longest click window); consent records after the consent
 //   period and a year more (what a regulator may ask to see); a visitor's last address and user
-//   agent (WA3.2) after the click period without a visit.
+//   agent (WA3.2) after the click period without a visit; funnel events (WA4.4) after 30 days.
 //
 // Deletes go in batches of `BATCH` rows, oldest first, so a first run on a large table neither
 // holds a long transaction nor goes over the row cap of one call; a sweep stops after
@@ -31,6 +31,9 @@ const INTERVAL_MS = 3600 * 1000;
 
 /** How long page views and events are kept by default, in days. */
 const DEFAULT_RETENTION_DAYS = 400;
+
+/** How long funnel events (WA4.4) are kept, in days. */
+const FUNNEL_DAYS = 30;
 
 const DAY_MS = 86400 * 1000;
 
@@ -77,6 +80,23 @@ async function clearInBatches(table, where, fields) {
   return total;
 }
 
+/** Funnel events (WA4.4) past their time, in batches, each after its deliveries. They were sent or
+ * given up within Meta's 7 days; 30 covers the 28 the destination's health is about. */
+async function deleteFunnel(db, now) {
+  const where = { kind: { in: ["page", "event"] }, created_at: { lt: new Date(now - FUNNEL_DAYS * DAY_MS).toISOString() } };
+  let total = 0;
+  for (let i = 0; i < MAX_BATCHES; i++) {
+    const ids = (await db.vc_conversions.where(where).orderBy("id").limit(BATCH).rows()).map((r) => r.id);
+    if (!ids.length) break;
+    // A batch of events may have more deliveries than one call may delete.
+    await deleteInBatches(db.vc_deliveries, { conversion: { in: ids } });
+    await db.vc_conversions.where({ id: { in: ids } }).delete();
+    total += ids.length;
+    if (ids.length < BATCH) break;
+  }
+  return { vc_conversions: total };
+}
+
 /** One sweep at `now` (ms): answers what it deleted, by table, and how many visitors' kept
  * addresses it cleared (`vc_visitors`): an address is kept for a conversion attributed to a
  * click, so no longer than a click id is. */
@@ -91,10 +111,11 @@ async function sweep(db, configuration, now = Date.now()) {
     vc_events: await deleteInBatches(db.vc_events, before(periods.pageviews)),
     vc_clicks: await deleteInBatches(db.vc_clicks, before(periods.clicks)),
     vc_consents: await deleteInBatches(db.vc_consents, before(periods.consents)),
+    ...(await deleteFunnel(db, now)),
     vc_visitors: await clearInBatches(
       db.vc_visitors,
       { last_seen: { lt: new Date(now - periods.clicks * DAY_MS).toISOString() }, last_ip: { is_null: false } },
-      ["last_ip", "last_user_agent"],
+      ["last_ip", "last_user_agent", "last_url"],
     ),
   };
 }

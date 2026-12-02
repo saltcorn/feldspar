@@ -2,6 +2,37 @@
 
 Changes in reverse chronological order.
 
+## Visits & conversions: conversions are sent to Meta (TODO-web-analytics WA4)
+
+Conversions now reach Meta through its Conversions API, with no pixel on any page. Google is next
+(WA5). No Rust code changed, only tests. The module's tables gain nullable fields and one index,
+which are added when the module loads.
+
+- **Setting up (WA4.1).** A Meta destination needs a dataset id, and an access token as its
+  credentials. If the admin must fix something (an expired token, a missing id), the destination's
+  `problem` field says what. Its deliveries wait, and nothing is lost until Meta's 7-day limit.
+- **What is sent (WA4.2, `meta.js`).** Each event has the page, the user agent, the address, Meta's
+  click and browser ids, and hashed email, phone and user id. Meta requires the page and the user
+  agent, so a conversion without them fails with that reason. The page is kept without its URL
+  parameters.
+- **A visitor who changes their mind.** If they refuse advertising after converting but before the
+  event is sent, it is skipped. In `opt_out` regions it is sent with Meta's Limited Data Use mark.
+- **Bad events (WA4.3).** When Meta rejects a batch, it is sent again in halves until the bad event
+  is found. The others are sent.
+- **Funnel events (WA4.4).** A mapping can now also send page views (by path) or `track()` events
+  (by name), for example as `ViewContent` or `AddToCart`. They are not counted as conversions, and
+  are deleted after 30 days.
+- **Health and tests (WA4.5).** A page for admins, linked from the module's card, shows each
+  destination's last 28 days: what was sent, what failed and why, and how to improve matching.
+  Ticking `send_test` on a destination sends a test conversion.
+- **Two fixes to the outbox.**
+  - With more than 1000 deliveries due at once, a sweep read too many rows in one call and failed.
+    It now reads them in parts.
+  - A conversion's matching data was stored just after its delivery was queued. A sweep in between
+    would have sent it without. It is now stored first.
+- **Tests.** `plugins/visits/test/meta.test.mjs` uses a fake Meta server. `visits_module.rs` sends
+  through the real module sandbox to a fake server, on Postgres and SQLite.
+
 ## Visits & conversions: the delivery service, retractions, and payments as conversions (TODO-web-analytics WA3.5–WA3.8)
 
 Conversions now leave the outbox. A new service, **delivery**, sends each pending delivery to its

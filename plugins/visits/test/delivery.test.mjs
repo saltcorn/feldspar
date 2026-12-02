@@ -343,8 +343,7 @@ test("the service sweeps when it starts, and soon after a delivery is queued", a
     db,
     log: Object.assign((l) => lines.push(l), { error: (l) => lines.push(l), warn: (l) => lines.push(l) }),
     onTableChange: async (table, callback) => {
-      assert.equal(table, "vc_deliveries");
-      listener = callback;
+      if (table === "vc_deliveries") listener = callback;
     },
   };
   const adapters = { meta: adapter() };

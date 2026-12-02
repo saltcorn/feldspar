@@ -15764,6 +15764,49 @@ than a capacity, since a release build and a pool sized for the load would both 
 are well above what a single instance's traffic needs, so the Rust ingest path (decision 8)
 stays a follow-up.
 
+#### Sending to Meta (WA4)
+
+**The adapter** (`meta.js`) posts to `<base>/v27.0/<dataset>/events`. The version is pinned there.
+The token goes in the `Authorization` header, so it is in no URL or log.
+- **Event:** built from the conversion row and its mapping. `event_id` is the conversion's id, so a
+  resend is not counted twice. `source.clicks.meta.fbc` and `source.fbp` go unhashed.
+- **No page or user agent:** Meta requires both, so the delivery fails with that reason. The page
+  comes from `vc_visitors.last_url`, or from the request on the browser path. It is the origin and
+  path only, since parameters may hold anything.
+- **Errors:** sorted into four kinds.
+
+| Kind | Examples | What happens |
+|---|---|---|
+| `retryAfter` | codes 4, 17, 32, 613, 80000–80014; status 429 | the destination waits, no attempt counted |
+| `problem` | code 190 (token), 10 and 2xx (permission), no dataset id | written on the destination; waits an hour, no attempt counted |
+| `refused` | any other error of a request | the batch is halved; one event alone fails |
+| anything else | status 5xx, codes 1 and 2, a timeout | retried with back-off |
+
+- **Halving** stops after 60 calls per batch. If a later call fails, the results already settled are
+  kept, and only the rest is retried.
+
+**A refusal after the conversion.** Before sending, the delivery service reads the visitor's last
+row in `vc_consents`. If it refuses advertising and is newer than the conversion, the delivery is
+`skipped`. One exception: an `opt_out` visitor's item is passed on as `limited` to an adapter that
+declares `limits`. Meta's marks it Limited Data Use, with country and state 0.
+
+**Funnel events.** `vc_mappings.applies_to` is `event` or `page`. `recordFunnel`, called by the
+webhook, inserts a `vc_conversions` row with that `kind` and queues it. Only platforms with
+`PLATFORMS[…].funnel` (Meta) take them. A row with a `kind` is not a conversion, and reports must
+leave it out. `retention` deletes them after 30 days, deliveries first. This costs one query of
+`vc_mappings` per page view of a visitor with advertising allowed.
+
+**Health.** A sent delivery's `response.matched` lists which inputs the event had, because the data
+itself is cleared. `health.js` counts the last 28 days into `vc_destinations.health`, after a sweep
+(at most once a minute) and hourly. `page.js` is a route, so it runs as the caller: it answers 403
+to anyone but an admin, and shows no credentials.
+
+**Test conversions.** An admin ticks `vc_destinations.send_test`. The service claims it by unticking
+it in a conditional update, sends with `test_event_code`, and writes `test_result`.
+
+**Why the matching data is stored with the row.** A sweep may claim a delivery as soon as it is
+queued. The data used to be added just after, so an early sweep could have missed it.
+
 ### 15.2 Python: one interpreter, code bodies and plugin modules (`sc-python`)
 
 The second adapter. It is small for a reason that is structural rather than lucky: the JavaScript

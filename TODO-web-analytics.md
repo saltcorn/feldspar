@@ -1,8 +1,8 @@
-# Saltcorn v2 — Visits & conversions: first-party analytics and ad conversions (milestones WA1–WA8)
+# Saltcorn v2 — Visits & conversions: first-party analytics and ad conversions (milestones WA1–WA10)
 
 **Status: in progress.** WA1 (the core seams), WA2 (collection, identity and consent) and WA3
-(conversions recorded, attributed, queued, delivered through adapters, and retracted) are
-implemented; WA4 (the Meta adapter) onwards is not.
+(conversions recorded, attributed, queued, delivered through adapters, and retracted) and WA4 (the
+Meta adapter, with destination health) are implemented; WA5 (Google) onwards is not.
 
 A bundled module for the commercial case: **paid ads drive visitors to an application, some of them
 convert, and the conversion is reported back to the ad platform so it can optimise toward the ads
@@ -14,6 +14,9 @@ application of the instance, Astro, React, Vue or Saltcorn UI.
 
 It is a facility shipped to many instances: some serve mostly EU/UK visitors, some none. Everything
 that depends on the law is a setting, decided **per visitor by region** (WA2.3), not per instance.
+
+Order of work: WA1–WA5, **WA9**, WA6, WA7, **WA10**. (WA9 and WA10 were added later; the numbers of the
+others were kept because code comments cite them.) WA8 is later work.
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
@@ -39,7 +42,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
   carried the visitor cookie (WA1.10), or from a field on the row, or from the user. Payments are one
   such table (WA3.6). A browser `track()` call is the fallback for conversions that write no row.
 - **Delivery.** Conversions go into an outbox; a service delivers each to each configured destination
-  — Google Ads API, Meta Conversions API, later the secondary channels — with retries, deduplication,
+  — Google's Data Manager API, Meta Conversions API, later the secondary channels — with retries, deduplication,
   the consent signals each platform requires, and the deadline each platform imposes. Delivery status
   and match quality are reported.
 - **Reporting** in the Analytics UI: traffic, and conversions and revenue by campaign, ad set and
@@ -61,15 +64,23 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
    has one, else from the browser's time zone. An unknown region is treated as `opt_in` (a setting).
 4. **Conversions are server-side first.** The browser path exists, but a purchase recorded from the
    order row cannot be blocked or forged.
-5. **The Google Ads API, not a CSV import**, is Google's first path. Meta and Google are both
-   primary; Meta's Conversions API is built first only because it is quicker and proves the outbox
-   (WA4), then Google (WA5). The scheduled CSV import is a later alternative for instances that
-   cannot get a developer token (WA8).
-6. **The admin brings their own platform credentials**: a Meta dataset and access token; a Google Ads
-   developer token, an OAuth client and a connected Google account. There is no shared Saltcorn
-   token and no relay: a developer token must stay confidential under Google's API terms, so it
-   cannot ship in open-source code, and Saltcorn will not operate a service holding one. Google's
-   setup is therefore the admin's, and the product makes it as short as it can (WA5.1).
+5. **Google conversions go through the Data Manager API.** Google closed the Google Ads API's
+   `UploadClickConversions` to new projects on 15 June 2026, and ended developer tokens on
+   9 September 2026. A CSV import is no longer planned. Meta and Google are both primary; Meta is
+   built first only because it is quicker and proves the outbox (WA4), then Google (WA5).
+6. **The admin brings their own platform credentials**: a Meta dataset and its access token; a
+   Google service account. There is no shared Saltcorn credential and no relay.
+6a. **Conversion sending lives in this module**, not in the planned Meta ads and Google ads modules
+   (ports of v1's `meta-marketing-api` and `google-ads`). Those read ad performance and create ads,
+   which needs other, more powerful credentials: the Google Ads API's `adwords` scope has no
+   read-only form and can spend money. The modules do not call each other or share credentials.
+   They meet in reporting only, where spend is joined to conversions by ad ids (WA6.3).
+6b. **A/B tests and Visits share data and settings, not code** (WA9). Astro still chooses and renders
+   variants; Visits still owns consent, sources and conversions. The server carries what they share.
+   Astro tests work as today on an instance without Visits.
+6c. **Ads are managed from one central instance; each property keeps its own pages, A/B tests and
+   visitor data** (WA10). They talk through a narrow link, never a database connection or an admin
+   token. A property's own coding agent builds its landing pages. One instance may be both.
 7. **Injection through a generic seam** (module page scripts), so existing projects need no change.
 8. **Ingest runs in the module's webhook (JavaScript)**, benchmarked (WA2.12); a Rust path is a
    follow-up if needed.
@@ -89,8 +100,8 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 - Each milestone ends runnable, with tests; catalogs built in tests register their teardown.
 - **No test calls a real ad platform.** Each destination's base URL is a setting the tests point at a
   fake server that checks the request shape; the admin's "Send a test conversion" uses the
-  platforms' own test modes (Meta `test_event_code`, Google `validate_only`).
-- Platform API versions (Graph API `vNN`, Google Ads API `vNN`) are pinned in one place per adapter,
+  platforms' own test modes (Meta `test_event_code`, Google `validateOnly`).
+- Platform API versions (Graph API `vNN`, Data Manager API `vN`) are pinned in one place per adapter,
   with the sunset date in a comment and in `OPERATIONS.md`, because both platforms retire versions on
   a schedule.
 - `docs/TECHNICAL_DESIGN.md` gets a new §15.1i; `docs/tutorial-visits.md` is the tutorial.
@@ -435,7 +446,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
   marks a delivery `failed` past the platform's deadline (Meta: event time older than 7 days; Google:
   click older than the conversion action's window, at most 90 days) with the reason, and clears the
   matching data once a conversion's deliveries are all final. Refunds and cancellations: a **Retract
-  conversion** action (by `order_ref`) queues the platform's adjustment where one exists (WA5.4).
+  conversion** action (by `order_ref`) queues the platform's adjustment where one exists (WA5.5).
   *(Done: the service `delivery` in `delivery.js`, `retract_conversion` in `retract.js`.*
   - *Platforms plug in through `adapters.js`: `{ batch?, send, adjust? }`, answering each item
     `sent`, `failed` or `retry`. The registry is empty until WA4 and WA5. Until then deliveries
@@ -445,8 +456,8 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
   - *Back-off: 1 minute doubling to 6 hours; 20 attempts. A thrown `retryAfter` puts the whole
     destination off without counting an attempt. A retry that would land past the deadline
     fails at once.*
-  - *Google's window is the destination's `click_window_days` setting when shorter, until WA5.2
-    reads it from the conversion action.*
+  - *Google's window is the destination's `click_window_days` setting when shorter. It stays a
+    setting (WA5.2).*
   - *Retractions and restatements are deliveries of kind `retraction`/`restatement`. The unique
     key is now `(conversion, destination, kind)`. A partial refund is a restatement (a value);
     a pending conversion is then sent with `restated_value`. Meta has no adjustment, and its
@@ -488,51 +499,115 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # WA4 — Meta Conversions API
 
-- [ ] WA4.1 **The destination**: dataset (pixel) id, a system-user access token (secret), the Graph
-  API version (pinned), optional test event code. No browser pixel is needed or loaded.
-- [ ] WA4.2 **The event**: `event_name` from the mapping, `event_time`, `event_id` = our conversion
-  id (deduplication), `action_source: website`, `event_source_url`, `user_data` (`client_ip_address`,
-  `client_user_agent`, `fbc`, `fbp`, `em`, `ph`, `external_id` hashed per Meta's normalisation),
-  `custom_data` (`value`, `currency`, `order_id`), and `data_processing_options: ["LDU"]` with
-  country/state for `opt_out` visitors who opted out after it was queued (WA2.4).
-- [ ] WA4.3 **Funnel events.** Optional mappings from page views and events to Meta's standard
+Checked against Meta's documentation on 2 December 2026, except where marked *unchecked*.
+
+- [x] WA4.1 **The destination**: dataset (pixel) id, an access token (secret) and an optional test
+  event code. The token is generated in Events Manager (the dataset's Settings → Conversions API),
+  or for a system user assigned to the dataset; neither needs app review or a permission request.
+  The Graph API version is pinned (v27.0, introduced 4 November 2026). A dataset id is required, but
+  no browser pixel is loaded. *Unchecked: whether the token expires.* An expired or revoked token
+  shows as such on the destination. *(Done: `meta.js`.*
+  - *The ids are in `settings` (`dataset_id`, `test_event_code`). The credentials are the token as
+    it is, or JSON with `access_token`.*
+  - *What only the admin can fix is written in the destination's new `problem` field. Its
+    deliveries then wait an hour at a time, and no attempt is counted.*
+  - *The version's end date is not published yet: Meta gives two years, so before November 2028.)*
+- [x] WA4.2 **The event**, to `POST /v27.0/<dataset>/events`: `event_name` from the mapping,
+  `event_time` (seconds), `event_id` = our conversion id, `action_source: website`, and
+  `event_source_url` and `client_user_agent`, both required for website events. `user_data` is
+  `client_ip_address`, `client_user_agent`, `fbc` and `fbp` unhashed; `em` and `ph` as SHA-256 of
+  Meta's normalised form; `external_id` hashed (recommended). `fbc` is `fb.1.<click time in
+  ms>.<fbclid>` when there is no `_fbc` cookie, keeping the click id's case. `custom_data` is
+  `value`, `currency`, `order_id`. A conversion with no URL or user agent is not sent, with the
+  reason. For `opt_out` visitors who opted out after it was queued (WA2.4),
+  `data_processing_options: ["LDU"]` with country and state both 0 (Meta locates the visitor by IP)
+  or both given. *(Done.*
+  - *The page address needed two new fields: `vc_visitors.last_url` and `vc_conversions.url`. Both
+    are stored without URL parameters, and cleared as the address and user agent are.*
+  - *LDU applies to `opt_out` visitors. An `opt_in` or `none` visitor who refuses before sending is
+    not sent at all (`skipped`).)*
+- [x] WA4.3 **Batches**: up to 1000 events. One event older than 7 days makes Meta reject the whole
+  request, so those are failed before sending (WA3.5 does). For any other invalid event Meta
+  rejects the request but keeps the valid events that have an `event_id`. A rejected batch is
+  therefore resent in halves until the bad event is found; `event_id` makes resending safe. *(Done. At most 60 calls per
+  batch; what is left is retried. If a later call fails, what was already sent stays sent.)*
+- [x] WA4.4 **Funnel events.** Optional mappings from page views and events to Meta's standard
   events (`PageView`, `ViewContent`, `AddToCart`, `InitiateCheckout`, `Lead`, …) by path pattern or
   event name, sent through the same outbox with the same consent rules, so a campaign can optimise on
-  them while conversions are few (Meta needs ~50 a week per ad set to leave its learning phase).
-- [ ] WA4.4 **Health**: each delivery keeps Meta's response; the destination page shows events sent,
+  them while conversions are few (the learning phase is said to need ~50 a week per ad set;
+  *unchecked*).
+  *(Done.*
+  - *`vc_mappings.applies_to` is `conversion` (or empty), `event` or `page`. For `page`, the mapping's
+    `event` is a path pattern.*
+  - *Each is a `vc_conversions` row with a `kind`, so **reports must leave out rows with a `kind`**
+    (WA6). Deleted after 30 days.*
+  - *Only Meta takes them. They need an identified visitor with advertising allowed.)*
+- [x] WA4.5 **Health**: each delivery keeps Meta's response; the destination page shows events sent,
   failures with Meta's message, and the share of events carrying `fbc`, `fbp`, IP/UA and hashed
-  email — the inputs to Meta's Event Match Quality — with a sentence on improving each.
-- [ ] WA4.5 Tests against a fake Graph endpoint: request shape, hashing and normalisation, batching,
-  `event_id`, LDU, retry on 5xx and rate limits, the 7-day deadline, a test conversion with
-  `test_event_code`.
+  email — the inputs to Meta's Event Match Quality — with a sentence on improving each. Meta's
+  documentation describes no retraction, so a refund is not reported to it. *(Done: `health.js`, written on the
+  destination's `health` field, and `page.js`, the page `/_feldspar/routes/visits/destinations`
+  linked from the module's card. A test conversion is sent by ticking `send_test` on the
+  destination; its result is in `test_result`.)*
+- [x] WA4.6 Tests against a fake Graph endpoint: request shape, hashing and normalisation, batching
+  and halving, `event_id`, LDU, retry on 5xx and rate limits, the 7-day deadline, a missing user
+  agent, a test conversion with `test_event_code` (top level of the body, never in production). *(Done:
+  `plugins/visits/test/meta.test.mjs`, and `meta_takes_a_conversion` in `visits_module.rs` on both
+  databases. They also led to two fixes in WA3: a sweep with over 1000 due deliveries read more rows
+  than a call may, and failed; and matching data was stored after its delivery was queued.)*
 
-# WA5 — Google Ads API
+# WA5 — Google Data Manager API
 
-- [ ] WA5.1 **The destination**: developer token (secret), OAuth client id and secret, the customer
-  id and, for a manager account, the login customer id; the Google account connected through the
-  module consent flow (`sc_auth::consent`, tokens in a module table). Each instance uses its own
-  credentials. Because that setup is the main hurdle, the destination page is a **setup checklist**
-  that checks each step as it is done: the manager account and the developer token's access level
-  (read back from a test call, with what that level allows), the Google Cloud project with the
-  Google Ads API enabled, the OAuth client with this instance's redirect address shown for copying,
-  the consent screen's publishing status (an app left in "Testing" has its refresh tokens expire
-  after 7 days, which the page detects and explains), the connected account, and at least one
-  conversion action. The tutorial walks through the same steps with what to write in the developer
-  token application for a conversion-upload tool.
-- [ ] WA5.2 **Conversion actions**: the destination page lists the account's conversion actions of
-  the "import from clicks" kind (Google Ads API search), to map our names onto, and can create one.
-- [ ] WA5.3 **Uploads**: `UploadClickConversions` with `partial_failure`, one of `gclid`, `gbraid`,
-  `wbraid`, the conversion action, `conversion_date_time` with the instance's offset, value and
-  currency, `order_id`, `user_identifiers` (hashed email and phone, Google's normalisation —
-  enhanced conversions) when the account has accepted the customer data terms, and `consent`
-  (`ad_user_data`, `ad_personalization`) from the visitor's regime and choice. Uploaded promptly
-  (Smart Bidding prefers conversions within a day); per-row partial failures go to that delivery.
-- [ ] WA5.4 **Adjustments**: Retract conversion becomes `UploadConversionAdjustments` (retraction,
-  or restatement for a partial refund) by `order_id`.
-- [ ] WA5.5 **Health**: uploads, per-row failures with Google's error, and the share with a click
-  id and with user identifiers; Google's own diagnostics are linked, not copied.
-- [ ] WA5.6 Tests against a fake Google Ads endpoint: OAuth refresh, request shape, the three click
-  id kinds, consent fields, partial failure, adjustments, `validate_only` for a test conversion.
+Checked against Google's documentation on 2 December 2026, except where marked *unchecked*.
+
+- [ ] WA5.1 **The destination**: the Google Ads customer id; for an account reached through a manager
+  account, the manager's id (`loginAccount`); and a **service account** key (secret). A service
+  account needs no Google sign-in, app verification or refresh token; the module signs its own token
+  request, scope `https://www.googleapis.com/auth/datamanager`. No developer token is mentioned in
+  the API's documentation. The destination page is a short **setup checklist**: a Google Cloud
+  project with the Data Manager API enabled; a service account and key; the service account added to
+  the Google Ads account as a user with Standard or Admin access (read-only fails); a conversion
+  action. The manifest's `googleads.googleapis.com` becomes `datamanager.googleapis.com`.
+- [ ] WA5.2 **The conversion action** must be of kind "Website (Import from clicks)"
+  (`UPLOAD_CLICKS`). Its id is pasted into the mapping, with the tutorial showing where Google Ads
+  displays it. Listing or creating actions would need the Google Ads API, which this module does not
+  use. `click_window_days` stays a setting, to match the action's own window.
+- [ ] WA5.3 **Sending**, to `POST https://datamanager.googleapis.com/v1/events:ingest`: up to 2000
+  events, `encoding: HEX`, the destination (`operatingAccount`, `loginAccount`,
+  `productDestinationId`). Each event: `transactionId` (the order, else our conversion id),
+  `eventTimestamp`, `eventSource: WEB`, one of `adIdentifiers.gclid`/`gbraid`/`wbraid`,
+  `conversionValue`, `currency`, `userData.userIdentifiers` (hashed email and phone), and `consent`
+  (`adUserData`, `adPersonalization`) from the visitor's regime and choice. Google's email hash also
+  drops a Gmail address's `+suffix`, which WA3's `googleEmail` does not do yet: fix it. The first
+  version still needs a click id, as WA3 has it. One invalid event rejects the whole request, so the
+  event Google names is failed and the rest resent.
+- [ ] WA5.4 **Results come later.** Google's answer to a request is only a `requestId`; processing
+  takes from 30 minutes to 24 hours. So:
+  - an adapter may answer `accepted` with a request id, and has `check(call)`;
+  - `vc_deliveries` gains the status `accepted` and nullable fields for the request id, the event's
+    index in the request, and the next check;
+  - the service checks 30 minutes after sending, then backs off up to an hour, for 24 hours. Each
+    delivery becomes `sent` or `failed` with Google's reason, per event. With no result by then it
+    becomes `sent`, marked unconfirmed;
+  - matching data (IP, hashed email, …) is kept until the result is known, at most those 24 hours;
+  - a retraction or restatement waits until the original is confirmed, because an adjustment that
+    matches no conversion is counted as a new one.
+- [ ] WA5.5 **Adjustments**: the event sent again with the same `transactionId`, the same conversion
+  action, an identifier (the kept click id) and the new value. **Google's documentation describes
+  no cancellation**, only changing the value. So a retraction sends the value 0, which leaves the
+  conversion in Google's count; the docs and the destination page say so. Whether 0 is accepted must
+  be tried on a real account first. A conversion sent unconfirmed is not adjusted.
+- [ ] WA5.6 **Health**: sent, waiting for a result, failed with Google's reason, and the share with a
+  click id and with user identifiers; Google's own diagnostics are linked, not copied. Quotas: 300
+  requests a minute and 100,000 a day per Cloud project; a 429 waits (`retryAfter`).
+- [ ] WA5.7 Tests against a fake endpoint: the signed token request, request shape, the three click id
+  kinds, consent, hashing, a rejected batch, `accepted` to `sent`/`failed`/no result, clearing only
+  after the result, an adjustment waiting for confirmation, 429, `validateOnly` for a test conversion.
+
+*Unchecked: the oldest click Google accepts (WA3 assumes 90 days), whether hashed identifiers need the
+account's customer data terms accepted, and that a service account can be added as a Google Ads user
+in every account. If not, or if an organisation forbids key files, signing in with Google (WA8) is
+needed.*
 
 # WA6 — Reporting
 
@@ -543,40 +618,117 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
   stream of `vc_pageviews`).
 - [ ] WA6.3 Conversions: count, revenue, conversion rate; by platform, campaign, ad set / ad group
   and ad (from `utm_*`, `utm_id` and the kept URL parameters), by **last click** and by **first
-  source**; journeys across applications; a funnel over chosen steps.
+  source**; journeys across applications; a funnel over chosen steps. The ad ids (campaign, ad set
+  or ad group, ad) are their own columns, so spend from the ads modules can be joined for cost per
+  conversion and return on ad spend.
 - [ ] WA6.4 Delivery and consent: deliveries by destination and status, match-input coverage
-  (WA4.4, WA5.5), consent rates by regime and category, and the share of conversions that could not
+  (WA4.5, WA5.6), consent rates by regime and category, and the share of conversions that could not
   be attributed because advertising was not consented to.
+- [ ] WA6.4a A/B tests (WA9): conversions and revenue by experiment and variant, split by platform,
+  campaign and ad. The existing A/B dashboards stay as they are.
 - [ ] WA6.5 Each application's page links to both dashboards, filtered to it. Tests over a fixture
   spanning two applications and two platforms.
 
 # WA7 — Integration and documentation
 
-- [ ] WA7.1 Astro: `goal()` and `<Goal>` also record an event (and a conversion when mapped).
+- WA7.1 *(Moved to WA9.4; not done yet.)*
 - [ ] WA7.2 Scaffolds and builder prompts for `react`, `vue` and `astro` mention `track()`,
   `consent()`, and the `visitor` field + Record conversion pattern, so the coding agent wires a new
   application's conversions the server-side way.
 - [ ] WA7.3 `docs/TECHNICAL_DESIGN.md` §15.1i; `docs/tutorial-visits.md`: install; switch on; the
   shared cookie and a location source; tagging Meta ads (URL parameters:
-  `utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.name}}&utm_id={{campaign.id}}&utm_content={{ad.id}}`)
+  `utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.name}}&utm_id={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}`)
   and Google ads (auto-tagging on, final URL suffix
-  `utm_source=google&utm_medium=cpc&utm_id={campaignid}&utm_content={creative}&utm_term={keyword}`);
+  `utm_source=google&utm_medium=cpc&utm_id={campaignid}&utm_content={creative}&utm_term={adgroupid}`), so the ids match the ads modules;
   connecting Meta and Google; a landing page and a shop as one journey; an `orders` conversion and a
   payments conversion; reading the dashboards; regions, regimes and the banner, and what each stores;
   what cannot be measured without pixels. `docs/OPERATIONS.md`: `trusted_proxies`, location sources,
   API version upgrades.
 - [ ] WA7.4 `bundled_catalog.rs` covers the new manifest.
 
+# WA9 — A/B tests and Visits together (before WA6)
+
+Both already store the same visitor id (`astro_exposures.visitor`, `vc_visitors.visitor`). Existing
+tables, tests and dashboards keep working. The new behaviour applies only to an application with
+Visits installed and its page script switched on.
+
+- [ ] WA9.1 **Consent check.** A module may export one function that answers, for a request, whether
+  the visitor may be counted and identified. The server calls it, only when a page runs a test, and
+  gives the answer to the framework. Visits answers from its regions, the consent cookie and GPC
+  (`consent.js`). On the first page the browser's time zone is not known; if the server has no
+  location either, the visitor falls under `unknown_region`. If the function fails or is too slow,
+  the answer is no.
+- [ ] WA9.2 **Astro obeys it.** Where the answer is no, the visitor is shown a variant but gets no
+  visitor cookie and no exposure row, and no earlier row is read. The variant may change between
+  views. Results therefore describe only visitors who may be counted; the dashboard says so. No page
+  that depends on consent is kept by the render cache.
+- [ ] WA9.3 **One ignore list.** The crawler list moves into the server and both use it; today it is
+  two copies kept equal by a test. Visits' excluded paths and addresses also apply to tests.
+- [ ] WA9.4 **One list of goals.** `goal()` and `<Goal>` announce the event through the server, and
+  Visits records it, as a conversion when the name is mapped or listed (as `track()` does, WA3.4).
+  The rows Astro writes itself do not change. A goal that is also recorded from a row (an order) is
+  counted once when both carry the order reference; the docs say to use one path otherwise.
+- [ ] WA9.5 **Real conversions as a test's goal.** `<Optimise goal="purchase">` may name a Visits
+  conversion, and `thompson` then counts it: not retracted, the same visitor, after the exposure,
+  within a window (`window`, default 7 days). The server answers the counts per variant; Astro
+  does not read `vc_*` tables. The counts are cached for a minute. A name that is both a site goal
+  and a conversion means the site goal, as today, unless written `conversion:purchase`.
+- [ ] WA9.6 **Slow sales.** For a conversion goal, `thompson` ignores visitors exposed less than
+  `settle` ago (default: the window), so a variant is not judged before people had time to buy.
+  Until enough have settled, the split is even. Revenue is reported, not optimised, at first.
+- [ ] WA9.7 **Deletion.** Exposures and Astro conversions get a time limit, as page views have. It is
+  off by default, because existing sites keep theirs today; the setting says what is lost. Deleting
+  an exposure makes a returning visitor new to that test.
+- [ ] WA9.8 **Across applications.** A test on one host and a sale on another join only with the
+  shared visitor cookie (WA1.8) or a shared host; the docs and dashboard say so when it is off.
+- [ ] WA9.9 Tests, on both databases: no consent leaves no cookie and no row; an unlocated first page;
+  Astro without Visits unchanged; a sale in a React application counted for the Astro variant; a sale
+  before the exposure or outside the window not counted; a retracted sale not counted; settling; a
+  goal counted once.
+
+Later: A/B tests in React and Vue, on the same server parts.
+
+# WA10 — The marketing link (after WA7)
+
+Lets a central marketing instance work with many properties. The marketing instance makes every call;
+a property needs no access to it. Conversions keep flowing to the ad platforms when the link is down.
+
+- [ ] WA10.1 **The link.** On the property, an admin creates one: a token of its own kind, shown once,
+  stored as a hash, revocable, with an expiry and three separate permissions (briefs, page status,
+  results). It works for nothing else, and every call is logged and rate limited. On the marketing
+  instance the admin enters the address and the token (secret).
+- [ ] WA10.2 **Results** as totals by day, application, landing page, campaign, ad set, ad,
+  experiment and variant: visits, conversions, revenue by currency. No visitor rows or ids. Groups
+  below a minimum size (default 10 visitors) are merged into "other". Corrected totals for past days
+  (refunds, late sales) can be fetched again.
+- [ ] WA10.3 **The inbox.** A brief has an id chosen by the sender (a repeat updates it), a title,
+  text, images, the wanted path, the ad ids it is for, start and end dates, and the goal. It is stored
+  in a table of the property with a status: received, building, ready to review, published, refused,
+  retired. Briefs are text from outside: the agent is told so, gets no more tools than a builder of
+  that application has, and never publishes by itself unless WA10.5 allows it.
+- [ ] WA10.4 **Building.** The application's own coding agent turns a brief into a draft page, or a
+  new variant of one, in its project. The reviewer sees the preview and the diff.
+- [ ] WA10.5 **Publishing.** A person on the property approves. A setting, off by default, publishes
+  without approval, for a chosen directory of pages only. A draft must not reach the live site by
+  another build of the application: *how drafts are kept apart (a git branch or a separate
+  directory) is decided first, as part of this item.*
+- [ ] WA10.6 **Page status.** The marketing instance reads the status, the preview address (a
+  time-limited link for people who are not users there) and the live address for its ads. An expired
+  brief can send visitors to another page.
+- [ ] WA10.7 **The marketing side**: a bundled module with the list of properties, sending briefs, and
+  storing results in its own tables on a schedule, next to spend from the ads modules.
+- [ ] WA10.8 Tests with two servers: each permission alone, a revoked token, a repeated brief, a
+  brief that tries to instruct the agent, small groups merged, refunds in refreshed totals, an
+  offline property.
+
 # WA8 — Later (not part of this approval)
 
 - Secondary destinations: Microsoft Ads offline conversions (`msclkid`), TikTok Events API
   (`ttclid`), LinkedIn Conversions API (`li_fat_id`). The click ids are already collected (WA2.2).
-- Spend import from each platform, for cost per conversion and return on ad spend.
-- Google Ads scheduled import from an HTTPS CSV feed, for instances without a developer token
-  (daily, no enhanced conversions, but no Google API setup beyond a URL and a password). Before
-  building it, check whether Google's Data Manager offers a conversion-import path that needs no
-  developer token; if it does, that replaces this item.
-- Not planned: a Saltcorn-operated relay or shared developer token.
+- Spend, performance and creating ads: the separate Meta ads and Google ads modules (decision 6a).
+- Signing in with Google, for admins who cannot use a service account.
+- Google conversions without a click id, matched by hashed email or phone alone.
+- Not planned: a Saltcorn-operated relay or shared credential; a CSV import.
 - Audience uploads (Google Customer Match, Meta Custom Audiences) from consented users, as the
   pixel-free substitute for retargeting.
 - Daily roll-ups; a Rust ingest path if the benchmark needs one.

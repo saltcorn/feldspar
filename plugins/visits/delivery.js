@@ -8,10 +8,13 @@
 // - `failed`, with the reason: the platform refused it; or it is past the platform's deadline
 //   (Meta: a conversion more than 7 days old; Google: a click older than the conversion
 //   window, at most 90 days); or a retry would be; or it was tried `MAX_ATTEMPTS` times;
-// - `skipped`: retracted, or no longer mapped, before it was sent;
+// - `skipped`: retracted, no longer mapped, or advertising refused by the visitor, before it was
+//   sent (an opt_out visitor's is sent marked as such where the platform allows it: Meta's
+//   Limited Data Use);
 // - or left pending for later: retried with an exponential back-off on an error, put off without
 //   an attempt counted when the platform rate-limits (`retryAfter`), and put off for an hour
-//   while its destination is disabled or its platform has no adapter yet.
+//   while its destination is disabled, needs something fixed (an expired token, shown as the
+//   destination's `problem`) or its platform has no adapter yet.
 //
 // Once a conversion's deliveries are all final, its matching data (address, user agent, hashed
 // identifiers) is cleared: it was kept only to be sent.
@@ -21,12 +24,15 @@
 // delivered. Two sweeps at once, on one server or two, never send a delivery twice, and a sweep
 // that dies mid-way leaves its rows to be tried again when the lease runs out.
 //
-// The service sweeps every minute, and soon after a delivery is queued.
+// The service sweeps every minute, and soon after a delivery is queued. It also sends the test
+// conversions an admin asks for (`send_test` on a destination) and reports each destination's
+// health (`health.js`).
 
 "use strict";
 
-const { PLATFORMS, clearMatching } = require("./conversions.js");
+const { PLATFORMS, clearMatching, kindOf, mappingKind } = require("./conversions.js");
 const { adapterFor } = require("./adapters.js");
+const { healthOf } = require("./health.js");
 
 const DAY_MS = 86400 * 1000;
 
@@ -34,6 +40,9 @@ const DAY_MS = 86400 * 1000;
  * to fill Google's batch of 2000. */
 const CLAIM_LIMIT = 1000;
 const CLAIM_ROUNDS = 4;
+
+/** Rows read by id in one call. */
+const READ_LIMIT = 500;
 
 /** How long a claim holds a delivery: a sweep that dies leaves it to be tried again after. */
 const LEASE_MS = 10 * 60 * 1000;
@@ -52,6 +61,9 @@ const UNAVAILABLE_MS = 3600 * 1000;
 const INTERVAL_MS = 60 * 1000;
 const SOON_MS = 2000;
 
+/** How often every destination's health is reported, beside those a sweep delivered to. */
+const HEALTH_MS = 3600 * 1000;
+
 const iso = (ms) => new Date(ms).toISOString();
 
 /** The wait before attempt `attempts + 1`. */
@@ -68,6 +80,15 @@ function parsed(value) {
     return {};
   }
 }
+
+/** A destination's credentials: JSON, or an access token written as it is. */
+function credentialsOf(value) {
+  if (typeof value !== "string" || /^\s*\{/.test(value)) return parsed(value);
+  return value.trim() ? { access_token: value.trim() } : {};
+}
+
+/** A `vc_destinations` row as an adapter is handed it. */
+const opened = (row) => ({ ...row, settings: parsed(row.settings), credentials: credentialsOf(row.credentials) });
 
 /** The last moment a conversion may be sent to a destination (ms), and what it is counted from;
  * null for a platform with no deadline. Google's window is the destination's
@@ -95,16 +116,72 @@ function byKey(list, key) {
 /** Rows of `table` whose ids are `ids`, by id. */
 async function rowsById(table, ids) {
   const unique = [...new Set(ids)];
-  return unique.length ? byKey(await table.where({ id: { in: unique } }).rows(), (r) => r.id) : new Map();
+  const found = [];
+  for (let i = 0; i < unique.length; i += READ_LIMIT) {
+    found.push(...(await table.where({ id: { in: unique.slice(i, i + READ_LIMIT) } }).rows()));
+  }
+  return byKey(found, (r) => r.id);
+}
+
+/**
+ * The conversions whose visitor has refused advertising since they were recorded (WA2.4), by the
+ * choice `vc_consents` keeps: a set of ids.
+ */
+async function refusedSince(db, conversions) {
+  const visitors = new Map();
+  for (const c of conversions) if (c.visitor) visitors.set(c.visitor, [...(visitors.get(c.visitor) || []), c]);
+  const refused = new Set();
+  for (const [visitor, theirs] of visitors) {
+    const last = await db.vc_consents.where({ visitor }).orderBy("created_at", "desc").first();
+    if (!last || last.advertising) continue;
+    for (const c of theirs) if (Date.parse(last.created_at) >= Date.parse(c.created_at)) refused.add(c.id);
+  }
+  return refused;
+}
+
+/** What is wrong with a destination (null: nothing), written when it changed. */
+async function noteProblem(db, row, problem) {
+  if ((row.problem || null) === problem) return;
+  await db.vc_destinations.where({ id: row.id }).update({ problem });
+  row.problem = problem;
+}
+
+/** The test conversions asked for: `send_test` ticked on a destination. Each is claimed by
+ * unticking it, so two servers send one. */
+async function sendTests(db, { now = Date.now(), adapters } = {}) {
+  for (const row of await db.vc_destinations.where({ send_test: true }).rows()) {
+    const { updated } = await db.vc_destinations.where({ id: row.id, send_test: true }).update({ send_test: false });
+    if (!updated) continue;
+    const adapter = adapterFor(row.platform, adapters);
+    let result;
+    try {
+      if (!adapter || typeof adapter.test !== "function") throw new Error(`this module cannot send a test to ${row.platform}`);
+      result = await adapter.test({ destination: opened(row), now });
+      await noteProblem(db, row, null);
+    } catch (e) {
+      result = `failed: ${(e && e.message) || e}`;
+    }
+    await db.vc_destinations.where({ id: row.id }).update({ test_result: `${iso(now)}: ${result}` });
+  }
+}
+
+/** Each destination's health, written on it. `ids`: only those. */
+async function reportHealth(db, { now = Date.now(), adapters, ids } = {}) {
+  for (const row of await db.vc_destinations.orderBy("id").limit(CLAIM_LIMIT).rows()) {
+    if (ids && !ids.includes(row.id)) continue;
+    const adapter = adapterFor(row.platform, adapters);
+    await db.vc_destinations.where({ id: row.id }).update({ health: await healthOf(db, row, adapter && adapter.inputs, now) });
+  }
 }
 
 /**
  * One sweep at `now` (ms): the due deliveries claimed and delivered. `adapters` are the module's
  * unless a test gives its own. Answers what became of them: `{ sent, failed, skipped, retried,
- * deferred, cleared }`, and `full` when it claimed as many as one sweep may (so there may be more).
+ * deferred, cleared }`, `full` when it claimed as many as one sweep may (so there may be more), and the
+ * `destinations` (ids) it had deliveries of.
  */
 async function deliver(db, { now = Date.now(), adapters, log } = {}) {
-  const out = { sent: 0, failed: 0, skipped: 0, retried: 0, deferred: 0, cleared: 0, full: false };
+  const out = { sent: 0, failed: 0, skipped: 0, retried: 0, deferred: 0, cleared: 0, full: false, destinations: [] };
   const claimed = [];
   for (let round = 0; round < CLAIM_ROUNDS; round++) {
     const due = await db.vc_deliveries
@@ -127,6 +204,11 @@ async function deliver(db, { now = Date.now(), adapters, log } = {}) {
   const destinations = await rowsById(db.vc_destinations, claimed.map((d) => d.destination));
   const mappingRows = destinations.size ? await db.vc_mappings.where({ destination: { in: [...destinations.keys()] } }).rows() : [];
   const mappings = byKey(mappingRows, (m) => `${m.destination}\u0000${m.event}`);
+  const refused = await refusedSince(
+    db,
+    claimed.filter((d) => d.kind === "conversion").map((d) => conversions.get(d.conversion)).filter(Boolean),
+  );
+  out.destinations = [...destinations.keys()];
   const touched = new Set();
 
   /** A delivery's new state, written. Only over a delivery still pending — a retraction made
@@ -160,7 +242,8 @@ async function deliver(db, { now = Date.now(), adapters, log } = {}) {
       for (const d of group) await final(d, "failed", "its destination no longer exists");
       continue;
     }
-    const destination = { ...row, settings: parsed(row.settings), credentials: parsed(row.credentials) };
+    const destination = opened(row);
+    const adapter = adapterFor(destination.platform, adapters);
     const platform = PLATFORMS[destination.platform];
     // What can be decided without the platform.
     const ready = [];
@@ -180,17 +263,24 @@ async function deliver(db, { now = Date.now(), adapters, log } = {}) {
         continue;
       }
       const mapping = mappings.get(`${destination.id}\u0000${conversion.name}`);
-      if (!mapping) {
+      if (!mapping || mappingKind(mapping) !== kindOf(conversion)) {
         await final(d, "skipped", `${conversion.name} is no longer mapped to ${destination.name}`);
         continue;
       }
-      ready.push({ delivery: d, conversion, mapping, deadline });
+      // Advertising refused after it was recorded (WA2.4). Where it had been asked for, nothing is
+      // sent; in opt_out, what was queued may be sent if the platform has a way to mark it.
+      const limited = d.kind === "conversion" && refused.has(conversion.id);
+      const optOut = conversion.consent && conversion.consent.regime === "opt_out";
+      if (limited && !(optOut && adapter && adapter.limits)) {
+        await final(d, "skipped", "the visitor refused advertising before it was sent");
+        continue;
+      }
+      ready.push({ delivery: d, conversion, mapping, deadline, limited });
     }
     if (!ready.length) continue;
-    const adapter = platform ? adapterFor(destination.platform, adapters) : null;
     const unavailable = !destination.enabled
       ? `the destination ${destination.name} is disabled`
-      : !adapter
+      : !adapter || !platform
         ? `this module cannot send to ${destination.platform} yet`
         : null;
     if (unavailable) {
@@ -218,10 +308,11 @@ async function deliver(db, { now = Date.now(), adapters, log } = {}) {
       const argument = {
         destination,
         now,
-        items: items.map(({ delivery, conversion, mapping }) => ({
+        items: items.map(({ delivery, conversion, mapping, limited }) => ({
           delivery,
           conversion: conversion.restated_value !== null && conversion.restated_value !== undefined ? { ...conversion, value: conversion.restated_value } : conversion,
           mapping,
+          limited,
         })),
       };
       let results;
@@ -230,7 +321,11 @@ async function deliver(db, { now = Date.now(), adapters, log } = {}) {
       } catch (e) {
         const error = (e && e.message) || String(e);
         const retryAfter = Number(e && e.retryAfter);
-        if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        if (e && e.problem) {
+          await noteProblem(db, row, error);
+          pausedFor = { ms: UNAVAILABLE_MS, error };
+          for (const item of items) await later(item.delivery, pausedFor.ms, error, false, item.deadline);
+        } else if (Number.isFinite(retryAfter) && retryAfter > 0) {
           pausedFor = { ms: retryAfter * 1000, error: `${destination.platform} asked to wait ${retryAfter}s: ${error}` };
           for (const item of items) await later(item.delivery, pausedFor.ms, pausedFor.error, false, item.deadline);
         } else {
@@ -239,22 +334,30 @@ async function deliver(db, { now = Date.now(), adapters, log } = {}) {
         }
         continue;
       }
+      let reached = false;
       for (let i = 0; i < items.length; i++) {
         const { delivery, deadline } = items[i];
         const result = Array.isArray(results) ? results[i] : null;
         const attempts = delivery.attempts + 1;
         if (result && result.status === "sent") {
+          reached = true;
           await final(delivery, "sent", null, { attempts, sent_at: iso(now), response: result.response === undefined ? null : result.response });
         } else if (result && result.status === "failed") {
           await final(delivery, "failed", String(result.error || "refused"), {
             attempts,
             response: result.response === undefined ? null : result.response,
           });
+        } else if (result && (result.problem || result.retryAfter > 0)) {
+          const error = String(result.error);
+          if (result.problem) await noteProblem(db, row, error);
+          pausedFor = { ms: result.problem ? UNAVAILABLE_MS : result.retryAfter * 1000, error };
+          await later(delivery, pausedFor.ms, error, false, deadline);
         } else {
           const error = result && result.error ? String(result.error) : `${destination.platform} gave no answer for it`;
           await later(delivery, backoff(attempts), error, true, deadline);
         }
       }
+      if (reached && pausedFor === null) await noteProblem(db, row, null);
     }
   }
   out.cleared = await clearMatching(db, [...touched]);
@@ -269,6 +372,9 @@ async function start(ctx, { adapters } = {}) {
   let stopped = false;
   let running = false;
   let again = false;
+  let healthAt = 0;
+  let reportedAt = 0;
+  const unreported = new Set();
   const schedule = (ms) => {
     if (stopped) return;
     if (timer) clearTimeout(timer);
@@ -284,7 +390,22 @@ async function start(ctx, { adapters } = {}) {
     running = true;
     let full = false;
     try {
+      await sendTests(ctx.db, { adapters });
       const done = await deliver(ctx.db, { adapters, log: ctx.log });
+      // After a delivery, and every hour: the 28 days move on. At most once a minute, as it counts
+      // and a busy service sweeps all the time.
+      const now = Date.now();
+      for (const id of done.destinations) unreported.add(id);
+      if (now - healthAt >= HEALTH_MS) {
+        healthAt = reportedAt = now;
+        unreported.clear();
+        await reportHealth(ctx.db, { adapters });
+      } else if (unreported.size && now - reportedAt >= INTERVAL_MS) {
+        reportedAt = now;
+        const ids = [...unreported];
+        unreported.clear();
+        await reportHealth(ctx.db, { adapters, ids });
+      }
       full = done.full;
       const { sent, failed, retried } = done;
       if (sent || failed || retried) ctx.log(`visits: delivered ${JSON.stringify({ sent, failed, retried })}`);
@@ -297,6 +418,11 @@ async function start(ctx, { adapters } = {}) {
     again = false;
   }
   if (typeof ctx.onTableChange === "function") {
+    await ctx.onTableChange("vc_destinations", (change) => {
+      if (change.own || !change.row || change.row.send_test !== true) return;
+      if (running) again = true;
+      else schedule(0);
+    });
     await ctx.onTableChange("vc_deliveries", (change) => {
       // Sooner than the next sweep, and never later: a stream of conversions must not keep
       // putting it off.
@@ -312,4 +438,4 @@ async function start(ctx, { adapters } = {}) {
   };
 }
 
-module.exports = { CLAIM_LIMIT, LEASE_MS, MAX_ATTEMPTS, UNAVAILABLE_MS, backoff, deadlineOf, deliver, start };
+module.exports = { CLAIM_LIMIT, LEASE_MS, MAX_ATTEMPTS, UNAVAILABLE_MS, backoff, deadlineOf, deliver, sendTests, reportHealth, start };

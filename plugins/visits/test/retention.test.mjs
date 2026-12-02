@@ -43,7 +43,7 @@ test("page views, events, click ids and consent records are deleted by age, in b
   const deleted = await sweep(db, {}, NOW);
   assert.deepEqual(
     { ...deleted, vc_salts: undefined },
-    { vc_salts: undefined, vc_pageviews: many, vc_events: 1, vc_clicks: 1, vc_consents: 1, vc_visitors: 0 },
+    { vc_salts: undefined, vc_pageviews: many, vc_events: 1, vc_clicks: 1, vc_consents: 1, vc_conversions: 0, vc_visitors: 0 },
   );
   assert.deepEqual(db.data.vc_pageviews.map((r) => r.page_id), ["recent"]);
   assert.deepEqual(db.data.vc_events.map((r) => r.name), ["new"]);

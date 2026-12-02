@@ -45,6 +45,7 @@ const tables = [
           "for a conversion recorded later from the server (WA3.2); cleared after the click period",
       },
       { name: "last_user_agent", type: "text", label: "Last user agent", description: "As the last address" },
+      { name: "last_url", type: "text", label: "Last page", description: "As the last address: the page's address, without its parameters" },
     ],
     indexes: [["user_id"], ["last_seen"]],
     ...ADMIN,
@@ -170,6 +171,14 @@ const tables = [
       "action from the row that made it, or by a page's track() call: what it was worth, whose " +
       "visit it was, the ad clicks and sources it is attributed to, and the consent it was made under.",
     fields: [
+      {
+        name: "kind",
+        type: "text",
+        label: "Kind",
+        description:
+          "Empty for a conversion. event or page for a funnel event: sent to a platform because a " +
+          "mapping says so, not counted as a conversion, deleted after 30 days",
+      },
       { name: "name", type: "text", required: true, label: "Conversion", description: "purchase, lead, sign_up, …: what vc_mappings maps to each platform's event" },
       { name: "value", type: "float", label: "Value", description: "In the currency's major unit (49.90)" },
       { name: "currency", type: "text", label: "Currency", description: "ISO 4217" },
@@ -200,6 +209,7 @@ const tables = [
         description: "For the platforms' matching: kept only while a delivery is pending",
       },
       { name: "user_agent", type: "text", label: "User agent", description: "As the address" },
+      { name: "url", type: "text", label: "Page", description: "As the address: the visitor's last page, without its parameters" },
       {
         name: "hashed",
         type: "json",
@@ -237,8 +247,17 @@ const tables = [
       { name: "platform", type: "text", required: true, label: "Platform", description: "meta or google (later microsoft, tiktok, linkedin)" },
       { name: "enabled", type: "bool", required: true, default: true, label: "Enabled" },
       { name: "settings", type: "json", label: "Settings", description: "What the platform asks for beyond the credentials: a dataset id, a customer id" },
-      { name: "credentials", secret: true, label: "Credentials", description: "Access tokens and secrets, as JSON" },
+      { name: "credentials", secret: true, label: "Credentials", description: "The access token, or tokens and secrets as JSON" },
       { name: "base_url", type: "text", label: "API address", description: "Empty for the platform's own; a test points it at a fake server" },
+      {
+        name: "send_test",
+        type: "bool",
+        label: "Send a test conversion",
+        description: "Tick and save: the delivery service sends one, unticks this and says what happened",
+      },
+      { name: "test_result", type: "text", label: "Test result", description: "What the last test conversion came to" },
+      { name: "problem", type: "text", label: "Problem", description: "What must be fixed before conversions can be sent: an expired token, a missing id" },
+      { name: "health", type: "json", label: "Health", description: "What was sent and what failed in the last 28 days, written by the delivery service" },
     ],
     ...ADMIN,
   },
@@ -249,7 +268,15 @@ const tables = [
       "Which conversions go to which destination, and as what: purchase to Meta's Purchase, to " +
       "Google's conversion action 123. A conversion no mapping names is recorded and not sent.",
     fields: [
-      { name: "event", type: "text", required: true, label: "Conversion", description: "The conversion's name (vc_conversions.name)" },
+      { name: "event", type: "text", required: true, label: "Conversion", description: "The conversion's name, the track() event's, or a path pattern (/products/*)" },
+      {
+        name: "applies_to",
+        type: "text",
+        label: "Applies to",
+        description:
+          "conversion (or empty); event: a track() event sent but not counted as a conversion; page: " +
+          "page views whose path matches",
+      },
       { name: "destination", references: "vc_destinations", required: true, label: "Destination" },
       { name: "platform_event", type: "text", label: "Platform event", description: "Meta's event name, or Google's conversion action id" },
       { name: "send_value", type: "bool", default: true, label: "Send the value" },
@@ -285,7 +312,7 @@ const tables = [
       { name: "created_at", type: "timestamp", label: "Queued" },
     ],
     unique: [["conversion", "destination", "kind"]],
-    indexes: [["status", "next_attempt"]],
+    indexes: [["status", "next_attempt"], ["destination", "created_at"]],
     ...ADMIN,
   },
 ];

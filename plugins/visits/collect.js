@@ -38,7 +38,7 @@ const { visitorRegime } = require("./regions.js");
 const { dayJustTurned, resolveSession, timeoutOf } = require("./sessions.js");
 const { deviceOf } = require("./useragent.js");
 const { DEFAULT_DOWNLOADS } = require("./pagescript.js");
-const { CONVERSION_NAME, consentUnder, isBrowserConversion, recordConversion } = require("./conversions.js");
+const { CONVERSION_NAME, consentUnder, isBrowserConversion, recordConversion, recordFunnel } = require("./conversions.js");
 const { DEFAULT_PARAMS, cap, firstSourceOf, hostname, keptParams, landingOf, parseUrl, referrerOf } = require("./sources.js");
 
 /** The webhook's name: its URL is `/_feldspar/hooks/visits/e`. */
@@ -112,12 +112,13 @@ async function insertOnce(table, key, row) {
 
 /** The visitor's row: made with their first source the first time they are seen, `last_seen`
  * moved on afterwards; `fbp` made once advertising is allowed. With advertising allowed it also
- * keeps the request's address and user agent, for a conversion the server records later with
+ * keeps the request's address and user agent and the page's address, for a conversion the server records later with
  * no request of its own (WA3.2); without, it keeps neither. */
-async function touchVisitor(db, visitor, { now, firstSource, advertising, req }) {
+async function touchVisitor(db, visitor, { now, firstSource, advertising, req, pageUrl }) {
   const at = new Date(now).toISOString();
   const ip = advertising && req && req.ip ? String(req.ip) : null;
   const userAgent = advertising && req ? cap((req.headers || {})["user-agent"], 512) : null;
+  const url = advertising && pageUrl ? pageUrl : null;
   const { row, inserted } = await insertOnce(
     db.vc_visitors,
     { visitor },
@@ -129,6 +130,7 @@ async function touchVisitor(db, visitor, { now, firstSource, advertising, req })
       fbp: advertising ? fbp(now) : null,
       last_ip: ip,
       last_user_agent: userAgent,
+      last_url: url,
     },
   );
   if (inserted) return row;
@@ -137,6 +139,7 @@ async function touchVisitor(db, visitor, { now, firstSource, advertising, req })
   if (advertising && !row.fbp) changes.fbp = fbp(now);
   if (ip !== row.last_ip) changes.last_ip = ip;
   if (userAgent !== row.last_user_agent) changes.last_user_agent = userAgent;
+  if (url !== row.last_url) changes.last_url = url;
   await db.vc_visitors.where({ id: row.id }).update(changes);
   return { ...row, ...changes };
 }
@@ -167,6 +170,10 @@ function pageOf(body, app) {
   if (!url || !own || hostname(url.host) !== hostname(own.host) || !/^https?:$/.test(url.protocol)) return null;
   return url;
 }
+
+/** A page's address as it is kept for a conversion, and sent to a platform: no parameters, which
+ * may hold anything. */
+const addressOf = (url, path) => (url ? cap(`${url.origin}${path}`, 2048) : null);
 
 /** A `consent` row's region: the region, or else the country, the regime was decided by. */
 const regionOf = (where) => where.region || where.country || null;
@@ -252,8 +259,12 @@ async function pageview(req, ctx, body, now) {
       firstSource: firstSourceOf(row, landing.clicks),
       advertising: allowed.advertising,
       req,
+      pageUrl: addressOf(url, landing.path),
     });
     if (allowed.advertising && landing.clicks.length) await storeClicks(db, visitor, landing, now);
+    if (allowed.advertising) {
+      await funnel(req, ctx, row, now, { kind: "page", consent: { regime: where.regime, analytics: consent ? consent.analytics : allowed.identify, advertising: true } });
+    }
   }
   return reply(allowed, payload, cookies, req);
 }
@@ -302,7 +313,7 @@ async function consentBeacon(req, ctx, body, now) {
           landing.clicks,
         )
       : null;
-    await touchVisitor(db, visitor, { now, firstSource, advertising: allowed.advertising, req });
+    await touchVisitor(db, visitor, { now, firstSource, advertising: allowed.advertising, req, pageUrl: landing ? addressOf(url, landing.path) : null });
     if (landing && allowed.advertising && landing.clicks.length) await storeClicks(db, visitor, landing, now);
   }
   const answer = reply(
@@ -371,7 +382,38 @@ async function event(req, ctx, body, now) {
   if (CONVERSION_NAME.test(name) && (await isBrowserConversion(ctx.db, ctx.configuration, name))) {
     await browserConversion(req, ctx, row, stored, now);
   }
+  await funnel(req, ctx, row, now, {
+    kind: "event",
+    name,
+    value: stored.value,
+    currency: stored.currency,
+    consent: consentUnder(
+      row.regime || visitorRegime(ctx.configuration || {}, {}).regime,
+      parseConsent((req.cookies || {})[CONSENT_COOKIE]),
+      req.headers,
+      ctx.configuration || {},
+    ),
+  });
   return NOTHING;
+}
+
+/** A page view or an event that a mapping sends to a platform as a funnel event (WA4.4). */
+async function funnel(req, ctx, pageviewRow, now, input) {
+  try {
+    await recordFunnel(ctx.db, ctx.configuration || {}, {
+      ...input,
+      path: pageviewRow.path,
+      visitor: pageviewRow.visitor,
+      session: pageviewRow.session,
+      site: pageviewRow.site,
+      url: addressOf(parseUrl(req.app.url), pageviewRow.path),
+      ip: req.ip || null,
+      user_agent: cap((req.headers || {})["user-agent"], 512),
+      now,
+    });
+  } catch (e) {
+    if (ctx.log && ctx.log.error) ctx.log.error(`visits: a funnel event from ${pageviewRow.site}: ${(e && e.message) || e}`);
+  }
 }
 
 /** A tracked event recorded as a conversion (WA3.4): `track("purchase", { value, currency,
@@ -398,6 +440,7 @@ async function browserConversion(req, ctx, pageviewRow, stored, now) {
       consent,
       ip: req.ip || null,
       user_agent: cap((req.headers || {})["user-agent"], 512),
+      url: addressOf(parseUrl(req.app.url), pageviewRow.path),
       now,
     });
   } catch (e) {

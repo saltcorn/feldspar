@@ -20,7 +20,9 @@
 //! - conversions (WA3.1–WA3.4, [`conversions_from_an_order`]): an order inserted by a visitor who
 //!   landed from a Google and a Meta ad, recorded by Record conversion from its insert trigger,
 //!   attributed to both clicks and queued for each mapped destination, once; and a page's
-//!   `track("purchase")` recorded from the browser.
+//!   `track("purchase")` recorded from the browser;
+//! - Meta (WA4, [`meta_takes_a_conversion`]): an order and a funnel event sent by the running
+//!   service to a fake Graph endpoint, a test conversion, and the destinations page.
 //!
 //! The browser side of the page scripts (`v`, the banner) is tested in `plugins/visits/test/`
 //! against a fake page whose beacons this same webhook answers. [`benchmark_page_views`] measures
@@ -924,8 +926,8 @@ async fn conversions_from_an_order(backend: Backend, tag: &str) {
     assert_eq!(browser["order_ref"], "web-1");
     assert_eq!(server.rows("vc_deliveries").await.len(), 4);
 
-    // The delivery service has looked at them: there is no adapter for either platform yet, so
-    // they wait, saying so.
+    // The delivery service has looked at them: Meta's destination has no dataset yet (WA4.1) and
+    // there is no adapter for Google, so they wait, saying so.
     let mut waiting = Vec::new();
     for _ in 0..200 {
         waiting = server.rows("vc_deliveries").await;
@@ -934,12 +936,23 @@ async fn conversions_from_an_order(backend: Backend, tag: &str) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    let waits = |says: &str| {
+        waiting
+            .iter()
+            .filter(|d| {
+                d["status"] == "pending"
+                    && d["last_error"].as_str().is_some_and(|e| e.contains(says))
+            })
+            .count()
+    };
+    assert_eq!(waits("no dataset_id"), 2, "{waiting:?}");
+    assert_eq!(waits("cannot send to google"), 2, "{waiting:?}");
+    let destinations = server.rows("vc_destinations").await;
     assert!(
-        waiting.iter().all(|d| d["status"] == "pending"
-            && d["last_error"]
-                .as_str()
-                .is_some_and(|e| e.starts_with("this module cannot send to"))),
-        "{waiting:?}"
+        destinations[0]["problem"]
+            .as_str()
+            .is_some_and(|p| p.contains("no dataset_id")),
+        "{destinations:?}"
     );
 
     // The order refunded: what was not sent is dropped, and its matching data with it.
@@ -971,6 +984,184 @@ async fn conversions_from_an_order(backend: Backend, tag: &str) {
         dropped.iter().all(|d| d["status"] == "skipped"),
         "{dropped:?}"
     );
+
+    meta_takes_a_conversion(&server, &visitor).await;
+}
+
+/// What a fake Graph endpoint was sent: the path, the token and the body.
+type Received = Arc<std::sync::Mutex<Vec<(String, String, Value)>>>;
+
+/// A fake Graph endpoint: its address, and what it was sent.
+async fn fake_meta() -> (std::net::SocketAddr, Received) {
+    let received = Received::default();
+    let store = received.clone();
+    let app = Router::new().fallback(
+        move |uri: axum::http::Uri,
+              headers: axum::http::HeaderMap,
+              axum::Json(body): axum::Json<Value>| async move {
+            let token = headers["authorization"].to_str().unwrap().to_owned();
+            let events = body["data"].as_array().unwrap().len();
+            store
+                .lock()
+                .unwrap()
+                .push((uri.path().to_owned(), token, body));
+            axum::Json(json!({ "events_received": events, "messages": [], "fbtrace_id": "t" }))
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, received)
+}
+
+/// WA4: Meta's destination set up with a fake Graph endpoint, an order sent to it by the running
+/// service from the module's sandbox, a page view sent as a funnel event, a test conversion, and
+/// the destinations page.
+async fn meta_takes_a_conversion(server: &Server, visitor: &str) {
+    let (address, received) = fake_meta().await;
+    let id = server.card().await["id"].clone();
+    let id = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
+    let allowed = server
+        .admin(
+            "PUT",
+            &format!("/api/modules/{id}"),
+            Some(json!({ "permissions": { "net": [address.to_string()] } })),
+        )
+        .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.text);
+    server
+        .code(&format!(
+            r#"const meta = await db.vc_destinations.where({{ name: "meta" }}).first();
+               await db.vc_destinations.where({{ id: meta.id }}).update({{
+                 settings: {{ dataset_id: "1234567890", test_event_code: "TEST1" }},
+                 credentials: "EAAtoken", base_url: "http://{address}", send_test: true }});
+               await db.vc_mappings.insert({{ event: "/pricing*", destination: meta.id,
+                 platform_event: "ViewContent", applies_to: "page", send_value: true }});
+               return null;"#
+        ))
+        .await;
+    let cookie = HashMap::from([("sc_visitor".to_owned(), visitor.to_owned())]);
+    let origin = format!("http://{SHOP}");
+    let viewed = server
+        .beacon(
+            SHOP,
+            &origin,
+            &cookie,
+            view(
+                "pv-meta01",
+                &format!("http://{SHOP}/pricing?coupon=SECRET"),
+                json!({ "tz": "Asia/Tokyo" }),
+            ),
+        )
+        .await;
+    assert_eq!(viewed.status, StatusCode::OK, "{}", viewed.text);
+    let ordered = server
+        .rest(
+            "POST",
+            "/api/orders",
+            Some(visitor),
+            json!({ "total": 30, "currency": "EUR", "email": "jane@example.com" }),
+        )
+        .await;
+    assert!(ordered.status.is_success(), "{}", ordered.text);
+    for _ in 0..300 {
+        if received
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.2["data"].as_array().unwrap().len())
+            .sum::<usize>()
+            >= 3
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let received = received.lock().unwrap().clone();
+    assert!(
+        received.iter().all(
+            |(path, token, _)| path == "/v27.0/1234567890/events" && token == "Bearer EAAtoken"
+        ),
+        "{received:?}"
+    );
+    let events: Vec<&Value> = received
+        .iter()
+        .filter(|r| r.2["test_event_code"].is_null())
+        .flat_map(|r| r.2["data"].as_array().unwrap())
+        .collect();
+    assert_eq!(
+        received.len()
+            - received
+                .iter()
+                .filter(|r| r.2["test_event_code"].is_null())
+                .count(),
+        1,
+        "one test conversion: {received:?}"
+    );
+    let named = |name: &str| {
+        *events
+            .iter()
+            .find(|e| e["event_name"] == name)
+            .unwrap_or_else(|| panic!("{name}: {events:?}"))
+    };
+    let purchase = named("Purchase");
+    assert_eq!(
+        purchase["event_source_url"],
+        format!("http://{SHOP}/pricing")
+    );
+    assert_eq!(purchase["user_data"]["client_user_agent"], UA);
+    assert!(
+        purchase["user_data"]["fbc"]
+            .as_str()
+            .is_some_and(|f| f.ends_with(".IwAR2xyz")),
+        "{purchase}"
+    );
+    assert_eq!(purchase["custom_data"]["value"], json!(30));
+    assert_eq!(
+        named("ViewContent")["event_source_url"],
+        format!("http://{SHOP}/pricing")
+    );
+
+    // What the service wrote, and the page that shows it.
+    let mut destination = Value::Null;
+    for _ in 0..200 {
+        destination = server.rows("vc_destinations").await[0].clone();
+        if !destination["test_result"].is_null() && destination["problem"].is_null() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        destination["test_result"]
+            .as_str()
+            .is_some_and(|r| r.contains("Meta received 1 test")),
+        "{destination}"
+    );
+    assert_eq!(destination["problem"], Value::Null);
+    let sent: Vec<Value> = server
+        .rows("vc_deliveries")
+        .await
+        .into_iter()
+        .filter(|d| d["status"] == "sent")
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let page = server
+        .admin("GET", "/_feldspar/routes/visits/destinations", None)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text);
+    assert!(page.text.contains("Meta received 1 test"), "{}", page.text);
+    assert!(!page.text.contains("EAAtoken"));
+    let public = send(
+        &server.router,
+        "GET",
+        None,
+        "/_feldspar/routes/visits/destinations",
+        &HashMap::new(),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(public.status, StatusCode::FORBIDDEN, "{}", public.text);
 }
 
 #[tokio::test]
