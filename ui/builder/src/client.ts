@@ -305,6 +305,17 @@ export type CreateBuildHostResponse = { host: { id: string; name: string; target
 export type UpdateBuildHostRequest = { name: string; targets: Array<string> };
 export type UpdateBuildHostResponse = { id: string; name: string; targets: Array<string>; created_at: string; last_seen_at?: string | null; online: boolean; report?: unknown | null };
 export type DeleteBuildHostResponse = { deleted: boolean };
+export type ListMarketingLinksResponse = Array<{ id: string; name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; state: string; created_at: string; expires_at: string; last_used_at?: string | null }>;
+export type CreateMarketingLinkRequest = { name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; days: number };
+export type CreateMarketingLinkResponse = { link: { id: string; name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; state: string; created_at: string; expires_at: string; last_used_at?: string | null }; token: string };
+export type UpdateMarketingLinkRequest = { name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number };
+export type UpdateMarketingLinkResponse = { id: string; name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; state: string; created_at: string; expires_at: string; last_used_at?: string | null };
+export type RevokeMarketingLinkResponse = { revoked: boolean };
+export type ListMarketingCallsResponse = Array<{ link: string; at: string; call: string; status: number; ip?: string | null }>;
+export type ListMarketingBriefsResponse = Array<{ id: string; link: string; external_id: string; application: string; title: string; path: string; goal: string; ads: Array<string>; starts_on?: string | null; ends_on?: string | null; after_end?: string | null; revision: number; status: string; ended: boolean; has_draft: boolean; reason?: string | null; live_path?: string | null; published_at?: string | null; preview_until?: string | null; updated_at: string }>;
+export type GetMarketingBriefResponse = { id: string; link: string; external_id: string; application: string; title: string; path: string; goal: string; ads: Array<string>; starts_on?: string | null; ends_on?: string | null; after_end?: string | null; revision: number; status: string; ended: boolean; has_draft: boolean; reason?: string | null; live_path?: string | null; published_at?: string | null; preview_until?: string | null; updated_at: string; text: string; images: Array<string>; notes?: string | null; changes: Array<{ path: string; kind: string; diff?: string | null }> };
+export type ActOnMarketingBriefRequest = { action: string; revision: number; reason?: string | null; days?: number | null };
+export type ActOnMarketingBriefResponse = { done: boolean; preview_path?: string | null; preview_until?: string | null };
 export type ListViewsResponse = Array<{ id: string; name: string; description: string; viewpattern: string; table_name?: string | null; configuration: unknown; min_role: number; slug?: unknown | null; attributes: unknown }>;
 export type GetViewResponse = { id: string; name: string; description: string; viewpattern: string; table_name?: string | null; configuration: unknown; min_role: number; slug?: unknown | null; attributes: unknown };
 export type SaveViewRequest = { name: string; description: string; viewpattern: string; table_name?: string | null; configuration: unknown; min_role: number; slug?: unknown | null; attributes: unknown };
@@ -836,6 +847,14 @@ export interface ApiClient {
   createBuildHost(body: CreateBuildHostRequest): Promise<CreateBuildHostResponse>;
   updateBuildHost(id: string, body: UpdateBuildHostRequest): Promise<UpdateBuildHostResponse>;
   deleteBuildHost(id: string): Promise<DeleteBuildHostResponse>;
+  listMarketingLinks(): Promise<ListMarketingLinksResponse>;
+  createMarketingLink(body: CreateMarketingLinkRequest): Promise<CreateMarketingLinkResponse>;
+  updateMarketingLink(id: string, body: UpdateMarketingLinkRequest): Promise<UpdateMarketingLinkResponse>;
+  revokeMarketingLink(id: string): Promise<RevokeMarketingLinkResponse>;
+  listMarketingCalls(): Promise<ListMarketingCallsResponse>;
+  listMarketingBriefs(): Promise<ListMarketingBriefsResponse>;
+  getMarketingBrief(id: string): Promise<GetMarketingBriefResponse>;
+  actOnMarketingBrief(id: string, body: ActOnMarketingBriefRequest): Promise<ActOnMarketingBriefResponse>;
   listViews(id: string): Promise<ListViewsResponse>;
   getView(id: string, name: string): Promise<GetViewResponse>;
   saveView(id: string, name: string, body: SaveViewRequest): Promise<SaveViewResponse>;
@@ -2864,6 +2883,73 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("deleteBuildHost", res);
       return (await res.json()) as DeleteBuildHostResponse;
+    },
+    async listMarketingLinks() {
+      const res = await doFetch(`${baseUrl}/api/marketing/links`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listMarketingLinks", res);
+      return (await res.json()) as ListMarketingLinksResponse;
+    },
+    async createMarketingLink(body) {
+      const res = await doFetch(`${baseUrl}/api/marketing/links`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("createMarketingLink", res);
+      return (await res.json()) as CreateMarketingLinkResponse;
+    },
+    async updateMarketingLink(id, body) {
+      const res = await doFetch(`${baseUrl}/api/marketing/links/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        headers: requestHeaders("PUT", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("updateMarketingLink", res);
+      return (await res.json()) as UpdateMarketingLinkResponse;
+    },
+    async revokeMarketingLink(id) {
+      const res = await doFetch(`${baseUrl}/api/marketing/links/${encodeURIComponent(id)}/revoke`, {
+        method: "POST",
+        headers: requestHeaders("POST", false),
+      });
+      if (!res.ok) throw await clientError("revokeMarketingLink", res);
+      return (await res.json()) as RevokeMarketingLinkResponse;
+    },
+    async listMarketingCalls() {
+      const res = await doFetch(`${baseUrl}/api/marketing/calls`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listMarketingCalls", res);
+      return (await res.json()) as ListMarketingCallsResponse;
+    },
+    async listMarketingBriefs() {
+      const res = await doFetch(`${baseUrl}/api/marketing/briefs`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listMarketingBriefs", res);
+      return (await res.json()) as ListMarketingBriefsResponse;
+    },
+    async getMarketingBrief(id) {
+      const res = await doFetch(`${baseUrl}/api/marketing/briefs/${encodeURIComponent(id)}`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("getMarketingBrief", res);
+      return (await res.json()) as GetMarketingBriefResponse;
+    },
+    async actOnMarketingBrief(id, body) {
+      const res = await doFetch(`${baseUrl}/api/marketing/briefs/${encodeURIComponent(id)}/act`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("actOnMarketingBrief", res);
+      return (await res.json()) as ActOnMarketingBriefResponse;
     },
     async listViews(id) {
       const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/views`, {

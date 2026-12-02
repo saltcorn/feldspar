@@ -1004,7 +1004,12 @@ async fn create_requested_file_stores(
     let mut created: Vec<FileStoreDef> = Vec::new();
     for setting in requested {
         let name = unique_file_store_name(app.subdomain.trim(), &taken);
-        match create_local_file_store(catalog, &name, &app.name).await {
+        // Made for the application's code, so the whole store is the application's
+        // and travels with the installation's structure (APP_SYNC_PROPOSAL §3.5):
+        // this is the one place that intent is known for certain.
+        let description = format!("Created for the application {}", app.name);
+        let contents = sc_files::SyncContents::Include;
+        match create_local_file_store(catalog, &name, description, contents).await {
             Ok(def) => {
                 taken.push(def.name.clone());
                 app.framework
@@ -1024,17 +1029,15 @@ async fn create_requested_file_stores(
 }
 
 /// One local store named `name`, in its suggested directory, saved and connected.
-async fn create_local_file_store(
+pub(crate) async fn create_local_file_store(
     catalog: &Catalog,
     name: &str,
-    app_name: &str,
+    description: String,
+    contents: sc_files::SyncContents,
 ) -> Result<FileStoreDef> {
-    // Made for the application's code, so the whole store is the application's
-    // and travels with the installation's structure (APP_SYNC_PROPOSAL §3.5):
-    // this is the one place that intent is known for certain.
-    let mut def = FileStoreDef::new(name, sc_files::LOCAL_BACKEND)
-        .with_sync_contents(sc_files::SyncContents::Include);
-    def.description = format!("Created for the application {app_name}");
+    let mut def =
+        FileStoreDef::new(name, sc_files::LOCAL_BACKEND).with_sync_contents(contents);
+    def.description = description;
     run_backend_operation(&mut def, sc_files::OP_SUGGEST_DIR, &sc_types::Attrs::new()).await?;
     check_file_store_saveable(catalog, &def).await?;
     create_backend_resources(&mut def).await?;

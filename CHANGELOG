@@ -2,6 +2,26 @@
 
 Changes in reverse chronological order.
 
+## The marketing link (TODO-web-analytics WA10)
+
+A marketing instance can ask other Feldspar instances ("properties") for landing pages, and read totals of
+their visits and sales. It makes every call. Nothing changes until an admin adds a link. Three new tables
+(`_fd_marketing_links`, `_fd_marketing_calls`, `_fd_marketing_briefs`) are made at startup.
+
+- **The link (WA10.1).** Settings → Marketing, on the property. The token is shown once and stored as a hash.
+  It can be revoked, it ends, and it has three permissions. It works only under `/_feldspar/marketing/v1`.
+  Calls are logged and limited.
+- **Results (WA10.2).** Totals by day, with small groups merged. No visitors. Past days can be fetched again.
+- **Briefs (WA10.3, WA10.4).** The application's coding agent makes a draft page from a brief. It gets only the
+  tools to read and edit the draft's files, and the server refuses changes outside source directories.
+- **Drafts and publishing (WA10.5).** A draft is a copy of the project in the file store `page-drafts`, so no
+  other build takes it. A person approves. A link can publish without approval in one directory; off by default.
+- **Page status (WA10.6).** Status, a shared preview that ends, and the live address. After its last day a page
+  can send visitors to another.
+- **The module `@feldspar/marketing` (WA10.7).** Properties, briefs and results in four tables.
+- **Tests (WA10.8).** `marketing_link.rs` (results and permissions on Postgres and SQLite; two servers with the
+  real module) and the module's own tests.
+
 ## Visits & conversions: A/B tests on real sales (TODO-web-analytics WA9.5–WA9.9)
 
 An Astro A/B test can choose its winner by the conversions Visits records, on any application. Nothing changes

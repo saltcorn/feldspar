@@ -29,6 +29,7 @@ import {
 import {
   BACKUP_TAB,
   CHECKLISTS_TAB,
+  MARKETING_TAB,
   MODULES_TAB,
   allFields,
   initialTab,
@@ -253,6 +254,7 @@ describe("the settings screen's tabs", () => {
       { id: "development", label: "Development" },
       { id: MODULES_TAB, label: "Modules" },
       { id: CHECKLISTS_TAB, label: "Checklists" },
+      { id: MARKETING_TAB, label: "Marketing" },
       { id: BACKUP_TAB, label: "Backup" },
       { id: SYSTEM_TAB, label: "System" },
     ]);
@@ -264,13 +266,13 @@ describe("the settings screen's tabs", () => {
   it("has no tab without a section, and no section without a tab", () => {
     const tabs = settingsTabs([...sections, emailSection]);
     const sectionNames = [...sections, emailSection].map((s) => s.name);
-    const standalone = [MODULES_TAB, CHECKLISTS_TAB, BACKUP_TAB, SYSTEM_TAB];
+    const standalone = [MODULES_TAB, CHECKLISTS_TAB, MARKETING_TAB, BACKUP_TAB, SYSTEM_TAB];
     expect(
       tabs.filter((t) => !standalone.includes(t.id)).map((t) => t.id),
     ).toEqual(sectionNames);
-    // Modules, Checklists, Backup and System are the tabs that are not
+    // Modules, Checklists, Marketing, Backup and System are the tabs that are not
     // sections, and they are last, in that order.
-    expect(tabs.slice(-4).map((t) => t.id)).toEqual(standalone);
+    expect(tabs.slice(-5).map((t) => t.id)).toEqual(standalone);
     expect(tabs.filter((t) => t.id === BACKUP_TAB)).toHaveLength(1);
     expect(tabs.filter((t) => t.id === MODULES_TAB)).toHaveLength(1);
   });
@@ -279,6 +281,7 @@ describe("the settings screen's tabs", () => {
     expect(settingsTabs([])).toEqual([
       { id: MODULES_TAB, label: "Modules" },
       { id: CHECKLISTS_TAB, label: "Checklists" },
+      { id: MARKETING_TAB, label: "Marketing" },
       { id: BACKUP_TAB, label: "Backup" },
       { id: SYSTEM_TAB, label: "System" },
     ]);

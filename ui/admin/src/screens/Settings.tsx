@@ -85,6 +85,7 @@ import { statusKey, terminalTicked } from "../claudeStatus";
 import { OAuthProvidersPanel } from "./OAuthProviders";
 import { ModulesTab } from "./ModulesTab";
 import { BuildHostsPanel } from "./BuildHosts";
+import { MarketingTab } from "./Marketing";
 import { Checklists } from "./Checklists";
 import { PythonStatusPanel } from "./PythonStatus";
 import { SystemTab } from "./SystemTab";
@@ -153,6 +154,10 @@ export const MODULES_TAB = "modules";
  * a bag of values; an application's checklists stay under that application. */
 export const CHECKLISTS_TAB = "checklists";
 
+/** The Marketing tab's identity: the links another instance calls with, and the
+ * briefs it sent (TODO-web-analytics WA10). Lists of records, like Modules. */
+export const MARKETING_TAB = "marketing";
+
 /** The System tab's identity: which build this is, what the process is doing
  * to the machine, and the two acts on the whole installation — Restart and
  * Clear all. Facts about the running server, not settings; last in the strip. */
@@ -175,6 +180,7 @@ export function settingsTabs(sections: Section[]): TabSpec[] {
     ...sections.map((section) => ({ id: section.name, label: section.label })),
     { id: MODULES_TAB, label: "Modules" },
     { id: CHECKLISTS_TAB, label: "Checklists" },
+    { id: MARKETING_TAB, label: "Marketing" },
     { id: BACKUP_TAB, label: "Backup" },
     { id: SYSTEM_TAB, label: "System" },
   ];
@@ -477,6 +483,9 @@ export function Settings({ requestedTab = null }: { requestedTab?: string | null
         </TabPanel>
         <TabPanel id={CHECKLISTS_TAB} showing={tab}>
           <Checklists appId={null} />
+        </TabPanel>
+        <TabPanel id={MARKETING_TAB} showing={tab}>
+          <MarketingTab />
         </TabPanel>
         <TabPanel id={BACKUP_TAB} showing={tab}>
           <BackupTab />

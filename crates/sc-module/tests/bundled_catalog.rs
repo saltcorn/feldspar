@@ -510,6 +510,30 @@ fn the_visits_modules_own_tests_pass() {
     own_tests_pass("visits");
 }
 
+/// TODO-web-analytics WA10.7: the marketing module declares what its card lists, and may reach no
+/// host until an admin allows the properties'.
+#[test]
+fn the_marketing_module_ships_and_its_own_tests_pass() {
+    let catalog = catalog();
+    let marketing = catalog.get("marketing").expect("the marketing module ships");
+    assert_eq!(marketing.name, "@feldspar/marketing");
+    assert!(marketing.unsafe_reason.is_none());
+    assert!(marketing.permissions.net.is_empty());
+    let script = "const m = require(process.argv[1]); console.log(JSON.stringify({ \
+                  tables: m.tables, services: Object.keys(m.services) }))";
+    let index = marketing.directory.join("index.js");
+    if let Some(out) = node(script, &index, "the marketing module") {
+        let declared: serde_json::Value = serde_json::from_str(&out).expect("JSON");
+        let tables: Vec<serde_json::Value> = declared["tables"].as_array().unwrap().clone();
+        let (decls, issues) = sc_module::tables::parse_declarations(&tables);
+        assert!(issues.is_empty(), "{issues:?}");
+        let names: Vec<String> = decls.iter().map(|d| d.name.clone()).collect();
+        assert_eq!(names, marketing.tables);
+        assert_eq!(declared["services"], serde_json::json!(marketing.services));
+    }
+    own_tests_pass("marketing");
+}
+
 /// Run a bundled module's `test/*.test.mjs` with `node --test`, skipped where there is no `node`.
 fn own_tests_pass(id: &str) {
     let dir = catalog().get(id).expect("ships").directory.clone();

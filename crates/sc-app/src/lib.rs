@@ -88,6 +88,7 @@ pub mod i18n;
 // The application third of the administrative tool surface (§13.6), and the one
 // constructor of the whole nine-tool set.
 mod location;
+pub mod marketing;
 pub mod mcp;
 // The framework with no UI and no build: APIs, static directories and streams.
 mod none;

@@ -41,6 +41,8 @@ pub enum RouteAuth {
     TerminalToken,
     /// A build host's bearer token.
     BuildHostToken,
+    /// A marketing link's bearer token (TODO-web-analytics WA10).
+    MarketingLinkToken,
     /// A single-use token minted on the admin UI's old host.
     HandoffToken,
     /// An identity provider's answer: the flow's `state`, its binding cookie
@@ -108,6 +110,7 @@ impl RouteAuth {
                 | RouteAuth::McpToken
                 | RouteAuth::TerminalToken
                 | RouteAuth::BuildHostToken
+                | RouteAuth::MarketingLinkToken
                 | RouteAuth::OwnSession
                 | RouteAuth::SessionOrChallenge
         )
@@ -128,6 +131,7 @@ pub struct RawRoute {
 
 const GET: &[&str] = &["GET"];
 const POST: &[&str] = &["POST"];
+const GET_PUT: &[&str] = &["GET", "PUT"];
 const GET_POST: &[&str] = &["GET", "POST"];
 const ANY: &[&str] = &["*"];
 
@@ -343,6 +347,51 @@ pub const RAW_ROUTES: &[RawRoute] = &[
         methods: POST,
         auth: RouteAuth::BuildHostToken,
         route: || post(crate::build_agent::failed),
+    },
+    // The marketing link (TODO-web-analytics WA10): by the link's token and
+    // nothing else, and the preview of a page it asked for, by the link's own
+    // ending address.
+    RawRoute {
+        path: crate::marketing::routes::STATUS_ROUTE,
+        methods: GET,
+        auth: RouteAuth::MarketingLinkToken,
+        route: || get(crate::marketing::routes::status),
+    },
+    RawRoute {
+        path: crate::marketing::routes::BRIEFS_ROUTE,
+        methods: GET,
+        auth: RouteAuth::MarketingLinkToken,
+        route: || get(crate::marketing::routes::list_briefs),
+    },
+    RawRoute {
+        path: crate::marketing::routes::BRIEF_ROUTE,
+        methods: GET_PUT,
+        auth: RouteAuth::MarketingLinkToken,
+        route: || {
+            get(crate::marketing::routes::get_brief)
+                .put(crate::marketing::routes::put_brief)
+                .layer(DefaultBodyLimit::max(
+                    crate::marketing::routes::MAX_BODY_BYTES,
+                ))
+        },
+    },
+    RawRoute {
+        path: crate::marketing::routes::RETIRE_ROUTE,
+        methods: POST,
+        auth: RouteAuth::MarketingLinkToken,
+        route: || post(crate::marketing::routes::retire_brief),
+    },
+    RawRoute {
+        path: crate::marketing::routes::RESULTS_ROUTE,
+        methods: GET,
+        auth: RouteAuth::MarketingLinkToken,
+        route: || get(crate::marketing::routes::results),
+    },
+    RawRoute {
+        path: crate::marketing::preview::PAGE_PREVIEW_ROUTE,
+        methods: GET,
+        auth: RouteAuth::Public,
+        route: || get(crate::marketing::preview::open),
     },
     // The far end of moving the admin UI to its own subdomain (Settings →
     // Development): a single-use token from the old host becomes a session

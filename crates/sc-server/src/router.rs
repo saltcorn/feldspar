@@ -1968,6 +1968,16 @@ async fn dispatch_app(
             &csp,
         );
     };
+    // The page of a marketing brief that has ended sends its visitors on
+    // (TODO-web-analytics WA10.6).
+    if api_method == sc_api::Method::Get
+        && !app.is_preview()
+        && let Some(to) = crate::marketing::Marketing::of(catalog)
+            .after_end(catalog, app.app.id.0, path)
+            .await
+    {
+        return with_csp(Redirect::to(&to).into_response(), &csp);
+    }
     // What a server-rendered framework reads (TODO "Saltcorn UI" §8): who is
     // looking, the query, the body, a few headers and the app's own origin. A
     // code framework reads the method and the path and ignores the rest.
@@ -2018,7 +2028,10 @@ async fn dispatch_app(
     req.region.clone_from(&location.region);
     // The page scripts its admin switched on (TODO-web-analytics WA1.4): a
     // revalidation of a page that carried them is compared without them.
-    let page_scripts = crate::page_scripts::tags_for(state, &app.app, &jar, &location);
+    // Looking at a preview is not a visit.
+    let page_scripts = (!app.is_preview())
+        .then(|| crate::page_scripts::tags_for(state, &app.app, &jar, &location))
+        .flatten();
     let revalidated = page_scripts
         .as_ref()
         .is_some_and(|tags| tags.unsuffix_request(&mut req));
@@ -2031,7 +2044,7 @@ async fn dispatch_app(
     let kept_visitor = req.visitor.clone();
     // What a page may ask about its visitor, and who hears what they do
     // (TODO-web-analytics WA9): the modules whose page scripts are switched on.
-    let visitor_host = (!app.app.page_scripts().is_empty())
+    let visitor_host = (!app.is_preview() && !app.app.page_scripts().is_empty())
         .then(|| webhook_app_of(state, headers, &app.app))
         .and_then(|of| {
             crate::visitor_host::host_for(
@@ -3156,6 +3169,32 @@ fn served_host(headers: &axum::http::HeaderMap) -> Option<sc_catalog::TrustedHos
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .and_then(|host| sc_catalog::TrustedHost::served(host).ok())
+}
+
+/// The origin of the application served at `subdomain`, reached the way this
+/// request was.
+pub(crate) fn app_origin(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    subdomain: &str,
+) -> Option<String> {
+    let links = RequestLinks::new(state, headers);
+    sc_api::AppDirectory::app_origin(&links, subdomain).map(String::from)
+}
+
+/// The origin of `host`, which this server chose (a preview's), reached the way
+/// this request was.
+pub(crate) fn origin_of(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    host: &str,
+) -> Option<String> {
+    let host = sc_catalog::TrustedHost::configured(host).ok()?;
+    let host = match served_host(headers) {
+        Some(own) => host.on_port_of(&own),
+        None => host,
+    };
+    Some(sc_catalog::PublicBaseUrl::new(state.secure_cookies, &host).into())
 }
 
 impl sc_api::AppDirectory for RequestLinks {

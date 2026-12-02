@@ -9334,6 +9334,7 @@ name = "sc-app"
 version = "0.1.7-dev"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "image",
@@ -10130,6 +10131,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "similar",
  "time",
  "tokio",
  "tokio-tungstenite 0.29.0",

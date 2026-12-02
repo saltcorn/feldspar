@@ -1,0 +1,24 @@
+{
+  "name": "@feldspar/marketing",
+  "language": "javascript",
+  "title": "Marketing",
+  "description": "For the instance you run your ads from: asks other Feldspar instances for landing pages, and collects what their visits and A/B tests came to.",
+  "supplies": [
+    "Four tables, readable by admins only: mk_properties (the other instances, each with its address and link token), mk_briefs (the pages you ask for, and what became of them), mk_results (visits, conversions and revenue by day and ad) and mk_test_results (the same for A/B tests).",
+    "A service, sync, that sends the briefs you tick, reads their status, and fetches totals on a schedule. Past days are fetched again, because refunds and late sales change them. A property that cannot be reached is tried again, and nothing is lost.",
+    "It makes every call; a property never calls this instance. Make a link on the property first (Settings, then Marketing), and add the property's host to this module's network permission."
+  ],
+  "installs": [],
+  "permissions": {
+    "net": []
+  },
+  "tables": [
+    "mk_properties",
+    "mk_briefs",
+    "mk_results",
+    "mk_test_results"
+  ],
+  "services": [
+    "sync"
+  ]
+}

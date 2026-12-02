@@ -62,6 +62,8 @@ pub async fn serve(
     // files of rows whose history expired (§14.12).
     crate::change_log_cleanup::spawn_change_log_cleanup(apps.clone());
     crate::llm_usage_cleanup::spawn_llm_usage_cleanup(apps.clone());
+    // The marketing link (WA10): shared previews end, old calls go.
+    crate::marketing::spawn_marketing(apps.clone());
 
     // The coding agent's headless browser, and the loopback listener it reaches
     // previews through (TODO §7b), where this host has a browser.

@@ -1709,6 +1709,15 @@ runs `ssh -o BatchMode=yes …` as the server's user. It uses that user's keys a
 `~/.ssh/known_hosts` (`/var/lib/feldspar/.ssh` under the unit) and the `SSH_AUTH_SOCK` the server
 was started with, and never prompts for a password.
 
+#### Marketing links
+
+Settings → Marketing lets another instance ask for pages and read totals (tutorial-visits.md, section 13).
+
+- A link's token is like a password with few rights. If it leaks, revoke the link there. It stops at once.
+- Drafts are copies of a project, in the file store `page-drafts`, which is made the first time. Leave room on the disk: each has two
+  copies of the project's own files. A project of more than 500 MB or 20,000 files is not copied.
+- Allowing a link to publish without approval lets its holder run code on this server.
+
 #### Visitor addresses and locations
 
 The visits module needs to know each visitor's address and, if possible, country and region. Nothing

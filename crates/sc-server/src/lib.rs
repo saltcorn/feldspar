@@ -75,6 +75,7 @@ mod html_page;
 mod i18n;
 mod live;
 mod llm_usage_cleanup;
+mod marketing;
 // An application's own strings: the Translations screen's server half
 // (§16.1, 4.4).
 mod agent_memory;

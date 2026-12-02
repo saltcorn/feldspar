@@ -105,6 +105,11 @@ impl Server {
         rows.as_array().cloned().unwrap_or_default()
     }
 
+    /// Start the installed modules' services, as `serve` does.
+    pub async fn start_services(&self) {
+        self.modules.start_services().await;
+    }
+
     /// Run a code body as the system, and answer what it returns.
     pub async fn code(&self, body: &str) -> Value {
         self.dispatcher

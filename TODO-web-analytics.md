@@ -1,9 +1,10 @@
 # Saltcorn v2 — Visits & conversions: first-party analytics and ad conversions (milestones WA1–WA10)
 
-**Status: in progress.** WA1 (the core seams), WA2 (collection, identity and consent), WA3
+**Status: WA1–WA7, WA9 and WA10 are done; WA8 is for later.**
+WA1 (the core seams), WA2 (collection, identity and consent), WA3
 (conversions recorded, attributed, queued, delivered through adapters, and retracted), WA4 (the Meta
-adapter, with destination health), WA5 (the Google adapter), WA6 (reporting) and WA7 (agents' instructions
-and documentation) and WA9 (A/B tests and Visits together) are implemented; WA10 is not.
+adapter, with destination health), WA5 (the Google adapter), WA6 (reporting), WA7 (agents' instructions
+and documentation), WA9 (A/B tests and Visits together) and WA10 (the marketing link) are implemented.
 
 A bundled module for the commercial case: **paid ads drive visitors to an application, some of them
 convert, and the conversion is reported back to the ad platform so it can optimise toward the ads
@@ -723,33 +724,39 @@ Later: A/B tests in React and Vue, on the same server parts.
 Lets a central marketing instance work with many properties. The marketing instance makes every call;
 a property needs no access to it. Conversions keep flowing to the ad platforms when the link is down.
 
-- [ ] WA10.1 **The link.** On the property, an admin creates one: a token of its own kind, shown once,
+- [x] WA10.1 **The link.** On the property, an admin creates one: a token of its own kind, shown once,
   stored as a hash, revocable, with an expiry and three separate permissions (briefs, page status,
   results). It works for nothing else, and every call is logged and rate limited. On the marketing
-  instance the admin enters the address and the token (secret).
-- [ ] WA10.2 **Results** as totals by day, application, landing page, campaign, ad set, ad,
+  instance the admin enters the address and the token (secret). *(Done: `sc_app::marketing::{links, calls}`,
+  `sc-server/src/marketing/routes.rs`, Settings → Marketing.)*
+- [x] WA10.2 **Results** as totals by day, application, landing page, campaign, ad set, ad,
   experiment and variant: visits, conversions, revenue by currency. No visitor rows or ids. Groups
   below a minimum size (default 10 visitors) are merged into "other". Corrected totals for past days
-  (refunds, late sales) can be fetched again.
-- [ ] WA10.3 **The inbox.** A brief has an id chosen by the sender (a repeat updates it), a title,
+  (refunds, late sales) can be fetched again. *(Done: `sc_analytics::marketing`. Counted on the day of the
+  visit; at most 31 days a call.)*
+- [x] WA10.3 **The inbox.** A brief has an id chosen by the sender (a repeat updates it), a title,
   text, images, the wanted path, the ad ids it is for, start and end dates, and the goal. It is stored
   in a table of the property with a status: received, building, ready to review, published, refused,
   retired. Briefs are text from outside: the agent is told so, gets no more tools than a builder of
-  that application has, and never publishes by itself unless WA10.5 allows it.
-- [ ] WA10.4 **Building.** The application's own coding agent turns a brief into a draft page, or a
-  new variant of one, in its project. The reviewer sees the preview and the diff.
-- [ ] WA10.5 **Publishing.** A person on the property approves. A setting, off by default, publishes
+  that application has, and never publishes by itself unless WA10.5 allows it. *(Done:
+  `sc_app::marketing::briefs`. The agent gets fewer tools than a builder: reading and editing the draft.)*
+- [x] WA10.4 **Building.** The application's own coding agent turns a brief into a draft page, or a
+  new variant of one, in its project. The reviewer sees the preview and the diff. *(Done:
+  `sc-server/src/marketing/drafting.rs`. The server builds; the agent gets the error, up to four rounds.)*
+- [x] WA10.5 **Publishing.** A person on the property approves. A setting, off by default, publishes
   without approval, for a chosen directory of pages only. A draft must not reach the live site by
   another build of the application: *how drafts are kept apart (a git branch or a separate
-  directory) is decided first, as part of this item.*
-- [ ] WA10.6 **Page status.** The marketing instance reads the status, the preview address (a
+  directory) is decided first, as part of this item.* *(Done: decided for a separate directory, the file store
+  `page-drafts`; `drafts.rs`, `publishing.rs`. Why is in TECHNICAL_DESIGN §15.1i.)*
+- [x] WA10.6 **Page status.** The marketing instance reads the status, the preview address (a
   time-limited link for people who are not users there) and the live address for its ads. An expired
-  brief can send visitors to another page.
-- [ ] WA10.7 **The marketing side**: a bundled module with the list of properties, sending briefs, and
-  storing results in its own tables on a schedule, next to spend from the ads modules.
-- [ ] WA10.8 Tests with two servers: each permission alone, a revoked token, a repeated brief, a
+  brief can send visitors to another page. *(Done: `preview.rs`; an admin shares the preview for outsiders.)*
+- [x] WA10.7 **The marketing side**: a bundled module with the list of properties, sending briefs, and
+  storing results in its own tables on a schedule, next to spend from the ads modules. *(Done:
+  `plugins/marketing`. There are no ads modules yet, so no spend; results match it on day and ad id.)*
+- [x] WA10.8 Tests with two servers: each permission alone, a revoked token, a repeated brief, a
   brief that tries to instruct the agent, small groups merged, refunds in refreshed totals, an
-  offline property.
+  offline property. *(Done: `marketing_link.rs`, and the module's Node tests.)*
 
 # WA8 — Later (not part of this approval)
 

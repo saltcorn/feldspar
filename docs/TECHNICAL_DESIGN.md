@@ -16011,6 +16011,71 @@ existing project keeps its own. Runtime code (`events.ts`) still names no module
 and exactly the hosts the adapters call. It also checks that `OPERATIONS.md` names each adapter's API
 version.
 
+#### The marketing link (WA10)
+
+One *marketing instance* works with many *properties*. It makes every call; a property needs no access to
+it. Conversions are sent to the ad platforms by the property itself, so they do not need the link. The parts:
+
+| Part | Where |
+|---|---|
+| Links, call log, briefs, drafts | `sc_app::marketing` |
+| Totals | `sc_analytics::marketing` |
+| Routes, building, publishing, previews | `sc-server/src/marketing` |
+| Admin API and page (Settings → Marketing) | `sc-api/src/admin/marketing.rs`, `ui/admin/src/screens/Marketing.tsx` |
+| The marketing instance's side | `plugins/marketing` |
+
+**The link** (`_fd_marketing_links`). A token starting with `fsmk_`, of which only the hash is stored. It has
+an end (at most 730 days), can be revoked, and has up to three permissions: `briefs`, `status` and `results`.
+Its routes are under `/_feldspar/marketing/v1` and take only this token. A cookie does not count there, and
+the token does not count anywhere else. Every call is logged for 90 days (`_fd_marketing_calls`). A link may
+make 120 calls a minute; calls with a wrong token are limited to 20 a minute per address.
+
+**Results** are totals by UTC day of the visit, so a late sale or a refund changes a past day, and the marketing
+module fetches the last 35 days again. Test results are by the day a visitor was first shown a variant, and count
+sales within 30 days of that. Nothing in an answer names a visitor. A group with fewer visitors than the
+link's minimum (10 by default) is merged into `other`. If `other` is still too small, it takes in the smallest
+other group. Days older than what the property keeps are not given, because their totals would be wrong.
+
+**The inbox** (`_fd_marketing_briefs`). The sender chooses a brief's id. The same content again changes nothing.
+New content is a new revision, which has to be built and approved again; a published page stays live
+meanwhile. New dates alone are not a new revision.
+
+**How drafts are kept apart.** Each draft is a copy of the project in a file store of its own, `page-drafts`.
+It is not a git branch: a project need not be a git repository, and one directory shows one branch at a time,
+so the next build would take the draft. There are two copies, `base` and `work`. Their difference is what the
+reviewer sees and what publishing copies. A file that changed in the project in the meantime is not
+overwritten; publishing stops and says so.
+
+**What an agent following a brief can do.** The brief is text from outside, so safety does not depend on the agent.
+
+- It is a copy of the application's builder with one trait: reading and editing the files of `work`.
+- It does not see `.env*` files. They are linked only while the server builds the draft.
+- The server refuses a draft that changes anything outside the usual source directories, or that changes
+  build configuration, packages, generated files or a file the build scripts name.
+- The server builds the draft. A failure goes back to the agent, up to four rounds in all. The sender is not told
+  what the build said.
+
+A page's code still runs on the server, in the build and when it is shown. This is why the reviewer is told to read the diff
+first. With automatic building, the build runs before anybody reads it.
+
+**Publishing** copies the files into the project and builds. If the build fails, the files are put back and the
+project is built again. Publishing without a person is off by default. It needs a directory set on the link,
+every change of the draft inside it, and that the link's creator is still an admin.
+
+**Previews** are served on a host of their own, and only with its cookie. An admin's own lasts an hour. An admin may
+share one for 1 to 30 days; its address is then in the brief's status. No page scripts run in a preview and no
+visitor is recorded.
+
+**Ended pages.** A published brief with a last day and an `after_end` path redirects its visitors after that day
+(UTC), before the framework is asked.
+
+**The module** (`plugins/marketing`) has four tables, for admins only, and one service. It sends ticked briefs,
+reads their status every five minutes while something is under way, and fetches results every six hours. It may
+reach no host until an admin allows the properties'. The token is sent over https only, except to this machine.
+
+**Tests.** `marketing_link.rs` runs a property, and a marketing instance with the real module calling it. The
+module's own tests are in `plugins/marketing/test`.
+
 ### 15.2 Python: one interpreter, code bodies and plugin modules (`sc-python`)
 
 The second adapter. It is small for a reason that is structural rather than lucky: the JavaScript

@@ -27,7 +27,8 @@ for every application you have.
 10. [Send conversions to Google](#10--send-conversions-to-google)
 11. [One journey, start to finish](#11--one-journey-start-to-finish)
 12. [Read the reports](#12--read-the-reports)
-13. [What cannot be measured](#13--what-cannot-be-measured)
+13. [Several instances: the marketing link](#13--several-instances-the-marketing-link)
+14. [What cannot be measured](#14--what-cannot-be-measured)
 
 ## 1 — Install it and switch it on
 
@@ -440,7 +441,44 @@ filter in the bar at the top to see all applications together.
 
 Days are UTC. Amounts in different currencies are never added together.
 
-## 13 — What cannot be measured
+## 13 — Several instances: the marketing link
+
+Use this if you run ads for several Feldspar instances from one place. The instance with the ads is the
+*marketing instance*; each of the others is a *property*. The marketing instance can ask a property for
+landing pages and read totals. It sees no visitors.
+
+**On the property:**
+
+1. Open **Settings → Marketing** and add a link. Choose what it may do and which applications it takes
+   briefs for.
+2. Copy the token. It is shown once.
+
+**On the marketing instance:**
+
+1. Install the bundled module **Marketing**. On its card, allow the property's host.
+2. Add a row to `mk_properties`: the address of the property's admin UI, and the token.
+3. To ask for a page, add a row to `mk_briefs` and tick **Send**. Tick it again after a change.
+4. Read `mk_results` and `mk_test_results`. They arrive every six hours, and the last 35 days are fetched
+   again, so refunds and late sales are included. To compare with what an ad cost, match the day and the ad id.
+
+**What happens to a brief.** It appears on the property under Settings → Marketing.
+
+1. **Build a draft**: the application's coding agent makes the page in a copy of the project. The application
+   needs a builder agent.
+2. Read what the draft changes, then open the preview. Read first: a page's code runs on your server.
+3. **Share preview** gives a link for somebody who has no account on the property. It ends after 7 days.
+4. **Publish** or **Refuse**. Nothing is live before you publish, even if somebody builds the application.
+
+When a page is live, its address is in `mk_briefs.live_url`, for your ads. With a last day and *Afterwards*
+set, later visitors are sent to that path.
+
+**Without approval.** A link can publish by itself in one directory of pages. This is off unless you name the
+directory. Nobody will have read those pages, and their code runs on your server, so do this only for a
+sender you trust fully.
+
+**Small groups.** Fewer than 10 visitors are not shown apart; they are added together as `other`.
+
+## 14 — What cannot be measured
 
 Without a pixel, some things are lost. Expect your numbers to be lower than a pixel's.
 

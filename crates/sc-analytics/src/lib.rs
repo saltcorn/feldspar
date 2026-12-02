@@ -32,6 +32,7 @@ pub mod demo;
 pub mod experiments;
 pub mod layer;
 pub mod map;
+pub mod marketing;
 pub mod model_outputs;
 pub mod panel;
 pub mod plot;

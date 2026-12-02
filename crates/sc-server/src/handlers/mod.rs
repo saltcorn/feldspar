@@ -108,6 +108,7 @@ pub(crate) mod file_stores;
 mod files;
 mod identity_provider;
 mod llm;
+mod marketing;
 mod models;
 mod modules;
 mod registry;
@@ -215,6 +216,7 @@ pub fn admin_handlers_with(
     source_control::register(&mut reg, &state);
     applications::register(&mut reg, &state);
     identity_provider::register(&mut reg, &state);
+    marketing::register(&mut reg, &state);
     views::register(&mut reg, &state);
     translations::register(&mut reg, &state);
     users::register(&mut reg, &state);
