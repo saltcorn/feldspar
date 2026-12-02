@@ -603,6 +603,7 @@ fn request_binding(req: &AppRequest, mode: &str, binding: &SiteBinding) -> Json 
         "visitor": req.visitor,
         "country": req.country,
         "region": req.region,
+        "crawler": crate::crawlers::is_crawler(req.header("user-agent").unwrap_or_default()),
         "site": binding.site,
         "live": binding.live,
         "signUp": binding.sign_up.offered(),

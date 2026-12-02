@@ -53,7 +53,10 @@ const EXPLANATION: &str = "Each **experiment** is an `<Optimise>` on the site, a
 **variant** one of its `<Variant>`s. *Visitors* is how many were shown the variant, and the mean \
 of *converted* is the share of them who then reached a goal (a `<Goal>` link, or `goal()` \
 after a form). Compare variants within an experiment; a difference over a few dozen visitors \
-is usually chance. Conversions by goal counts each goal once per visitor and experiment.";
+is usually chance. Conversions by goal counts each goal once per visitor and experiment. \
+With the Visits & conversions module on this site, only visitors who may be counted are here. \
+A sale in another application is joined to a variant only if the visitor has the same id there, \
+which needs the shared visitor cookie or a shared host.";
 
 /// Make the A/B tests workspace for `site` (an application's name) if it is
 /// not there, with the datasets it reads. Answers the workspace — the one

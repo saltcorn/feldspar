@@ -70,6 +70,7 @@ mod build_hosts;
 mod build_jobs;
 mod builder_agent;
 mod code_libraries;
+pub mod crawlers;
 // The frameworks a module declares (§13.3, §15.1): the same registry answers,
 // written down as data instead of compiled.
 mod declared;

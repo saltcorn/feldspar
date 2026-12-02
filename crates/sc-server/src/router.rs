@@ -1496,15 +1496,24 @@ pub(crate) fn webhook_app(
     let Resolved::App(app) = resolve_app(state, headers, jar) else {
         return None;
     };
+    Some(webhook_app_of(state, headers, &app.app))
+}
+
+/// `app` as a module is told it.
+fn webhook_app_of(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    app: &sc_app::Application,
+) -> sc_module::WebhookApp {
     let links = RequestLinks::new(state, headers);
-    Some(sc_module::WebhookApp {
-        name: app.app.name.clone(),
-        id: app.app.id.to_string(),
+    sc_module::WebhookApp {
+        name: app.name.clone(),
+        id: app.id.to_string(),
         url: sc_api::AppDirectory::own_origin(&links)
             .map(String::from)
             .unwrap_or_default(),
-        page_scripts: app.app.page_scripts(),
-    })
+        page_scripts: app.page_scripts(),
+    }
 }
 
 /// Whether `host` is the base domain itself, or one of the extra ones — the
@@ -2020,7 +2029,18 @@ async fn dispatch_app(
     let visitor = crate::visitor::Visitor::of(state, headers, &jar);
     req.visitor = visitor.id_or_new();
     let kept_visitor = req.visitor.clone();
-    match app.framework.handle(req, catalog).await {
+    // What a page may ask about its visitor, and who hears what they do
+    // (TODO-web-analytics WA9): the modules whose page scripts are switched on.
+    let visitor_host = (!app.app.page_scripts().is_empty())
+        .then(|| webhook_app_of(state, headers, &app.app))
+        .and_then(|of| {
+            crate::visitor_host::host_for(
+                state, of, headers, &jar, client_ip, &location, &visitor,
+            )
+        });
+    let handled =
+        sc_catalog::visitor_host::scope(visitor_host, app.framework.handle(req, catalog)).await;
+    match handled {
         // A store file (`/files/serve/*`) through the shared builder.
         Ok(sc_app::AppResponse {
             file: Some(file), ..

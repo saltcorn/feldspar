@@ -105,6 +105,12 @@ impl LoadedModule {
             .unwrap_or_default()
     }
 
+    /// What it says of an application's visitors (TODO-web-analytics WA9.1),
+    /// if anything.
+    pub fn visitors(&self) -> Option<&crate::host::VisitorsManifest> {
+        self.manifest.as_ref()?.visitors.as_ref()
+    }
+
     /// The page scripts this module supplies (TODO-web-analytics WA1.1) — the
     /// valid ones; an invalid one was an issue when it loaded.
     pub fn page_scripts(&self) -> Vec<crate::page_scripts::PageScript> {
@@ -444,6 +450,7 @@ async fn load_one(
         &module.name,
         &tables,
         &mut manifest.webhooks,
+        manifest.visitors.as_mut(),
     ));
     issues.extend(crate::reads::admitted(&manifest.reads, &module.configuration).1);
 
@@ -662,6 +669,7 @@ mod tests {
             core_tables: Vec::new(),
             services: Vec::new(),
             webhooks: Vec::new(),
+            visitors: None,
             routes: Vec::new(),
             check_steps: Vec::new(),
             reads: Vec::new(),

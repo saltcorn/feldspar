@@ -29,6 +29,7 @@ pub mod card;
 pub mod classify;
 pub mod crossfilter;
 pub mod demo;
+pub mod experiments;
 pub mod layer;
 pub mod map;
 pub mod model_outputs;

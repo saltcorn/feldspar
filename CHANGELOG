@@ -2,6 +2,46 @@
 
 Changes in reverse chronological order.
 
+## Visits & conversions: A/B tests on real sales (TODO-web-analytics WA9.5–WA9.9)
+
+An Astro A/B test can choose its winner by the conversions Visits records, on any application. Nothing changes
+for existing tests unless their `goal` is the name of a Visits conversion and not of a goal the site has
+reached. No table changes. Build a site once more to use it.
+
+- **Goal (WA9.5).** `<Optimise allocate="thompson" goal="conversion:purchase" window="7d">`. Counted: the same
+  visitor, after seeing the variant, within `window` (7 days), not refunded. The server counts
+  (`sc_analytics::experiments`) and keeps the counts for a minute.
+- **Slow sales (WA9.6).** `settle` (the window, when not given) is how long a visitor has before they are
+  counted. The split is even until each variant has 30 such visitors.
+- **Deletion (WA9.7).** The Astro module has a setting, *Delete A/B test data after (days)*, and a service that
+  obeys it. Off by default; at least 30 days.
+- **Across applications (WA9.8).** The docs, new dashboards and the Visits card say that a sale elsewhere needs
+  the shared visitor cookie.
+- **Tests (WA9.9).** `a_sale_is_a_tests_goal` in `visits_module.rs` (Postgres and SQLite), and the Astro
+  module's `build-and-render.test.mjs` and `retention.test.mjs`.
+
+## Visits & conversions: A/B tests follow the visitor's choice (TODO-web-analytics WA9.1–WA9.4)
+
+On a site with the visits script on, an Astro A/B test now respects consent, and its goals are recorded by
+Visits too. Without Visits, tests work as before. No table changes.
+
+**After upgrading:** build such a site once more. Until then its tests do not ask for consent. Afterwards its
+test results contain only visitors who may be identified, so expect fewer of them in the EU and UK.
+
+- **Consent check (WA9.1).** A module may export `visitors: { cookies, check, event }`. A running page
+  asks the server, and the server asks each such module whose page script is on. A failure, or no answer
+  within a second, means no.
+- **Astro obeys (WA9.2).** A visitor who may not be identified sees a variant, which may change between
+  views. They get no cookie and no exposure row, and no earlier row is read.
+- **One ignore list (WA9.3).** The list of crawlers is the server's (`sc_app::crawlers`). Visits' excluded
+  paths and addresses also apply to A/B tests.
+- **Goals (WA9.4).** `goal()` and `<Goal>` are also events in Visits, and conversions when the name is mapped
+  or listed. **If your site already records the same thing from a row or with `track()`, it would count
+  twice:** use one of them, or pass the order, `goal("purchase", { order: order.id })`, which makes it one.
+- **Dashboards.** New A/B dashboards say who is in them. Ones already made are left alone.
+- **Tests.** `plugins/visits/test/visitors.test.mjs`, the Astro module's `build-and-render.test.mjs`,
+  `module_seams.rs` (failing and slow checks) and `visits_module.rs` (on Postgres and SQLite).
+
 ## Visits & conversions: instructions for agents, and documentation (TODO-web-analytics WA7)
 
 A coding agent building a shop is now told to record its sales on the server and not to add a pixel. The

@@ -1680,6 +1680,151 @@ return page("Not found", 404);
     Ok(())
 }
 
+/// TODO-web-analytics WA9.1, WA9.4: a page asks what may be done with its
+/// visitor, and announces what they did, to the modules whose page script the
+/// application has switched on. A check that fails, does not answer in time or
+/// answers half is a no; a module with nothing to say, and an application that
+/// switched nothing on, leave the page to itself. The list of crawlers is the
+/// server's (WA9.3).
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_page_asks_the_modules_about_its_visitor() -> sc_error::Result<()> {
+    if !have_npm() {
+        eprintln!("skipping: npm is not on the PATH");
+        return Ok(());
+    }
+    let mut server = setup("visitors").await?;
+    let (status, installed) = server
+        .admin
+        .send(
+            "POST",
+            "/api/modules",
+            Some(json!({
+                "source": "local",
+                "location": fixture("visitors-module").display().to_string(),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{installed}");
+    // Its own cookie it may read; the server's it may not, and is told so.
+    assert!(
+        installed["issues"]
+            .to_string()
+            .contains("`visitors` may not use the cookie `sc_session`"),
+        "{installed}"
+    );
+    let entry = r#"
+if (request.mode === "prerender-list") return { paths: [], refresh: [] };
+const said = request.path.startsWith("/event/")
+  ? await db.__scSend({ op: "visitor", what: "event", name: request.path.slice(7),
+                        path: "/offer", props: { order: 7 }, browser: false })
+  : await db.__scSend({ op: "visitor", what: "check", path: request.path });
+return { status: 200, cache: true, headers: [["content-type", "application/json"]],
+         body: JSON.stringify({ said, crawler: request.crawler }) };
+"#;
+    for (name, scripts) in [
+        ("site", json!(["@saltcorn-test/visitors:s"])),
+        ("plain", json!([])),
+        ("gone", json!(["@saltcorn-test/uninstalled:s"])),
+    ] {
+        let spec = sc_app::BuildSpec {
+            command: "npm".to_owned(),
+            args: vec!["run".to_owned(), "build".to_owned()],
+            source_dir: "site".to_owned(),
+            output_dir: "site/dist".to_owned(),
+            install: None,
+            server_entry: Some("_server/entry.js".to_owned()),
+        };
+        let app = Application::new(name, name, FrameworkRef::new("astro"))
+            .attribute(sc_app::PAGE_SCRIPTS_ATTRIBUTE, scripts);
+        let framework = sc_app::mount_code_framework(
+            &app,
+            AssetBundle::new().with("_server/entry.js", entry),
+            spec,
+            server.apps.triggers().cloned(),
+        )?;
+        server.apps.mount(MountedApp::new_with(
+            app,
+            framework,
+            &server.catalog,
+            server.apps.evaluator(),
+            server.apps.triggers(),
+        )?)?;
+    }
+    let router = server.router.clone();
+    let ask = async |host: &str, path: &str, cookie: Option<&str>, ua: &str| -> Value {
+        let mut builder = Request::builder()
+            .uri(path)
+            .header(header::HOST, host)
+            .header(header::USER_AGENT, ua);
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        let response = router
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert!(response.headers().get("x-render-cache").is_none());
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let ua = "Mozilla/5.0 Chrome/131.0";
+    let visitor = "c".repeat(32);
+    let cookie = format!("sc_visitor={visitor}; say_choice=yes; other=1");
+    let no = json!({ "count": false, "identify": false });
+
+    let fresh = ask("site.example.com", "/", None, ua).await;
+    assert_eq!(fresh["said"], json!({ "count": true, "identify": false }));
+    assert_eq!(fresh["crawler"], json!(false));
+    // Asked again for the next visitor: no page that asked is kept.
+    let known = ask("site.example.com", "/", Some(&cookie), ua).await;
+    assert_eq!(known["said"], json!({ "count": true, "identify": true }));
+    let robot = ask("site.example.com", "/", Some(&cookie), "Googlebot/2.1").await;
+    assert_eq!(robot["crawler"], json!(true));
+    assert_eq!(robot["said"]["count"], json!(false), "told as req.crawler");
+    let half = ask("site.example.com", "/half", Some(&cookie), ua).await;
+    assert_eq!(half["said"], json!({ "count": true, "identify": false }));
+    for path in ["/throw", "/slow"] {
+        let said = ask("site.example.com", path, Some(&cookie), ua).await;
+        assert_eq!(said["said"], no, "{path}");
+    }
+    for (host, path) in [
+        ("site.example.com", "/null"),
+        ("plain.example.com", "/"),
+        ("gone.example.com", "/"),
+    ] {
+        let said = ask(host, path, Some(&cookie), ua).await;
+        assert_eq!(said["said"], Value::Null, "{host}{path}");
+    }
+
+    let told = ask("site.example.com", "/event/signup", Some(&cookie), ua).await;
+    assert_eq!(told["said"], json!(true));
+    // A module that fails to record it does not fail the page.
+    ask("site.example.com", "/event/bad", Some(&cookie), ua).await;
+    let nobody = ask("plain.example.com", "/event/signup", Some(&cookie), ua).await;
+    assert_eq!(nobody["said"], json!(false));
+    let table = server.catalog.get("say_events").unwrap().unwrap();
+    let rows = sc_access::rows::list_rows(
+        &server.catalog,
+        &table,
+        sc_catalog::Unchecked::system("test"),
+    )
+    .await?;
+    let rows = rows.as_array().cloned().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["name"], json!("signup"));
+    assert_eq!(
+        rows[0]["told"],
+        json!({ "path": "/offer", "props": { "order": 7 }, "browser": false,
+                "visitor": visitor, "cookies": { "say_choice": "yes" } })
+    );
+    Ok(())
+}
+
 /// TODO-web-analytics WA1.11: a Saltcorn UI application's page gets the page
 /// script's tag too. Needs the built Saltcorn UI bundle, and skips without it.
 #[tokio::test]

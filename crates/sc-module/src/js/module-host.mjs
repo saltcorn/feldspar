@@ -809,6 +809,8 @@ const supportedKeys = new Set([
   "services",
   // The webhooks a module receives (TODO-payments P1.1).
   "webhooks",
+  // What a module says of an application's visitors (TODO-web-analytics WA9.1).
+  "visitors",
   // v1's `routes`: URLs a plugin serves, on the admin host under
   // `/_feldspar/routes/<module>`.
   "routes",
@@ -1701,6 +1703,45 @@ async function evalWebhooks(plugin, configuration) {
   return { webhooks, set, issues };
 }
 
+/** This system's `visitors` key (TODO-web-analytics WA9.1, WA9.4): what a module
+ * says about whoever an application's page is being rendered for.
+ *
+ * ```js
+ * visitors: {
+ *   cookies: ["vc_consent"],
+ *   check: async (req, ctx) => ({ count: true, identify: false }), // or null: no say
+ *   event: async (req, ctx) => { req.event.name; },
+ * }
+ * ```
+ *
+ * The manifest says which functions there are; each run is one
+ * `visitors_call`. */
+function evalVisitors(plugin) {
+  const exported = plugin.visitors;
+  if (exported === undefined || exported === null) return { visitors: null, set: null, issues: [] };
+  const none = (issue) => ({ visitors: null, set: null, issues: [issue] });
+  if (typeof exported !== "object" || Array.isArray(exported)) {
+    return none("its `visitors` is not an object with `check` or `event`");
+  }
+  for (const name of ["check", "event"]) {
+    if (exported[name] !== undefined && typeof exported[name] !== "function") {
+      return none(`its \`visitors\` has a \`${name}\` that is not a function`);
+    }
+  }
+  if (exported.cookies !== undefined && !Array.isArray(exported.cookies)) {
+    return none("its `visitors` has `cookies` that is not a list of names");
+  }
+  return {
+    visitors: {
+      check: typeof exported.check === "function",
+      event: typeof exported.event === "function",
+      cookies: (exported.cookies || []).map((c) => String(c)),
+    },
+    set: exported,
+    issues: [],
+  };
+}
+
 /** This system's `checklist_steps` key (TODO-checklists C3.5): step types a
  * checklist can use, beside the server's own `browser.*`, `http.*` and
  * `data.*`.
@@ -1954,11 +1995,33 @@ async function runWebhook({ module: name, webhook: hookName, request }) {
   if (!entry) throw new Error(`the module ${name} is not loaded in this host`);
   const impl = entry.webhooks && entry.webhooks[hookName];
   if (!impl) throw new Error(`the module ${name} has no webhook ${hookName}`);
-  const store = running.getStore();
-  const callId = store && store.call;
+  const req = handlerRequest(request);
+  const ctx = handlerContext(name, { webhook: hookName }, entry);
+  const answer = (await impl.handle(req, ctx)) || {};
+  return webhookAnswer(answer, name, hookName);
+}
+
+/** `visitors_call`: one run of a module's `visitors.check` or `visitors.event`.
+ * `req` and `ctx` are a webhook's, with `req.path` (the page's) and, for `event`, `req.event`:
+ * `{ name, props, browser }`. */
+async function runVisitors({ module: name, function: fn, request }) {
+  const entry = loaded.get(name);
+  if (!entry) throw new Error(`the module ${name} is not loaded in this host`);
+  const impl = entry.visitors && entry.visitors[fn];
+  if (typeof impl !== "function") throw new Error(`the module ${name} has no visitors.${fn}`);
+  const req = handlerRequest(request);
+  req.path = `/${req.rest}`;
+  if (fn === "event") req.event = request.event || {};
+  const answer = await impl.call(entry.visitors, req, handlerContext(name, { visitors: fn }, entry));
+  if (fn !== "check" || answer === null || answer === undefined) return null;
+  return { count: answer.count === true, identify: answer.identify === true };
+}
+
+/** A request as a handler is given it. */
+function handlerRequest(request) {
   const incoming = request || {};
   const rawBody = Buffer.from(incoming.body || "", "base64");
-  const req = {
+  return {
     method: incoming.method || "POST",
     headers: incoming.headers || {},
     query: incoming.query || {},
@@ -1970,6 +2033,8 @@ async function runWebhook({ module: name, webhook: hookName, request }) {
     // the server knows them.
     app: incoming.app || null,
     ip: incoming.ip || null,
+    // Whether the user agent is a crawler's: the server's one list (WA9.3).
+    crawler: incoming.crawler === true,
     hosts: Array.isArray(incoming.hosts) ? incoming.hosts : [],
     country: incoming.country || null,
     region: incoming.region || null,
@@ -1984,6 +2049,12 @@ async function runWebhook({ module: name, webhook: hookName, request }) {
     text: () => rawBody.toString("utf8"),
     json: () => JSON.parse(rawBody.toString("utf8")),
   };
+}
+
+/** What a handler is given to work with: a service's `ctx`, every ask on this call. */
+function handlerContext(name, what, entry) {
+  const store = running.getStore();
+  const callId = store && store.call;
   const line = (level) => (...args) => {
     try {
       log(level, name, format(...args));
@@ -1991,9 +2062,9 @@ async function runWebhook({ module: name, webhook: hookName, request }) {
       // As `speak`: a log line must not become the webhook's failure.
     }
   };
-  const ctx = {
+  return {
     module: name,
-    webhook: hookName,
+    ...what,
     configuration: entry.configuration || {},
     db: globalThis.__scMakeDb(callId),
     files: moduleFiles((plan) => askFor(callId, "module_files", plan)),
@@ -2011,8 +2082,6 @@ async function runWebhook({ module: name, webhook: hookName, request }) {
       debug: line("verbose"),
     }),
   };
-  const answer = (await impl.handle(req, ctx)) || {};
-  return webhookAnswer(answer, name, hookName);
 }
 
 /** What a webhook's handler answered, as the server sends it: a status, the
@@ -3259,6 +3328,9 @@ async function loadModule({ module: name, dir, configuration }) {
   } = await evalWebhooks(plugin, configuration);
   issues.push(...webhookIssues);
 
+  const { visitors, set: visitorsSet, issues: visitorsIssues } = evalVisitors(plugin);
+  issues.push(...visitorsIssues);
+
   const { routes: routeList, set: routeSet, issues: routeIssues } = await evalRoutes(plugin, configuration);
   issues.push(...routeIssues);
 
@@ -3325,6 +3397,7 @@ async function loadModule({ module: name, dir, configuration }) {
     viewtemplates: viewPatternSet,
     services: serviceSet,
     webhooks: webhookSet,
+    visitors: visitorsSet,
     routes: routeSet,
     checkSteps: checkStepSet,
     agentSkills: agentSkillSet,
@@ -3348,6 +3421,7 @@ async function loadModule({ module: name, dir, configuration }) {
     core_tables: coreTables,
     services: serviceList,
     webhooks: webhookList,
+    visitors,
     routes: routeList,
     check_steps: checkSteps,
     reads,
@@ -5895,6 +5969,11 @@ async function handle(request) {
       const pending = loading.get(request.module);
       if (pending) await pending;
       return await runWebhook(request);
+    }
+    case "visitors_call": {
+      const pending = loading.get(request.module);
+      if (pending) await pending;
+      return await runVisitors(request);
     }
     case "route_call": {
       const pending = loading.get(request.module);

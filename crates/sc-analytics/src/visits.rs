@@ -106,8 +106,10 @@ count the choices made, not the people who closed the banner without one.";
 
 const EXPERIMENTS_TEXT: &str = "Visitors each A/B test variant was shown to, and what they bought \
 within 7 days after. A refunded conversion is not counted. A sale in another application is counted \
-only if the visitor has the same id there, which needs the shared visitor cookie. A difference over a \
-few dozen visitors is usually chance.";
+only if the visitor has the same id there, which needs the shared visitor cookie or a shared host. A test may optimise over another period \
+(its `window`). A difference over a \
+few dozen visitors is usually chance. Only visitors who may be counted are here: where consent must \
+be asked for, those who accepted.";
 
 /// The dashboards, as they are now.
 #[derive(Debug, Clone)]

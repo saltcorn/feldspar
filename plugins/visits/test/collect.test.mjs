@@ -4,12 +4,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
 import { fakeDb } from "./fake-db.mjs";
 
 const require = createRequire(import.meta.url);
 const { collect, MAX_BODY } = require("../collect.js");
-const { CRAWLER } = require("../crawlers.js");
 const plugin = require("../index.js");
 
 const SHOP = { name: "shop", id: "1", url: "https://shop.example.com", scripts: ["v"] };
@@ -19,7 +17,7 @@ const T0 = Date.parse("2026-12-02T12:00:00Z");
 const minutes = (n) => T0 + n * 60000;
 
 /** A request as the server hands it to the webhook. */
-function request(body, { app = SHOP, headers = {}, visitor = null, cookies = {}, country = null, region = null, ip = "203.0.113.5" } = {}) {
+function request(body, { app = SHOP, headers = {}, visitor = null, cookies = {}, country = null, region = null, ip = "203.0.113.5", crawler = false } = {}) {
   const raw = Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
   return {
     method: "POST",
@@ -28,6 +26,7 @@ function request(body, { app = SHOP, headers = {}, visitor = null, cookies = {},
     rest: "",
     app,
     ip,
+    crawler,
     hosts: ["shop.example.com", "admin.example.com", "www.example.com"],
     country,
     region,
@@ -57,13 +56,6 @@ const pageview = (url, extra = {}) => ({
 
 const LANDING = "https://shop.example.com/offer?utm_source=google&utm_medium=cpc&utm_campaign=spring&gclid=Cj0KCQabc&fbclid=IwAR2xyz";
 
-test("the crawler list is the Astro module's", () => {
-  const astro = readFileSync(new URL("../../astro/files/server.mjs", import.meta.url), "utf8");
-  const theirs = /const CRAWLER =\s*\n?\s*(\/.*\/i);/.exec(astro);
-  assert.ok(theirs, "the Astro module still has its CRAWLER");
-  assert.equal(CRAWLER.toString(), theirs[1]);
-});
-
 test("refused beacons answer 204 and store nothing", async () => {
   const db = fakeDb();
   const ctx = { db, configuration: settings({ exclude_paths: "/admin/*", exclude_ips: "10.0.0.0/8\n2001:db8::/32" }) };
@@ -74,7 +66,7 @@ test("refused beacons answer 204 and store nothing", async () => {
     ["no origin", request(pv, { headers: { origin: undefined } })],
     ["too big", request({ ...pv, title: "x".repeat(MAX_BODY) })],
     ["script off", request(pv, { app: { ...SHOP, scripts: [] } })],
-    ["a crawler", request(pv, { headers: { "user-agent": "Mozilla/5.0 (compatible; Googlebot/2.1)" } })],
+    ["a crawler", request(pv, { crawler: true })],
     ["no user agent", request(pv, { headers: { "user-agent": "" } })],
     ["not JSON", request("{nope")],
     ["a list", request([pv])],

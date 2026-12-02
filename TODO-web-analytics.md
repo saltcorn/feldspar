@@ -3,7 +3,7 @@
 **Status: in progress.** WA1 (the core seams), WA2 (collection, identity and consent), WA3
 (conversions recorded, attributed, queued, delivered through adapters, and retracted), WA4 (the Meta
 adapter, with destination health), WA5 (the Google adapter), WA6 (reporting) and WA7 (agents' instructions
-and documentation) are implemented; WA9 and WA10 are not.
+and documentation) and WA9 (A/B tests and Visits together) are implemented; WA10 is not.
 
 A bundled module for the commercial case: **paid ads drive visitors to an application, some of them
 convert, and the conversion is reported back to the ad platform so it can optimise toward the ads
@@ -636,13 +636,13 @@ needed.*
   be attributed because advertising was not consented to. *(Done.)*
 - [x] WA6.4a A/B tests (WA9): conversions and revenue by experiment and variant, split by platform,
   campaign and ad. The existing A/B dashboards stay as they are. *(Done as a third dashboard, joined by
-  visitor id. WA9 is not done.)*
+  visitor id.)*
 - [x] WA6.5 Each application's page links to both dashboards, filtered to it. Tests over a fixture
   spanning two applications and two platforms. *(Done.)*
 
 # WA7 — Integration and documentation
 
-- WA7.1 *(Moved to WA9.4; not done yet.)*
+- WA7.1 *(Moved to WA9.4; done there.)*
 - [x] WA7.2 Scaffolds and builder prompts for `react`, `vue` and `astro` mention `track()`,
   `consent()`, and the `visitor` field + Record conversion pattern, so the coding agent wires a new
   application's conversions the server-side way. *(Done: also `SKILL.md`, which every build rewrites.
@@ -665,39 +665,56 @@ Both already store the same visitor id (`astro_exposures.visitor`, `vc_visitors.
 tables, tests and dashboards keep working. The new behaviour applies only to an application with
 Visits installed and its page script switched on.
 
-- [ ] WA9.1 **Consent check.** A module may export one function that answers, for a request, whether
+- [x] WA9.1 **Consent check.** A module may export one function that answers, for a request, whether
   the visitor may be counted and identified. The server calls it, only when a page runs a test, and
   gives the answer to the framework. Visits answers from its regions, the consent cookie and GPC
   (`consent.js`). On the first page the browser's time zone is not known; if the server has no
   location either, the visitor falls under `unknown_region`. If the function fails or is too slow,
-  the answer is no.
-- [ ] WA9.2 **Astro obeys it.** Where the answer is no, the visitor is shown a variant but gets no
+  the answer is no. *(Done: the module export `visitors.check`, `plugins/visits/visitors.js`,
+  `sc-server/src/visitor_host.rs`. Too slow is one second. An installed module that did not load also
+  means no. On later pages, the visitor's last page view says where they were.)*
+- [x] WA9.2 **Astro obeys it.** Where the answer is no, the visitor is shown a variant but gets no
   visitor cookie and no exposure row, and no earlier row is read. The variant may change between
   views. Results therefore describe only visitors who may be counted; the dashboard says so. No page
-  that depends on consent is kept by the render cache.
-- [ ] WA9.3 **One ignore list.** The crawler list moves into the server and both use it; today it is
+  that depends on consent is kept by the render cache. *(Done. It needs identifying, not only
+  counting. Thompson sampling still draws from everybody else's counts. A site must be built again to
+  ask. Dashboards already made keep their text.)*
+- [x] WA9.3 **One ignore list.** The crawler list moves into the server and both use it; today it is
   two copies kept equal by a test. Visits' excluded paths and addresses also apply to tests.
-- [ ] WA9.4 **One list of goals.** `goal()` and `<Goal>` announce the event through the server, and
+  *(Done: `sc_app::crawlers`, as `request.crawler` and `req.crawler`.)*
+- [x] WA9.4 **One list of goals.** `goal()` and `<Goal>` announce the event through the server, and
   Visits records it, as a conversion when the name is mapped or listed (as `track()` does, WA3.4).
   The rows Astro writes itself do not change. A goal that is also recorded from a row (an order) is
   counted once when both carry the order reference; the docs say to use one path otherwise.
-- [ ] WA9.5 **Real conversions as a test's goal.** `<Optimise goal="purchase">` may name a Visits
+  *(Done: the module export `visitors.event`, and `goal(name, { order, value, currency })`. A followed
+  `<Goal>` link is `via: browser`, since anyone can make one. Every goal reached is announced, also one
+  Astro has already counted, as with `track()`.)*
+- [x] WA9.5 **Real conversions as a test's goal.** `<Optimise goal="purchase">` may name a Visits
   conversion, and `thompson` then counts it: not retracted, the same visitor, after the exposure,
   within a window (`window`, default 7 days). The server answers the counts per variant; Astro
   does not read `vc_*` tables. The counts are cached for a minute. A name that is both a site goal
-  and a conversion means the site goal, as today, unless written `conversion:purchase`.
-- [ ] WA9.6 **Slow sales.** For a conversion goal, `thompson` ignores visitors exposed less than
+  and a conversion means the site goal, as today, unless written `conversion:purchase`. *(Done:
+  `sc_analytics::experiments`, `sc-server/src/experiment_counts.rs`. "A site goal" is one with rows in
+  `astro_conversions` for the site. `window` and `settle` are at most 90 days. A conversion counts on any
+  application.)*
+- [x] WA9.6 **Slow sales.** For a conversion goal, `thompson` ignores visitors exposed less than
   `settle` ago (default: the window), so a variant is not judged before people had time to buy.
   Until enough have settled, the split is even. Revenue is reported, not optimised, at first.
-- [ ] WA9.7 **Deletion.** Exposures and Astro conversions get a time limit, as page views have. It is
+  *(Done. Enough is 30 settled visitors in every variant.)*
+- [x] WA9.7 **Deletion.** Exposures and Astro conversions get a time limit, as page views have. It is
   off by default, because existing sites keep theirs today; the setting says what is lost. Deleting
-  an exposure makes a returning visitor new to that test.
-- [ ] WA9.8 **Across applications.** A test on one host and a sale on another join only with the
+  an exposure makes a returning visitor new to that test. *(Done: the Astro module's setting `test_days`
+  and service `retention`. At least 30 days. An exposure's conversions go with it.)*
+- [x] WA9.8 **Across applications.** A test on one host and a sale on another join only with the
   shared visitor cookie (WA1.8) or a shared host; the docs and dashboard say so when it is off.
-- [ ] WA9.9 Tests, on both databases: no consent leaves no cookie and no row; an unlocated first page;
+  *(Done. A dashboard's text is fixed when it is made, so it says the cookie is needed; the Visits card's
+  warning, which follows the setting, names A/B tests.)*
+- [x] WA9.9 Tests, on both databases: no consent leaves no cookie and no row; an unlocated first page;
   Astro without Visits unchanged; a sale in a React application counted for the Astro variant; a sale
   before the exposure or outside the window not counted; a retracted sale not counted; settling; a
-  goal counted once.
+  goal counted once. *(Done: `a_page_obeys_the_visitors_choice` and `a_sale_is_a_tests_goal` in
+  `visits_module.rs` on both databases, and the Node tests of both modules. The Astro page is a hand-written
+  body that asks as the runtime does; the runtime itself is tested in Node.)*
 
 Later: A/B tests in React and Vue, on the same server parts.
 

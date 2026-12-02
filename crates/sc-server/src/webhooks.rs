@@ -59,6 +59,35 @@ pub const WEBHOOK_RATE: Rate = Rate {
 /// has no business reading a browser's credentials.
 const WITHHELD: &[&str] = &["cookie", "authorization", "x-csrf-token", "csrf-token"];
 
+/// What a module is told of any request of a browser: its headers without its
+/// credentials, whether it is a crawler's, the instance's hosts, and the
+/// cookies other than the server's own — of which the module is handed only
+/// those it declared.
+pub(crate) fn request_facts(
+    state: &AppState,
+    headers: &HeaderMap,
+    jar: &CookieJar,
+) -> WebhookRequest {
+    WebhookRequest {
+        headers: headers
+            .iter()
+            .filter(|(k, _)| !WITHHELD.contains(&k.as_str()))
+            .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+            .collect(),
+        crawler: headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(sc_app::crawlers::is_crawler),
+        hosts: crate::router::instance_hosts(state, headers),
+        cookies: jar
+            .iter()
+            .filter(|c| !crate::router::sets_server_cookie(c.name()))
+            .map(|c| (c.name().to_owned(), c.value().to_owned()))
+            .collect(),
+        ..WebhookRequest::default()
+    }
+}
+
 /// `POST` (or `GET`) `/_feldspar/hooks/{module}/{name}`.
 // Axum extractors, one per thing the request carries.
 #[allow(clippy::too_many_arguments)]
@@ -154,11 +183,6 @@ async fn serve(
     let next_visitor = visitor.id_or_new();
     let request = WebhookRequest {
         method: method.as_str().to_owned(),
-        headers: headers
-            .iter()
-            .filter(|(k, _)| !WITHHELD.contains(&k.as_str()))
-            .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
-            .collect(),
         query: parse_query(uri),
         rest,
         body: body.to_vec(),
@@ -169,16 +193,11 @@ async fn serve(
         // the visitor is (WA1.9).
         app: crate::router::webhook_app(state, &headers, jar),
         ip: client_ip.map(|ip| ip.to_string()),
-        hosts: crate::router::instance_hosts(state, &headers),
         country: location.country,
         region: location.region,
         visitor: visitor.id().map(str::to_owned),
         new_visitor: visitor.id().is_none().then(|| next_visitor.clone()),
-        cookies: jar
-            .iter()
-            .filter(|c| !crate::router::sets_server_cookie(c.name()))
-            .map(|c| (c.name().to_owned(), c.value().to_owned()))
-            .collect(),
+        ..request_facts(state, &headers, jar)
     };
     match modules.webhook(module, name, request).await {
         Ok(Some(answer)) => {

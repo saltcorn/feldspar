@@ -160,5 +160,6 @@ pub use unsafe_modules::{
 pub use view_runtime::{BUILTIN_VIEW_RUNTIME, ModuleViewRuntime};
 pub use webhooks::{
     CookieAnswer, HOOKS_PREFIX, VisitorAnswer, WEBHOOK_MAX_BODY, WebhookApp, WebhookRequest,
-    WebhookResponse, check_webhook_cookies, hook_path, hook_segment, run_webhook, webhook_module,
+    WebhookResponse, check_webhook_cookies, hook_path, hook_segment, run_visitors_check,
+    run_visitors_event, run_webhook, webhook_module,
 };

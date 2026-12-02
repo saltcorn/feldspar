@@ -601,6 +601,8 @@ fn the_astro_module_declares_the_ab_tables_its_card_lists() {
     let catalog = catalog();
     let astro = catalog.get("astro").expect("the Astro module ships");
     assert_eq!(astro.tables, ["astro_exposures", "astro_conversions"]);
+    // TODO-web-analytics WA9.7: what deletes them by age, when asked to.
+    assert_eq!(astro.services, ["retention"]);
     let script = "console.log(JSON.stringify(require(process.argv[1]).tables))";
     let output = match std::process::Command::new("node")
         .args(["-e", script])

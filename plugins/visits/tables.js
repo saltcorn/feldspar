@@ -208,7 +208,7 @@ const tables = [
         name: "via",
         type: "text",
         label: "Recorded by",
-        description: "server (the Record conversion action, from a row) or browser (a page's track() call)",
+        description: "server (the Record conversion action, from a row, or a page's goal()) or browser (track(), or a followed <Goal> link)",
       },
       {
         name: "source",

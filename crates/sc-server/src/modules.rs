@@ -116,6 +116,8 @@ pub struct ModuleServices {
     /// to know the actions, and must not open a second IMAP connection beside
     /// the server's and write the same rows.
     run_services: std::sync::atomic::AtomicBool,
+    /// The counts of A/B tests on conversions (TODO-web-analytics WA9.5).
+    experiment_counts: crate::experiment_counts::ExperimentCounts,
 }
 
 impl ModuleServices {
@@ -201,6 +203,7 @@ impl ModuleServices {
             page_scripts: RwLock::new(Arc::new(Vec::new())),
             supervisor,
             run_services: std::sync::atomic::AtomicBool::new(false),
+            experiment_counts: crate::experiment_counts::ExperimentCounts::default(),
         });
         services.reload().await?;
         // The view runtime is the bundle's and not a stored module's, so it is
@@ -630,6 +633,43 @@ impl ModuleServices {
         )
         .await
         .map(Some)
+    }
+
+    /// Ask `loaded` what may be done with the visitor of `request`
+    /// (TODO-web-analytics WA9.1).
+    pub(crate) async fn visitors_check(
+        &self,
+        loaded: &sc_module::LoadedModule,
+        request: sc_module::WebhookRequest,
+    ) -> Result<Option<sc_catalog::visitor_host::VisitorStanding>> {
+        sc_module::run_visitors_check(&self.catalog, &self.host, loaded, request).await
+    }
+
+    /// The counts of an A/B test on a conversion (TODO-web-analytics WA9.5).
+    pub(crate) async fn experiment_counts(
+        &self,
+        goal: sc_analytics::experiments::ConversionGoal,
+    ) -> crate::experiment_counts::Counts {
+        self.experiment_counts.get(&self.catalog, goal).await
+    }
+
+    /// Tell `loaded` what the visitor of `request` did (TODO-web-analytics
+    /// WA9.4).
+    pub(crate) async fn visitors_event(
+        &self,
+        loaded: &sc_module::LoadedModule,
+        request: sc_module::WebhookRequest,
+        event: &sc_catalog::visitor_host::VisitorEvent,
+    ) -> Result<()> {
+        sc_module::run_visitors_event(
+            &self.catalog,
+            &self.host,
+            Some(&self.dispatcher),
+            loaded,
+            request,
+            event,
+        )
+        .await
     }
 
     /// What a request to `/_feldspar/routes/<segment><path>` reaches: the

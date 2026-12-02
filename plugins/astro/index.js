@@ -593,9 +593,12 @@ Everything a visitor sees is rendered on the server.
   \`feldspar:components\`. Each visitor is shown one version, always the same
   one; search engines always get the first. Mark what counts as success with
   \`<Goal name="signup">\` around a link, or \`await goal("signup")\` in the
-  frontmatter of a page a form posts to. \`allocate="thompson"\` shows the
+  frontmatter of a page a form posts to. For an order the server also records,
+  say which: \`await goal("purchase", { order: order.id, value, currency })\`.
+  \`allocate="thompson"\` shows the
   better version more as results come in (the default is an even split, or
-  \`weights={[80, 20]}\`). A page with an \`<Optimise>\` cannot be prerendered.
+  \`weights={[80, 20]}\`). Its \`goal\` may be a conversion Visits & conversions
+  records on any application: \`goal="conversion:purchase"\`. A page with an \`<Optimise>\` cannot be prerendered.
   The results are in the tables \`astro_exposures\` and \`astro_conversions\`,
   and in the Analytics UI's *A/B tests* workspace.
 - **Analytics and consent** are the server's business: an admin switches a
@@ -730,13 +733,21 @@ declare module "feldspar:components" {
     weights?: number[] | Record<string, number>;
     /** The goal \`thompson\` optimises; any goal when not given. */
     goal?: string;
+    /** For a goal that is a conversion (\`purchase\`, \`conversion:purchase\`): how long after
+     * seeing the variant it counts. Days, or "7d" or "12h". 7 days when not given. */
+    window?: number | string;
+    /** For the same: how long a visitor is given before they count. \`window\` when not given. */
+    settle?: number | string;
   }) => any;
   /** One version inside an \`<Optimise>\`. Name it: the name is what is recorded. */
   export const Variant: (props: { name?: string }) => any;
   /** A conversion goal: each link inside it is counted when followed. */
   export const Goal: (props: { name: string }) => any;
   /** Count the goal \`name\` for this visitor (after a form posted successfully). */
-  export function goal(name: string): Promise<number>;
+  export function goal(
+    name: string,
+    props?: { value?: number; currency?: string; order?: string | number; [key: string]: unknown }
+  ): Promise<number>;
   /** In a \`<script>\`: count an event for whatever page script listens (nothing on the server). */
   export function track(name: string, props?: Record<string, unknown>): void;
   /** In a \`<script>\`: the visitor's choice, from a consent manager of the site's own. */
@@ -867,8 +878,11 @@ function runtime(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// The A/B test tables (TODO-astro W3.3)
+// The A/B test tables (TODO-astro W3.3), and how long their rows are kept
+// (TODO-web-analytics WA9.7, `retention.js`)
 // ---------------------------------------------------------------------------
+
+const { RETENTION_FIELDS, start: retention } = require("./retention.js");
 
 /** What `<Optimise>`, `<Goal>` and `goal()` record (`files/server.mjs`), kept
  * per site — the application's name — so several sites share the two tables.
@@ -927,6 +941,15 @@ const tables = [
 module.exports = {
   sc_plugin_api_version: 1,
   plugin_name: "astro",
+  configuration_workflow: () => ({
+    steps: [{ name: "A/B tests", form: { fields: RETENTION_FIELDS } }],
+  }),
+  services: {
+    retention: {
+      description: "Deletes A/B test exposures and conversions past the time limit, when one is set",
+      start: (ctx) => retention(ctx),
+    },
+  },
   tables,
   frameworks: {
     astro: {

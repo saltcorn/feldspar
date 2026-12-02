@@ -66,6 +66,7 @@ mod checklists;
 mod clear_all;
 mod config;
 mod entities;
+mod experiment_counts;
 mod file_response;
 mod fit_progress;
 mod handler;
@@ -97,6 +98,7 @@ mod page_scripts;
 mod location;
 // The visitor cookie, host-only or shared (TODO-web-analytics WA1.7, WA1.8).
 mod visitor;
+mod visitor_host;
 mod visits;
 mod posterior;
 mod raw_routes;

@@ -8337,7 +8337,9 @@ import { Optimise, Variant, Goal } from "feldspar:components";
   prerender step (and a refreshable page's re-render) refuses it with a sentence naming the
   page. One file per arm, chosen in Rust without running the body, is left for later: it would
   need the assignment (and its exposure row) in Rust too.
-- **SEO**: crawlers (by `user-agent`) always get the first variant and are never counted, at
+- **Consent** (TODO-web-analytics WA9): a module may say the visitor must not be identified. They are
+  then shown a variant with nothing read, kept or set (§15.1i, "A/B tests and Visits").
+- **SEO**: crawlers (`request.crawler`, the server's list) always get the first variant and are never counted, at
   render or at `/_goal/`, so a test does not show search engines alternating content.
 - **Reporting** is an Analytics dashboard (`sc_analytics::ab::ensure_ab_workspace`), made after
   the first full build of an `astro` application when the two tables exist: two datasets
@@ -15617,8 +15619,7 @@ The webhook answers `204` with nothing to all of these:
 - an `Origin` whose host and port are not the application's;
 - a body over 4 KiB;
 - an application without the script `v` switched on;
-- a crawler, or no user agent (the list is the Astro module's, and a Node test keeps the two
-  equal);
+- a crawler, or no user agent (the server's list, `req.crawler`, below);
 - a page on another host;
 - an excluded path or IP or CIDR block;
 - a body that is not a beacon.
@@ -15912,8 +15913,68 @@ changed afterwards. Choices that are not obvious:
 - The session id is `session_id` in the datasets: `session` is a reserved name in a formula.
 - The funnel is a union of page views, events and conversions, with a first time per step (`at_n`) and
   ordered `step_n_*` columns. An admin chooses steps by changing the `at_n` formulas.
-- The A/B dashboard joins exposures to conversions by visitor id, within 7 days. It reads what exists
-  before WA9.
+- The A/B dashboard joins exposures to conversions by visitor id, within 7 days.
+
+#### A/B tests and Visits (WA9.1–WA9.4)
+
+Astro makes a page, and picks its variants, before any beacon is sent. So the page has to ask.
+
+**From page to module.** The path of one question:
+1. The runtime sends `{ op: "visitor", what: "check", path }` over its `db` handle, once per request, and
+   only when the page runs a test or reaches a goal.
+2. `sc_api::code_host::visitor` passes it to the request's `sc_catalog::visitor_host::VisitorHost`. This is
+   a task-local that the router sets around the framework, so only a request to an application has one.
+3. `sc-server/src/visitor_host.rs` asks each module that exports `visitors` and has a page script switched on
+   for the application. If no module has a say, the page gets `null` and does as it always did.
+
+**The module's side.** `visitors: { cookies, check(req, ctx), event(req, ctx) }`. `req` and `ctx` are a
+webhook's, with `req.path`, and for `event` also `req.event`. `check` answers `{ count, identify }`, or `null`
+for no say.
+
+**When in doubt, no.** All of these answer no: a check that throws, one that takes over a second, and an
+installed module that did not load. If several modules have a say, all must agree.
+
+**What Visits answers** (`plugins/visits/visitors.js`). It uses the same rules as a beacon: region, consent
+cookie, GPC, excluded paths and addresses. The time zone only comes with a beacon. So if the server has no
+location, a first page is `unknown_region`'s, and a later one uses the place of the visitor's last page view.
+
+**What Astro does with a no.** The variant is drawn afresh by the same allocation. No visitor cookie is kept,
+and no exposure row is read or written. A page that asked is never in the render cache: the runtime marks it
+as the visitor's own, and the `op` counts as a side effect. A site built by an older version does not ask
+until it is built again.
+
+**One crawler list** (WA9.3): `sc_app::crawlers`, told to pages as `request.crawler` and to modules as
+`req.crawler`. Astro still counts a request with no user agent, and Visits still does not.
+
+**One list of goals** (WA9.4). `goal()` and `<Goal>` also send `what: "event"`. Visits stores it with
+`storeEvent`, the same code as `track()`, on the visitor's last page view if their session still lasts. A
+name that is mapped or listed becomes a conversion: `via` is `server` for `goal()`, and `browser` for a
+followed link, which anyone can make. `goal(name, { order, value, currency })` gives the order reference, so
+an order's row and its goal are one conversion. The event is recorded in a task of its own; the page waits
+for it at most two seconds.
+
+**A conversion as the goal** (WA9.5). For `allocate="thompson"` with a `goal`, the runtime sends
+`what: "conversions"` with the test, the goal, `window_ms` and `settle_ms`. The server answers counts by
+variant, or `null` when the goal is not a conversion, and Astro then counts its own rows as before. Only an
+application with `@feldspar/visits:v` on gets counts.
+- `sc_analytics::experiments` makes them with one join of `astro_exposures` and `vc_conversions` by visitor.
+  A conversion counts if it is not retracted, not a funnel event, after the exposure and within the window.
+  The application it happened on does not matter. A visitor counts once.
+- A plain name is the site's goal if `astro_conversions` has it for this site. Otherwise it is a conversion if
+  `vc_conversions` has it. `conversion:<name>` is always a conversion. Where it cannot be counted, the split
+  is even.
+- `sc-server/src/experiment_counts.rs` keeps an answer for a minute, per server process. One run per test at a
+  time. A page waits a second, then uses the last counts. A failure is kept for the minute too.
+
+**Slow sales** (WA9.6). Visitors exposed less than `settle` ago are left out. Until every variant has 30
+settled visitors (`ENOUGH_SETTLED`), the split is even. This also covers a variant added later.
+
+**Deletion** (WA9.7, `plugins/astro/retention.js`). The setting `test_days` is 0, meaning never, unless set;
+less than 30 is taken as 30. An exposure goes with its conversions: left behind, they would count for a
+variant with no visitors, and stop the visitor's next conversion being counted.
+
+**Across applications** (WA9.8). The join is by visitor id. The module card's warning about the shared visitor
+cookie, shown while it is off, names A/B tests; new dashboards say it in their text.
 
 **Filters across datasets.** A dashboard's state may have `links`, groups of `{dataset, column}` that hold
 the same thing. The Analytics UI sends the rest of a condition's group as `also`, and

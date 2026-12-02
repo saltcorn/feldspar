@@ -31,7 +31,6 @@
 
 const { fbc, fbp } = require("./clicks.js");
 const { CONSENT_COOKIE, DEFAULT_CONSENT_DAYS, consentValue, parseConsent, permissions } = require("./consent.js");
-const { isCrawler } = require("./crawlers.js");
 const { excluded } = require("./exclusions.js");
 const { cookieIdentity, cookielessIdentity } = require("./identity.js");
 const { visitorRegime } = require("./regions.js");
@@ -357,13 +356,21 @@ async function leave(req, ctx, body) {
   return NOTHING;
 }
 
-/** `event`: on a stored page view, as its visitor and session. An event the settings name as a
- * conversion, or that a mapping sends to a platform, is also a conversion (WA3.4), recorded as
- * the server records one, under the regime of its page view and the choice the request carries. */
+/** `event`: on a stored page view, as its visitor and session. */
 async function event(req, ctx, body, now) {
   const row = await pageviewOf(ctx.db, req.app, body.page);
+  if (row) await storeEvent(req, ctx, row, { ...body, via: "browser" }, now);
+  return NOTHING;
+}
+
+/** Store an event that happened on the page view `row` — a beacon's, or what stands for one when
+ * the server announced it (WA9.4, `visitors.js`). An event the settings name as a conversion, or
+ * that a mapping sends to a platform, is also a conversion (WA3.4), recorded as the server records
+ * one, under the regime of its page view and the choice the request carries. `body` is
+ * `{ name, props, value, currency, via }`. */
+async function storeEvent(req, ctx, row, body, now) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
-  if (!row || !EVENT_NAME.test(name)) return NOTHING;
+  if (!EVENT_NAME.test(name)) return;
   let props = null;
   if (body.props && typeof body.props === "object" && !Array.isArray(body.props)) {
     const text = JSON.stringify(body.props);
@@ -385,7 +392,7 @@ async function event(req, ctx, body, now) {
     day: dayOf(now),
   });
   if (CONVERSION_NAME.test(name) && (await isBrowserConversion(ctx.db, ctx.configuration, name))) {
-    await browserConversion(req, ctx, row, stored, now);
+    await eventConversion(req, ctx, row, stored, body.via, now);
   }
   await funnel(req, ctx, row, now, {
     kind: "event",
@@ -399,7 +406,6 @@ async function event(req, ctx, body, now) {
       ctx.configuration || {},
     ),
   });
-  return NOTHING;
 }
 
 /** A page view or an event that a mapping sends to a platform as a funnel event (WA4.4). */
@@ -421,9 +427,9 @@ async function funnel(req, ctx, pageviewRow, now, input) {
   }
 }
 
-/** A tracked event recorded as a conversion (WA3.4): `track("purchase", { value, currency,
+/** An event recorded as a conversion (WA3.4): `track("purchase", { value, currency,
  * order })`. The order is `order`, `order_ref` or `order_id` of its properties. */
-async function browserConversion(req, ctx, pageviewRow, stored, now) {
+async function eventConversion(req, ctx, pageviewRow, stored, via, now) {
   const settings = ctx.configuration || {};
   const props = stored.props || {};
   const order = [props.order, props.order_ref, props.order_id].find((v) => typeof v === "string" || typeof v === "number");
@@ -441,7 +447,7 @@ async function browserConversion(req, ctx, pageviewRow, stored, now) {
       visitor: pageviewRow.visitor,
       session: pageviewRow.session,
       site: pageviewRow.site,
-      via: "browser",
+      via,
       consent,
       ip: req.ip || null,
       user_agent: cap((req.headers || {})["user-agent"], 512),
@@ -462,7 +468,8 @@ async function collect(req, ctx, now = Date.now()) {
   if (!sameOrigin(headers.origin, app.url)) return NOTHING;
   if (!req.rawBody || req.rawBody.length > MAX_BODY) return NOTHING;
   if (!(app.scripts || []).includes(PAGE_SCRIPT)) return NOTHING;
-  if (isCrawler(headers["user-agent"])) return NOTHING;
+  // The server has the one list of crawlers (WA9.3); no user agent at all is not a browser either.
+  if (req.crawler || !String(headers["user-agent"] || "").trim()) return NOTHING;
   let body;
   try {
     body = JSON.parse(req.text());
@@ -553,4 +560,4 @@ const COLLECTION_FIELDS = [
   },
 ];
 
-module.exports = { WEBHOOK, PAGE_SCRIPT, MAX_BODY, COLLECTION_FIELDS, collect, sameOrigin };
+module.exports = { WEBHOOK, PAGE_SCRIPT, MAX_BODY, COLLECTION_FIELDS, collect, storeEvent, sameOrigin };

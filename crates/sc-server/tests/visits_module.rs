@@ -73,6 +73,7 @@ pub struct Server {
     dispatcher: Arc<TriggerDispatcher>,
     root: PathBuf,
     modules: Arc<ModuleServices>,
+    apps: Arc<AppMounts>,
     _teardown: Teardown,
     _db: Option<TestDb>,
     _registries: tokio::sync::RwLockReadGuard<'static, ()>,
@@ -490,10 +491,431 @@ async fn setup_with(
         dispatcher,
         root,
         modules,
+        apps,
         _teardown: teardown,
         _db: db,
         _registries: registries,
     })
+}
+
+/// TODO-web-analytics WA9.1–WA9.4: a server-rendered site, whose body asks in the words of the Astro
+/// module's runtime, with the visits module's answers:
+/// - a visitor the server cannot locate may not be identified on their first page, nor may one who
+///   refused; one who accepted may, and so may one whose last page view said where they were;
+/// - a crawler and an excluded path are not counted;
+/// - a goal is an event of the visitor's, and a conversion once, whether the page or the order's row
+///   came first;
+/// - with the page script off, the module has no say.
+async fn a_page_obeys_the_visitors_choice(backend: Backend, tag: &str) {
+    let server = setup(backend, tag, &[]).await.unwrap();
+    let id = server.card().await["id"].as_str().unwrap().to_owned();
+    let saved = server
+        .admin(
+            "PUT",
+            &format!("/api/modules/{id}"),
+            Some(json!({ "configuration": { "exclude_paths": "/admin/*" } })),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    let entry = r#"
+if (request.mode === "prerender-list") return { paths: [], refresh: [] };
+const ask = (what, more) => db.__scSend({ op: "visitor", what, path: request.path, ...more });
+const said = request.path === "/buy"
+  ? await ask("event", { name: "purchase", props: { order: 41, value: 30, currency: "EUR" }, browser: false })
+  : await ask("check");
+return { status: 200, cache: false, visitor: Boolean(said && said.identify),
+         headers: [["content-type", "application/json"]], body: JSON.stringify(said) };
+"#;
+    for (name, scripts) in [("land", json!(["@feldspar/visits:v"])), ("off", json!([]))] {
+        let spec = sc_app::BuildSpec {
+            command: "npm".to_owned(),
+            args: Vec::new(),
+            source_dir: "site".to_owned(),
+            output_dir: "site/dist".to_owned(),
+            install: None,
+            server_entry: Some("_server/entry.js".to_owned()),
+        };
+        let app = Application::new(name, name, FrameworkRef::new("astro"))
+            .attribute(sc_app::PAGE_SCRIPTS_ATTRIBUTE, scripts);
+        let framework = sc_app::mount_code_framework(
+            &app,
+            AssetBundle::new().with("_server/entry.js", entry),
+            spec,
+            Some(server.dispatcher.clone()),
+        )
+        .unwrap();
+        server
+            .apps
+            .mount(
+                MountedApp::new_with(
+                    app,
+                    framework,
+                    &server.catalog,
+                    server.apps.evaluator(),
+                    server.apps.triggers(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let land = "land.example.com";
+    let ask = async |host: &str, path: &str, cookies: &HashMap<String, String>, ua: &str| {
+        let answer = server
+            .from(
+                "GET",
+                host,
+                path,
+                cookies,
+                &[("user-agent", ua)],
+                Vec::new(),
+                None,
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+        answer
+    };
+    let jar = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    let counted = json!({ "count": true, "identify": false });
+    let yes = json!({ "count": true, "identify": true });
+    let no = json!({ "count": false, "identify": false });
+
+    let first = ask(land, "/", &HashMap::new(), UA).await;
+    assert_eq!(first.json(), counted, "nobody knows where they are");
+    assert_eq!(set_cookie(&first, "sc_visitor"), None);
+    let refused = ask(land, "/", &jar(&[("vc_consent", "a0d0")]), UA).await;
+    assert_eq!(refused.json(), counted);
+    assert_eq!(set_cookie(&refused, "sc_visitor"), None);
+    let accepted = ask(land, "/", &jar(&[("vc_consent", "a1d0")]), UA).await;
+    assert_eq!(accepted.json(), yes);
+    assert!(set_cookie(&accepted, "sc_visitor").is_some());
+    let robot = ask(
+        land,
+        "/",
+        &jar(&[("vc_consent", "a1d1")]),
+        "Mozilla/5.0 (compatible; Googlebot/2.1)",
+    )
+    .await;
+    assert_eq!(robot.json(), no);
+    let excluded = ask(land, "/admin/x", &jar(&[("vc_consent", "a1d1")]), UA).await;
+    assert_eq!(excluded.json(), no);
+    let off = ask("off.example.com", "/", &HashMap::new(), UA).await;
+    assert_eq!(off.json(), Value::Null, "the page script is off");
+
+    // The browser's time zone, with the first beacon, says where they are.
+    let origin = format!("http://{land}");
+    let beacon = server
+        .beacon(
+            land,
+            &origin,
+            &HashMap::new(),
+            view(
+                "pv-wa9-0001",
+                &format!("{origin}/"),
+                json!({ "tz": "Asia/Tokyo" }),
+            ),
+        )
+        .await;
+    assert_eq!(beacon.status, StatusCode::OK, "{}", beacon.text);
+    let id = set_cookie(&beacon, "sc_visitor").expect("a visitor cookie");
+    let known = jar(&[("sc_visitor", id.as_str())]);
+    assert_eq!(ask(land, "/", &known, UA).await.json(), yes);
+
+    // A goal with its order, then the order's row: one conversion.
+    assert_eq!(ask(land, "/buy", &known, UA).await.json(), json!(true));
+    let events = server.rows("vc_events").await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["name"], "purchase");
+    assert_eq!(events[0]["visitor"], json!(id));
+    assert_eq!(events[0]["pageview"], "pv-wa9-0001");
+    ask(land, "/buy", &known, UA).await;
+    let conversions = server.rows("vc_conversions").await;
+    assert_eq!(conversions.len(), 1, "{conversions:?}");
+    assert_eq!(conversions[0]["order_ref"], "41");
+    assert_eq!(conversions[0]["via"], "server");
+    assert_eq!(conversions[0]["visitor"], json!(id));
+
+    // Off: nothing is announced to anybody.
+    ask("off.example.com", "/buy", &known, UA).await;
+    assert_eq!(server.rows("vc_events").await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_page_obeys_the_visitors_choice_on_postgres() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    a_page_obeys_the_visitors_choice(Backend::Postgres, "page-pg").await;
+}
+
+#[tokio::test]
+async fn a_page_obeys_the_visitors_choice_on_sqlite() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    a_page_obeys_the_visitors_choice(Backend::Sqlite, "page-sqlite").await;
+}
+
+/// TODO-web-analytics WA9.5–WA9.9: an A/B test on an Astro site whose goal is a conversion.
+/// - an order in the shop, another application, counts for the variant its visitor saw;
+/// - a sale before the exposure, outside the window, retracted, of another name or a funnel event
+///   does not, and several by one visitor count once;
+/// - visitors who have not settled are left out;
+/// - a goal of the site's own wins over a conversion of that name, unless `conversion:` was written;
+/// - counts are kept for a minute; a site without the page script, or an unknown name, gets none;
+/// - the Astro module's time limit is off, and deletes old exposures once set.
+#[allow(clippy::too_many_lines)]
+async fn a_sale_is_a_tests_goal(backend: Backend, tag: &str) {
+    let server = setup_with(backend, tag, &[("shop", &["v"])], true)
+        .await
+        .unwrap();
+    server.modules.start_services().await;
+    let installed = server
+        .admin(
+            "POST",
+            "/api/modules",
+            Some(json!({ "source": "bundled", "location": "astro" })),
+        )
+        .await;
+    assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
+    let entry = r#"
+if (request.mode === "prerender-list") return { paths: [], refresh: [] };
+const [, experiment, goal, window, settle] = request.path.split("/");
+const DAY = 86400000;
+const said = await db.__scSend({ op: "visitor", what: "conversions", experiment,
+  goal: goal.replace("conversion.", ""), explicit: goal.startsWith("conversion."),
+  window_ms: Number(window) * DAY, settle_ms: Number(settle) * DAY });
+return { status: 200, cache: false, headers: [["content-type", "application/json"]],
+         body: JSON.stringify(said) };
+"#;
+    for (name, scripts) in [("land", json!(["@feldspar/visits:v"])), ("off", json!([]))] {
+        let spec = sc_app::BuildSpec {
+            command: "npm".to_owned(),
+            args: Vec::new(),
+            source_dir: "site".to_owned(),
+            output_dir: "site/dist".to_owned(),
+            install: None,
+            server_entry: Some("_server/entry.js".to_owned()),
+        };
+        let app = Application::new(name, name, FrameworkRef::new("astro"))
+            .attribute(sc_app::PAGE_SCRIPTS_ATTRIBUTE, scripts);
+        let framework = sc_app::mount_code_framework(
+            &app,
+            AssetBundle::new().with("_server/entry.js", entry),
+            spec,
+            Some(server.dispatcher.clone()),
+        )
+        .unwrap();
+        server
+            .apps
+            .mount(
+                MountedApp::new_with(
+                    app,
+                    framework,
+                    &server.catalog,
+                    server.apps.evaluator(),
+                    server.apps.triggers(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let counts = async |host: &str, path: &str| -> Value {
+        let answer = server
+            .from(
+                "GET",
+                host,
+                path,
+                &HashMap::new(),
+                &[("user-agent", UA)],
+                Vec::new(),
+                None,
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.text);
+        answer.json()
+    };
+    let land = "land.example.com";
+
+    // Nothing of that name yet: the page is left to its own goals.
+    assert_eq!(counts(land, "/hero/purchase/7/0").await, Value::Null);
+
+    // A visitor the shop knows, who saw variant `b` on the Astro site ten days ago, orders.
+    let origin = format!("http://{SHOP}");
+    let landed = server
+        .beacon(
+            SHOP,
+            &origin,
+            &HashMap::new(),
+            view(
+                "pv-wa95-001",
+                &format!("{origin}/"),
+                json!({ "tz": "Asia/Tokyo" }),
+            ),
+        )
+        .await;
+    let visitor = set_cookie(&landed, "sc_visitor").expect("the visitor cookie");
+    let trigger = sc_action::Trigger::new(
+        "a purchase",
+        sc_action::EventKind::Insert,
+        "record_conversion",
+    )
+    .on("orders")
+    .config("name", "purchase")
+    .config("value", "total")
+    .config("currency", "currency")
+    .config("order_ref", "id");
+    sc_action::save_trigger(&server.catalog, &server.dispatcher.registry(), &trigger)
+        .await
+        .unwrap();
+    server.dispatcher.reload(&server.catalog).await.unwrap();
+    let ordered = server
+        .rest(
+            "POST",
+            "/api/orders",
+            Some(&visitor),
+            json!({ "total": 49.9, "currency": "EUR" }),
+        )
+        .await;
+    assert!(ordered.status.is_success(), "{}", ordered.text);
+    assert_eq!(server.rows_eventually("vc_conversions", 1).await.len(), 1);
+
+    server
+        .code(&format!(
+            r#"
+const ago = (days) => new Date(Date.now() - days * 86400000).toISOString();
+const see = (variant, visitor, days, experiment = "hero", site = "land") =>
+  db.astro_exposures.insert({{ site, experiment, variant, visitor, path: "/", converted: 0, created_at: ago(days) }});
+const buy = (visitor, days, more = {{}}) =>
+  db.vc_conversions.insert({{ name: "purchase", visitor, order_ref: visitor + days, created_at: ago(days), ...more }});
+await see("b", {visitor:?}, 10);
+await see("a", "before", 10);      await buy("before", 11);
+await see("a", "retracted", 10);   await buy("retracted", 9, {{ retracted_at: ago(1) }});
+await see("a", "funnel", 10);      await buy("funnel", 9, {{ kind: "event" }});
+await see("a", "other", 10);       await buy("other", 9, {{ name: "lead" }});
+await see("a", "nobody", 10);
+await see("b", "late", 10);        await buy("late", 2);
+await see("b", "twice", 10);       await buy("twice", 9); await buy("twice", 8);
+await see("b", "fresh", 1);        await buy("fresh", 0.5);
+await see("b", "elsewhere", 10, "other-test"); await buy("elsewhere", 9);
+await see("b", "elsewhere", 10, "hero", "another-site");
+return null;"#
+        ))
+        .await;
+
+    // Asked a minute ago, it was not a conversion, and that is kept; with other periods it is.
+    assert_eq!(counts(land, "/hero/purchase/7/0").await, Value::Null);
+    let arms = |a: (i64, i64), b: (i64, i64)| {
+        json!({ "a": { "exposures": a.0, "conversions": a.1 },
+                "b": { "exposures": b.0, "conversions": b.1 } })
+    };
+    // Within 30 days: the shop's order, `late`, `twice` (once) and `fresh`.
+    assert_eq!(
+        counts(land, "/hero/purchase/30/0").await,
+        arms((5, 0), (4, 4))
+    );
+    // Within 9 days `late` (8 days after) counts; the order (10 days after) does not.
+    assert_eq!(
+        counts(land, "/hero/purchase/9/0").await,
+        arms((5, 0), (4, 3))
+    );
+    assert_eq!(
+        counts(land, "/hero/purchase/5/0").await,
+        arms((5, 0), (4, 2))
+    );
+    // Settled for 7 days: `fresh` is neither shown nor sold to.
+    assert_eq!(
+        counts(land, "/hero/purchase/5/7").await,
+        arms((5, 0), (3, 1))
+    );
+    assert_eq!(counts(land, "/hero/purchase/5/60").await, json!({}));
+    assert_eq!(counts(land, "/hero/nothing/5/7").await, Value::Null);
+    assert_eq!(
+        counts("off.example.com", "/hero/conversion.purchase/5/7").await,
+        Value::Null,
+        "the page script is off"
+    );
+
+    // The sale is refunded: kept for the minute, gone from counts made after it.
+    server
+        .code(r#"await db.vc_conversions.where({ visitor: "twice" }).update({ retracted_at: new Date().toISOString() }); return null;"#)
+        .await;
+    assert_eq!(
+        counts(land, "/hero/purchase/5/7").await,
+        arms((5, 0), (3, 1)),
+        "kept"
+    );
+    assert_eq!(
+        counts(land, "/hero/purchase/5/8").await,
+        arms((5, 0), (3, 0))
+    );
+
+    // The site gets a goal called purchase.
+    server
+        .code(r#"await db.astro_conversions.insert({ site: "land", goal: "purchase", visitor: "late", created_at: new Date().toISOString() }); return null;"#)
+        .await;
+    assert_eq!(counts(land, "/hero/purchase/29/0").await, Value::Null);
+    assert_eq!(
+        counts(land, "/hero/conversion.purchase/29/0").await,
+        arms((5, 0), (4, 3))
+    );
+
+    // The time limit: off until it is set, then the old go, with nothing else of the test.
+    let module = installed.json()["id"].as_str().unwrap().to_owned();
+    server
+        .code(
+            r#"
+const ago = (days) => new Date(Date.now() - days * 86400000).toISOString();
+await db.astro_exposures.insert({ site: "land", experiment: "hero", variant: "a", visitor: "ancient", path: "/", converted: 1, created_at: ago(50) });
+await db.astro_conversions.insert({ site: "land", experiment: "hero", variant: "a", goal: "signup", visitor: "ancient", created_at: ago(5) });
+return null;"#,
+        )
+        .await;
+    let before = server.rows("astro_exposures").await.len();
+    let saved = server
+        .admin(
+            "PUT",
+            &format!("/api/modules/{module}"),
+            Some(json!({ "configuration": { "test_days": 40 } })),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    let mut left = Vec::new();
+    for _ in 0..200 {
+        left = server.rows("astro_exposures").await;
+        if left.len() < before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(left.len(), before - 1, "{left:?}");
+    assert!(left.iter().all(|e| e["visitor"] != "ancient"));
+    let goals = server.rows("astro_conversions").await;
+    assert_eq!(goals.len(), 1, "{goals:?}");
+}
+
+#[tokio::test]
+async fn a_sale_is_a_tests_goal_on_postgres() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    a_sale_is_a_tests_goal(Backend::Postgres, "sale-pg").await;
+}
+
+#[tokio::test]
+async fn a_sale_is_a_tests_goal_on_sqlite() {
+    if !have_npm() {
+        eprintln!("skipped: npm is not on the PATH");
+        return;
+    }
+    a_sale_is_a_tests_goal(Backend::Sqlite, "sale-sqlite").await;
 }
 
 /// The value a `Set-Cookie` of the answer gives `name`, if it sets it.

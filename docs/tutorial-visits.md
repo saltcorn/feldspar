@@ -43,7 +43,7 @@ two or three pages. Rows appear in `vc_pageviews`.
 
 It deliberately counts nothing on `localhost`, for search engine crawlers, or for automated
 browsers. To leave out your own office or an admin area, use the module's settings *Addresses not
-counted* and *Paths not counted*.
+counted* and *Paths not counted*. These also apply to A/B tests on an Astro site.
 
 **Events.** Clicks on links to other sites and downloads are counted already. A page can count
 anything else:
@@ -214,6 +214,16 @@ payload. The payload wins over the trigger's settings:
 ```js
 await api.runRecordRenewal({ name: "renewal", value: 9, order_ref: "sub_1-2026-07", user: userId });
 ```
+
+**A goal on an Astro page.** `await goal("signup")` in a page's frontmatter, or a followed `<Goal>` link, is
+an event, as `track()` is. It becomes a conversion in the same two cases: a mapping names it, or the setting
+for browser conversions lists it. If a trigger records the same order, pass the order so that it counts once:
+
+```js
+await goal("purchase", { order: order.id, value: order.total, currency: "EUR" });
+```
+
+With no order to pass, use the trigger or the goal, not both.
 
 A conversion with only a user, such as a renewal from a provider's webhook or a trial that
 converts after 14 days, finds the visitor through the user. The module links a visitor to a user
@@ -413,7 +423,10 @@ refuse a made-up click id.
 ## 12 — Read the reports
 
 Open the application's page. With the visits script on, it links to **Traffic** and **Conversions**,
-filtered to that application. With the Astro module installed there is also **A/B tests**. Remove the
+filtered to that application. With the Astro module installed there is also **A/B tests**, which shows
+only visitors who may be identified. Its sales are those within 7 days of seeing the variant, whatever `window`
+a test uses. A sale in another application is joined only with the shared visitor cookie (section 2) or a
+shared host. To have a test choose its winner by sales, see the Astro tutorial. Remove the
 filter in the bar at the top to see all applications together.
 
 - **Filter by clicking.** A click on an application, a day or a campaign filters the other tiles that

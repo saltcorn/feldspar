@@ -71,6 +71,7 @@
 use base64::Engine;
 use sc_action::TriggerDispatcher;
 use sc_api::code_host::{TableHost, TriggerRunHost, schema_snapshot};
+use sc_catalog::visitor_host::{VisitorEvent, VisitorStanding};
 use sc_catalog::{AdminPrincipal, Catalog};
 use sc_error::{Error, Result};
 use sc_expr::{CodeHosts, TriggerHost};
@@ -110,6 +111,8 @@ pub struct WebhookRequest {
     pub app: Option<WebhookApp>,
     /// The client's address, resolved through the trusted proxies.
     pub ip: Option<String>,
+    /// Whether the user agent is a crawler's (WA9.3): the server's one list.
+    pub crawler: bool,
     /// Every host this instance serves: the admin's, the base domains, and
     /// each application's. A referrer on one of them is the instance's own.
     pub hosts: Vec<String>,
@@ -197,7 +200,8 @@ pub fn hook_path(module: &str, webhook: &str) -> String {
     format!("{HOOKS_PREFIX}/{}/{webhook}", hook_segment(module))
 }
 
-/// Check the cookies each of `module`'s webhooks declared (WA1.7a), keeping
+/// Check the cookies each of `module`'s webhooks, and its `visitors`
+/// (WA9.1), declared (WA1.7a), keeping
 /// the valid ones and answering a sentence for each that is not.
 ///
 /// A module's cookie is named with **the module's prefix**: its URL segment and
@@ -209,6 +213,7 @@ pub fn check_webhook_cookies(
     module: &str,
     tables: &[String],
     webhooks: &mut [crate::host::WebhookManifest],
+    visitors: Option<&mut crate::host::VisitorsManifest>,
 ) -> Vec<String> {
     let segment = hook_segment(module).replace('-', "_");
     let mut prefixes = vec![format!("{segment}_")];
@@ -220,9 +225,17 @@ pub fn check_webhook_cookies(
         }
     }
     let mut issues = Vec::new();
-    for webhook in webhooks {
+    let declared = webhooks
+        .iter_mut()
+        .map(|w| (format!("the webhook `{}`", w.name), &mut w.cookies))
+        .chain(
+            visitors
+                .into_iter()
+                .map(|v| ("its `visitors`".to_owned(), &mut v.cookies)),
+        );
+    for (what, cookies) in declared {
         let mut kept: Vec<String> = Vec::new();
-        for name in std::mem::take(&mut webhook.cookies) {
+        for name in std::mem::take(cookies) {
             let identifier = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             let owned = prefixes
@@ -230,9 +243,8 @@ pub fn check_webhook_cookies(
                 .any(|p| name.len() > p.len() && name.starts_with(p.as_str()));
             if !identifier || name.starts_with("sc_") || !owned {
                 issues.push(format!(
-                    "the webhook `{}` may not use the cookie `{name}`: a module's cookie is \
+                    "{what} may not use the cookie `{name}`: a module's cookie is \
                      named with its prefix ({})",
-                    webhook.name,
                     prefixes
                         .iter()
                         .map(|p| format!("`{p}…`"))
@@ -243,7 +255,7 @@ pub fn check_webhook_cookies(
                 kept.push(name);
             }
         }
-        webhook.cookies = kept;
+        *cookies = kept;
     }
     issues
 }
@@ -315,6 +327,123 @@ pub async fn run_webhook(
             "module `{module}` has no webhook `{webhook}`"
         )));
     }
+    let manifest = loaded
+        .manifest
+        .as_ref()
+        .and_then(|m| m.webhooks.iter().find(|w| w.name == webhook));
+    let wants_visitor = manifest.is_some_and(|w| w.visitor);
+    let declared_cookies: Vec<String> = manifest.map(|w| w.cookies.clone()).unwrap_or_default();
+    // Only what it declared: the visitor id for a webhook that asked, and of
+    // the cookies the request carried, its own.
+    let mut request = request;
+    if !wants_visitor {
+        request.visitor = None;
+        request.new_visitor = None;
+    }
+    let answer = run_in_module(
+        catalog,
+        host,
+        dispatcher,
+        loaded,
+        ("webhook", webhook),
+        request,
+        &declared_cookies,
+        None,
+    )
+    .await?;
+    let mut response = response_from(&answer)?;
+    if !wants_visitor {
+        response.visitor = None;
+    }
+    response
+        .cookies
+        .retain(|c| declared_cookies.contains(&c.name));
+    Ok(response)
+}
+
+/// Ask `loaded`'s `visitors.check` (WA9.1) what may be done with the visitor
+/// of `request`, a page the application is rendering. `Ok(None)` is a module
+/// with nothing to say: it exports none, or it answered `null`.
+pub async fn run_visitors_check(
+    catalog: &Catalog,
+    host: &ModuleHost,
+    loaded: &LoadedModule,
+    request: WebhookRequest,
+) -> Result<Option<VisitorStanding>> {
+    let Some(visitors) = loaded.visitors().filter(|v| v.check) else {
+        return Ok(None);
+    };
+    let answer = run_in_module(
+        catalog,
+        host,
+        None,
+        loaded,
+        ("visitors", "check"),
+        request,
+        &visitors.cookies,
+        None,
+    )
+    .await?;
+    if answer.is_null() {
+        return Ok(None);
+    }
+    let yes = |key: &str| answer.get(key) == Some(&Json::Bool(true));
+    Ok(Some(VisitorStanding {
+        count: yes("count"),
+        identify: yes("identify"),
+    }))
+}
+
+/// Tell `loaded`'s `visitors.event` (WA9.4) what the visitor of `request` did,
+/// if it listens.
+pub async fn run_visitors_event(
+    catalog: &Catalog,
+    host: &ModuleHost,
+    dispatcher: Option<&TriggerDispatcher>,
+    loaded: &LoadedModule,
+    request: WebhookRequest,
+    event: &VisitorEvent,
+) -> Result<()> {
+    let Some(visitors) = loaded.visitors().filter(|v| v.event) else {
+        return Ok(());
+    };
+    let event = json!({
+        "name": event.name,
+        "props": event.props,
+        "browser": event.browser,
+    });
+    run_in_module(
+        catalog,
+        host,
+        dispatcher,
+        loaded,
+        ("visitors", "event"),
+        request,
+        &visitors.cookies,
+        Some(event),
+    )
+    .await
+    .map(drop)
+}
+
+/// Run one of `loaded`'s handlers of a request — `("webhook", <name>)`, or
+/// `("visitors", "check" | "event")` — as the module, over its own tables.
+#[allow(clippy::too_many_arguments)]
+async fn run_in_module(
+    catalog: &Catalog,
+    host: &ModuleHost,
+    dispatcher: Option<&TriggerDispatcher>,
+    loaded: &LoadedModule,
+    (kind, name): (&'static str, &str),
+    mut request: WebhookRequest,
+    declared_cookies: &[String],
+    event: Option<Json>,
+) -> Result<Json> {
+    let module = loaded.module.name.as_str();
+    let user = match kind {
+        "webhook" => webhook_user(module, name),
+        _ => json!({ "module": module, "visitors": name }),
+    };
     let tables = crate::services::TableScope::of(loaded)
         .with_trigger_reads(catalog, loaded)
         .await;
@@ -323,13 +452,13 @@ pub async fn run_webhook(
     // `{ module, webhook }` as the writes' user. A named proof listed in the
     // system-authority inventory (security review 2026-11 E5,
     // TODO-type-hardening H3.6), confined to the module's tables below.
-    let admin = AdminPrincipal::vouched(Some(webhook_user(module, webhook)), MODULE_WEBHOOK);
+    let admin = AdminPrincipal::vouched(Some(user), MODULE_WEBHOOK);
     let scoped = ScopedTables {
         inner: TableHost::new(catalog).for_admin(&admin),
         catalog,
         module,
         tables: &tables,
-        kind: "webhook",
+        kind,
     };
     let triggers = dispatcher.map(|d| TriggerRunHost::new(d, catalog).for_admin(&admin));
     let files = ModuleFiles::new(catalog, module, &areas);
@@ -349,19 +478,6 @@ pub async fn run_webhook(
             .with(AskSurface::Roles, &roles)
             .with(AskSurface::Credits, &credits),
     };
-    let manifest = loaded
-        .manifest
-        .as_ref()
-        .and_then(|m| m.webhooks.iter().find(|w| w.name == webhook));
-    let wants_visitor = manifest.is_some_and(|w| w.visitor);
-    let declared_cookies: Vec<String> = manifest.map(|w| w.cookies.clone()).unwrap_or_default();
-    // Only what it declared: the visitor id for a webhook that asked, and of
-    // the cookies the request carried, its own.
-    let mut request = request;
-    if !wants_visitor {
-        request.visitor = None;
-        request.new_visitor = None;
-    }
     if request.visitor.is_some() {
         request.new_visitor = None;
     }
@@ -373,17 +489,14 @@ pub async fn run_webhook(
     request
         .cookies
         .retain(|name, _| declared_cookies.contains(name));
-    let answer = host
-        .run_webhook(module, webhook, request_json(&request), call)
-        .await?;
-    let mut response = response_from(&answer)?;
-    if !wants_visitor {
-        response.visitor = None;
+    let mut request = request_json(&request);
+    match kind {
+        "webhook" => host.run_webhook(module, name, request, call).await,
+        _ => {
+            request["event"] = event.unwrap_or(Json::Null);
+            host.run_visitors(module, name, request, call).await
+        }
     }
-    response
-        .cookies
-        .retain(|c| declared_cookies.contains(&c.name));
-    Ok(response)
 }
 
 /// The request as the host script takes it: the body base64, the headers an
@@ -426,6 +539,7 @@ pub(crate) fn request_json(request: &WebhookRequest) -> Json {
                 .collect::<Vec<_>>(),
         })),
         "ip": request.ip,
+        "crawler": request.crawler,
         "hosts": request.hosts,
         "country": request.country,
         "region": request.region,
@@ -598,8 +712,12 @@ mod tests {
                 "vc_".into(),
             ],
         }];
-        let issues =
-            check_webhook_cookies("@feldspar/visits", &["vc_pageviews".into()], &mut hooks);
+        let issues = check_webhook_cookies(
+            "@feldspar/visits",
+            &["vc_pageviews".into()],
+            &mut hooks,
+            None,
+        );
         assert_eq!(hooks[0].cookies, ["vc_consent", "visits_seen"]);
         assert_eq!(issues.len(), 3, "{issues:?}");
         assert!(issues[0].contains("`sc_session`"), "{}", issues[0]);

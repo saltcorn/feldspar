@@ -6,8 +6,8 @@
 // **Record conversion** action (`actions.js`) run by a trigger on that table. It knows the
 // visitor from, in order, its own argument, the row's visitor field (a field with default
 // `=visitor()`), the visitor of the request that wrote the row (WA1.10), or the visitor last seen
-// with the user (WA3.3). A page's `track("purchase", …)` is the browser path (WA3.4), through
-// the same `recordConversion`.
+// with the user (WA3.3). A page's `track("purchase", …)` is the browser path (WA3.4), and an
+// Astro page's `goal("purchase", …)` the page's own (WA9.4), through the same `recordConversion`.
 //
 // What a conversion keeps:
 // - **source**: the last ad click of each platform within that platform's click window (only with

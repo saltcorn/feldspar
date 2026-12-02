@@ -748,6 +748,30 @@ impl DenoModuleHost {
             .map_err(|e| denial(module, e))
     }
 
+    /// One of a module's `visitors` functions (TODO-web-analytics WA9.1).
+    pub async fn run_visitors(
+        &self,
+        module: &str,
+        function: &str,
+        request: Json,
+        call: CallHosts<'_>,
+    ) -> Result<Json> {
+        let index = self.worker_for(module).await;
+        self.send_with(
+            index,
+            json!({
+                "op": "visitors_call",
+                "module": module,
+                "function": function,
+                "request": request,
+            }),
+            None,
+            call,
+        )
+        .await
+        .map_err(|e| denial(module, e))
+    }
+
     pub async fn run_webhook(
         &self,
         module: &str,

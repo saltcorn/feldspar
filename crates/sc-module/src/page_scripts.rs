@@ -275,7 +275,8 @@ pub fn setup_warnings(script: &PageScript, apps: &[String], setup: &InstanceSetu
     if needs("shared_visitor_cookie") && !setup.shared_visitor_cookie && apps.len() > 1 {
         out.push(format!(
             "the page script `{}` is on in {} applications ({}) and the shared visitor cookie is \
-             off, so a visitor is a different visitor in each: switch on Settings → \
+             off, so a visitor is a different visitor in each, and an A/B test on one does not see a sale in \
+             another: switch on Settings → \
              Authentication → Shared visitor cookie",
             script.name,
             apps.len(),
