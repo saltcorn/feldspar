@@ -2153,5 +2153,12 @@
   "Output": "Salida",
   "compacted": "compactado",
   "Read by": "Leído por",
-  "{n} calls": "{n} llamadas"
+  "{n} calls": "{n} llamadas",
+  "Branding": "Marca",
+  "The name and icon at the top of the sidebar and on the sign-in page. Leave them unset for Saltcorn Feldspar's.": "El nombre y el icono en la parte superior de la barra lateral y en la página de inicio de sesión. Déjelos sin definir para usar los de Saltcorn Feldspar.",
+  "A PNG, JPEG, GIF, WebP or SVG image of at most 256 KiB; a square one fits best.": "Una imagen PNG, JPEG, GIF, WebP o SVG de 256 KiB como máximo; una cuadrada encaja mejor.",
+  "Could not save the branding.": "No se pudo guardar la marca.",
+  "The icon is empty.": "El icono está vacío.",
+  "The icon is {size} KiB; the most an icon may be is {max} KiB.": "El icono ocupa {size} KiB; un icono puede ocupar como máximo {max} KiB.",
+  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "El icono debe ser una imagen PNG, JPEG, GIF, WebP o SVG."
 }

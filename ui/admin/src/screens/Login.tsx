@@ -19,7 +19,7 @@ import Form from "react-bootstrap/Form";
 import { api, errorStatus } from "../api";
 import type { AuthStatusResponse } from "../client";
 import { signIn } from "../signIn";
-import { SaltcornLogo } from "../icons";
+import { BrandIcon, BrandName, useBranding } from "../branding";
 import { CenteredPage } from "../layout";
 import {
   oauthErrorFrom,
@@ -41,6 +41,7 @@ export function Login({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const { t } = useT();
+  const { branding } = useBranding();
   const [error, setError] = useState<string | null>(() =>
     typeof window === "undefined" ? null : oauthErrorFrom(window.location.search),
   );
@@ -100,11 +101,10 @@ export function Login({
     <CenteredPage title={t("Sign in")}>
       <div className="text-center mb-4">
         <span className="navbar-brand d-inline-flex align-items-center gap-2">
-          <SaltcornLogo className="h-6" />
-            <div className="ms-2 login-logo">
-              <div className="saltcorn-label"><T text="Saltcorn" /></div>
-              <div className="feldspar-label"><T text="Feldspar" /></div>
-            </div>
+          <BrandIcon branding={branding} className="h-6" />
+          <div className="ms-2 login-logo">
+            <BrandName branding={branding} />
+          </div>
         </span>
       </div>
       <Card className="card-md">

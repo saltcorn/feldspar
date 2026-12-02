@@ -18,6 +18,7 @@ function status(signedIn: boolean): AuthStatusResponse {
     current_user: signedIn ? user : null,
     locales: { default: "en", enabled: ["en"], current: "en" },
     onboarding_pending: false,
+    branding: { name: null, icon_url: null },
   };
 }
 

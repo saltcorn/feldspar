@@ -270,6 +270,8 @@ pub fn internal_defs() -> &'static [ConfigDef] {
         .into_iter()
         // The base maps: the Analytics UI's Settings page edits them, not a tab.
         .chain(crate::maps::map_defs())
+        // The admin UI's name and icon: Settings → System edits them, not a form.
+        .chain(crate::branding::branding_defs())
         .collect()
     })
 }

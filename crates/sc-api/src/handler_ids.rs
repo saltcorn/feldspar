@@ -321,6 +321,9 @@ pub const GET_PYTHON_STATUS: HandlerId<AdminOnly> = HandlerId::new("getPythonSta
 pub const GET_SYSTEM_INFO: HandlerId<AdminOnly> = HandlerId::new("getSystemInfo");
 pub const GET_CLAUDE_CODE_STATUS: HandlerId<AdminOnly> = HandlerId::new("getClaudeCodeStatus");
 pub const RESTART_SERVER: HandlerId<AdminOnly> = HandlerId::new("restartServer");
+pub const SET_BRAND_NAME: HandlerId<AdminOnly> = HandlerId::new("setBrandName");
+pub const SET_BRAND_ICON: HandlerId<AdminOnly> = HandlerId::new("setBrandIcon");
+pub const DELETE_BRAND_ICON: HandlerId<AdminOnly> = HandlerId::new("deleteBrandIcon");
 
 // --- `admin::streams` ---
 

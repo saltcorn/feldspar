@@ -351,6 +351,57 @@ pub(super) fn register(set: &mut EndpointSet) {
             TypeSchema::bool(),
         )])),
     );
+
+    // Settings → System's Branding card: the admin UI's own name and icon, in
+    // place of "Saltcorn Feldspar" in the sidebar and on the sign-in page
+    // (`sc_config::branding`). Each answers the branding as it now is, which is
+    // also what `authStatus` carries.
+    //
+    // A blank or absent name goes back to the default.
+    set.register(
+        Endpoint::new(
+            ids::SET_BRAND_NAME,
+            Method::Put,
+            api().lit("branding").lit("name"),
+        )
+        .input(TypeSchema::struct_of([StructField::new(
+            "name",
+            TypeSchema::optional(TypeSchema::text()),
+        )]))
+        .output(branding_schema()),
+    );
+    // The icon, as base64: a PNG, JPEG, GIF, WebP or SVG of at most 256 KiB,
+    // its type read from its bytes.
+    set.register(
+        Endpoint::new(
+            ids::SET_BRAND_ICON,
+            Method::Put,
+            api().lit("branding").lit("icon"),
+        )
+        .input(TypeSchema::struct_of([StructField::new(
+            "base64",
+            TypeSchema::text(),
+        )]))
+        .output(branding_schema()),
+    );
+    set.register(
+        Endpoint::new(
+            ids::DELETE_BRAND_ICON,
+            Method::Delete,
+            api().lit("branding").lit("icon"),
+        )
+        .output(branding_schema()),
+    );
+}
+
+/// The admin UI's branding: its name and the URL of its icon, each `null` for
+/// the default (the Saltcorn Feldspar wordmark and mark). The URL names the
+/// icon's version, so it changes when the icon does.
+pub(super) fn branding_schema() -> TypeSchema {
+    TypeSchema::struct_of([
+        StructField::new("name", TypeSchema::optional(TypeSchema::text())),
+        StructField::new("icon_url", TypeSchema::optional(TypeSchema::text())),
+    ])
 }
 
 /// An external identity provider as the Authentication tab lists it: its

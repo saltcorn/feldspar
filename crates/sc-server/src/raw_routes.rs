@@ -357,6 +357,15 @@ pub const RAW_ROUTES: &[RawRoute] = &[
     // Signing in with an external identity provider (Settings →
     // Authentication): redirects and a cookie, on every host, so real
     // routes rather than typed endpoints (`crate::oauth`).
+    // The admin UI's icon (Settings → System), which its sign-in page shows
+    // to somebody not yet signed in; a file, so not a typed endpoint
+    // (`crate::branding`).
+    RawRoute {
+        path: crate::branding::BRAND_ICON_ROUTE,
+        methods: GET,
+        auth: RouteAuth::Public,
+        route: || get(crate::branding::icon),
+    },
     RawRoute {
         path: crate::oauth::PROVIDERS_ROUTE,
         methods: GET,

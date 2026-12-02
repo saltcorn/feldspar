@@ -9,6 +9,15 @@
 /** The product name, alone in the tab when there is no screen title yet. */
 export const PRODUCT_TITLE = "Saltcorn";
 
+// The admin UI's configured name (Settings → System), when there is one: the
+// tab is the same product as the sidebar.
+let productTitle = PRODUCT_TITLE;
+
+/** Use `name` in place of the product name; `null` goes back to it. */
+export function setProductTitle(name: string | null): void {
+  productTitle = name?.trim() || PRODUCT_TITLE;
+}
+
 /** `"books · Saltcorn"` for a screen titled "books"; just the product when the
  * title is empty (a screen still loading its record).
  *
@@ -17,5 +26,5 @@ export const PRODUCT_TITLE = "Saltcorn";
  * become one space, and the ends are trimmed. */
 export function documentTitle(screen: string | null | undefined): string {
   const text = (screen ?? "").replace(/\s+/g, " ").trim();
-  return text ? `${text} · ${PRODUCT_TITLE}` : PRODUCT_TITLE;
+  return text ? `${text} · ${productTitle}` : productTitle;
 }

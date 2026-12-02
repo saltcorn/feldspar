@@ -22,6 +22,8 @@
 //! - [`localisation`] is the fourth: which languages this installation serves
 //!   (§16.1). Two keys, and a server that has never opened the section runs
 //!   exactly as it did before there was one.
+//! - [`branding`] is not a section either: the admin UI's own name and icon,
+//!   edited at the top of Settings → System.
 //! - [`maps`] is not a section: the base map the Analytics UI draws its map
 //!   layers over, and with it the hosts its Content-Security-Policy lets a map
 //!   load from (analytics A5.6). The Analytics UI's own Settings page edits it.
@@ -46,6 +48,7 @@ pub(crate) const INTERNAL_TABLES: sc_catalog::Unchecked<'static> =
 
 pub mod acme;
 pub mod authentication;
+pub mod branding;
 pub mod defs;
 pub mod development;
 pub mod email;
@@ -64,6 +67,11 @@ pub use authentication::{
     persistent_session_cookie_from, save_oauth_provider_records, second_factor_issuer,
     session_policy, session_policy_from, session_ttl_hours, session_ttl_hours_from,
     shared_session_cookie, shared_session_cookie_from,
+};
+pub use branding::{
+    ADMIN_BRAND_ICON, ADMIN_BRAND_NAME, BrandIcon, Branding, MAX_BRAND_ICON_BYTES,
+    MAX_BRAND_NAME_CHARS, brand_icon, brand_icon_from, branding, clear_brand_icon, set_brand_icon,
+    set_brand_name, sniff_image,
 };
 pub use defs::{
     ADMIN_NOTICES, BACKUP_INCLUDE, BACKUP_SCHEDULE_STATUS, BACKUP_SCHEDULES, ConfigDef,

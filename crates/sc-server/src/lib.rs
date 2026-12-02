@@ -53,6 +53,7 @@ mod analytics;
 mod analytics_app;
 mod app_agents;
 mod apps;
+mod branding;
 mod browser;
 mod build_agent;
 mod build_archive;

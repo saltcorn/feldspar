@@ -28,6 +28,9 @@ pub(super) fn register(set: &mut EndpointSet) {
                 // onboarding dialogs: true for an admin until anyone finishes
                 // or skips them (`finishOnboarding`), false otherwise.
                 StructField::new("onboarding_pending", TypeSchema::bool()),
+                // The admin UI's name and icon (Settings → System), public
+                // because the sign-in page shows them.
+                StructField::new("branding", super::settings::branding_schema()),
             ]),
         ),
     );

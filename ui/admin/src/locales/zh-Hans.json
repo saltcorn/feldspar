@@ -2101,5 +2101,12 @@
   "Output": "输出",
   "compacted": "已压缩",
   "Read by": "读取次数",
-  "{n} calls": "{n} 次调用"
+  "{n} calls": "{n} 次调用",
+  "Branding": "品牌",
+  "The name and icon at the top of the sidebar and on the sign-in page. Leave them unset for Saltcorn Feldspar's.": "侧边栏顶部和登录页面上显示的名称和图标。留空则使用 Saltcorn Feldspar 的名称和图标。",
+  "A PNG, JPEG, GIF, WebP or SVG image of at most 256 KiB; a square one fits best.": "PNG、JPEG、GIF、WebP 或 SVG 图像，最大 256 KiB；正方形图像效果最佳。",
+  "Could not save the branding.": "无法保存品牌设置。",
+  "The icon is empty.": "图标为空。",
+  "The icon is {size} KiB; the most an icon may be is {max} KiB.": "图标大小为 {size} KiB；图标最大为 {max} KiB。",
+  "The icon must be a PNG, JPEG, GIF, WebP or SVG image.": "图标必须是 PNG、JPEG、GIF、WebP 或 SVG 图像。"
 }

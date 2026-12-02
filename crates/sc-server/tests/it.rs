@@ -18,6 +18,8 @@ mod support;
 mod admin_api;
 #[path = "admin_applications_api.rs"]
 mod admin_applications_api;
+#[path = "admin_branding.rs"]
+mod admin_branding;
 #[path = "admin_graphql_explorer.rs"]
 mod admin_graphql_explorer;
 #[path = "admin_spa_typecheck.rs"]

@@ -6,7 +6,7 @@ import { clientError, presenting, requestHeaders, trackCsrf, signInAnswered, typ
 export type { ClientOptions } from "./helper";
 export { handleSecondFactorInApp } from "./helper";
 
-export type AuthStatusResponse = { any_user_exists: boolean; first_user_token_required: boolean; current_user?: { id: string; email: string; role: number; email_verified: boolean; second_factor?: { token: string; setup: boolean } | null } | null; locales: { default: string; enabled: Array<string>; current: string }; onboarding_pending: boolean };
+export type AuthStatusResponse = { any_user_exists: boolean; first_user_token_required: boolean; current_user?: { id: string; email: string; role: number; email_verified: boolean; second_factor?: { token: string; setup: boolean } | null } | null; locales: { default: string; enabled: Array<string>; current: string }; onboarding_pending: boolean; branding: { name?: string | null; icon_url?: string | null } };
 export type FinishOnboardingResponse = { done: boolean };
 export type CreateFirstUserRequest = { email: string; password: string; token?: string | null };
 export type CreateFirstUserResponse = { id: string; email: string; role: number; email_verified: boolean; second_factor?: { token: string; setup: boolean } | null };
@@ -262,6 +262,11 @@ export type GetPythonStatusResponse = { state: string; version?: string | null; 
 export type GetSystemInfoResponse = { version: string; version_line: string; build_time?: string | null; commit?: string | null; platform: string; pid: number; started_at: string; uptime_seconds: number; database: { product?: string | null; version?: string | null; error?: string | null }; memory?: { process_bytes?: number | null; total_bytes?: number | null; available_bytes?: number | null } | null; cpu?: { process_percent: number; system_percent: number; cores: number; load_average: Array<number> } | null; disk?: { path: string; total_bytes: number; available_bytes: number } | null };
 export type GetClaudeCodeStatusResponse = { enabled: boolean; path?: string | null; source?: string | null; version?: string | null; problem?: string | null };
 export type RestartServerResponse = { restarting: boolean };
+export type SetBrandNameRequest = { name?: string | null };
+export type SetBrandNameResponse = { name?: string | null; icon_url?: string | null };
+export type SetBrandIconRequest = { base64: string };
+export type SetBrandIconResponse = { name?: string | null; icon_url?: string | null };
+export type DeleteBrandIconResponse = { name?: string | null; icon_url?: string | null };
 export type ListApplicationsResponse = Array<{ id: string; name: string; description: string; subdomain: string; framework: { name: string; config: unknown }; extra_frameworks: Array<{ name: string; config: unknown }>; tables: Array<string>; api_tables: Array<string>; file_stores: Array<string>; triggers: Array<string>; streams: Array<string>; apis: Array<{ provider: string; mount: string; config: unknown }>; static_dirs: Array<{ mount: string; store: string; path: string }>; uploads: Array<{ name: string; store: string; folder: string; min_role: number; read_role?: number | null; max_bytes: number; mime_allow: Array<string>; hook?: string | null }>; agents: Array<{ name: string; chat: boolean; prompt: boolean; anonymous: boolean; tools: string; prompt_template?: string | null }>; csp: unknown; attributes: unknown; min_role: number; max_role: number; access_if: string; identity_provider: boolean; source?: { store: string; path: string } | null; builds: boolean; framework_known: boolean; installs: boolean; has_views: boolean; settings_tabs: Array<{ id: string; label: string; groups: Array<string> }>; targets: Array<{ name: string; label: string; readiness: { ready: boolean; missing: Array<string>; from_environment: Array<string>; build_host?: string | null } }>; claude: { available: boolean; reason?: string | null } }>;
 export type CreateApplicationRequest = { name: string; description: string; subdomain: string; framework: { name: string; config: unknown }; extra_frameworks: Array<{ name: string; config: unknown }>; tables: Array<string>; api_tables: Array<string>; file_stores: Array<string>; triggers: Array<string>; streams: Array<string>; apis: Array<{ provider: string; mount: string; config: unknown }>; static_dirs: Array<{ mount: string; store: string; path: string }>; uploads: Array<{ name: string; store: string; folder: string; min_role: number; read_role?: number | null; max_bytes: number; mime_allow: Array<string>; hook?: string | null }>; agents: Array<{ name: string; chat: boolean; prompt: boolean; anonymous: boolean; tools: string; prompt_template?: string | null }>; csp: unknown; attributes: unknown; min_role: number; max_role: number; access_if: string; identity_provider?: boolean | null };
 export type CreateApplicationResponse = { id: string; name: string; description: string; subdomain: string; framework: { name: string; config: unknown }; extra_frameworks: Array<{ name: string; config: unknown }>; tables: Array<string>; api_tables: Array<string>; file_stores: Array<string>; triggers: Array<string>; streams: Array<string>; apis: Array<{ provider: string; mount: string; config: unknown }>; static_dirs: Array<{ mount: string; store: string; path: string }>; uploads: Array<{ name: string; store: string; folder: string; min_role: number; read_role?: number | null; max_bytes: number; mime_allow: Array<string>; hook?: string | null }>; agents: Array<{ name: string; chat: boolean; prompt: boolean; anonymous: boolean; tools: string; prompt_template?: string | null }>; csp: unknown; attributes: unknown; min_role: number; max_role: number; access_if: string; identity_provider: boolean; source?: { store: string; path: string } | null; builds: boolean; framework_known: boolean; installs: boolean; has_views: boolean; settings_tabs: Array<{ id: string; label: string; groups: Array<string> }>; targets: Array<{ name: string; label: string; readiness: { ready: boolean; missing: Array<string>; from_environment: Array<string>; build_host?: string | null } }>; scaffolded?: string | null; scaffold_error?: string | null; agent?: string | null; agent_error?: string | null; building?: boolean | null; created_file_stores?: Array<string> | null };
@@ -799,6 +804,9 @@ export interface ApiClient {
   getSystemInfo(): Promise<GetSystemInfoResponse>;
   getClaudeCodeStatus(): Promise<GetClaudeCodeStatusResponse>;
   restartServer(): Promise<RestartServerResponse>;
+  setBrandName(body: SetBrandNameRequest): Promise<SetBrandNameResponse>;
+  setBrandIcon(body: SetBrandIconRequest): Promise<SetBrandIconResponse>;
+  deleteBrandIcon(): Promise<DeleteBrandIconResponse>;
   listApplications(): Promise<ListApplicationsResponse>;
   createApplication(body: CreateApplicationRequest): Promise<CreateApplicationResponse>;
   updateApplication(id: string, body: UpdateApplicationRequest): Promise<UpdateApplicationResponse>;
@@ -2592,6 +2600,32 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("restartServer", res);
       return (await res.json()) as RestartServerResponse;
+    },
+    async setBrandName(body) {
+      const res = await doFetch(`${baseUrl}/api/branding/name`, {
+        method: "PUT",
+        headers: requestHeaders("PUT", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("setBrandName", res);
+      return (await res.json()) as SetBrandNameResponse;
+    },
+    async setBrandIcon(body) {
+      const res = await doFetch(`${baseUrl}/api/branding/icon`, {
+        method: "PUT",
+        headers: requestHeaders("PUT", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("setBrandIcon", res);
+      return (await res.json()) as SetBrandIconResponse;
+    },
+    async deleteBrandIcon() {
+      const res = await doFetch(`${baseUrl}/api/branding/icon`, {
+        method: "DELETE",
+        headers: requestHeaders("DELETE", false),
+      });
+      if (!res.ok) throw await clientError("deleteBrandIcon", res);
+      return (await res.json()) as DeleteBrandIconResponse;
     },
     async listApplications() {
       const res = await doFetch(`${baseUrl}/api/applications`, {

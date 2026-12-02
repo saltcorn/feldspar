@@ -438,6 +438,54 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
         }
     });
 
+    // Settings → System's Branding card: the admin UI's name and icon
+    // (`sc_config::branding`). Each answers the branding as it now is.
+    reg.handle(sc_api::handler_ids::SET_BRAND_NAME, {
+        let catalog = catalog.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            async move {
+                let name = ctx.body.get("name").and_then(Json::as_str);
+                sc_config::set_brand_name(&catalog, name).await?;
+                Ok(HandlerResponse::ok(
+                    crate::branding::branding_json(&catalog).await?,
+                ))
+            }
+        }
+    });
+    reg.handle(sc_api::handler_ids::SET_BRAND_ICON, {
+        let catalog = catalog.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            async move {
+                let data = ctx
+                    .body
+                    .get("base64")
+                    .and_then(Json::as_str)
+                    .ok_or_else(|| Error::invalid("`base64` is required"))?;
+                let bytes = BASE64
+                    .decode(data.trim())
+                    .map_err(|e| Error::invalid(format!("the icon is not base64: {e}")))?;
+                sc_config::set_brand_icon(&catalog, bytes).await?;
+                Ok(HandlerResponse::ok(
+                    crate::branding::branding_json(&catalog).await?,
+                ))
+            }
+        }
+    });
+    reg.handle(sc_api::handler_ids::DELETE_BRAND_ICON, {
+        let catalog = catalog.clone();
+        move |_ctx| {
+            let catalog = catalog.clone();
+            async move {
+                sc_config::clear_brand_icon(&catalog).await?;
+                Ok(HandlerResponse::ok(
+                    crate::branding::branding_json(&catalog).await?,
+                ))
+            }
+        }
+    });
+
     // Settings → System: which build this is, its database, and what the
     // process is doing to the machine (`crate::system`).
     reg.handle(sc_api::handler_ids::GET_SYSTEM_INFO, {
