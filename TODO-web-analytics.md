@@ -1,8 +1,9 @@
 # Saltcorn v2 — Visits & conversions: first-party analytics and ad conversions (milestones WA1–WA10)
 
-**Status: in progress.** WA1 (the core seams), WA2 (collection, identity and consent) and WA3
+**Status: in progress.** WA1 (the core seams), WA2 (collection, identity and consent), WA3
 (conversions recorded, attributed, queued, delivered through adapters, and retracted), WA4 (the Meta
-adapter, with destination health) and WA5 (the Google adapter) are implemented; WA9 onwards is not.
+adapter, with destination health), WA5 (the Google adapter) and WA6 (reporting) are implemented; WA9,
+WA7 and WA10 are not.
 
 A bundled module for the commercial case: **paid ads drive visitors to an application, some of them
 convert, and the conversion is reported back to the ad platform so it can optimise toward the ads
@@ -619,23 +620,25 @@ needed.*
 
 # WA6 — Reporting
 
-- [ ] WA6.1 `sc_analytics::visits` (beside `ab`): datasets and two dashboards, **Traffic** and
-  **Conversions**, made once and found by name afterwards. The application is a cross-filter.
-- [ ] WA6.2 Traffic: visitors, page views, sessions, bounce rate, engaged time; over time; pages,
+- [x] WA6.1 `sc_analytics::visits` (beside `ab`): datasets and two dashboards, **Traffic** and
+  **Conversions**, made once and found by name afterwards. The application is a cross-filter. *(Done.)*
+- [x] WA6.2 Traffic: visitors, page views, sessions, bounce rate, engaged time; over time; pages,
   entry pages, referrers, campaigns, countries, devices, events; live visitors (the `table_changes`
-  stream of `vc_pageviews`).
-- [ ] WA6.3 Conversions: count, revenue, conversion rate; by platform, campaign, ad set / ad group
+  stream of `vc_pageviews`). *(Done: the stream `visits_live`.)*
+- [x] WA6.3 Conversions: count, revenue, conversion rate; by platform, campaign, ad set / ad group
   and ad (from `utm_*`, `utm_id` and the kept URL parameters), by **last click** and by **first
   source**; journeys across applications; a funnel over chosen steps. The ad ids (campaign, ad set
   or ad group, ad) are their own columns, so spend from the ads modules can be joined for cost per
-  conversion and return on ad spend.
-- [ ] WA6.4 Delivery and consent: deliveries by destination and status, match-input coverage
+  conversion and return on ad spend. *(Done. The funnel's steps are
+  formulas of the dataset *Visits: funnel*.)*
+- [x] WA6.4 Delivery and consent: deliveries by destination and status, match-input coverage
   (WA4.5, WA5.6), consent rates by regime and category, and the share of conversions that could not
-  be attributed because advertising was not consented to.
-- [ ] WA6.4a A/B tests (WA9): conversions and revenue by experiment and variant, split by platform,
-  campaign and ad. The existing A/B dashboards stay as they are.
-- [ ] WA6.5 Each application's page links to both dashboards, filtered to it. Tests over a fixture
-  spanning two applications and two platforms.
+  be attributed because advertising was not consented to. *(Done.)*
+- [x] WA6.4a A/B tests (WA9): conversions and revenue by experiment and variant, split by platform,
+  campaign and ad. The existing A/B dashboards stay as they are. *(Done as a third dashboard, joined by
+  visitor id. WA9 is not done.)*
+- [x] WA6.5 Each application's page links to both dashboards, filtered to it. Tests over a fixture
+  spanning two applications and two platforms. *(Done.)*
 
 # WA7 — Integration and documentation
 

@@ -37,6 +37,7 @@ import { api } from "../api";
 import type { Translate } from "../datasets/ops";
 import { T, useT } from "../i18n";
 import { useChanges } from "../panes";
+import { useShell } from "../shell";
 import { carriesPanel, makePanel, newPanelId, readPanelDrag, type Panel, type PanelKind } from "../panels/panel";
 import { FilteredBadge, PanelView, type Applied, type PanelPick } from "../panels/PanelView";
 import type { PickHow } from "../plot/PlotView";
@@ -44,12 +45,16 @@ import { drillConditions, drillDataset, drillDown, drillSpec, drilledPanel } fro
 import { DrillForm } from "./DrillForm";
 import { FilterBar, FilterForm } from "./FilterBar";
 import {
+  LINK_SOURCE,
   MAX_FILTERS,
   REFRESH_CHOICES,
   conditionsFor,
   datasetsOf,
+  readLinks,
+  readLive,
   select,
   selectionOf,
+  selectionsOfLink,
   valueText,
   type Condition,
   type Selected,
@@ -83,6 +88,7 @@ import {
   type Rect,
   type Tile,
 } from "./layout";
+import { followStream } from "./live";
 import { StatCardForm } from "./StatCardForm";
 
 /** Rows left free below the tiles while something is dragged, to drop into. */
@@ -108,8 +114,11 @@ function every(seconds: number, t: Translate): string {
  * took hold, so the drop puts its corner where the corner was shown. */
 type Held = { id: string; w: number; h: number; dx: number; dy: number };
 
-export function DashboardWorkspace({ state: raw, setState, readOnly = false }: WorkspaceProps) {
+export function DashboardWorkspace({ state: raw, setState, readOnly = false, link }: WorkspaceProps) {
   const { t } = useT();
+  const { application } = useShell();
+  const links = useMemo(() => readLinks(raw.links), [raw.links]);
+  const live = JSON.stringify(readLive(raw.live));
   const dashboard = useMemo(() => readDashboard(raw), [raw]);
   const update = useCallback(
     (change: (d: DashboardState) => DashboardState) =>
@@ -144,13 +153,13 @@ export function DashboardWorkspace({ state: raw, setState, readOnly = false }: W
 
   // What is filtering the tiles: selections (not saved), the values picked
   // down each tile's drill path (not saved), the dashboard's own filters.
-  const [selections, setSelections] = useState<Selected[]>([]);
+  const [selections, setSelections] = useState<Selected[]>(() => selectionsOfLink(link));
   const [drilled, setDrilled] = useState<Record<string, unknown[]>>({});
   const filters = useMemo(() => dashboard.filters ?? [], [dashboard.filters]);
   // A selection or a drill-down of a tile that has gone goes with it.
   const ids = dashboard.tiles.map((tile) => tile.id).join(",");
   useEffect(() => {
-    const here = new Set(ids.split(","));
+    const here = new Set([...ids.split(","), LINK_SOURCE]);
     setSelections((s) => (s.every((x) => here.has(x.source)) ? s : s.filter((x) => here.has(x.source))));
     setDrilled((d) => (Object.keys(d).every((k) => here.has(k)) ? d : Object.fromEntries(Object.entries(d).filter(([k]) => here.has(k)))));
   }, [ids]);
@@ -186,6 +195,16 @@ export function DashboardWorkspace({ state: raw, setState, readOnly = false }: W
     return () => window.clearInterval(timer);
   }, [refresh]);
 
+  // Live: the tiles that follow a stream, when an element arrives. Only an
+  // admin may observe one, so an application's users have the timer alone.
+  const [liveTick, setLiveTick] = useState(0);
+  useEffect(() => {
+    const follow = readLive(JSON.parse(live));
+    if (!follow || application) return;
+    return followStream(follow.stream, () => setLiveTick((n) => n + 1));
+  }, [live, application]);
+  const liveTiles = useMemo(() => new Set(readLive(JSON.parse(live))?.tiles ?? []), [live]);
+
   const picked = (tile: Tile) => (pick: PanelPick, how: PickHow) => {
     if (tile.drill && how.by === "click") {
       const down = drillDown(tile.drill, drilled[tile.id] ?? [], pick.picks);
@@ -201,7 +220,7 @@ export function DashboardWorkspace({ state: raw, setState, readOnly = false }: W
     const down = drilled[tile.id] ?? [];
     const panel = tile.drill ? drilledPanel(tile.panel, tile.drill, down) : tile.panel;
     const drill = tile.drill ? drillConditions(tile.id, drillDataset(tile.panel), tile.drill, down) : [];
-    return { panel, conditions: conditionsFor(tile.id, { filters, selections, drill }) };
+    return { panel, conditions: conditionsFor(tile.id, { filters, selections, drill, links }) };
   };
   const tileDatasets = useMemo(() => [...new Set(dashboard.tiles.flatMap((tile) => datasetsOf(tile.panel)))], [dashboard.tiles]);
 
@@ -402,7 +421,7 @@ export function DashboardWorkspace({ state: raw, setState, readOnly = false }: W
               }}
               editDrill={() => setEditing({ kind: "drill", id: tile.id })}
               drawn={drawnWith(tile)}
-              tick={tick}
+              tick={tick + (liveTiles.has(tile.id) ? liveTick : 0)}
               onSelect={picked(tile)}
               down={drilled[tile.id] ?? []}
               goUp={(level) => setDrilled((d) => ({ ...d, [tile.id]: (d[tile.id] ?? []).slice(0, level) }))}

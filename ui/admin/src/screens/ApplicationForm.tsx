@@ -98,6 +98,8 @@ import {
   type AgentRow,
 } from "../agentExposures";
 import { CustomQueries } from "./CustomQueries";
+import { VisitsLinks } from "./VisitsLinks";
+import { VISITS_SCRIPT } from "../visits";
 import { ApplicationTabs } from "./ApplicationViews";
 import { ApplicationTranslations } from "./Translations";
 import { IdentityProviderPanel } from "./IdentityProvider";
@@ -145,6 +147,12 @@ function cspSuggestionsOf(listing: ListModulesResponse): CspSuggestion[] {
   return listing.modules.flatMap((m) =>
     m.csp_sources.map((s) => ({ ...s, module: m.name })),
   );
+}
+
+/** The page scripts an application was saved with. */
+function storedPageScripts(app: AppItem): string[] {
+  const keys = attributesOf(app.attributes).page_scripts;
+  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string") : [];
 }
 
 /** An application's attributes as an object, whatever was stored. */
@@ -1284,6 +1292,9 @@ export function ApplicationForm({
                   <T text="Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change." />
                 </Form.Text>
               </Form.Group>
+            )}
+            {stored && storedPageScripts(stored).includes(VISITS_SCRIPT) && (
+              <VisitsLinks app={stored.id} />
             )}
           </>
         );

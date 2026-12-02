@@ -15845,6 +15845,46 @@ retraction). One is held back while another delivery of that conversion to that 
 because an adjustment that matches nothing is a new conversion. It is also `skipped` if the visitor has
 refused advertising since, as it would send the click id again.
 
+#### Reporting (WA6)
+
+A dataset cannot read inside a JSON field or turn a time into its day. So `plugins/visits/reporting.js`
+writes what reports group by as plain, nullable fields when a row is made: the UTC `day`; a page view's
+source and ad ids; a conversion's last click (`last_*`), first source (`first_*`), `landing_site`,
+`regime` and `attribution` (`ad_click`, `other`, `no_consent`, `no_visitor`); and a sent delivery's
+`with_*`. The ad ids come from the platforms' URL parameters, then `utm_id`, then `utm_term` and
+`utm_content` when they are all digits. `fill` writes the fields of older rows, in the background of the
+retention service.
+
+**`sc_analytics::visits`** makes the datasets and the dashboards *Visits: traffic*, *Visits:
+conversions* and, where `astro_exposures` exists, *Visits: A/B tests*. Each is found by name and never
+changed afterwards. Choices that are not obvious:
+- Conversions leave out rows with a `kind` (funnel events). Revenue is 0 once retracted, else the restated
+  value, and every table of it has a column per currency.
+- A session is one row, aggregated from its page views. It belongs to the application it started on.
+- The conversion rate is per session, so a conversion with no session is counted but is in no rate.
+- The session id is `session_id` in the datasets: `session` is a reserved name in a formula.
+- The funnel is a union of page views, events and conversions, with a first time per step (`at_n`) and
+  ordered `step_n_*` columns. An admin chooses steps by changing the `at_n` formulas.
+- The A/B dashboard joins exposures to conversions by visitor id, within 7 days. It reads what exists
+  before WA9.
+
+**Filters across datasets.** A dashboard's state may have `links`, groups of `{dataset, column}` that hold
+the same thing. The Analytics UI sends the rest of a condition's group as `also`, and
+`crossfilter::target_column` uses it. The address `#/w/<id>?filter=<conditions>` opens a dashboard with
+unsaved selections.
+
+**Live visitors.** The state's `live: {stream, tiles}` redraws those tiles, at most every 5 s, when an
+element arrives on the stream's observe socket (admins only; the timer still draws for others). The
+server makes the stream `visits_live`: `table_changes` on `vc_pageviews`, inserts, key only, no role. The
+observe socket now counts as a watcher of a `table_changes` stream.
+
+**Links** (WA6.5). `POST /api/applications/{id}/visits-dashboards` makes what is missing and answers the
+dashboards with the condition for that application. Saving an application with the page script on also
+makes them; a failure there is only logged.
+
+In dataset formulas, date and timestamp columns now have a known kind, so `created_at >= new Date(…)`
+translates (it was an error), and the whole numbers of `x ? 1 : 0` are typed for Postgres.
+
 ### 15.2 Python: one interpreter, code bodies and plugin modules (`sc-python`)
 
 The second adapter. It is small for a reason that is structural rather than lucky: the JavaScript

@@ -27,7 +27,8 @@
 // - `delivery.js`: the service that sends the outbox (WA3.5), through `adapters.js`.
 // - `meta.js`: Meta's Conversions API (WA4), with `health.js` and `page.js`: how each destination
 //   is doing, on its row and on a page for admins;
-// - `google.js`: Google's Data Manager API (WA5).
+// - `google.js`: Google's Data Manager API (WA5);
+// - `reporting.js`: the plain fields the Analytics UI's dashboards read (WA6).
 
 "use strict";
 

@@ -10,6 +10,7 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
+tokio = { workspace = true, features = ["sync"] }
 sc-error.workspace = true
 sc-query.workspace = true
 sc-types.workspace = true
@@ -37,7 +38,6 @@ statrs.workspace = true
 [dev-dependencies]
 sc-db-postgres.workspace = true
 sc-test-harness.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true

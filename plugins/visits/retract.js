@@ -40,7 +40,7 @@ async function queueAdjustment(db, delivery, kind, adjustment, at) {
     if (existing.status === "accepted" && existing.next_check) values.next_attempt = existing.next_check;
     await db.vc_deliveries.where({ id: existing.id }).update(values);
   } else {
-    await db.vc_deliveries.insert({ ...key, ...values, created_at: at });
+    await db.vc_deliveries.insert({ ...key, ...values, created_at: at, day: at.slice(0, 10) });
   }
 }
 

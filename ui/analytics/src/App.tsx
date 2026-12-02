@@ -264,7 +264,7 @@ function Page({ route: asked }: { route: Route }) {
     case "home":
       return application?.mode === "fixed" ? <FixedHome /> : <Home />;
     case "workspace":
-      return <WorkspaceFrame id={route.id} key={route.id} />;
+      return <WorkspaceFrame id={route.id} link={route.filter} key={`${route.id}:${route.filter ?? ""}`} />;
     case "dataset":
       return <DatasetPage id={route.id} back={route.back} key={route.id} />;
     case "newDataset":

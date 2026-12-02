@@ -682,7 +682,12 @@ impl Stage {
         for c in self.cols.iter().filter(|c| !c.hidden) {
             table = match &c.key {
                 Some(k) => table.key_field(&c.name, &k.table, &k.field),
-                None => table.field(&c.name),
+                None => match c.ty {
+                    // A formula compares a point in time with `new Date(…)`.
+                    ColType::Date => table.typed_field(&c.name, sc_expr::FieldKind::Date),
+                    ColType::Timestamp => table.typed_field(&c.name, sc_expr::FieldKind::Timestamp),
+                    _ => table.field(&c.name),
+                },
             };
         }
         // Whose rows these are, which is what `Ↄ` needs: a table's,
@@ -1054,9 +1059,15 @@ impl Compiler<'_> {
     fn calculated(&self, mut stage: Stage, c: &CalculatedOp) -> Result<Stage> {
         let name = column_name(&c.name, "the new column")?;
         let t = self.translate(&mut stage, &c.formula, false, true)?;
+        // Nothing but placeholders (`x ? 1 : 0`): Postgres would take them for
+        // text.
+        let mut expr = t.expr;
+        if Formula::parse(&c.formula).is_ok_and(|f| chooses_integers(f.ast())) {
+            type_chosen(&mut expr);
+        }
         stage.put(Col {
             name,
-            expr: t.expr,
+            expr,
             ty: t.ty,
             key: t.key,
             hidden: false,
@@ -2940,6 +2951,38 @@ fn cast(expr: Expr, ty: ColType) -> Expr {
     Expr::Cast {
         expr: Box::new(expr),
         type_name: ty.sql_type().to_owned(),
+    }
+}
+
+/// Whether `ast` is a conditional whose every value is a whole number written
+/// out.
+fn chooses_integers(ast: &sc_expr::Ast) -> bool {
+    fn integer(ast: &sc_expr::Ast) -> bool {
+        match ast {
+            sc_expr::Ast::Num(n) => n.fract() == 0.0 && n.abs() < 1e15,
+            other => chooses_integers(other),
+        }
+    }
+    matches!(ast, sc_expr::Ast::Cond { cons, alt, .. } if integer(cons) && integer(alt))
+}
+
+/// Give the literals a conditional chooses between their type.
+fn type_chosen(expr: &mut Expr) {
+    match expr {
+        Expr::Case {
+            arms, else_result, ..
+        } => {
+            for arm in arms {
+                type_chosen(&mut arm.then);
+            }
+            if let Some(e) = else_result {
+                type_chosen(e);
+            }
+        }
+        Expr::Lit(value @ (Value::Int(_) | Value::Float(_))) => {
+            *expr = typed(value.clone(), ColType::Int);
+        }
+        _ => {}
     }
 }
 

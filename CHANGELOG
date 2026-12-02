@@ -2,6 +2,29 @@
 
 Changes in reverse chronological order.
 
+## Visits & conversions: reports (TODO-web-analytics WA6)
+
+Two dashboards in the Analytics UI, **Visits: traffic** and **Visits: conversions**, cover every
+application of the instance. With the Astro module there is a third, **Visits: A/B tests**. The visits
+module's tables gain nullable fields, added when it loads. Older rows are filled in in the background.
+
+- **Fields to report on.** `plugins/visits/reporting.js` writes the day, the source, the ad ids and why a
+  conversion is or is not tied to an ad as plain fields.
+- **Datasets and dashboards (WA6.1–WA6.4a, `sc_analytics::visits`).** Made once, found by name, and the
+  admin's after that. Funnel events and refunds are not counted as conversions, and currencies are never
+  added together. The existing A/B dashboards are unchanged.
+- **Filters across datasets.** A dashboard can say which columns of its datasets hold the same thing
+  (`links`), so a click on an application filters tiles of every dataset.
+- **Live visitors (WA6.2).** A tile follows the new stream `visits_live`. The admin's Observe socket now
+  receives a `table_changes` stream's rows when nobody else watches the table. Before, it showed none.
+- **Links (WA6.5).** An application's page links to the dashboards, filtered to it (`visitsDashboards`).
+  `#/w/<id>?filter=…` opens any dashboard filtered.
+- **Dataset formulas.** A date or timestamp column can be compared with `new Date(…)`, which was an
+  error. On Postgres, a total of a column such as `x ? 1 : 0` no longer fails.
+- **Tests.** `visits_reports.rs`: two applications and two platforms, on Postgres and SQLite. Also
+  `reporting.test.mjs`, `live.test.ts`, `filters.test.ts`, `visits.test.ts`, and the observe socket in
+  `app_live_changes.rs`.
+
 ## Visits & conversions: conversions are sent to Google (TODO-web-analytics WA5)
 
 Conversions now reach Google Ads through Google's Data Manager API, with no Google tag on any page.

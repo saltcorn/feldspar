@@ -19,6 +19,10 @@
 //!   it filters by its key). Two such columns are a choice this does not make
 //!   for the person, unless one has the condition's column's name.
 //!
+//! - **a dataset the dashboard linked to it** ([`Condition::also`]): the dashboard
+//!   says which columns of its datasets hold the same thing (the application's
+//!   name, the day), and a condition on one is a condition on the others.
+//!
 //! Everything else is left alone, with a sentence saying why, so the dashboard
 //! can say which tiles a filter does not reach.
 //!
@@ -51,6 +55,8 @@ pub const FILTER_OP: &str = "_fd_dashboard_filter";
 pub const MAX_CONDITIONS: usize = 50;
 /// The most values one condition lists.
 pub const MAX_VALUES: usize = 1_000;
+/// The most other datasets one condition is linked to.
+pub const MAX_LINKED: usize = 100;
 /// The longest a condition's id may be.
 const MAX_ID: usize = 200;
 
@@ -71,6 +77,19 @@ pub struct Condition {
     /// The range kept, for a brush or a bin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<Range>,
+    /// The columns of other datasets that hold the same thing, as the
+    /// dashboard linked them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<LinkedColumn>,
+}
+
+/// A column of a dataset, as a dashboard links it to others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedColumn {
+    /// The dataset.
+    pub dataset: DatasetId,
+    /// Its column.
+    pub column: String,
 }
 
 /// A range of a column's values. Either end may be open.
@@ -107,6 +126,12 @@ impl Condition {
         }
         if self.column.as_deref().is_some_and(|c| c.trim().is_empty()) {
             return refuse("names its column");
+        }
+        if self.also.len() > MAX_LINKED {
+            return refuse(&format!("is linked to at most {MAX_LINKED} columns"));
+        }
+        if self.also.iter().any(|l| l.column.trim().is_empty()) {
+            return refuse("names each column it is linked to");
         }
         match (&self.values, &self.range) {
             (Some(values), None) => {
@@ -382,6 +407,16 @@ fn target_column(
     let ty_of = |name: &str| to.shape.column(name).map_or(ColType::Unknown, |c| c.ty);
     if from.id == to.id {
         return Ok((column.clone(), ty_of(&column)));
+    }
+    if let Some(linked) = c.also.iter().find(|l| l.dataset == to.id) {
+        return if to.shape.column(&linked.column).is_some() {
+            Ok((linked.column.clone(), ty_of(&linked.column)))
+        } else {
+            Err(Error::invalid(format!(
+                "`{}` is no longer a column of `{}`",
+                linked.column, to.name
+            )))
+        };
     }
     let Some(table) = identifies(from.shape, &column) else {
         return Err(Error::invalid(format!(

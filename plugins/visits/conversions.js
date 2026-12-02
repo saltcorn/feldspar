@@ -32,6 +32,7 @@ const crypto = require("node:crypto");
 const { DEFAULT_CONSENT_DAYS, permissions } = require("./consent.js");
 const { pathPattern } = require("./exclusions.js");
 const { visitorRegime } = require("./regions.js");
+const { conversionFields, dayOf } = require("./reporting.js");
 const { firstSourceOf } = require("./sources.js");
 
 /**
@@ -341,6 +342,7 @@ async function queueDeliveries(db, conversion, clicks, now) {
       next_attempt: skip ? null : at,
       last_error: skip,
       created_at: at,
+      day: dayOf(now),
     };
     try {
       queued.push(await db.vc_deliveries.insert(row));
@@ -422,6 +424,7 @@ async function recordConversion(db, settings, input) {
     hashed: consent.advertising ? hashIdentifiers({ email, phone: input.phone, externalId: userId ? `user:${userId}` : null }, s) : null,
     created_at: new Date(now).toISOString(),
   };
+  Object.assign(row, await conversionFields(db, row));
   const stored = await insertConversion(db, row);
   if (!stored.inserted) {
     return { conversion: stored.row.id, duplicate: true, visitor: Boolean(stored.row.visitor), attributed: [], deliveries: 0 };

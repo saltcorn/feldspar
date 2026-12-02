@@ -36,6 +36,7 @@ const { excluded } = require("./exclusions.js");
 const { cookieIdentity, cookielessIdentity } = require("./identity.js");
 const { visitorRegime } = require("./regions.js");
 const { dayJustTurned, resolveSession, timeoutOf } = require("./sessions.js");
+const { dayOf, pageviewFields } = require("./reporting.js");
 const { deviceOf } = require("./useragent.js");
 const { DEFAULT_DOWNLOADS } = require("./pagescript.js");
 const { CONVERSION_NAME, consentUnder, isBrowserConversion, recordConversion, recordFunnel } = require("./conversions.js");
@@ -201,6 +202,7 @@ async function pageview(req, ctx, body, now) {
       region: regionOf(where),
       method: "gpc",
       created_at: new Date(now).toISOString(),
+      day: dayOf(now),
     });
     cookies[CONSENT_COOKIE] = { value: consentValue(choice), max_age: consentSeconds(settings) };
     ({ where, consent, allowed } = situation(req, body, settings, choice));
@@ -249,6 +251,7 @@ async function pageview(req, ctx, body, now) {
     entry: session.entry,
     created_at: new Date(now).toISOString(),
   };
+  Object.assign(row, pageviewFields(row));
   const stored = await insertOnce(db.vc_pageviews, { page_id: id }, row);
   // A page view sent twice is one page view, in the session it was first stored in.
   payload.session = stored.row.session;
@@ -292,6 +295,7 @@ async function consentBeacon(req, ctx, body, now) {
     region: regionOf(where),
     method: body.method === "api" ? "api" : "banner",
     created_at: new Date(now).toISOString(),
+    day: dayOf(now),
   });
   // What the landing page carried, held by the script until now: the visitor's first source, and
   // with advertising allowed, the click ids.
@@ -378,6 +382,7 @@ async function event(req, ctx, body, now) {
     currency: /^[A-Z]{3}$/.test(currency) ? currency : null,
     path: row.path,
     created_at: new Date(now).toISOString(),
+    day: dayOf(now),
   });
   if (CONVERSION_NAME.test(name) && (await isBrowserConversion(ctx.db, ctx.configuration, name))) {
     await browserConversion(req, ctx, row, stored, now);

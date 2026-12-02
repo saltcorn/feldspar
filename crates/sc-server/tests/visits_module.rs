@@ -60,16 +60,16 @@ const HOOK: &str = "/_feldspar/hooks/visits/e";
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
                   Chrome/131.0 Safari/537.36";
 
-enum Backend {
+pub enum Backend {
     Postgres,
     Sqlite,
 }
 
-struct Server {
+pub struct Server {
     router: Router,
     /// The admin's cookies.
     admin: HashMap<String, String>,
-    catalog: Arc<Catalog>,
+    pub catalog: Arc<Catalog>,
     dispatcher: Arc<TriggerDispatcher>,
     root: PathBuf,
     modules: Arc<ModuleServices>,
@@ -86,7 +86,7 @@ impl Drop for Server {
 
 impl Server {
     /// A table's rows, read as the module's admin would.
-    async fn rows(&self, table: &str) -> Vec<Value> {
+    pub async fn rows(&self, table: &str) -> Vec<Value> {
         let rows = self
             .dispatcher
             .run_code(
@@ -105,7 +105,7 @@ impl Server {
     }
 
     /// Run a code body as the system, and answer what it returns.
-    async fn code(&self, body: &str) -> Value {
+    pub async fn code(&self, body: &str) -> Value {
         self.dispatcher
             .run_code(
                 &self.catalog,
@@ -156,7 +156,7 @@ impl Server {
     }
 
     /// An admin API call.
-    async fn admin(&self, method: &str, path: &str, body: Option<Value>) -> Answer {
+    pub async fn admin(&self, method: &str, path: &str, body: Option<Value>) -> Answer {
         send(
             &self.router,
             method,
@@ -295,7 +295,7 @@ impl Server {
 
 /// A server with the module installed and `apps` saved and mounted, each with the page scripts
 /// it names switched on (`v`, `consent`). The loopback address is a trusted proxy.
-async fn setup(
+pub async fn setup(
     backend: Backend,
     tag: &str,
     apps_with: &[(&str, &[&str])],

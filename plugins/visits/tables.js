@@ -12,6 +12,19 @@
 
 const ADMIN = { min_role_read: 1, min_role_write: 1 };
 
+// What reports read (WA6, `reporting.js`), as plain fields: a dataset cannot look inside JSON.
+const DAY = { name: "day", type: "date", label: "Day", description: "The UTC day" };
+const origin = (prefix, words) => [
+  { name: `${prefix}platform`, type: "text", label: `${words}platform`, description: "The ad platform, for a visit from an ad" },
+  { name: `${prefix}source`, type: "text", label: `${words}source` },
+  { name: `${prefix}medium`, type: "text", label: `${words}medium` },
+  { name: `${prefix}campaign`, type: "text", label: `${words}campaign` },
+  { name: `${prefix}campaign_id`, type: "text", label: `${words}campaign id`, description: "The platform's id of the campaign" },
+  { name: `${prefix}adgroup_id`, type: "text", label: `${words}ad group id`, description: "The platform's id of the ad group (Google) or ad set (Meta)" },
+  { name: `${prefix}ad_id`, type: "text", label: `${words}ad id`, description: "The platform's id of the ad" },
+];
+const matchedWith = (name, label) => ({ name, type: "int", label, description: "1 or 0, once sent; empty when the platform does not take it" });
+
 const tables = [
   {
     name: "vc_visitors",
@@ -107,6 +120,8 @@ const tables = [
       { name: "engaged_ms", type: "int", label: "Engaged time (ms)" },
       { name: "scroll_pct", type: "int", label: "Scroll depth (%)" },
       { name: "created_at", type: "timestamp", label: "Viewed" },
+      DAY,
+      ...origin("", "Origin: "),
     ],
     indexes: [["created_at"], ["site", "created_at"], ["session", "created_at"], ["visitor", "created_at"], ["identity", "created_at"]],
     ...ADMIN,
@@ -126,6 +141,7 @@ const tables = [
       { name: "currency", type: "text", label: "Currency" },
       { name: "path", type: "text", label: "Path" },
       { name: "created_at", type: "timestamp", label: "Happened" },
+      DAY,
     ],
     indexes: [["created_at"], ["name", "created_at"], ["session"]],
     ...ADMIN,
@@ -147,6 +163,7 @@ const tables = [
         description: "banner (the module's own), api (a site's consent manager calling consent()) or gpc (Global Privacy Control)",
       },
       { name: "created_at", type: "timestamp", label: "Chosen" },
+      DAY,
     ],
     indexes: [["visitor", "created_at"], ["created_at"]],
     ...ADMIN,
@@ -231,6 +248,19 @@ const tables = [
         label: "Restated value",
         description: "What it is worth after a partial refund, as Retract conversion restated it",
       },
+      DAY,
+      ...origin("last_", "Last click: "),
+      ...origin("first_", "First visit: "),
+      { name: "landing_site", type: "text", label: "Landed on", description: "The application the ad click, or else the session, landed on" },
+      { name: "regime", type: "text", label: "Regime", description: "opt_in, opt_out or none, when it was recorded" },
+      {
+        name: "attribution",
+        type: "text",
+        label: "Attributed",
+        description:
+          "ad_click; other (no ad click of theirs); no_consent (advertising was not allowed, so no click " +
+          "was kept); no_visitor (it is not known whose visit it was)",
+      },
     ],
     unique: [["name", "order_ref"]],
     indexes: [["created_at"], ["visitor", "created_at"], ["user_id"], ["session"]],
@@ -313,6 +343,12 @@ const tables = [
       { name: "request_index", type: "int", label: "Place in the request", description: "Counted from 0" },
       { name: "next_check", type: "timestamp", label: "Next check", description: "When the platform is next asked what became of an accepted one" },
       { name: "created_at", type: "timestamp", label: "Queued" },
+      DAY,
+      matchedWith("with_click", "With a click id"),
+      matchedWith("with_browser_id", "With a browser id"),
+      matchedWith("with_address", "With an address and user agent"),
+      matchedWith("with_email", "With an email"),
+      matchedWith("with_phone", "With a phone"),
     ],
     unique: [["conversion", "destination", "kind"]],
     indexes: [["status", "next_attempt"], ["status", "next_check"], ["destination", "created_at"]],

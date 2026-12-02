@@ -276,6 +276,7 @@ export type DeleteApplicationResponse = { deleted: boolean; agent?: string | nul
 export type BuildApplicationQuery = { quick?: boolean };
 export type BuildApplicationResponse = { built: boolean; git_repo: boolean; log: string; checks?: Array<{ id: string; checklist: string; checklist_name: string; status: string }> | null };
 export type DeepCleanApplicationResponse = { built: boolean; git_repo: boolean; log: string; checks?: Array<{ id: string; checklist: string; checklist_name: string; status: string }> | null };
+export type VisitsDashboardsResponse = { dashboards: Array<{ kind: string; name: string; workspace: string; filter: unknown }> };
 export type BuildApplicationTargetResponse = { target: string; label: string; status: string; build_host?: string | null; store: string; log_path: string; started_at: string; finished_at?: string | null; artifact?: string | null; size?: number | null; log?: string | null; error?: string | null };
 export type RunApplicationTargetOperationRequest = { config: unknown };
 export type RunApplicationTargetOperationResponse = { message: string; store: string; files: Array<string>; git_repo: boolean; settings: unknown };
@@ -813,6 +814,7 @@ export interface ApiClient {
   deleteApplication(id: string): Promise<DeleteApplicationResponse>;
   buildApplication(id: string, query?: BuildApplicationQuery): Promise<BuildApplicationResponse>;
   deepCleanApplication(id: string): Promise<DeepCleanApplicationResponse>;
+  visitsDashboards(id: string): Promise<VisitsDashboardsResponse>;
   buildApplicationTarget(id: string, target: string): Promise<BuildApplicationTargetResponse>;
   runApplicationTargetOperation(id: string, target: string, operation: string, body: RunApplicationTargetOperationRequest): Promise<RunApplicationTargetOperationResponse>;
   getApplicationTargetBuild(id: string, target: string): Promise<GetApplicationTargetBuildResponse>;
@@ -2679,6 +2681,14 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("deepCleanApplication", res);
       return (await res.json()) as DeepCleanApplicationResponse;
+    },
+    async visitsDashboards(id) {
+      const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/visits-dashboards`, {
+        method: "POST",
+        headers: requestHeaders("POST", false),
+      });
+      if (!res.ok) throw await clientError("visitsDashboards", res);
+      return (await res.json()) as VisitsDashboardsResponse;
     },
     async buildApplicationTarget(id, target) {
       const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/targets/${encodeURIComponent(target)}/build`, {

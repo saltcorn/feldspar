@@ -36,6 +36,7 @@
 
 const { PLATFORMS, clearMatching, kindOf, mappingKind } = require("./conversions.js");
 const { adapterFor } = require("./adapters.js");
+const { matchedFields } = require("./reporting.js");
 const { healthOf } = require("./health.js");
 
 const DAY_MS = 86400 * 1000;
@@ -474,7 +475,7 @@ async function deliver(db, { now = Date.now(), adapters, log } = {}) {
         const attempts = delivery.attempts + 1;
         if (result && result.status === "sent") {
           reached = true;
-          await final(delivery, "sent", null, { attempts, sent_at: iso(now), response: result.response === undefined ? null : result.response });
+          await final(delivery, "sent", null, { attempts, sent_at: iso(now), response: result.response === undefined ? null : result.response, ...matchedFields(result.response) });
         } else if (result && result.status === "accepted") {
           reached = true;
           const values = {
@@ -487,6 +488,7 @@ async function deliver(db, { now = Date.now(), adapters, log } = {}) {
             request_index: result.index,
             next_check: iso(now + CHECK_FIRST_MS),
             response: result.response === undefined ? null : result.response,
+            ...matchedFields(result.response),
           };
           await settle(delivery, values, "accepted");
         } else if (result && result.status === "failed") {

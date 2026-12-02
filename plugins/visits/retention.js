@@ -19,6 +19,7 @@
 const { DEFAULT_CONSENT_DAYS } = require("./consent.js");
 const { CLICK_RETENTION_DAYS } = require("./clicks.js");
 const { dayOf, secretFor } = require("./identity.js");
+const { fill } = require("./reporting.js");
 
 /** Rows deleted per call. */
 const BATCH = 500;
@@ -136,6 +137,13 @@ async function start(ctx) {
     if (!stopped) timer = setTimeout(run, INTERVAL_MS);
   };
   await run();
+  // Rows from before the fields reports read: in the background, since there may be many.
+  fill(ctx.db, () => stopped).then(
+    (filled) => {
+      if (Object.values(filled).some((n) => n)) ctx.log(`visits: filled in the report fields of ${JSON.stringify(filled)}`);
+    },
+    (e) => ctx.log.error(`visits: filling in the report fields: ${(e && e.stack) || e}`),
+  );
   return async () => {
     stopped = true;
     if (timer) clearTimeout(timer);

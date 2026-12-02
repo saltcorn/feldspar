@@ -67,6 +67,11 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
     });
 
     reg.handle(
+        sc_api::handler_ids::VISITS_DASHBOARDS,
+        typed(state, visits_dashboards),
+    );
+
+    reg.handle(
         sc_api::handler_ids::BUILD_APPLICATION,
         typed(state, build_application),
     );
@@ -1474,6 +1479,7 @@ pub(crate) async fn create_application(
         }
     }
     serve_new_application(&apps, &app, &mut body).await;
+    crate::visits::ensure_for_saved(&catalog, &apps, &app).await;
     Ok(HandlerResponse::ok(body).with_status(201))
 }
 
@@ -1537,7 +1543,24 @@ pub(crate) async fn update_application(
         }
     }
     refresh_mounted_app(&apps, &app, &mut body).await;
+    crate::visits::ensure_for_saved(&catalog, &apps, &app).await;
     Ok(HandlerResponse::ok(body))
+}
+
+/// The `visitsDashboards` endpoint.
+pub(crate) async fn visits_dashboards(
+    state: HandlerState,
+    ctx: HandlerCtx<Admin>,
+    _body: Json,
+) -> Result<HandlerResponse> {
+    let HandlerState { catalog, apps } = state;
+    let id = parse_app_id(ctx.path_param("id")?)?;
+    let app = load_application(&catalog, id)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("no application with id {id}")))?;
+    Ok(HandlerResponse::ok(
+        crate::visits::links(&catalog, &apps, &app).await?,
+    ))
 }
 
 /// The `buildApplication` endpoint.

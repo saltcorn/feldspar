@@ -97,6 +97,7 @@ mod page_scripts;
 mod location;
 // The visitor cookie, host-only or shared (TODO-web-analytics WA1.7, WA1.8).
 mod visitor;
+mod visits;
 mod posterior;
 mod raw_routes;
 mod reload;

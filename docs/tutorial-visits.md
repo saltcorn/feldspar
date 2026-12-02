@@ -233,6 +233,23 @@ visitor has since refused advertising.
 The click id, the time, the value, the order, that the visitor allowed advertising, and the email and
 phone as hashes. Google is not told the page, the address or the browser.
 
+## 7 — Read the reports
+
+Open the application's page. With the visits script on, it links to **Traffic** and **Conversions**,
+filtered to that application. With the Astro module installed there is also **A/B tests**. Remove the
+filter in the bar at the top to see all applications together.
+
+- **Filter by clicking.** A click on an application, a day or a campaign filters the other tiles that
+  have it.
+- **Last click and first source.** Conversions are shown credited both ways.
+- **Ad ids.** Campaign, ad group or ad set, and ad ids are columns of *Visits: conversions*. Join your ad
+  spend to them in the Dataset editor for the cost per conversion.
+- **Your own funnel.** Open the dataset *Visits: funnel* and change the formulas of `at_1`, `at_2` and
+  `at_3`. For example, `step === "page" && path === "/pricing" ? created_at : null`.
+- **They are yours.** The dashboards are made once. Change them as you like; updates leave them alone.
+
+Days are UTC. Amounts in different currencies are never added together.
+
 ## Things that trip people up
 
 - **"This module may not reach datamanager.googleapis.com".** The module was installed before it could

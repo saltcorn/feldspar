@@ -245,6 +245,9 @@ pub(crate) async fn observe(
 
     let (mut sender, mut receiver) = socket.split();
 
+    // A `table_changes` stream is handed writes only while somebody watches it.
+    let _watch = hub.watch_changes(&running);
+
     // Replay and subscription in one step, under the ring's lock: taking them
     // separately would either lose every element published in between or show
     // some of them twice.

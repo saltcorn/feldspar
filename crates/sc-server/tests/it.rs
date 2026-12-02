@@ -332,5 +332,7 @@ mod tutorial_workflows;
 mod view_app;
 #[path = "visits_module.rs"]
 mod visits_module;
+#[path = "visits_reports.rs"]
+mod visits_reports;
 #[path = "workflow_admin_api.rs"]
 mod workflow_admin_api;

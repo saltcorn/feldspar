@@ -38,6 +38,7 @@ pub mod selection;
 pub mod simulate;
 pub mod stats;
 pub mod tools;
+pub mod visits;
 mod workspace;
 
 pub use workspace::{

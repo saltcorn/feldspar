@@ -8,9 +8,12 @@ import {
   describe as describeCondition,
   featurePicks,
   readFilters,
+  readLinks,
+  readLive,
   readRefresh,
   select,
   selectionOf,
+  selectionsOfLink,
   wire,
   type Selected,
 } from "./filters";
@@ -142,5 +145,34 @@ describe("a dashboard's filters", () => {
     expect(inputKind({ name: "on", type: "date" })).toBe("date");
     expect(inputKind({ name: "category", type: "text" })).toBe("values");
     expect(inputKind({ name: "outline", type: "geometry" })).toBeNull();
+  });
+});
+
+describe("links between datasets (WA6)", () => {
+  const links = readLinks([
+    [
+      { dataset: "views", column: "site" },
+      { dataset: "sales", column: "application" },
+    ],
+    [{ dataset: "alone", column: "x" }],
+    "junk",
+  ]);
+
+  it("sends a condition with the columns linked to its own", () => {
+    expect(links.length).toBe(1);
+    const site: Selected = { id: "s", dataset: "views", column: "site", values: ["blog"], source: "a", by: "click" };
+    const other: Selected = { ...site, id: "o", column: "path" };
+    const sent = conditionsFor("b", { filters: [], selections: [site, other], links });
+    expect(sent[0].also).toEqual([{ dataset: "sales", column: "application" }]);
+    expect("also" in sent[1]).toBe(false);
+  });
+
+  it("reads the conditions an address came with, and what is live", () => {
+    const raw = JSON.stringify([{ id: "link:site", dataset: "views", column: "site", values: ["blog"] }]);
+    expect(selectionsOfLink(raw)[0]).toMatchObject({ source: "link", values: ["blog"] });
+    expect(selectionsOfLink("{broken")).toEqual([]);
+    expect(selectionsOfLink(undefined)).toEqual([]);
+    expect(readLive({ stream: "s", tiles: ["live", 3] })).toEqual({ stream: "s", tiles: ["live"] });
+    expect(readLive({ stream: 1 })).toBeNull();
   });
 });
