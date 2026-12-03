@@ -8,6 +8,8 @@
 
 "use strict";
 
+const { PLACEMENTS } = require("./checks.js");
+
 const ADMIN = { min_role_read: 1, min_role_write: 1 };
 
 const text = (name, label, description) => ({ name, type: "text", label, ...(description ? { description } : {}) });
@@ -31,6 +33,20 @@ const THUMBNAIL_FOLDER = "thumbnails";
 
 /** What an upload of a file to an ad account (`ma_media_uploads.status`) goes through. */
 const UPLOAD_STATES = ["wanted", "uploading", "processing", "ready", "failed"];
+
+/** Meta's six outcome objectives, which a launch's campaign has one of (MA6.1). */
+const OBJECTIVES = ["OUTCOME_AWARENESS", "OUTCOME_TRAFFIC", "OUTCOME_ENGAGEMENT", "OUTCOME_LEADS", "OUTCOME_APP_PROMOTION", "OUTCOME_SALES"];
+
+/** Meta's special ad categories, which restrict targeting. */
+const SPECIAL_AD_CATEGORIES = ["HOUSING", "EMPLOYMENT", "CREDIT", "ISSUES_ELECTIONS_POLITICS", "FINANCIAL_PRODUCTS_SERVICES"];
+
+/** What a launch goes through: made and checked as a draft (MA6), approved, published paused and
+ * turned on (MA7). */
+const LAUNCH_STATES = ["draft", "approved", "publishing", "published", "failed", "live", "ended"];
+
+/** The most texts of each kind an ad gives Meta to combine, and the most pictures. */
+const MAX_TEXTS = 5;
+const MAX_MEDIA = 10;
 
 /** The kinds of asset in `ma_assets`. */
 const ASSET_KINDS = ["page", "instagram", "dataset"];
@@ -126,7 +142,7 @@ const tables = [
     fields: [
       { name: "name", type: "text", required: true, unique: true, label: "Name" },
       text("contact", "Contact", "Who to ask, and how"),
-      { name: "currency", type: "text", label: "Currency", description: "The limits' currency, like EUR. Limits are not applied to an ad account in another currency" },
+      { name: "currency", type: "text", label: "Currency", description: "The limits' currency, like EUR. Nothing is launched from an ad account in another currency, since the limits could not be applied" },
       cents("monthly_spend_limit", "Monthly spend limit", "The most all of the client's ads may spend in a calendar month"),
       cents("daily_budget_limit", "Daily budget limit", "The largest daily budget of one campaign or ad set"),
       cents("target_cost_per_result", "Target cost per result", "What a result (a sale, a lead) should cost at most"),
@@ -445,6 +461,112 @@ const tables = [
     indexes: [["account", "week"], ["campaign", "week"], ["breakdown", "week"]],
     ...ADMIN,
   },
+  // Launches (MA6): a campaign, its ad sets and its ads as a draft in the module's tables, checked
+  // by the module (the client's limits, the brief's landing page) and by Meta (`validate_only`)
+  // before a person approves it (MA7).
+  {
+    name: "ma_launches",
+    label: "Launches",
+    description:
+      "A new campaign, with its ad sets (Launch ad sets) and ads (Launch ads), as a draft. The launches service checks it against the client's limits " +
+      "whenever it changes, and with Meta when \"Check with Meta\" is ticked. Nothing is sent to Meta to run until a person approves it.",
+    fields: [
+      { name: "name", type: "text", required: true, label: "Name", description: "The campaign's name at Meta" },
+      { name: "client", references: "ma_clients", required: true, label: "Client" },
+      { name: "account", references: "ma_accounts", required: true, label: "Ad account", description: "One of the client's ad accounts" },
+      { name: "objective", type: "text", required: true, label: "Objective", description: `Meta's outcome objective: ${OBJECTIVES.join(", ")}` },
+      { name: "special_ad_categories", type: "json", label: "Special ad categories", description: `For ads about ${SPECIAL_AD_CATEGORIES.join(", ")}; empty for none` },
+      { name: "budget_level", type: "text", required: true, default: "adset", label: "Budget on", description: "campaign (Meta shares it among the ad sets, Advantage+ campaign budget) or adset (each ad set its own)" },
+      cents("daily_budget", "Daily budget", "The campaign's, when the budget is on the campaign"),
+      cents("lifetime_budget", "Lifetime budget", "The campaign's over its schedule, when the budget is on the campaign; needs an end"),
+      text("bid_strategy", "Bid strategy", "The campaign's, when the budget is on the campaign: LOWEST_COST_WITHOUT_CAP (the default), COST_CAP, LOWEST_COST_WITH_BID_CAP or LOWEST_COST_WITH_MIN_ROAS"),
+      time("start_time", "Starts", "Empty: when it is turned on"),
+      time("end_time", "Ends", "Empty: runs until stopped. Needed with a lifetime budget"),
+      { name: "status", type: "text", required: true, default: "draft", label: "Status", description: LAUNCH_STATES.join(", ") },
+      text("held_because", "Held", "Why it cannot leave draft yet, like a brief whose landing page is not published"),
+      { name: "problems", type: "json", label: "Problems", description: "What the module's checks found, here and on its ad sets and ads: errors stop it being approved, warnings do not" },
+      { name: "check_requested", type: "bool", required: true, default: false, label: "Check with Meta", description: "Tick to have Meta check every part of it (creating nothing), and to make previews of its ads" },
+      time("checked_at", "Checked with Meta"),
+      text("check_result", "Meta's check", "What the last check with Meta came to; what Meta objected to is on the row it concerns"),
+      { name: "meta_problems", type: "json", label: "Meta's objections", description: "What Meta said about the campaign at the last check" },
+      { name: "approved_by", references: "users", label: "Approved by" },
+      time("approved_at", "Approved"),
+      text("notes", "Notes"),
+    ],
+    indexes: [["client"], ["account"], ["status"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_launch_adsets",
+    label: "Launch ad sets",
+    description: "The ad sets of a launch: who sees its ads, where, what Meta optimises for, and the budget when it is the ad set's.",
+    fields: [
+      { name: "launch", references: "ma_launches", required: true, label: "Launch" },
+      { name: "name", type: "text", required: true, label: "Name" },
+      { name: "locations", type: "json", label: "Locations", description: 'Meta\'s geo_locations: {"countries": ["DK"]}, or regions, cities and zips by the keys a targeting search gives' },
+      { name: "age_min", type: "int", label: "From age", description: "18 to 65; empty for 18" },
+      { name: "age_max", type: "int", label: "To age", description: "18 to 65; empty for 65 and over" },
+      { name: "genders", type: "json", label: "Genders", description: "[1] men, [2] women; empty for all" },
+      { name: "interests", type: "json", label: "Interests", description: 'Meta\'s interests, as a targeting search gives them: [{"id": "6003107902433", "name": "Football"}]' },
+      { name: "advantage_audience", type: "bool", required: true, default: true, label: "Advantage+ audience", description: "Let Meta reach beyond the ages and interests given when it expects better results" },
+      { name: "placements", type: "json", label: "Placements", description: `Empty for Advantage+ placements (all of them, Meta's choice). Or some of: ${Object.keys(PLACEMENTS).join(", ")}` },
+      text("optimization_goal", "Optimisation goal", "What Meta optimises delivery for; empty for the objective's usual one"),
+      { name: "dataset", references: "ma_assets", label: "Dataset", description: "For sales and leads: the client's dataset that Visits sends conversions to" },
+      text("conversion_event", "Conversion event", "For sales and leads: PURCHASE, LEAD, COMPLETE_REGISTRATION, …"),
+      cents("daily_budget", "Daily budget", "The ad set's, when the budget is on the ad sets"),
+      cents("lifetime_budget", "Lifetime budget", "The ad set's over the launch's schedule, when the budget is on the ad sets"),
+      text("bid_strategy", "Bid strategy", "The ad set's, when the budget is on the ad sets"),
+      cents("bid_amount", "Bid or cost cap", "For a cost cap or bid cap strategy"),
+      { name: "audience_low", type: "int", label: "Audience from", description: "Meta's estimate of the people it could reach, low end" },
+      { name: "audience_high", type: "int", label: "Audience to", description: "Meta's estimate, high end" },
+      time("estimated_at", "Estimated", "When Meta last estimated its audience"),
+      { name: "meta_problems", type: "json", label: "Meta's objections", description: "What Meta said about it at the last check" },
+    ],
+    indexes: [["launch"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_launch_ads",
+    label: "Launch ads",
+    description:
+      "The ads of a launch: pictures or films from the media library, up to five primary texts, headlines and descriptions for Meta to combine, " +
+      "the page and Instagram account they run as, and where they send people. Choose a brief for its landing page.",
+    fields: [
+      { name: "launch", references: "ma_launches", required: true, label: "Launch" },
+      { name: "adset", references: "ma_launch_adsets", required: true, label: "Ad set", description: "One of the launch's ad sets" },
+      { name: "name", type: "text", required: true, label: "Name" },
+      { name: "media", type: "json", label: "Media", description: `The media library's files, by id: [12] or up to ${MAX_MEDIA} pictures, or one film` },
+      { name: "primary_texts", type: "json", label: "Primary texts", description: `Up to ${MAX_TEXTS}: ["…", "…"]` },
+      { name: "headlines", type: "json", label: "Headlines", description: `Up to ${MAX_TEXTS}` },
+      { name: "descriptions", type: "json", label: "Descriptions", description: `Up to ${MAX_TEXTS}; may be empty` },
+      text("call_to_action", "Call to action", "LEARN_MORE, SHOP_NOW, SIGN_UP, …; empty for LEARN_MORE"),
+      { name: "page", references: "ma_assets", label: "Facebook page", description: "The client's page the ad runs as" },
+      { name: "instagram", references: "ma_assets", label: "Instagram account", description: "The client's Instagram account, for Instagram placements; empty to run as the page there" },
+      text("brief", "Brief", "The id of a brief in the Marketing module's briefs: its live address becomes the landing address"),
+      text("landing_url", "Landing address", "Filled in from the brief when one is chosen"),
+      text("url_tags", "URL tags", "Added to the landing address so Visits can tell which ad a visit came from. Set by the module; cannot be removed"),
+      { name: "previews", type: "json", label: "Previews", description: "Meta's preview of the ad in each placement, from the last check" },
+      { name: "meta_problems", type: "json", label: "Meta's objections", description: "What Meta said about it at the last check" },
+    ],
+    indexes: [["launch"], ["adset"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_targeting_searches",
+    label: "Targeting searches",
+    description: "Searching Meta's interests and locations, for a launch ad set's targeting. Add a row with what to look for; the launches service writes what Meta has.",
+    fields: [
+      { name: "kind", type: "text", required: true, default: "interest", label: "Kind", description: "interest or location" },
+      { name: "q", type: "text", required: true, label: "Looking for" },
+      { name: "account", references: "ma_accounts", label: "Ad account", description: "Whose connection searches; any reachable one when empty" },
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: "wanted, done or failed" },
+      { name: "results", type: "json", label: "Found", description: "What Meta has, each ready to put in an ad set's interests or locations" },
+      text("problem", "Problem"),
+      time("searched_at", "Searched"),
+    ],
+    indexes: [["status"]],
+    ...ADMIN,
+  },
   {
     name: "ma_changes",
     label: "Changes at Meta",
@@ -492,4 +614,4 @@ const tables = [
   },
 ];
 
-module.exports = { ASSET_KINDS, BREAKDOWNS, EVENTS, MEDIA_STORE, MEDIA_FOLDER, THUMBNAIL_FOLDER, UPLOAD_STATES, tables };
+module.exports = { OBJECTIVES, SPECIAL_AD_CATEGORIES, LAUNCH_STATES, MAX_TEXTS, MAX_MEDIA, ASSET_KINDS, BREAKDOWNS, EVENTS, MEDIA_STORE, MEDIA_FOLDER, THUMBNAIL_FOLDER, UPLOAD_STATES, tables };

@@ -24,6 +24,9 @@
 //   (`probe.js` says what a file is, `checks.js` holds Meta's specifications), uploaded to ad
 //   accounts, followed through Meta's processing, and brought in from accounts and briefs.
 // - `changes.js`: the change log every write to Meta goes through (MA7.1).
+// - `launches.js`: the service `launches` (MA6): new campaigns, ad sets and ads as drafts, checked
+//   against the client's limits and the brief's landing page, and with Meta (`validate_only`, with
+//   previews); `targeting.js` searches Meta's interests and locations and estimates an audience.
 
 "use strict";
 
@@ -49,6 +52,10 @@ module.exports = {
     media: {
       description: "Checks the media library's pictures and films against Meta's specifications, uploads them to ad accounts when asked, follows Meta's processing of films, and brings in an ad account's or a brief's",
       start: (ctx) => require("./media.js").start(ctx),
+    },
+    launches: {
+      description: "Checks each draft launch against its client's limits and its brief's landing page as it changes, checks it with Meta when asked (creating nothing), and answers targeting searches",
+      start: (ctx) => require("./launches.js").start(ctx),
     },
   },
 };

@@ -4,14 +4,15 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA5 of `TODO-meta-ads.md`) has its settings, the Marketing
+**Status: being built.** This version (MA6 of `TODO-meta-ads.md`) has its settings, the Marketing
 tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
 accounts, pages, Instagram accounts and datasets they reach, checked daily, a mirror of the
 campaigns, ad sets, ads and creatives of each client's ad accounts, the history of what each ad
-cost and did, by day, and a library of pictures and films, which it uploads to an ad account when
-asked. Uploading media is the only thing it writes to Meta, and every write is in a change log; it
-creates no campaign or ad and spends nothing. What it will do next, in order: build campaigns as
-drafts a person approves before anything is spent, raise more alerts, put spend beside results, and
+cost and did, by day, a library of pictures and films, which it uploads to an ad account when
+asked, and new campaigns built as drafts (launches), checked against the client's limits and, when
+asked, by Meta. Uploading media is the only thing it writes to Meta, and every write is in a change
+log; it creates no campaign or ad and spends nothing. What it will do next, in order: approve and
+publish launches (paused, turned on by a person), raise more alerts, put spend beside results, and
 give each client a portal of their own.
 
 This version needs Feldspar 0.1.8 or later, whose module file reads take `{ offset, length }`, so a
@@ -322,6 +323,91 @@ says how many it found and added, and what could not be brought in.
 library's file (`media`) when the ad account knows that file by the same image hash or video id:
 when the mirror reads the creative, when an upload becomes ready, and when an import brings it in.
 
+## Launches
+
+A **launch** is a new campaign with its ad sets and ads, made as a draft in the module's tables
+(Data → Tables until the agency's screens, MA11). Nothing of it is sent to Meta to run until a person
+approves it and it is published, paused, and then turned on (MA7, next).
+
+| table | what a row is |
+|---|---|
+| `ma_launches` | the campaign: name, client, one of the client's ad accounts, Meta's objective (`OUTCOME_AWARENESS`, `OUTCOME_TRAFFIC`, `OUTCOME_ENGAGEMENT`, `OUTCOME_LEADS`, `OUTCOME_SALES`; `OUTCOME_APP_PROMOTION` is refused, since a launch's ads send people to a landing page), special ad categories, where the budget is (`campaign` or `adset`), the campaign's budget and bid strategy when it is there, the schedule, its status (`draft`, then MA7's `approved`, `publishing`, `published`, `failed`, `live`, `ended`), why it is held, its problems, and Meta's check |
+| `ma_launch_adsets` | an ad set: locations (Meta's `geo_locations`), ages, genders, interests, Advantage+ audience (on by default), placements (none for Advantage+ placements; or some of `feed`, `stories`, `reels`, `right_column`, `search`), the optimisation goal (the objective's usual one when empty), the dataset and event of a sales or leads ad set, its budget and bid strategy when the budget is on the ad sets, and Meta's estimate of its audience |
+| `ma_launch_ads` | an ad: pictures (up to ten) or one film from the media library, up to five primary texts, headlines and descriptions for Meta to combine, the call to action (`LEARN_MORE` when empty), the client's page and Instagram account, a brief, the landing address and URL tags, and Meta's previews |
+| `ma_targeting_searches` | a search of Meta's interests or locations by name |
+
+Budgets and bids are in the ad account's currency's minor unit (cents), as everywhere in the module.
+
+**Where an ad sends people.** Choose a brief of the Marketing module (its id, in `brief`): once the
+brief is `published` on its property, its live address becomes the ad's landing address. Until then
+the launch is **held** at draft (`held_because` says why), which is not an error, only waiting: the
+service looks again every five minutes. A brief that is retired or refused is an error. An ad
+without a brief takes the address written in `landing_url`, which must be `https://`.
+
+Every ad carries the **URL tags** Visits counts ads by (`docs/tutorial-visits.md` §4):
+
+```
+utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.name}}&utm_id={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}
+```
+
+They cannot be removed: the service writes them back on the row, and what is sent to Meta always
+has them, whatever the row says. A landing address with `utm_` parameters of its own is an error.
+
+**The module's checks**, made by the service **launches** whenever a launch, one of its ad sets or
+one of its ads changes, are written to the launch's `problems`: a list of errors and warnings, each
+naming the table, row and field it is about. An error stops the launch being approved. Checked:
+
+- **The client's limits**, in the client's currency: no daily budget (the campaign's, or an ad
+  set's) over the client's daily budget limit, and no lifetime budget that comes to more a day over
+  its schedule; and for each calendar month the launch runs in, the most it could spend (its daily
+  budgets for each day of the month it may run, a day begun counted whole, and the whole of its
+  lifetime budgets, which Meta may spend in any month) with, for this month, what the client's ad
+  accounts in that currency have already spent (from the performance history), not over the
+  client's monthly spend limit. A launch with no end is checked for the month it starts and the next,
+  whole, month. Other running campaigns are not counted here; pacing over all of them is an alert
+  (MA9).
+- **The currency**: an ad account spending in another currency than the client's limits cannot be
+  launched from, since the limits could not be applied.
+- **The schedule**: no start or end in the past, an end after the start, and an end for a lifetime
+  budget. No start means it starts when it is turned on.
+- **Sales and leads**: each ad set names the client's dataset (the one Visits sends conversions to)
+  and the event it optimises for. No pixel is used.
+- The rest: the account is the client's, reached and active; one budget, on the campaign or on each
+  ad set; a cap strategy has its cap; locations; ages from 18 to 65; a special ad category's ad set
+  shown to every age and gender; the goal is one the objective takes; every ad set has an ad; each
+  ad's pictures or film are the client's (or the agency's own) and fit its ad set's placements
+  (`fitFor`, from the media library: one that fits none is an error, one that misses some a
+  warning); a primary text and a headline, at most five of each; texts long enough to be cut off
+  (a warning); the page and Instagram account are the client's.
+
+**Check with Meta.** Tick `check_requested` on a launch. With no errors from the module's checks,
+the service first asks for the launch's pictures and films at the ad account (rows of
+`ma_media_uploads`, which the media service uploads; an upload spends nothing) and waits until they
+are there. Then:
+
+- the campaign, and each ad's creative, are sent with `execution_options=["validate_only"]`: Meta
+  checks them and creates nothing, and nothing is written to the change log;
+- each ad set's targeting, goal and dataset event go to `/act_<id>/delivery_estimate`, which refuses
+  what Meta would refuse in the ad set and estimates how many people it could reach
+  (`audience_low`, `audience_high`). An ad set or ad cannot itself be sent with `validate_only`
+  before its campaign exists, because Meta checks the parent's id; that check is publishing's (MA7);
+- each ad Meta did not object to gets a preview in each of its ad set's placements, Facebook's and,
+  when the ad names an Instagram account, Instagram's (`/generatepreviews`, kept in `previews`).
+
+What Meta objected to is written to the row it concerns (`meta_problems`: Meta's message for a
+person, its title, codes and the fields it blames), and the launch's `check_result` sums it up. Meta's
+rate limit makes the check wait and go on later.
+
+**Targeting.** Add a row to `ma_targeting_searches` with the kind (`interest` or `location`) and what
+to look for; the service writes what Meta has within seconds, each result ready to copy: an
+interest as `{"id", "name"}` into an ad set's `interests`, a location's `geo` into its `locations`.
+Name an ad account to search with its connection, or leave it empty for any.
+
+What publishing will send is built by the same functions the check uses (`campaignParams`,
+`adsetParams`, `creativeParams` in `launches.js`), and every one of them makes its object `PAUSED`.
+One picture or film with one text of each kind is a plain link ad; more is an asset feed for Meta to
+combine (`optimization_type: DEGREES_OF_FREEDOM`).
+
 ## The Graph API version
 
 One version, pinned in `settings.js` (`API_VERSION`): **`v27.0`**, introduced by Meta on 4 November
@@ -387,7 +473,7 @@ from recorded routes and fails a test that sends what Meta would refuse (a path 
 version, a token in an address, a call signed wrongly, a token sent to a preview page). v1's `api`,
 `common` and `media` tests are `test/api.test.mjs`, `test/common.test.mjs` and `test/media.test.mjs`.
 The services' tests (`test/connections.test.mjs`, `test/sync.test.mjs`, `test/insights.test.mjs`,
-`test/library.test.mjs`) run against the fake Graph server and an in-memory copy of the module's
+`test/library.test.mjs`, `test/launches.test.mjs`) run against the fake Graph server and an in-memory copy of the module's
 tables (`test/fake-db.mjs`); the media library's also against an in-memory file store
 (`test/fake-files.mjs`), with pictures and films made byte by byte (`test/media-files.mjs`).
 `test/checks.test.mjs` tests what a file is and Meta's specifications.

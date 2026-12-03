@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA5 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library); MA6 next.**
+**Status: MA0–MA6 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts); MA7 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -252,24 +252,36 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA6 — Launches: campaigns and ads as drafts
 
-- [ ] MA6.1 Tables `ma_launches` (client, account, name, objective — Meta's six outcome objectives —,
+- [x] MA6.1 Tables `ma_launches` (client, account, name, objective — Meta's six outcome objectives —,
   special ad categories, budget at campaign or ad set level, schedule, status: draft, approved,
   publishing, published, failed, live, ended; who approved and when), `ma_launch_adsets` (audience,
   locations, ages, Advantage+ audience on or off, placements (Advantage+ by default), optimisation goal,
   the dataset and event for sales and leads, budget, bid strategy), `ma_launch_ads` (the media, up to
   five primary texts, headlines and descriptions for Meta to combine, the call to action, the page and
   Instagram account, the landing address, the brief it is for).
-- [ ] MA6.2 The landing address from a brief: choosing a brief in `mk_briefs` fills in its
+  Also the module's problems and Meta's objections on the rows, the audience estimate, previews, and
+  `ma_targeting_searches` (MA6.3). App promotion is refused: a launch's ads go to a landing page.
+- [x] MA6.2 The landing address from a brief: choosing a brief in `mk_briefs` fills in its
   `live_url`; a brief that is not published yet holds the launch at draft. The URL tags of decision 7
   are added and cannot be removed.
-- [ ] MA6.3 Help with targeting: searching Meta's interests and locations, and the estimated audience
+  Held is `held_because`, not an error; the service looks again every five minutes. A retired or
+  refused brief is an error, and so is a landing address with `utm_` parameters of its own.
+- [x] MA6.3 Help with targeting: searching Meta's interests and locations, and the estimated audience
   size of an ad set, from the admin screen.
-- [ ] MA6.4 "Check with Meta": every object of the launch sent with `validate_only`, and Meta's
+  `targeting.js`. The admin screen is MA11.1; until then a search is a row of
+  `ma_targeting_searches`, and the estimate (`delivery_estimate`) is made by "Check with Meta".
+- [x] MA6.4 "Check with Meta": every object of the launch sent with `validate_only`, and Meta's
   objections written to the row they concern. Previews of each ad in each placement
   (`/generatepreviews`).
-- [ ] MA6.5 Limits checked before anything is sent: the client's daily and monthly budget limits,
+  The campaign and creatives with `validate_only`; an ad set or ad cannot be validated before its
+  campaign exists (Meta checks the parent's id), so an ad set is checked through `delivery_estimate`,
+  and the ad itself is checked when published (MA7.3). The media is uploaded to the account first.
+- [x] MA6.5 Limits checked before anything is sent: the client's daily and monthly budget limits,
   the account's currency, a schedule in the past, a sales campaign with no dataset.
-- [ ] MA6.6 Tests: a valid launch, each limit, Meta's objections from a recorded `validate_only` answer.
+  The monthly limit counts the launch's most per calendar month and this month's spend from
+  `ma_insights`, not other running campaigns (that is MA9.2's pacing).
+- [x] MA6.6 Tests: a valid launch, each limit, Meta's objections from a recorded `validate_only` answer.
+  `test/launches.test.mjs`. Whether Meta's real answers are shaped as recorded is a hand check.
 
 # MA7 — Approval, publishing and changes
 

@@ -2,6 +2,64 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: launches, campaigns and ads as drafts (TODO-meta-ads MA6)
+
+On the `meta-ads` branch only, and moved with the module (MA13). No core change: the new tables are
+the module's own declared tables, made by `sc-module::tables` on the next load, and the new service
+is the module's. Still nothing is created at Meta and nothing is spent: Meta is only asked to check.
+
+- **Tables (MA6.1).** `ma_launches`: name, client, ad account, objective (Meta's six outcome
+  objectives), special ad categories, where the budget is (`campaign` or `adset`), the campaign's
+  daily or lifetime budget and bid strategy, start and end, status (`draft`, `approved`,
+  `publishing`, `published`, `failed`, `live`, `ended`; only `draft` is used until MA7), why it is
+  held, the module's problems, Check with Meta (`check_requested`, `checked_at`, `check_result`, and
+  Meta's objections to the campaign), and who approved it and when (for MA7). `ma_launch_adsets`:
+  locations as Meta's `geo_locations`, ages, genders, interests, Advantage+ audience (on by default),
+  placements (empty for Advantage+), optimisation goal, dataset and conversion event, budget, bid
+  strategy and cap, Meta's audience estimate and objections. `ma_launch_ads`: media (library ids:
+  up to ten pictures, or one film), up to five primary texts, headlines and descriptions, call to
+  action, page, Instagram account, brief, landing address, URL tags, Meta's previews and objections.
+  `ma_targeting_searches`: an interest or location search and what Meta found.
+- **The landing address from a brief (MA6.2).** A published brief's `live_url` becomes the ad's
+  landing address; a brief not yet published holds the launch at draft (`held_because`), and a
+  retired or refused one is an error. Every ad's URL tags are those of `docs/tutorial-visits.md` §4,
+  written back on the row at every review and always the ones sent to Meta (`URL_TAGS`); a landing
+  address with `utm_` parameters of its own is refused.
+- **Help with targeting (MA6.3).** `targeting.js`: Meta's interests (`/search?type=adinterest`) and
+  locations (`type=adgeolocation`) by name, each result ready for an ad set (an interest's `{id,
+  name}`, a location's `geo_locations` part), and an ad set's audience from
+  `/act_<id>/delivery_estimate`. Until the agency's screens (MA11), a search is a row of
+  `ma_targeting_searches`, and the estimate is made by Check with Meta.
+- **Check with Meta (MA6.4).** With no errors from the module's checks, the launch's media is asked
+  for at the ad account (the media service uploads it) and waited for; then the campaign and each
+  creative are sent with `validate_only` (not logged: nothing is made), each ad set's targeting, goal
+  and dataset event go to `delivery_estimate`, and each ad gets Meta's preview in each placement of
+  its ad set (`/generatepreviews`). An ad set or ad cannot itself be validated before its campaign
+  exists (Meta checks the parent's id), which is why the ad set is checked through
+  `delivery_estimate`. Meta's objections (its message for a person, title, codes, blamed fields,
+  trace id) are written to the row they concern.
+- **The module's checks (MA6.5)**, by the new service `launches` (`launches.js`) whenever a launch,
+  ad set or ad changes, and every five minutes for briefs published meanwhile, as a list of errors and
+  warnings on the launch, each naming its table, row and field: each daily budget against the
+  client's daily limit, a lifetime budget's amount per day too; for each calendar month the launch
+  runs in, the most it could spend (plus, this month, what the client's accounts in that currency
+  have spent, from `ma_insights`) against the monthly limit; an account in another currency than the
+  client's limits; a start or end in the past, and a lifetime budget without an end; a sales or
+  leads ad set without the client's dataset and event; and the rest (the account is the client's and
+  active, one budget level, caps, locations, ages, special ad categories, goals for the objective,
+  every ad set with an ad, media of the client fitting the placements through `fitFor`, texts,
+  the page and Instagram account the client's).
+- What publishing will send (MA7.3) is built by the same functions: `campaignParams`, `adsetParams`
+  and `creativeParams`, each `PAUSED`; one picture or film and one text of each kind is a link ad,
+  more an asset feed (`DEGREES_OF_FREEDOM`).
+- **Tests (MA6.6)**: `test/launches.test.mjs`, a valid launch reviewed and checked (only
+  `validate_only` writes, no change logged), the check waiting for its media, each limit, the
+  schedule and dataset checks, a brief holding the launch and then giving its address, Meta's
+  objections from recorded `validate_only` answers, the payloads, targeting searches. The fake
+  database gains `sum`.
+- Hand checks, not tests: that Meta's real `validate_only` and `delivery_estimate` answers and
+  objections are shaped as recorded, and the preview formats Meta takes for each placement.
+
 ## Meta ads: the media library (TODO-meta-ads MA5)
 
 On the `meta-ads` branch only, and moved with the module (MA13). One core change, in the entry below

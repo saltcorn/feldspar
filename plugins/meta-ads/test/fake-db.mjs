@@ -1,6 +1,6 @@
 // An in-memory `ctx.db` for the module's tests, as the Marketing module's tests have one: the part
 // of the query builder the module uses (`where` with equality and `gte`/`gt`/`lte`/`lt`/`in`,
-// `orderBy`, `limit`, `first`, `rows`, `count`, `insert` with each table's unique keys and
+// `orderBy`, `limit`, `first`, `rows`, `count`, `sum`, `insert` with each table's unique keys and
 // defaults, `update`, `delete`), over the tables `tables.js` declares.
 
 import { createRequire } from "node:module";
@@ -57,6 +57,10 @@ export function fakeDb(more = []) {
       },
       first: async () => (await query(conds, order, 1).rows())[0] || null,
       count: async () => data[table.name].filter((r) => conds.every((c) => matches(r, c))).length,
+      sum: async (field) => {
+        const hit = data[table.name].filter((r) => conds.every((c) => matches(r, c)) && r[field] !== null && r[field] !== undefined);
+        return hit.length ? hit.reduce((n, r) => n + Number(r[field]), 0) : null;
+      },
       delete: async () => {
         if (!conds.length) throw new Error("delete without where");
         const ids = new Set((await query(conds, order, limit).rows()).map((r) => r.id));
