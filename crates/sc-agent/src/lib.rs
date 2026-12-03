@@ -57,6 +57,7 @@ pub(crate) const INTERNAL_TABLES: sc_catalog::Unchecked<'static> = sc_catalog::U
 pub mod agent;
 pub mod agent_trait;
 pub mod browser;
+pub mod call_stats;
 pub mod context;
 pub mod control;
 pub mod delegate;
@@ -92,6 +93,7 @@ pub use agent_trait::{
     AfterToolsContext, AgentTrait, AnswerContext, CallExtras, ControlsContext, RunCaller,
     SessionContext, ToolsContext, TraitCheck, TraitContext, Turn,
 };
+pub use call_stats::CallStats;
 pub use context::{
     ATTR_KEEP_TURNS, COMPACT_PERCENT, Compaction, ContextState, ContextVerdict, DEFAULT_KEEP_TURNS,
     Elidable, SUMMARY_PERCENT,
@@ -128,7 +130,8 @@ pub use registry::{AgentRegistry, LiveRegistry};
 pub use run::{ATTR_MODE, ATTR_ROLE, Run, RunId, RunKind, RunMode, RunState};
 pub use run_store::{
     RUNS_TABLE, abort_run, bootstrap_runs, delete_run, list_live_children, list_runs,
-    list_runs_for, load_run, note_wakeup, require_run, run_insert, run_update, save_run,
+    list_runs_for, load_run, load_run_attributes, note_wakeup, require_run, run_insert, run_update,
+    save_run,
 };
 pub use store::{
     AGENTS_TABLE, bootstrap_agents, delete_agent, list_agents, load_agent, load_agent_by_name,

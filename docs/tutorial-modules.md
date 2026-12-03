@@ -701,7 +701,244 @@ https://js.provider.example`). Only `https://` and `wss://` hosts are accepted, 
 that load or reach something; a keyword such as `'unsafe-inline'` is refused, with an issue on the
 card. `csp` can also be a function of the module's configuration.
 
-## Step 12 — A table builder: letting users create tables
+## Step 12 — Giving agents tools
+
+A module can supply **agent skills**: tools an agent is given, beside the built-in traits. A
+skill is a class in the shape Saltcorn 1's agents plugin uses, and it appears in the agent form's
+trait picker once the module is installed:
+
+```js
+class NotesSkill {
+  static skill_name = "Notes";
+  static trait_name = "notes";             // what an agent stores; else made from skill_name
+  static description = "Keeps notes";
+  static configFields = () => [{ name: "tag", label: "Tag", type: "String" }];
+
+  constructor(cfg) {
+    Object.assign(this, cfg);              // the agent's settings: this.tag
+  }
+
+  systemPrompt() {
+    return "Write a note whenever you learn something worth keeping.";
+  }
+
+  provideTools() {
+    return [
+      {
+        type: "function",
+        function: {
+          name: "save_note",
+          description: "Save one note",
+          parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+        },
+        mutates: true,
+        process: async (args, { db }) => {
+          await db.notes.insert({ text: `${this.tag || ""}${args.text}` });
+          return { saved: true };
+        },
+      },
+    ];
+  }
+
+  async sessionHeader({ db }) {
+    return `There are ${await db.notes.count()} notes so far.`;
+  }
+}
+
+module.exports = { agent_skills: [NotesSkill] };
+```
+
+The prompt and the tools are asked of an instance made with the agent's settings, when the agent
+is saved and when it loads, so they may depend on the settings. What `process` returns is what
+the model reads, and a throw is read as the tool's error, which the model can act on.
+
+This system adds five things to Saltcorn 1's skills, and a skill that uses none of them works as
+it did there:
+
+- **`db`.** A tool runs **as the person the agent is working for**. `process` gets `db`, the same
+  tables a code body has, with their role and their ownership rules, so a tool cannot do more than
+  the person chatting may. It also gets `user`, the person.
+- **`mutates: true`** on a tool that changes something. An agent that is only planning or
+  exploring is not offered it.
+- **`admin_only`**, as `static admin_only = true` on the skill or `admin_only: true` on one tool.
+  Such a tool is offered only to an administrator working at the admin console. It is withheld
+  from everyone else, and from a run a trigger or an application's page started, because someone
+  else wrote that run's prompt. It is refused if called anyway.
+- **`sessionHeader({ db, user, run })`**, asked at the start of every session. The prompt is the
+  same for every session of an agent, so the header is where a skill says how things stand now.
+- **`run`**, beside `db` in `process` and the session header: `{ id, context }`. `context` is what
+  your module passed as `skill_context` when it started the run (Step 13), and `null` for any other
+  run, such as a person's chat. A skill finds what the run works on from there, rather than from
+  its settings, so one agent can serve many records:
+
+  ```js
+  process: async (args, { db, run }) => {
+    if (!run.context) throw new Error("this tool works only in the runs the notes screen starts");
+    await db.notes.insert({ topic: run.context.topic, text: args.text });
+  },
+  ```
+
+A skill whose name is already taken, by a built-in or by another module, is not installed, and
+the server says so. Removing the module takes the skill away, and an agent that still names it
+says so instead of running without it.
+
+## Step 13 — Making agents and running them
+
+A module can make agents and run them: start a run with a prompt, wait for it, read how it
+ended, and stop it. That needs the **Agents** permission, which an admin grants on the card:
+
+- `run`: the module makes agents and starts their runs, and each run acts for whoever asked.
+- `console`: the same, and a run an administrator starts gets the admin console's tools too (the
+  shell, the project's scripts). Grant it only to a module you trust that far.
+
+A route reaches it as `req.feldspar.agents`, and acts for the signed-in person calling it:
+
+```js
+module.exports = {
+  routes: [
+    {
+      method: "post",
+      url: "/summarise",
+      callback: async (req, res) => {
+        const agents = req.feldspar.agents;
+        if (!(await agents.get("summariser"))) {
+          await agents.save({ name: "summariser", provider: "house", system_prompt: "Summarise." });
+        }
+        const run = await agents.start({ agent: "summariser", prompt: req.body.text });
+        const ended = await agents.wait(run.id, { timeout_ms: 30000 });
+        res.json({ state: ended.state, summary: ended.answer });
+      },
+    },
+  ],
+};
+```
+
+A run is `{ id, agent, state, live, driven, conclusion, answer, error, … }`. `wait` returns
+after at most a minute, ended or not, so long work waits in a loop. `messages(id)` is the run's
+transcript, `abort(id)` stops it, and `remove(name)` deletes an agent the module made. `list()`
+answers every agent. A module may change and delete only the agents it made, and read only the
+runs it started. Making and changing agents takes an administrator.
+
+`start` also takes `skill_context`, any JSON your module's own agent skills read as
+`run.context` (Step 12), such as which record the run works on:
+`agents.start({ agent, prompt, skill_context: { topic: 7 } })`.
+
+`addTraits(name, [{ trait, config }])` gives any agent, the admin's too, the traits it does not
+have yet. It is for a button an administrator presses, saying what it adds; a service may not
+call it. That is how a module lets the admin pick their own agent and then equips it, instead of
+making one behind their back.
+
+A service reaches the same thing as `ctx.agents`, but it has no caller of its own, so it starts
+a run **on behalf of** an earlier one the module started: `ctx.agents.start({ agent, prompt,
+on_behalf_of: earlier.id })` acts for the person that run acted for. That is how a module keeps
+working for the admin who started something, in the background.
+
+The server drives the runs. A restart leaves a run `live` with `driven: false`, and a service
+picks it up again with `ctx.agents.drive(id)`.
+
+## Step 14 — Working on an application's project
+
+With the **Applications** permission a module reads applications, and with `build` it also
+changes their projects and builds them (a build runs the project's own scripts, so grant `build`
+only to a module you trust that far). A route reaches it as `req.feldspar.apps`, a service as
+`ctx.apps`, and at a route only an administrator's call is answered:
+
+```js
+const apps = req.feldspar.apps;
+const app = await apps.get("crm"); // by subdomain or id; null if there is none
+await apps.write("crm", "mockups/home.html", "<p>Home</p>");
+const html = await apps.read("crm", "mockups/home.html"); // null when the file is not there
+const entries = await apps.files("crm", "mockups"); // [{ name, path, dir }]
+await apps.remove("crm", "mockups/home.html");
+await apps.build("crm");
+const build = await apps.waitBuild("crm", { timeout_ms: 60000 });
+// build.state is "running", "succeeded" or "failed"; build.error says why a build failed
+```
+
+`app` carries `id`, `name`, `subdomain`, `description`, `framework`, `settings` and
+`builder_agent`, the name of the agent that builds its code. A path is relative to the project's
+source directory and may not leave it. A build is the one the Build button starts. `lastBuild`
+reads the last one, which the server keeps until it restarts.
+
+A module can add fields to an application's settings form. Each is stored as one of the
+application's attributes, and `apps.get(...)` reads it back in `settings`:
+
+```js
+application_settings: [
+  { name: "notes_provider", label: "Notes provider", kind: "llm_provider", frameworks: ["react"] },
+  { name: "notes_agent", label: "Notes agent", kind: "agent", traits: ["bash"] },
+  { name: "notes_on", label: "Keep notes", kind: "switch" },
+],
+```
+
+`kind` is `text`, `switch`, `llm_provider` (a choice of the LLM providers; `agents.providers()`
+lists them with their default chat model) or `agent` (a choice of the agents, stored by name; `traits` offers only the agents that have
+all of them).
+`frameworks` limits a field to applications on those frameworks. The fields appear on the
+application's Development settings. A module changes one of its own settings with
+`apps.setSetting(app, name, value)` (`null` clears it), so its own screen can offer the same
+choice; it may not set another module's.
+
+A module that keeps something for each application cleans it up when the application is
+deleted, with a hook:
+
+```js
+on_application_deleted: async (app, ctx) => {
+  await ctx.db.app_notes.where({ application: app.id }).delete();
+},
+```
+
+It runs as the module, over its own tables, with `ctx.agents` and `ctx.apps` as a service has
+them. `app` is the application as it was: `id`, `name`, `subdomain`, `description` and
+`framework`.
+
+## Step 15 — A screen in the admin
+
+A module can add a screen to the admin. The screen is a script that one of the module's routes
+serves: an ES module exporting `mount(element, host)`. The admin imports it and renders it in its
+own page:
+
+```js
+module.exports = {
+  routes: [
+    {
+      method: "get",
+      url: "/ui.js",
+      callback: (req, res) => {
+        res.set("content-type", "text/javascript; charset=utf-8");
+        res.send(require("./dist/ui.cjs")); // module.exports = "<the script>"
+      },
+    },
+  ],
+  admin_screens: [
+    { name: "notes", label: "Notes", script: "/ui.js", scope: "application", frameworks: ["react"] },
+  ],
+};
+```
+
+The route `require`s the script rather than reading it with `fs`. A module may `require` its own
+package's files, but `fs` reads only the paths its `read` permission lists. So build the script
+into a CommonJS file whose export is its text: `module.exports = "export function mount…"`.
+The App Constructor's `ui/vite.config.ts` does this with a small Vite plugin.
+
+An `application` screen is a link in the sidebar of the applications on `frameworks` (or every
+application, when it names none). An `admin` screen is opened from the module's card on the
+Modules tab. The script is built however you like. It mounts into `element`, and `host` gives it:
+
+- `host.app`: the application, for an application's screen;
+- `host.path`: what follows the screen's name in the URL (`""`, `/phases/2`);
+- `host.href(path)` and `host.navigate(path)`: a link to, and a move to, a path within the screen;
+- `host.json(path, init)`: a request to one of the module's routes, with the admin's session and
+  the CSRF header, answering the JSON body (a route's `{ error }` is thrown).
+
+The routes behind a screen read and write tables with `req.feldspar.db`, the same chain a code
+body's `db` is (`req.feldspar.db.notes.where({ app: id }).rows()`), as the signed-in caller. An
+agent skill's tool gets it as `db`, as the run's caller (Step 12).
+
+`mount` may return a function that unmounts it, or `{ unmount, update }`. `update(path)` is
+called when the URL moves within the screen, so the screen keeps its state.
+
+## Step 16 — A table builder: letting users create tables
 
 Some applications are made of tables their users define: a wiki where every signed-in user can
 make a table of their own, say. The application's code has to change the schema on their behalf.
@@ -849,7 +1086,8 @@ ordinary tables from then on, and yours to drop.
 ## What this is not, yet
 
 - **Only actions, functions, table providers, view patterns, tables, services, webhooks, tables
-  read through its settings and content-security suggestions.** Types, field
+  read through its settings, content-security suggestions, agent skills, agents and their
+  runs, and applications' projects and builds.** Types, field
   views and event types are named in the tab and not loaded. Only JavaScript modules have
   `files` (TODO-imap M6); a Python module cannot declare tables yet, so it has no file area.
 - **Not only JavaScript any more.** The Type dropdown now offers four pairs, because a module can

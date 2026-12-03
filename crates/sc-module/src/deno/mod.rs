@@ -730,7 +730,7 @@ impl DenoModuleHost {
     }
 
     /// One request to one of a module's agent skills (`agent_skill_describe`,
-    /// `agent_skill_call`), on the worker the module is loaded on — the skill
+    /// `agent_skill_call`, `agent_skill_session_header`), on the worker the module is loaded on — the skill
     /// is a class the module defined there.
     pub async fn agent_skill(
         &self,
@@ -788,6 +788,24 @@ impl DenoModuleHost {
                 "webhook": webhook,
                 "request": request,
             }),
+            None,
+            call,
+        )
+        .await
+        .map_err(|e| denial(module, e))
+    }
+
+    /// Tell `module` an application was deleted.
+    pub async fn application_deleted(
+        &self,
+        module: &str,
+        app: Json,
+        call: CallHosts<'_>,
+    ) -> Result<Json> {
+        let index = self.worker_for(module).await;
+        self.send_with(
+            index,
+            json!({ "op": "application_deleted", "module": module, "app": app }),
             None,
             call,
         )

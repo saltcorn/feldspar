@@ -572,6 +572,13 @@ async fn signed_in(
     let Some(session) = session else {
         return Ok(None);
     };
+    // Somebody acting as the user on this application does not sign in to
+    // another site as them.
+    if session.is_impersonated() {
+        return Err(error_page(
+            "an impersonated session cannot sign in to other sites",
+        ));
+    }
     let started = state
         .sessions
         .started_at(session.token())

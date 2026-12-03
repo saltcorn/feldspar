@@ -9,6 +9,7 @@
 //! SPA fallback to `index.html`, so a client-routed React app resolves deep links.
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -737,6 +738,72 @@ pub struct Asset {
     pub bytes: Bytes,
     /// The `Content-Type` derived from the file extension.
     pub content_type: String,
+    /// A strong ETag for the bytes, quoted. Computed once, when the asset is
+    /// added to its bundle.
+    pub etag: String,
+}
+
+/// `Cache-Control` for a file whose name changes when its content does.
+pub(crate) const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
+
+/// `Cache-Control` for a bundle's other files, above all `index.html`: kept by
+/// the browser, but checked by its ETag before each use. `private` because the
+/// answer may carry a cookie, and so that a JSON file keeps the CSRF header
+/// (which goes on no answer a shared cache may store).
+const REVALIDATE_CACHE: &str = "private, no-cache";
+
+/// A strong ETag for `bytes`.
+pub(crate) fn etag(bytes: &[u8]) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("\"{:016x}-{:x}\"", hasher.finish(), bytes.len())
+}
+
+/// Whether the request already holds the copy tagged `etag`. `If-None-Match`
+/// is a list, compared weakly: a proxy that compresses turns a strong tag
+/// into a `W/` one.
+pub(crate) fn holds_current(req: &AppRequest, etag: &str) -> bool {
+    req.header("if-none-match").is_some_and(|tags| {
+        tags.split(',')
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+    })
+}
+
+/// Whether `key` is an asset Vite named after its content:
+/// `assets/index-Z092cT04.js`, eight base64url characters after a `-`.
+///
+/// Being under `assets/` is not enough. Vite copies a project's
+/// `public/assets/logo.png` there under its own name, and a `code` application's
+/// bundler may hash nothing; a browser told that such a file never changes
+/// would show an old one for a year. So the last eight characters must also
+/// look random: they change between upper case, lower case, digit and symbol at
+/// least four times, which a word or a date (`my-settings`, `logo-Version2`,
+/// `photo-20240115`) does not. A real hash that fails the test is only
+/// revalidated, which costs one 304.
+fn is_hashed_asset(key: &str) -> bool {
+    let Some(rest) = key.strip_prefix("assets/") else {
+        return false;
+    };
+    let name = rest.rsplit('/').next().unwrap_or(rest);
+    // `index-Z092cT04.js`, and `index-Z092cT04.js.map`.
+    let Some((stem, ext)) = name.strip_suffix(".map").unwrap_or(name).rsplit_once('.') else {
+        return false;
+    };
+    let bytes = stem.as_bytes();
+    if ext.is_empty() || bytes.len() < 10 || bytes[bytes.len() - 9] != b'-' {
+        return false;
+    }
+    let hash = &bytes[bytes.len() - 8..];
+    let kind = |b: u8| match b {
+        b'A'..=b'Z' => Some(0),
+        b'a'..=b'z' => Some(1),
+        b'0'..=b'9' => Some(2),
+        b'-' | b'_' => Some(3),
+        _ => None,
+    };
+    hash.iter().all(|&b| kind(b).is_some())
+        && hash.windows(2).filter(|w| kind(w[0]) != kind(w[1])).count() >= 4
 }
 
 /// A pre-built bundle of static assets served by a [`CodeFramework`].
@@ -765,11 +832,14 @@ impl AssetBundle {
     pub fn insert(&mut self, path: &str, bytes: impl Into<Bytes>) -> &mut AssetBundle {
         let key = normalize_key(path);
         let content_type = content_type_for(&key).to_owned();
+        let bytes = bytes.into();
+        let etag = etag(&bytes);
         self.assets.insert(
             key,
             Asset {
-                bytes: bytes.into(),
+                bytes,
                 content_type,
+                etag,
             },
         );
         self
@@ -949,17 +1019,18 @@ impl CodeFramework {
 
     /// The asset the framework would serve for `path`, applying the `/` →
     /// `index.html` rule and the SPA fallback. `None` means a genuine 404 (no
-    /// match and no fallback).
-    fn resolve(&self, path: &str) -> Option<&Asset> {
+    /// match and no fallback). The asset comes with its own key, which for a
+    /// fallback is not the path asked for.
+    fn resolve(&self, path: &str) -> Option<(&str, &Asset)> {
         let key = normalize_key(path);
         let key = if key.is_empty() { "index.html" } else { &key };
-        if let Some(asset) = self.bundle.get(key) {
-            return Some(asset);
-        }
-        self.bundle
-            .fallback
-            .as_ref()
-            .and_then(|fb| self.bundle.get(fb))
+        let found = |key: &str| {
+            self.bundle
+                .assets
+                .get_key_value(key)
+                .map(|(key, asset)| (key.as_str(), asset))
+        };
+        found(key).or_else(|| found(self.bundle.fallback.as_deref()?))
     }
 
     /// Serve one request from the bundle. This is the whole behaviour of the
@@ -967,12 +1038,30 @@ impl CodeFramework {
     /// factored out so it can be exercised without a [`Catalog`], which a static
     /// bundle never touches. Only `GET` is served; other methods get `405`, and
     /// an unmatched path with no SPA fallback gets `404`.
+    ///
+    /// A content-hashed asset is cached for good; everything else is
+    /// revalidated by its ETag (a `304` with no body when it has not changed).
+    /// The choice is made by the file that is *served*: a hashed name an old
+    /// page still asks for after a rebuild is answered by `index.html`, which
+    /// must not be kept under that name.
     pub fn serve(&self, req: &AppRequest) -> AppResponse {
         if !matches!(req.method, Method::Get) {
             return AppResponse::method_not_allowed();
         }
         match self.resolve(&req.path) {
-            Some(asset) => AppResponse::ok(asset.content_type.clone(), asset.bytes.clone()),
+            Some((key, asset)) => {
+                let cache = match is_hashed_asset(key) {
+                    true => IMMUTABLE_CACHE,
+                    false => REVALIDATE_CACHE,
+                };
+                let (status, body) = match holds_current(req, &asset.etag) {
+                    true => (304, Bytes::new()),
+                    false => (200, asset.bytes.clone()),
+                };
+                AppResponse::with_status(status, asset.content_type.clone(), body)
+                    .header("etag", asset.etag.clone())
+                    .header("cache-control", cache)
+            }
             None => AppResponse::not_found(),
         }
     }
@@ -1233,6 +1322,82 @@ mod tests {
         assert_eq!(&deep.body[..], b"<!doctype html><div id=root>");
     }
 
+    /// One response header.
+    fn header_of<'a>(resp: &'a AppResponse, name: &str) -> &'a str {
+        let found = resp.headers.iter().find(|(k, _)| k == name);
+        found.map(|(_, v)| v.as_str()).unwrap_or_default()
+    }
+
+    #[test]
+    fn hashed_assets_are_immutable_and_the_rest_revalidates() {
+        let fw = CodeFramework::new(
+            "react",
+            sample_bundle().with("assets/index-Z092cT04.js", Bytes::from_static(b"1")),
+        );
+        let js = fw.serve(&AppRequest::get("/assets/index-Z092cT04.js"));
+        assert_eq!(header_of(&js, "cache-control"), IMMUTABLE_CACHE);
+        assert!(!header_of(&js, "etag").is_empty());
+
+        // The document, a deep link, a file with no hash, and a hashed name the
+        // bundle no longer holds (answered by the document).
+        for path in [
+            "/",
+            "/posts/42",
+            "/assets/app.js",
+            "/assets/index-Q7xK2b9Z.js",
+        ] {
+            let resp = fw.serve(&AppRequest::get(path));
+            assert_eq!(resp.status, 200, "{path}");
+            assert_eq!(
+                header_of(&resp, "cache-control"),
+                REVALIDATE_CACHE,
+                "{path}"
+            );
+            let tag = header_of(&resp, "etag").to_owned();
+
+            for held in [tag.clone(), format!("W/{tag}"), format!("\"old\", {tag}")] {
+                let mut again = AppRequest::get(path);
+                again.headers.insert("if-none-match".to_owned(), held);
+                let again = fw.serve(&again);
+                assert_eq!(again.status, 304, "{path}");
+                assert!(again.body.is_empty(), "{path}");
+                assert_eq!(header_of(&again, "etag"), tag, "{path}");
+                assert_eq!(header_of(&again, "cache-control"), REVALIDATE_CACHE);
+            }
+            let mut stale = AppRequest::get(path);
+            stale
+                .headers
+                .insert("if-none-match".to_owned(), "\"old\"".to_owned());
+            assert_eq!(fw.serve(&stale).status, 200, "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_name_with_a_content_hash_is_a_hashed_asset() {
+        for key in [
+            "assets/index-Z092cT04.js",
+            "assets/index-Z092cT04.js.map",
+            "assets/inter-latin-400-normal-C38fXH4l.woff2",
+            "assets/vendor/chunk-B_x9-Kq2.css",
+        ] {
+            assert!(is_hashed_asset(key), "{key}");
+        }
+        for key in [
+            "index.html",
+            "index-Z092cT04.js",
+            "assets/app.js",
+            "assets/my-settings.js",
+            "assets/photo-20240115.jpg",
+            "assets/logo-Version2.png",
+            "assets/icon-DarkMode.svg",
+            "assets/Z092cT04.js",
+            "assets/index-Z092cT04",
+            "assets/caf\u{e9}-\u{e9}\u{e9}\u{e9}.png",
+        ] {
+            assert!(!is_hashed_asset(key), "{key}");
+        }
+    }
+
     #[test]
     fn no_fallback_yields_404_and_non_get_yields_405() {
         // No fallback configured.
@@ -1261,8 +1426,8 @@ mod tests {
 
     #[test]
     fn a_code_framework_ignores_what_a_server_rendered_request_carries() {
-        // §8: the request grew for Saltcorn UI. A static bundle reads the method
-        // and the path, and the same bytes come back whatever else is on it.
+        // §8: the request grew for Saltcorn UI. A static bundle reads the method,
+        // the path and `if-none-match`, and the same bytes come back whatever else is on it.
         let fw = CodeFramework::new("code", sample_bundle());
         let mut full = AppRequest::get("/posts/42");
         full.query.insert("id".to_owned(), "3".to_owned());
@@ -1276,7 +1441,6 @@ mod tests {
         let served = fw.serve(&full);
         assert_eq!(served, plain);
         assert_eq!(&served.body[..], b"<!doctype html><div id=root>");
-        assert!(served.headers.is_empty());
         assert_eq!(served.session, SessionAction::Keep);
     }
 

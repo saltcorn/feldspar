@@ -7,11 +7,16 @@
 import { api } from "../api";
 import { ideUrl, navigate } from "../App";
 import { noteApplicationsChanged } from "../appActions";
+import {
+  constructorState,
+  createConstruction,
+  installConstructor,
+} from "../appConstructor";
 import type { CreateApplicationRequest } from "../client";
 import { NEW_LOCAL_FILE_STORE } from "../newFileStore";
 import { buildConfig, initialValues } from "../settings";
 import { subdomainFor, unusedName } from "./naming";
-import type { OnboardingFx } from "./script";
+import { REACT, type OnboardingFx } from "./script";
 
 /** The trait that makes an agent the admin copilot. */
 export const ADMIN_COPILOT_TRAIT = "admin_copilot";
@@ -110,6 +115,35 @@ export const onboardingEffects: OnboardingFx = {
       name: created.name,
       ide: created.source ? ideUrl(created.source.store) : null,
     };
+  },
+
+  async constructorInstalled() {
+    return constructorState(await api.listModules()).installed;
+  },
+
+  async installConstructor() {
+    await installConstructor();
+    // Its screen is a link in the sidebar from now on.
+    noteApplicationsChanged();
+  },
+
+  async constructApplication({ name, agent }) {
+    if (!constructorState(await api.listModules()).installed) {
+      throw new Error(
+        "Plan & build is the App Constructor module, which is not installed. Install it first (Settings → Modules → Bundled modules).",
+      );
+    }
+    const app = await onboardingEffects.createApplication({ name, framework: REACT });
+    try {
+      await createConstruction(app.id, agent);
+    } catch (err) {
+      // An application with no construction is not what was asked for, and
+      // left behind it would be a second one after the corrected attempt.
+      await api.deleteApplication(app.id).catch(() => {});
+      noteApplicationsChanged();
+      throw err;
+    }
+    return { id: app.id, name: app.name };
   },
 
   show: (path) => navigate(path),

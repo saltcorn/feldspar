@@ -41,9 +41,10 @@
 pub(crate) const ADMIN_TASKS: sc_catalog::Unchecked<'static> = sc_catalog::Unchecked::system(
     "sc-server: an administrator's task on the primary database or a raw file store (clear all, \
          table rename, the user and checklist-user lists, system info, an application's \
-         translation catalogues)",
+         translation catalogues and its chosen mockup's screens)",
 );
 
+mod account_links;
 mod admin_host;
 mod admin_session;
 mod agents;
@@ -60,6 +61,8 @@ mod build_archive;
 mod builder;
 mod change_log_cleanup;
 mod chat;
+mod module_agents;
+mod module_apps;
 mod check_steps;
 mod checklist_live;
 mod checklists;

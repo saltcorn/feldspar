@@ -95,6 +95,11 @@
 //! where it did until it expires, but is never a session *issued by* the
 //! application it is presented to (security review 2026-11, §2).
 //!
+//! A session started from an administrator's impersonation link is
+//! [`SessionScope::Impersonated`]: [`IMPERSONATED_MARK`] stands before its
+//! random part. A node from before the mark reads it as
+//! [`SessionScope::AnyApp`], which is no admin session either.
+//!
 //! The server refuses an application session admin authority on the admin
 //! host: with shared sign-in, or an admin signed in to an application, the
 //! cookie an application's page can make the browser send is never an admin
@@ -133,6 +138,10 @@ use crate::user::{AuthenticatedUser, User};
 /// scope a session was issued for").
 pub const APP_TOKEN_PREFIX: &str = "app-";
 
+/// What the random part of an impersonated session's token starts with
+/// (module docs).
+const IMPERSONATED_MARK: &str = "imp";
+
 /// The host a session was issued on, and so the host it may act for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionScope {
@@ -142,6 +151,10 @@ pub enum SessionScope {
     /// Issued on the host of the application with this id. Never admin
     /// authority on the admin host, whatever the user's role.
     App(Uuid),
+    /// Started by an administrator's impersonation link on the host of the
+    /// application with this id: somebody else acting as the user, on that
+    /// application alone.
+    Impersonated(Uuid),
     /// Issued on an application's host before tokens named their application
     /// (module docs). Never minted now.
     AnyApp,
@@ -158,6 +171,12 @@ impl SessionScope {
         match rest.split_once('-') {
             Some((app, random)) if app.len() == 32 && random.len() == 64 => {
                 Uuid::try_parse(app).map_or(SessionScope::AnyApp, SessionScope::App)
+            }
+            Some((app, random)) if app.len() == 32 => {
+                match (random.strip_prefix(IMPERSONATED_MARK), Uuid::try_parse(app)) {
+                    (Some(rest), Ok(app)) if rest.len() == 64 => SessionScope::Impersonated(app),
+                    _ => SessionScope::AnyApp,
+                }
             }
             _ => SessionScope::AnyApp,
         }
@@ -1238,6 +1257,9 @@ fn new_token(scope: SessionScope) -> Result<String> {
     let prefix = match scope {
         SessionScope::Admin => String::new(),
         SessionScope::App(app) => format!("{APP_TOKEN_PREFIX}{}-", app.simple()),
+        SessionScope::Impersonated(app) => {
+            format!("{APP_TOKEN_PREFIX}{}-{IMPERSONATED_MARK}", app.simple())
+        }
         SessionScope::AnyApp => {
             return Err(Error::invalid(
                 "a new application session names its application",
@@ -1295,6 +1317,22 @@ mod tests {
         assert_eq!(
             store.user_for(&token).await.unwrap().map(|u| u.into_user()),
             Some(user)
+        );
+    }
+
+    #[test]
+    fn an_impersonated_sessions_scope_is_in_its_token() {
+        let app = Uuid::new_v4();
+        let token = new_token(SessionScope::Impersonated(app)).unwrap();
+        assert_eq!(
+            SessionScope::of_token(&token),
+            SessionScope::Impersonated(app)
+        );
+        assert!(SessionScope::of_token(&token).is_app());
+        // Cut short, it is nobody's in particular, and never an admin's.
+        assert_eq!(
+            SessionScope::of_token(&token[..token.len() - 1]),
+            SessionScope::AnyApp
         );
     }
 

@@ -155,6 +155,19 @@ function storedPageScripts(app: AppItem): string[] {
   return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string") : [];
 }
 
+/** A field a module adds to an application's settings (TODO-app-constructor
+ * AC12.9), stored as the application's attribute `name`. */
+export type ModuleSetting = ListModulesResponse["modules"][number]["application_settings"][number] & {
+  module: string;
+};
+
+/** Every module's application settings. */
+function moduleSettingsOf(listing: ListModulesResponse): ModuleSetting[] {
+  return listing.modules.flatMap((m) =>
+    (m.application_settings ?? []).map((s) => ({ ...s, module: m.name })),
+  );
+}
+
 /** An application's attributes as an object, whatever was stored. */
 function attributesOf(attributes: unknown): Record<string, unknown> {
   return attributes && typeof attributes === "object" && !Array.isArray(attributes)
@@ -237,6 +250,8 @@ export function ApplicationForm({
   // …and the server's agents, so an exposed agent is picked from the ones
   // there are (§11.7).
   const [allAgents, setAllAgents] = useState<string[]>([]);
+  // …with their traits, for a module's `agent` setting that asks for some.
+  const [agentTraits, setAgentTraits] = useState<AgentTraits[]>([]);
   // The API providers this server registers, for the same reason: a provider name
   // is the one field of an application whose typo survives the save and turns up
   // later as "unknown API provider" from a mount that failed.
@@ -281,6 +296,9 @@ export function ApplicationForm({
   // P1.4), and the ones switched on for this application, by key. Nothing a
   // module suggests is allowed until it is switched on here.
   const [cspSuggestions, setCspSuggestions] = useState<CspSuggestion[]>([]);
+  // The settings modules add, and this application's values for them.
+  const [moduleSettings, setModuleSettings] = useState<ModuleSetting[]>([]);
+  const [moduleValues, setModuleValues] = useState<Record<string, unknown>>({});
   const [cspSources, setCspSources] = useState<string[]>([]);
   const [availablePageScripts, setAvailablePageScripts] = useState<PageScript[]>([]);
   const [pageScripts, setPageScripts] = useState<string[]>([]);
@@ -302,6 +320,7 @@ export function ApplicationForm({
   const [guestDays, setGuestDays] = useState("30");
   // Run the application's checklists after each build (TODO-checklists C4.3).
   const [checkAfterBuild, setCheckAfterBuild] = useState(false);
+  const [llmProviders, setLlmProviders] = useState<string[]>([]);
   // Which coding agent the sidebar's "Coding agent" link opens (UX1.5): always
   // a named one, starting on the one the link opens now; `null` when neither
   // can be chosen.
@@ -340,10 +359,15 @@ export function ApplicationForm({
         const listing = await api.listModules().catch(() => null);
         const suggestions = listing ? cspSuggestionsOf(listing) : [];
         const scripts = listing ? pageScriptsOf(listing) : [];
+        const fromModules = listing ? moduleSettingsOf(listing) : [];
         // A server without agents answers with an error: the picker is empty,
         // and an application that already exposes one keeps it.
         const agentList = await api.listAgents().catch(() => []);
         const agentNames = agentList.map((a) => a.name);
+        const llmProviderNames = await api
+          .listLlmProviders()
+          .then((list) => list.map((p) => p.name))
+          .catch(() => [] as string[]);
         let existing: AppItem | undefined;
         if (appId) {
           existing = (await api.listApplications()).find((a) => a.id === appId);
@@ -361,7 +385,10 @@ export function ApplicationForm({
         setAllFileStores(stores);
         setCspSuggestions(suggestions);
         setAvailablePageScripts(scripts);
+        setModuleSettings(fromModules);
         setAllAgents(agentNames);
+        setAgentTraits(agentList.map((a) => ({ name: a.name, traits: a.traits.map((t) => t.trait) })));
+        setLlmProviders(llmProviderNames);
         if (existing) {
           setStored(existing);
           setName(existing.name);
@@ -395,6 +422,13 @@ export function ApplicationForm({
             typeof attributes.api_token_min_role === "number" ? attributes.api_token_min_role : null,
           );
           setCheckAfterBuild(attributes.check_after_build === true);
+          setModuleValues(
+            Object.fromEntries(
+              fromModules
+                .filter((m) => attributes[m.name] !== undefined)
+                .map((m) => [m.name, attributes[m.name]]),
+            ),
+          );
           const builder = builderAgentFor(existing, agentList);
           setBuilderAgent(builder);
           setCodingAgent(selectedCodingAgent(existing, builder));
@@ -511,6 +545,9 @@ export function ApplicationForm({
     attributes: withCodingAgent(
       {
         ...attributesOf(stored?.attributes),
+        // The modules' settings, under the form's own: a module cannot
+        // overwrite what the form writes.
+        ...moduleValues,
         csp_sources: cspSources,
         page_scripts: pageScripts,
         guest_sessions: guestSessions,
@@ -1441,30 +1478,51 @@ export function ApplicationForm({
           </Form.Group>
         );
       case "coding_agent":
-        if (!stored || !codingAgent) return null;
+        // Plan & build's provider sits with the coding agent: both choose what
+        // builds the application.
         return (
-          <Form.Group className="mb-3" controlId="appCodingAgent">
-            <Form.Label>{t("Coding agent")}</Form.Label>
-            <Form.Select
-              value={codingAgent}
-              onChange={(e) => setCodingAgent(e.target.value as CodingAgentChoice)}
-            >
-              <option value="claude" disabled={!claudeAvailable(stored)}>
-                {claudeAvailable(stored) ? t("Claude Code") : t("Claude Code (cannot start here)")}
-              </option>
-              <option value="agent" disabled={!builderAgent}>
-                {builderAgent
-                  ? t("Built-in coding agent ({name})", { name: builderAgent })
-                  : t("Built-in coding agent (none yet)")}
-              </option>
-            </Form.Select>
-            <Form.Text muted>
-              <T text="What the sidebar's Coding agent link opens: Claude Code in the IDE's terminal, in this application's directory, or a new chat with the application's built-in coding agent." />
-              {!claudeAvailable(stored) && stored.claude.reason && (
-                <> {t("Claude Code: {reason}.", { reason: stored.claude.reason })}</>
-              )}
-            </Form.Text>
-          </Form.Group>
+          <>
+            {stored && codingAgent && (
+              <Form.Group className="mb-3" controlId="appCodingAgent">
+                <Form.Label>{t("Coding agent")}</Form.Label>
+                <Form.Select
+                  value={codingAgent}
+                  onChange={(e) => setCodingAgent(e.target.value as CodingAgentChoice)}
+                >
+                  <option value="claude" disabled={!claudeAvailable(stored)}>
+                    {claudeAvailable(stored)
+                      ? t("Claude Code")
+                      : t("Claude Code (cannot start here)")}
+                  </option>
+                  <option value="agent" disabled={!builderAgent}>
+                    {builderAgent
+                      ? t("Built-in coding agent ({name})", { name: builderAgent })
+                      : t("Built-in coding agent (none yet)")}
+                  </option>
+                </Form.Select>
+                <Form.Text muted>
+                  <T text="What the sidebar's Coding agent link opens: Claude Code in the IDE's terminal, in this application's directory, or a new chat with the application's built-in coding agent." />
+                  {!claudeAvailable(stored) && stored.claude.reason && (
+                    <> {t("Claude Code: {reason}.", { reason: stored.claude.reason })}</>
+                  )}
+                </Form.Text>
+              </Form.Group>
+            )}
+            {moduleSettings
+              .filter((m) => m.frameworks.length === 0 || m.frameworks.includes(frameworkName))
+              .map((m) => (
+                <ModuleSettingField
+                  key={`${m.module}/${m.name}`}
+                  setting={m}
+                  value={moduleValues[m.name]}
+                  llmProviders={llmProviders}
+                  agents={agentTraits}
+                  onChange={(value) =>
+                    setModuleValues((values) => ({ ...values, [m.name]: value }))
+                  }
+                />
+              ))}
+          </>
         );
       case "checklists":
         return (
@@ -1960,5 +2018,85 @@ export function UnknownFrameworkAlert({
         { framework: app.framework.name },
       )}
     </Alert>
+  );
+}
+
+/** One field a module adds to an application's settings (TODO-app-constructor
+ * AC12.9): a text, a switch, or a choice of LLM provider or of agent. An empty
+ * text or choice is stored as nothing. */
+/** An agent, by name, with the traits it has. */
+export type AgentTraits = { name: string; traits: string[] };
+
+/** The agents a module's `agent` setting offers: those with every trait it
+ * asks for (`traits`), or all of them when it asks for none. */
+export function agentsFor(setting: ModuleSetting, agents: AgentTraits[]): AgentTraits[] {
+  const wanted = setting.traits ?? [];
+  return agents.filter((a) => wanted.every((t) => a.traits.includes(t)));
+}
+
+export function ModuleSettingField({
+  setting,
+  value,
+  llmProviders,
+  agents,
+  onChange,
+}: {
+  setting: ModuleSetting;
+  value: unknown;
+  llmProviders: string[];
+  /** Every agent; an `agent` setting offers those `agentsFor` allows. */
+  agents: AgentTraits[];
+  onChange: (value: unknown) => void;
+}) {
+  const { t } = useT();
+  const id = `moduleSetting-${setting.module}-${setting.name}`;
+  const help = setting.description ? (
+    <Form.Text muted>
+      {setting.description} {t("(from the module {module})", { module: setting.module })}
+    </Form.Text>
+  ) : (
+    <Form.Text muted>{t("(from the module {module})", { module: setting.module })}</Form.Text>
+  );
+  if (setting.kind === "switch") {
+    return (
+      <Form.Group className="mb-3" controlId={id}>
+        <Form.Check
+          type="switch"
+          label={setting.label}
+          checked={value === true}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+        {help}
+      </Form.Group>
+    );
+  }
+  const text = typeof value === "string" ? value : "";
+  const choices = setting.kind === "agent" ? agentsFor(setting, agents).map((a) => a.name) : llmProviders;
+  // The value stored, when it is not offered: an agent without the traits, or
+  // one gone. Shown as it is, so opening the form does not change it.
+  const unoffered =
+    !text || choices.includes(text)
+      ? null
+      : setting.kind === "agent" && agents.some((a) => a.name === text)
+        ? t("{agent} (lacks the traits this needs)", { agent: text })
+        : text;
+  return (
+    <Form.Group className="mb-3" controlId={id}>
+      <Form.Label>{setting.label}</Form.Label>
+      {setting.kind === "llm_provider" || setting.kind === "agent" ? (
+        <Form.Select value={text} onChange={(e) => onChange(e.target.value || undefined)}>
+          <option value="">{t("None chosen")}</option>
+          {unoffered === null ? null : <option value={text}>{unoffered}</option>}
+          {choices.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </Form.Select>
+      ) : (
+        <Form.Control value={text} onChange={(e) => onChange(e.target.value || undefined)} />
+      )}
+      {help}
+    </Form.Group>
   );
 }

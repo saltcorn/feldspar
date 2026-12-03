@@ -208,6 +208,13 @@ pub enum SecondFactorWaiver {
         /// The administrator.
         admin: Uuid,
     },
+    /// An administrator's impersonation link to one application
+    /// ([`redeem_impersonation_link`](crate::redeem_impersonation_link)), for
+    /// [`BecomeUser`](SecondFactorWaiver::BecomeUser)'s reason.
+    ImpersonationLink {
+        /// The administrator.
+        admin: Uuid,
+    },
     /// The first user of a new installation, made a moment ago from the setup
     /// screen (or its token link).
     FirstUser,

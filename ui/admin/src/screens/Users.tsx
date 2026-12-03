@@ -94,6 +94,9 @@ import { T, useT } from "../i18n";
 /** Which user the dialog is editing, or `"new"` for one that does not exist yet. */
 type Editing = { mode: "new" } | { mode: "edit"; user: UserRow };
 
+/** The user a link is being made for, and which of the two links it is. */
+type Linking = { user: UserRow; action: "password" | "impersonate" };
+
 export function Users() {
   const { t } = useT();
   const [users, setUsers] = useState<ListUsersResponse | null>(null);
@@ -103,6 +106,7 @@ export function Users() {
   const [credentials, setCredentials] = useState<Credentials | null>(null);
   const [granting, setGranting] = useState<UserRow | null>(null);
   const [crediting, setCrediting] = useState<UserRow | null>(null);
+  const [linking, setLinking] = useState<Linking | null>(null);
   const [busy, setBusy] = useState(false);
   const roles = useRoles();
   const locales = useLocales();
@@ -331,6 +335,11 @@ export function Users() {
                             <Dropdown.Item onClick={() => resetPassword(u)}>
                               <T text="Set random password" />
                             </Dropdown.Item>
+                            <Dropdown.Item
+                              onClick={() => setLinking({ user: u, action: "password" })}
+                            >
+                              <T text="Send password email…" />
+                            </Dropdown.Item>
                             {u.second_factor && (
                               <Dropdown.Item onClick={() => resetSecondFactor(u)}>
                                 <T text="Reset two-factor" />
@@ -340,6 +349,11 @@ export function Users() {
                               <T text="Force logout" />
                             </Dropdown.Item>
                             <Dropdown.Item onClick={() => become(u)}><T text="Become user" /></Dropdown.Item>
+                            <Dropdown.Item
+                              onClick={() => setLinking({ user: u, action: "impersonate" })}
+                            >
+                              <T text="Create impersonation link…" />
+                            </Dropdown.Item>
                             <Dropdown.Item onClick={() => setGranting(u)}>
                               <T text="Role grants" />
                             </Dropdown.Item>
@@ -384,6 +398,8 @@ export function Users() {
           credentials={credentials}
           onClose={() => setCredentials(null)}
         />
+
+        <AccountLinkDialog linking={linking} onClose={() => setLinking(null)} />
 
         <RoleGrantsDialog user={granting} roles={roles} onClose={() => setGranting(null)} />
 
@@ -1142,6 +1158,175 @@ function CredentialsDialog({
       <Modal.Footer>
         <Button onClick={onClose}><T text="Done" /></Button>
       </Modal.Footer>
+    </Modal>
+  );
+}
+
+/**
+ * The two links made for a user on one application: the password email, and
+ * the impersonation link, shown once to be pasted into a private window.
+ */
+function AccountLinkDialog({
+  linking,
+  onClose,
+}: {
+  linking: Linking | null;
+  onClose: () => void;
+}) {
+  const { t } = useT();
+  const [apps, setApps] = useState<{ id: string; name: string }[] | null>(null);
+  const [app, setApp] = useState("");
+  const [kind, setKind] = useState<"initial" | "forgot">("initial");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [link, setLink] = useState<{ url: string; minutes: number } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setApps(null);
+    setApp("");
+    setKind("initial");
+    setError(null);
+    setSentTo(null);
+    setLink(null);
+    setCopied(false);
+    if (!linking) return;
+    let live = true;
+    api
+      .listApplications()
+      .then((list) => {
+        if (!live) return;
+        const sorted = [...list].sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+        );
+        setApps(sorted);
+        setApp(sorted[0]?.id ?? "");
+      })
+      .catch((err) => live && setError(errorMessage(err, "Could not load the applications.")));
+    return () => {
+      live = false;
+    };
+  }, [linking]);
+
+  const impersonating = linking?.action === "impersonate";
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!linking) return;
+    setBusy(true);
+    setError(null);
+    setSentTo(null);
+    setLink(null);
+    setCopied(false);
+    try {
+      if (impersonating) {
+        const made = await api.createImpersonationLink(linking.user.id, { app });
+        setLink({ url: made.url, minutes: made.expires_in_minutes });
+      } else {
+        const sent = await api.sendPasswordEmail(linking.user.id, { app, kind });
+        setSentTo(sent.sent_to);
+      }
+    } catch (err) {
+      setError(
+        errorMessage(
+          err,
+          impersonating ? "Could not create the link." : "Could not send the email.",
+        ),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link?.url ?? "");
+      setCopied(true);
+    } catch {
+      // The link is on screen and selectable.
+      setCopied(false);
+    }
+  };
+
+  return (
+    <Modal show={linking !== null} onHide={onClose}>
+      <Form onSubmit={(e) => void submit(e)}>
+        <Modal.Header closeButton>
+          <Modal.Title className="h4">
+            {impersonating ? t("Create impersonation link") : t("Send password email")}
+          </Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          <p>{linking?.user.email}</p>
+          {apps?.length === 0 && (
+            <Alert variant="warning">
+              <T text="There are no applications yet." />
+            </Alert>
+          )}
+          <Form.Group className="mb-3" controlId="accountLinkApp">
+            <Form.Label><T text="Application" /></Form.Label>
+            <Form.Select
+              value={app}
+              disabled={!apps?.length}
+              onChange={(e) => {
+                setApp(e.target.value);
+                setLink(null);
+                setSentTo(null);
+              }}
+            >
+              {apps?.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </Form.Select>
+          </Form.Group>
+          {!impersonating && (
+            <Form.Group className="mb-3" controlId="accountLinkKind">
+              <Form.Label><T text="Email" /></Form.Label>
+              <Form.Select
+                value={kind}
+                onChange={(e) => {
+                  setKind(e.target.value === "forgot" ? "forgot" : "initial");
+                  setSentTo(null);
+                }}
+              >
+                <option value="initial">{t("Set initial password (link lasts 7 days)")}</option>
+                <option value="forgot">{t("Forgotten password (link lasts 1 hour)")}</option>
+              </Form.Select>
+            </Form.Group>
+          )}
+          {error && (
+            <Alert variant="danger" dismissible onClose={() => setError(null)}>
+              {error}
+            </Alert>
+          )}
+          {sentTo && <Alert variant="success">{t("Sent to {address}.", { address: sentTo })}</Alert>}
+          {link && (
+            <>
+              <Alert variant="warning">
+                {t(
+                  "Anyone with this link can act as this user. It works once, within {minutes} minutes. Open it in a private (incognito) window.",
+                  { minutes: link.minutes },
+                )}
+              </Alert>
+              <pre className="border rounded p-3 mb-3 user-credentials">{link.url}</pre>
+              <Button variant="outline-secondary" onClick={() => void copy()}>
+                {copied ? t("Copied") : t("Copy")}
+              </Button>
+            </>
+          )}
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="secondary" type="button" onClick={onClose}>
+            <T text="Close" />
+          </Button>
+          <Button type="submit" disabled={busy || !app}>
+            {impersonating ? t("Create link") : t("Send")}
+          </Button>
+        </Modal.Footer>
+      </Form>
     </Modal>
   );
 }

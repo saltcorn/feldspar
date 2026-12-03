@@ -141,9 +141,15 @@ fn a_bundled_module_is_a_package_its_manager_can_install() {
                     "{}: no package.json",
                     module.id
                 );
+                let package: serde_json::Value = serde_json::from_str(
+                    &std::fs::read_to_string(module.directory.join("package.json"))
+                        .expect("package.json reads"),
+                )
+                .expect("package.json is JSON");
+                let main = package["main"].as_str().unwrap_or("index.js");
                 assert!(
-                    module.directory.join("index.js").is_file(),
-                    "{}: no index.js",
+                    module.directory.join(main).is_file(),
+                    "{}: no {main}, which its package.json names as `main`",
                     module.id
                 );
             }

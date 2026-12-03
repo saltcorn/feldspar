@@ -14,6 +14,8 @@
 #[path = "support.rs"]
 mod support;
 
+#[path = "account_links.rs"]
+mod account_links;
 #[path = "admin_api.rs"]
 mod admin_api;
 #[path = "admin_applications_api.rs"]
@@ -62,6 +64,8 @@ mod app_api_tokens;
 mod app_astro_interactive;
 #[path = "app_builder_agent.rs"]
 mod app_builder_agent;
+#[path = "app_constructor_module.rs"]
+mod app_constructor_module;
 #[path = "app_calling_app.rs"]
 mod app_calling_app;
 #[path = "app_code_files.rs"]
@@ -194,6 +198,12 @@ mod model_handle;
 mod models_without_actions;
 #[path = "module_consent.rs"]
 mod module_consent;
+#[path = "module_agent_runs.rs"]
+mod module_agent_runs;
+#[path = "module_agent_skills.rs"]
+mod module_agent_skills;
+#[path = "module_apps.rs"]
+mod module_apps;
 #[path = "module_routes.rs"]
 mod module_routes;
 #[path = "module_seams.rs"]

@@ -1,0 +1,8 @@
+{
+  "name": "@saltcorn-test/agent-skills",
+  "version": "0.1.0",
+  "description": "A module that supplies an agent skill, for the agent skill tests.",
+  "main": "index.js",
+  "private": true,
+  "license": "MIT"
+}

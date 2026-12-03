@@ -52,8 +52,7 @@ pub mod auth;
 pub mod cache;
 pub mod images;
 
-use std::collections::{BTreeSet, HashMap};
-use std::hash::{Hash, Hasher};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -67,7 +66,10 @@ use serde_json::{Value as Json, json};
 
 use crate::application::Application;
 use crate::build::BuildReport;
-use crate::framework::{Asset, AssetBundle, BuildSpec, CodeFramework, Framework, RequestBody};
+use crate::framework::{
+    Asset, AssetBundle, BuildSpec, CodeFramework, Framework, IMMUTABLE_CACHE, RequestBody, etag,
+    holds_current,
+};
 use crate::{AppRequest, AppResponse};
 use sc_api::Method;
 
@@ -126,7 +128,6 @@ pub fn mount_code_framework(
 pub struct ServerRendered {
     statics: CodeFramework,
     entry: Arc<str>,
-    etags: HashMap<String, String>,
     app_id: uuid::Uuid,
     run_name: String,
     dispatcher: Option<Arc<TriggerDispatcher>>,
@@ -190,18 +191,9 @@ impl ServerRendered {
         let data_pages = data_pages(&manifest);
         bundle.remove_prefix(server_dir(entry));
         bundle.clear_fallback();
-        let etags = bundle
-            .keys()
-            .filter_map(|key| {
-                bundle
-                    .get(key)
-                    .map(|asset| (key.to_owned(), etag(&asset.bytes)))
-            })
-            .collect();
         Ok(ServerRendered {
             statics: CodeFramework::new(app.framework.name.clone(), bundle).with_build(build),
             entry: Arc::from(source),
-            etags,
             app_id: app.id.0,
             binding: SiteBinding::of(app),
             run_name: format!("page of {}", app.subdomain.trim()),
@@ -245,13 +237,13 @@ impl ServerRendered {
     /// One static file, with the caching a website wants: hashed assets kept
     /// forever, everything else revalidated by its ETag.
     fn serve_static(&self, key: &str, asset: &Asset, req: &AppRequest) -> AppResponse {
-        let tag = self.etags.get(key).cloned().unwrap_or_default();
+        let tag = asset.etag.clone();
         let cache = if key.starts_with(IMMUTABLE_PREFIX) {
-            "public, max-age=31536000, immutable"
+            IMMUTABLE_CACHE
         } else {
             "public, max-age=0, must-revalidate"
         };
-        if !tag.is_empty() && req.header("if-none-match") == Some(tag.as_str()) {
+        if holds_current(req, &tag) {
             return AppResponse::with_status(304, asset.content_type.clone(), Bytes::new())
                 .header("etag", tag)
                 .header("cache-control", cache);
@@ -264,7 +256,7 @@ impl ServerRendered {
     /// One file served from memory: a refreshed prerendered page.
     fn serve_rendered(page: &cache::RenderedPage, req: &AppRequest) -> AppResponse {
         let cache = "public, max-age=0, must-revalidate";
-        if req.header("if-none-match") == Some(page.etag.as_str()) {
+        if holds_current(req, &page.etag) {
             return AppResponse::with_status(304, page.content_type.clone(), Bytes::new())
                 .header("etag", page.etag.clone())
                 .header("cache-control", cache);
@@ -570,13 +562,6 @@ fn server_dir(entry: &str) -> &str {
         Some((dir, _)) => dir,
         None => entry,
     }
-}
-
-/// A strong ETag for `bytes`.
-fn etag(bytes: &[u8]) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    format!("\"{:016x}-{:x}\"", hasher.finish(), bytes.len())
 }
 
 /// What the entry is bound as `request`: the request itself, and what

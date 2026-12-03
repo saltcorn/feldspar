@@ -127,6 +127,19 @@ async fn a_tool_call_runs_and_the_conversation_continues() -> Result<()> {
     };
     assert_eq!(name, "count_books");
     assert_eq!(content, "3");
+    // What the call cost is kept beside the transcript, by the call's id, for
+    // the run's page; the result the model reads says nothing of it. It was
+    // asked by the first model call and read by the second.
+    let LlmMessage::Assistant { ref tool_calls, .. } = state.messages()[1] else {
+        panic!("the second message has the call");
+    };
+    let stats = &state.call_stats()[&tool_calls[0].id];
+    assert_eq!(stats.step, 1);
+    assert!(stats.elapsed_ms.is_some());
+    assert!(stats.args_tokens > 0 && stats.result_tokens > 0, "{stats:?}");
+    assert_eq!(stats.reads, 1);
+    assert_eq!(stats.read_tokens(), stats.result_tokens);
+    assert_eq!(state.call_stats().len(), 1);
     Ok(())
 }
 

@@ -104,7 +104,9 @@ pub use def::{
 };
 pub use embed::{Embeddings, embed, embedding_provider, resolve_model};
 pub use endpoint::ModelCall;
-pub use estimate::{TokenEstimator, estimate_tokens, image_tokens};
+pub use estimate::{
+    TokenEstimator, estimate_tokens, image_tokens, message_tokens, text_tokens,
+};
 pub use host::{
     HostLlmProvider, default_llm_provider, host_llm_provider, host_provider_id,
     is_host_llm_provider, set_default_llm_provider, set_host_llm_provider,

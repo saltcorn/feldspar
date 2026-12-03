@@ -420,7 +420,8 @@ pub(crate) async fn consent(
         Ok(session) => session,
         Err(failed) => return failed.into_response(),
     };
-    if session.is_none_or(|s| s.user().id().to_string() != flow.user) {
+    // Nor does somebody impersonating the user connect accounts for them.
+    if session.is_none_or(|s| s.user().id().to_string() != flow.user || s.is_impersonated()) {
         return Redirect::to(&with_error(
             &return_to,
             "sign in as the user who asked to connect this account",

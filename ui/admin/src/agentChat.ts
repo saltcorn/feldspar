@@ -369,6 +369,8 @@ export type Entry =
       isError: boolean;
       /** Screenshots the result carried, as `data:` URLs, shown inline. */
       images?: string[];
+      /** How long the call took, in milliseconds, when the run recorded it. */
+      elapsedMs?: number;
     }
   /** What a tool showed the person (AS6.3): fetched and drawn by id. */
   | { kind: "display"; parts: DisplayRef[] }
@@ -883,6 +885,8 @@ export function transcriptFromRun(context: unknown): Entry[] {
         call.isError = (message.content ?? "").startsWith("error: ");
         const shown = imagesOf(message.images);
         if (shown.images) call.images = shown.images;
+        const ms = toolMsOf(context, message.tool_call_id);
+        if (ms !== null) call.elapsedMs = ms;
       }
       const parts = displayOf(context, message.tool_call_id);
       if (parts.length > 0) entries.push({ kind: "display", parts });
@@ -896,6 +900,15 @@ export function transcriptFromRun(context: unknown): Entry[] {
   const request = pendingRequest(context);
   if (request) entries.push({ kind: "request", request });
   return entries;
+}
+
+/** How long tool call `id` took, in milliseconds, from a stored run's loop
+ * state (`call_stats`); `null` for a run stored before calls were timed. */
+function toolMsOf(context: unknown, id: string | undefined): number | null {
+  const stats = (context as { call_stats?: Record<string, { elapsed_ms?: unknown }> })
+    ?.call_stats;
+  const ms = id && stats ? stats[id]?.elapsed_ms : undefined;
+  return typeof ms === "number" ? ms : null;
 }
 
 /** What tool call `id` showed the person, from a stored run's loop state. */

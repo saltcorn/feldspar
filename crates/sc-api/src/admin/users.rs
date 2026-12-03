@@ -267,6 +267,50 @@ pub(super) fn register(set: &mut EndpointSet) {
         )])),
     );
 
+    // Email a user a link to choose a password on an application: their first
+    // (`kind: "initial"`) or one in place of a forgotten one (`"forgot"`). The
+    // recipient and the link's address are the server's own, never the
+    // request's.
+    set.register(
+        Endpoint::new(
+            ids::SEND_PASSWORD_EMAIL,
+            Method::Post,
+            api()
+                .lit("users")
+                .param("id", ValueType::Uuid)
+                .lit("password-email"),
+        )
+        .input(TypeSchema::struct_of([
+            StructField::new("app", TypeSchema::text()),
+            StructField::new("kind", TypeSchema::text()),
+        ]))
+        .output(TypeSchema::struct_of([StructField::new(
+            "sent_to",
+            TypeSchema::text(),
+        )])),
+    );
+
+    // A single-use link that signs a browser in to an application as this
+    // user. Off by default (Settings → Authentication).
+    set.register(
+        Endpoint::new(
+            ids::CREATE_IMPERSONATION_LINK,
+            Method::Post,
+            api()
+                .lit("users")
+                .param("id", ValueType::Uuid)
+                .lit("impersonation-link"),
+        )
+        .input(TypeSchema::struct_of([StructField::new(
+            "app",
+            TypeSchema::text(),
+        )]))
+        .output(TypeSchema::struct_of([
+            StructField::new("url", TypeSchema::text()),
+            StructField::new("expires_in_minutes", TypeSchema::int()),
+        ])),
+    );
+
     // Role grants (TODO-payments P3.2): roles a user holds for a while beside
     // the base role `updateUser` sets — a subscription's, a trial's, or one an
     // admin gives by hand. The effective role is the most privileged of the two.
