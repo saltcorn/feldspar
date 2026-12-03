@@ -98,6 +98,16 @@ module.exports = {
           await note("buffer_size", (await f.stat("fm_files", buffered)).size);
           await note("stream_read", isBig(await f.read("fm_files", streamed), size));
 
+          // A part of it: across a 4 MB piece's edge, and one past the end.
+          const at = 3 * MB + 7;
+          const part = await f.read("fm_files", streamed, { offset: at, length: 6 * MB });
+          let same = part.length === 6 * MB;
+          for (let i = 0; same && i < part.length; i += 997) same = part[i] === byteAt(at + i);
+          await note("range_read", same && part[part.length - 1] === byteAt(at + part.length - 1));
+          const tail = await f.read("fm_files", streamed, { offset: size - 10, length: 100 });
+          await note("range_tail", tail.length === 10 && tail[9] === byteAt(size - 1));
+          await note("range_bad", await refusal(() => f.read("fm_files", streamed, { offset: -1 })));
+
           // Refused: outside the folder, a sibling with the folder's name as a
           // prefix, another store, climbing out, the root, an op not offered.
           await note("outside", await refusal(() => f.write("fm_files", "other/x.txt", "x")));

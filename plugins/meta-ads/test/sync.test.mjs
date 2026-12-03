@@ -398,6 +398,23 @@ test("a token Meta refuses stops the read, says so on the account, and is tried 
   assert.equal(g.calls.length, asked, "left alone for a while");
 });
 
+test("a creative's pictures and films are linked to the media library's files the account has (MA5.1)", async (t) => {
+  const { meta, db, run } = await setup(t);
+  account111(meta);
+  const acct = db.data.ma_accounts[0];
+  // The library has creative 901's picture and 902's film at this account, and 903's first card's
+  // picture at another account only.
+  const picture = await db.ma_media.insert({ name: "spring.jpg" });
+  const film = await db.ma_media.insert({ name: "film.mp4" });
+  const card = await db.ma_media.insert({ name: "one.jpg" });
+  await db.ma_media_uploads.insert({ media: picture.id, account: acct.id, status: "ready", image_hash: "abc123" });
+  await db.ma_media_uploads.insert({ media: film.id, account: acct.id, status: "processing", video_id: "5001" });
+  await db.ma_media_uploads.insert({ media: card.id, account: acct.id + 1000, status: "ready", image_hash: "h1" });
+  await run(T0);
+  const linked = Object.fromEntries(db.data.ma_creative_media.map((m) => [m.image_hash || m.video_id || m.url, m.media]));
+  assert.deepEqual(linked, { abc123: picture.id, 5001: film.id, h1: null, h2: null, "https://scontent.xx.fbcdn.net/p.jpg": null });
+});
+
 test("refusal reads Meta's review feedback", () => {
   assert.equal(refusal({ effective_status: "ACTIVE" }), null);
   assert.equal(refusal({ effective_status: "DISAPPROVED" }), "Meta refused it without saying why");

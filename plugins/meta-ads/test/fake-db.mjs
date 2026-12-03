@@ -24,11 +24,12 @@ function matches(row, cond) {
   });
 }
 
-export function fakeDb() {
+/** The module's tables, and `more` declared as the module declares them (another module's, read). */
+export function fakeDb(more = []) {
   const data = {};
   let nextId = 1;
   const db = { data };
-  for (const table of tables) {
+  for (const table of [...tables, ...more]) {
     data[table.name] = [];
     const uniques = [...table.fields.filter((f) => f.unique).map((f) => [f.name]), ...(table.unique || [])];
     const known = new Set(["id", ...table.fields.map((f) => f.name)]);

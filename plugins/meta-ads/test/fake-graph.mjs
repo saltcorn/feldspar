@@ -5,7 +5,8 @@
 //
 // - `match` is a string the request's path and query must contain (`/act_9/adimages`,
 //   `ad_format=INSTAGRAM_STANDARD`), or a function of the request.
-// - `reply` is an object (sent as JSON), a string (sent as it is: a preview page), or a function
+// - `reply` is an object (sent as JSON), a string (sent as it is: a preview page), a Buffer (a
+//   file, as the CDN sends one, under `/cdn/`), or a function
 //   of the request giving either, or `{ status, body, headers }`, `{ destroy: true }` (the
 //   connection dropped with no answer), or `null` for no answer inside a batch, as when Meta times
 //   one out. The batch call itself is matched as its URL with `#batch` added, for its headers.
@@ -18,8 +19,9 @@
 // with the wrong appsecret_proof (or none, when the app has a secret); a token sent to a preview
 // page.
 //
-// Every request is in `calls` — `{ method, path, url, query, form, auth, in_batch }` — in the
-// order they arrived, and `events` holds them interleaved with what a test notes itself (`note`),
+// Every request is in `calls` — `{ method, path, url, query, form, files, auth, in_batch }` — in the
+// order they arrived (a multipart POST's text parts are in `form`, its files in `files` as
+// `{ name: { filename, type, bytes } }`), and `events` holds them interleaved with what a test notes itself (`note`),
 // so a test can see that a change was logged before the write reached Meta.
 
 import http from "node:http";
@@ -50,10 +52,15 @@ export async function fakeGraph(t, { routes = [], app_secret = APP_SECRET, versi
     let reply = typeof hit[1] === "function" ? hit[1](req) : hit[1];
     if (reply === null) return null;
     if (reply && typeof reply === "object" && (("status" in reply && "body" in reply) || reply.destroy)) return reply;
-    return { status: reply && typeof reply === "object" && reply.error ? 400 : 200, body: reply };
+    return { status: reply && typeof reply === "object" && !Buffer.isBuffer(reply) && reply.error ? 400 : 200, body: reply };
   };
 
   const check = (req) => {
+    // A file on the fake CDN: never sent a token.
+    if (req.path.startsWith("/cdn/")) {
+      if (req.auth) problems.push(`a token sent to the CDN: ${req.path}`);
+      return;
+    }
     const preview = req.path.startsWith("/ads/api/");
     if (!preview && !req.path.startsWith(`/${version}/`)) problems.push(`not under ${version}: ${req.method} ${req.path}`);
     if (req.query.access_token !== undefined || req.form?.access_token !== undefined) problems.push(`an access token in the request: ${req.path}`);
@@ -69,18 +76,35 @@ export async function fakeGraph(t, { routes = [], app_secret = APP_SECRET, versi
     }
   };
 
+  /** A multipart body's text parts and files. */
+  const multipart = async (raw, type) => {
+    const data = await new Response(raw, { headers: { "content-type": type } }).formData();
+    const form = {};
+    const files = {};
+    for (const [k, v] of data) {
+      if (typeof v === "string") form[k] = v;
+      else files[k] = { filename: v.name, type: v.type, bytes: Buffer.from(await v.arrayBuffer()) };
+    }
+    return { form, files };
+  };
+
   const server = http.createServer((res_req, res) => {
-    let text = "";
-    res_req.on("data", (c) => (text += c));
-    res_req.on("end", () => {
+    const chunks = [];
+    res_req.on("data", (c) => chunks.push(c));
+    res_req.on("end", async () => {
+      const raw = Buffer.concat(chunks);
       const u = new URL(res_req.url, "http://fake");
-      const form = res_req.headers["content-type"] === "application/x-www-form-urlencoded" ? Object.fromEntries(new URLSearchParams(text)) : null;
+      const type = res_req.headers["content-type"] || "";
+      let form = type === "application/x-www-form-urlencoded" ? Object.fromEntries(new URLSearchParams(raw.toString("utf8"))) : null;
+      let files = null;
+      if (type.startsWith("multipart/form-data")) ({ form, files } = await multipart(raw, type));
       const req = {
         method: res_req.method,
         path: u.pathname,
         url: res_req.url,
         query: Object.fromEntries(u.searchParams),
         form,
+        files,
         auth: res_req.headers.authorization,
         in_batch: false,
       };
@@ -106,6 +130,12 @@ export async function fakeGraph(t, { routes = [], app_secret = APP_SECRET, versi
       const out = answerFor(req);
       if (out?.destroy) {
         res_req.socket.destroy();
+        return;
+      }
+      // Bytes are a file on the CDN, sent as they are.
+      if (Buffer.isBuffer(out.body)) {
+        res.writeHead(out.status, { "content-type": "application/octet-stream", "content-length": out.body.length, ...(out.headers || {}) });
+        res.end(out.body);
         return;
       }
       const isText = typeof out.body === "string";

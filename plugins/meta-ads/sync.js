@@ -16,7 +16,7 @@
 // A creative is read when an ad first names it. Meta does not change a creative once it is made (a
 // changed ad gets a new one), so it is read once. Its pictures and films are found as v1 found them
 // (`creatives.js`, MA1.6), and kept one row each in `ma_creative_media`, named by image hash or
-// video id, for the media library (MA5) to link to.
+// video id, and linked to the media library's file (MA5) when the account has it.
 //
 // **A large account does not starve the others.** A read is done in turns of at most
 // `PAGES_PER_TURN` pages; after a turn the account waits for every other due account to have had
@@ -33,6 +33,7 @@ const graph = require("./graph.js");
 const creatives = require("./creatives.js");
 const { settingsOf } = require("./settings.js");
 const { stable, byMetaId } = require("./common.js");
+const { libraryMedia } = require("./media.js");
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -277,7 +278,8 @@ async function addCreatives(db, cfg, acct, ids, read_at) {
     }
     const { row, items } = await creativeOf(answer.body, cfg);
     const saved = await db.ma_creatives.insert({ meta_id: id, account: acct.id, ...row, data: answer.body, at_meta: true, read_at });
-    for (const item of items) await db.ma_creative_media.insert({ creative: saved.id, account: acct.id, ...item });
+    // Linked to the media library's file when the account has it (MA5.1).
+    for (const item of items) await db.ma_creative_media.insert({ creative: saved.id, account: acct.id, ...item, media: await libraryMedia(db, acct.id, item) });
     have.set(id, saved);
   }
   return have;

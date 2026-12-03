@@ -25,6 +25,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { Buffer } = require("node:buffer");
 const ratelimit = require("./ratelimit.js");
 const { API_VERSION } = require("./settings.js");
 
@@ -309,13 +310,27 @@ const addQuery = (url, qs) => (qs ? `${url}${url.includes("?") ? "&" : "?"}${qs}
 
 const reasonOf = (e) => e?.cause?.code || e?.cause?.message || e?.message || String(e);
 
+/** A multipart body: the parameters as text parts, then the files. */
+const multipartBody = (params, files) => {
+  const data = new FormData();
+  for (const [k, v] of Object.entries(params)) {
+    const value = queryValue(v);
+    if (value !== null) data.append(k, value);
+  }
+  for (const [name, file] of Object.entries(files)) {
+    data.append(name, new Blob([file.data], { type: file.contentType || "application/octet-stream" }), file.filename || name);
+  }
+  return data;
+};
+
 /**
  * The single point through which every request to Meta goes.
  *
- * opts: { method, query, form (a POST's parameters), host ("video"), account (the ad account the
- * call counts against; found in the path when it is /act_<id>), auth (another token to send, e.g.
- * a page's or the app's), proof (false: no appsecret_proof), noAuth, read (a POST that changes
- * nothing, retried as a read), retry (false: never retry),
+ * opts: { method, query, form (a POST's parameters), files (parts of a multipart POST: `{ name:
+ * { data (bytes), filename, contentType } }`, sent with the form's parameters), host ("video"),
+ * account (the ad account the call counts against; found in the path when it is /act_<id>), auth
+ * (another token to send, e.g. a page's or the app's), proof (false: no appsecret_proof), noAuth,
+ * read (a POST that changes nothing, retried as a read), retry (false: never retry),
  * headers (true: answer { json, headers }) }
  */
 const graphFetch = async (path, opts = {}, cfg = {}) => {
@@ -331,14 +346,16 @@ const graphFetch = async (path, opts = {}, cfg = {}) => {
   const write = method !== "GET" && !opts.read;
 
   const params = { ...(query || {}) };
-  const body = form ? { ...form } : null;
+  const body = form || opts.files ? { ...(form || {}) } : null;
   if (token && opts.proof !== false && cfg.appsecret_proof && cfg.app_secret)
     (body || params).appsecret_proof = appSecretProof(token, cfg.app_secret);
 
   const fullUrl = addQuery(apiUrl(path, cfg, host), toQueryString(params));
   const headers = { Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (body) headers["Content-Type"] = "application/x-www-form-urlencoded";
+  // A multipart body sets its own type, with its boundary.
+  const multipart = body && opts.files ? multipartBody(body, opts.files) : null;
+  if (body && !multipart) headers["Content-Type"] = "application/x-www-form-urlencoded";
   const where = `${method} ${String(path).split("?")[0].replace(/^https?:\/\/[^/]+/, "")}`;
 
   const maxRetries = opts.retry === false ? 0 : typeof cfg.max_retries === "number" ? cfg.max_retries : 3;
@@ -357,7 +374,7 @@ const graphFetch = async (path, opts = {}, cfg = {}) => {
       response = await fetchFn(fullUrl, {
         method,
         headers,
-        body: body ? toQueryString(body) : undefined,
+        body: multipart || (body ? toQueryString(body) : undefined),
         signal: AbortSignal.timeout(cfg.timeout_ms || TIMEOUT_MS),
       });
     } catch (e) {
@@ -567,6 +584,62 @@ const post = (path, params, cfg, opts) => write("POST", path, params, cfg, opts)
 const del = (path, cfg, opts) => write("DELETE", path, {}, cfg, opts);
 
 //
+// Media (MA5)
+//
+
+/**
+ * Upload a picture to an ad account's library: `POST /act_<id>/adimages` with its bytes. Answers
+ * `{ hash, url, width, height }`. A write, so it goes through the change log; the bytes are kept
+ * there as their length only.
+ */
+const uploadImage = async (accountId, bytes, name, cfg, opts = {}) => {
+  const json = await post(
+    `/${actId(accountId)}/adimages`,
+    { bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"), name },
+    cfg,
+    { account: accountId, ...opts },
+  );
+  const image = Object.values(json?.images || {})[0];
+  if (!image?.hash) throw failure(`no image hash in the answer to the upload of ${name}`, cfg);
+  return image;
+};
+
+/**
+ * A film's chunked upload (Meta's "resumable" upload to `/act_<id>/advideos`, on the video host).
+ * `start` opens a session for `file_size` bytes and answers `{ video_id, upload_session_id,
+ * start_offset, end_offset }`: the part Meta wants first. Logged as a change: it makes the video.
+ */
+const startVideoUpload = async (accountId, fileSize, cfg, opts = {}) =>
+  await post(`/${actId(accountId)}/advideos`, { upload_phase: "start", file_size: fileSize }, cfg, { account: accountId, host: "video", ...opts });
+
+/**
+ * Send one part of the film, the bytes from `startOffset`: answers the next part Meta wants,
+ * `{ start_offset, end_offset }`, both the file's size when it has it all. Not a change of its own
+ * (its session's start is), and never retried here: the caller decides, since Meta may say where
+ * to go on from.
+ */
+const transferVideoChunk = async (accountId, session, startOffset, chunk, cfg) =>
+  await graphFetch(
+    `/${actId(accountId)}/advideos`,
+    {
+      method: "POST",
+      host: "video",
+      account: accountId,
+      retry: false,
+      form: { upload_phase: "transfer", upload_session_id: session, start_offset: startOffset },
+      files: { video_file_chunk: { data: chunk, filename: "chunk", contentType: "application/octet-stream" } },
+    },
+    cfg,
+  );
+
+/** Close the session, so Meta processes the film. Logged as a change. */
+const finishVideoUpload = async (accountId, session, title, cfg, opts = {}) =>
+  await post(`/${actId(accountId)}/advideos`, { upload_phase: "finish", upload_session_id: session, title }, cfg, { account: accountId, host: "video", ...opts });
+
+/** What Meta has done with an uploaded film: its status, length and the stills it made. */
+const VIDEO_STATUS_FIELDS = "id,status,length,picture,thumbnails{uri,width,height,is_preferred}";
+
+//
 // Accounts and businesses
 //
 
@@ -730,6 +803,11 @@ module.exports = {
   getObjects,
   post,
   del,
+  uploadImage,
+  startVideoUpload,
+  transferVideoChunk,
+  finishVideoUpload,
+  VIDEO_STATUS_FIELDS,
   getMe,
   getAdAccounts,
   getAdAccount,

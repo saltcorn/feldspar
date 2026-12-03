@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA4 done (the empty module, the Graph client, clients and connections, the mirror, the performance history); MA5 next.**
+**Status: MA0–MA5 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library); MA6 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -192,7 +192,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 - [x] MA3.4 Creatives' media resolved through MA1.6 and linked to `ma_media` (MA5) where it is a
   file the library has. Resolved into `ma_creative_media`, one row per picture or film, keyed by
   account and image hash or video id (boosted posts through `postMedia`). The link itself is MA5's:
-  `ma_media` does not exist yet, so the reference column is added with it (MA5.1).
+  `ma_media` did not exist yet, so the reference column was added with it (MA5.1).
 - [x] MA3.5 Tests: a first read, a change, a deletion, an account that hits its rate limit midway.
 
 # MA4 — Performance history
@@ -220,21 +220,35 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA5 — The media library
 
-- [ ] MA5.1 `ma_media`: a file field in the store `meta-ads-media` (§15.1d), the client, kind (image
+- [x] MA5.1 `ma_media`: a file field in the store `meta-ads-media` (§15.1d), the client, kind (image
   or video), width, height, length, size, the checks it passed or failed, and per ad account the
   Meta image hash or video id and its processing state. Also a `media` reference on
   `ma_creative_media` (MA3.4), filled by matching its account and image hash or video id.
-- [ ] MA5.2 Checks before upload against Meta's specifications: formats, sizes, the aspect ratios
+  Per ad account is a table of its own, `ma_media_uploads` (unique on file and account), whose row
+  is also how an upload is asked for; imports are `ma_media_imports`. Filled by the mirror when it
+  reads a creative, by an upload when it is ready, and by an import. The service is `media`.
+- [x] MA5.2 Checks before upload against Meta's specifications: formats, sizes, the aspect ratios
   each placement needs (1:1, 4:5, 9:16, 1.91:1) and length. A picture or film that fits no placement
   of the ad it is chosen for is refused there; one that fits some is a warning naming the others.
-- [ ] MA5.3 Pictures uploaded to `/act_<id>/adimages`, giving a hash.
-- [ ] MA5.4 Films uploaded by Meta's chunked upload (start, transfer, finish) to `/act_<id>/advideos`
+  `probe.js` reads what a file is from its bytes (JPEG with EXIF orientation, PNG, GIF, WebP; MP4
+  and MOV a part at a time, turned by the track's matrix); `checks.js` holds the numbers and
+  `fitFor(media, placements)`, which MA6's launch builder calls. The numbers are after Meta's Ads
+  Guide but were not checked against a live copy: a hand check.
+- [x] MA5.3 Pictures uploaded to `/act_<id>/adimages`, giving a hash.
+- [x] MA5.4 Films uploaded by Meta's chunked upload (start, transfer, finish) to `/act_<id>/advideos`
   from a service, not an action, because a large film outlasts a call's 120 seconds. Processing state
   polled until ready; the thumbnails Meta makes are kept.
-- [ ] MA5.5 Importing: the pictures and films already in an account, the media of existing ads
+  Reading a film a part at a time needed one core change, in its own CHANGELOG entry: a module's
+  `files.read` takes `{ offset, length }`. Start and finish are changes in `ma_changes`; the
+  transfers are not logged one by one.
+- [x] MA5.5 Importing: the pictures and films already in an account, the media of existing ads
   (MA1.6), and the images of a brief (`mk_briefs.images`).
-- [ ] MA5.6 Tests: a picture, a film in several chunks with a failed chunk retried, a film Meta
+  The ads' media are the mirror's `ma_creative_media` (MA3.4 resolved them through MA1.6) that the
+  account's library did not list; a film without an address is asked for by id.
+- [x] MA5.6 Tests: a picture, a film in several chunks with a failed chunk retried, a film Meta
   fails to process, a file that fails the checks.
+  `test/library.test.mjs` and `test/checks.test.mjs`. Whether Meta's real chunked upload asks for
+  parts and answers errors as the fake does is a hand check against a real ad account.
 
 # MA6 — Launches: campaigns and ads as drafts
 
@@ -261,6 +275,8 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 - [ ] MA7.1 `ma_changes`: every write to Meta — who, which object, the request (without the token),
   before and after, Meta's answer, and when. Written before the call, completed after.
+  The table and its writer (`changes.js`) exist since MA5, whose uploads are the first writes; the
+  `before` and `after` columns are there for MA7 to fill.
 - [ ] MA7.2 Approving a launch: an admin, or the client in the portal when the client's setting asks
   for it (MA11). A change to an approved launch sends it back to draft.
 - [ ] MA7.3 Publishing: campaign, ad sets, creatives and ads created in that order, **all paused**,

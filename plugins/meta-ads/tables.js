@@ -1,5 +1,6 @@
-// **The module's tables** (TODO-meta-ads MA2.1, the mirror of MA3.1, the history of MA4), for admins only until the
-// client portal (MA11) gives a client's own people read rules on some of them.
+// **The module's tables** (TODO-meta-ads MA2.1, the mirror of MA3.1, the history of MA4, the media
+// library of MA5 and the change log of MA7.1), for admins only until the client portal (MA11) gives
+// a client's own people read rules on some of them.
 //
 // Money is as Meta gives it: budgets, limits and spend caps in the currency's minor unit (cents)
 // as integers, each beside its currency. Meta's ids are text: they are too long for a number in
@@ -21,6 +22,15 @@ const FOUND = [
 ];
 
 const BUSINESS = [text("business_id", "Business id", "The Meta business it was found through, or owned by"), text("business_name", "Business")];
+
+/** Where the media library keeps its files (§15.1d): a store of this name is made on install when
+ * there is none, on the data directory; make one of the name first to keep them elsewhere. */
+const MEDIA_STORE = "meta-ads-media";
+const MEDIA_FOLDER = "media";
+const THUMBNAIL_FOLDER = "thumbnails";
+
+/** What an upload of a file to an ad account (`ma_media_uploads.status`) goes through. */
+const UPLOAD_STATES = ["wanted", "uploading", "processing", "ready", "failed"];
 
 /** The kinds of asset in `ma_assets`. */
 const ASSET_KINDS = ["page", "instagram", "dataset"];
@@ -249,6 +259,88 @@ const tables = [
     indexes: [["account"], ["campaign"]],
     ...ADMIN,
   },
+  // The media library (MA5): pictures and films in a file store, checked against Meta's
+  // specifications, and uploaded to an ad account when an ad uses them.
+  {
+    name: "ma_media",
+    label: "Media library",
+    description:
+      "Pictures and films for ads, each checked against Meta's specifications when added. Add one by giving it a file; " +
+      "it is uploaded to an ad account when asked (Media uploads), or brought in from one (Media imports).",
+    fields: [
+      { name: "name", type: "text", required: true, label: "Name" },
+      { name: "file", file_store: MEDIA_STORE, file_folder: MEDIA_FOLDER, label: "File", description: "A JPEG or PNG picture, or an MP4 or MOV film" },
+      { name: "client", references: "ma_clients", label: "Client", description: "Whose it is. Empty for the agency's own, usable for any client" },
+      text("kind", "Kind", "image or video, as the file's bytes say"),
+      text("format", "Format", "jpeg, png, mp4, mov, or what else it turned out to be"),
+      text("content_type", "Content type"),
+      int("width", "Width", "In pixels, as shown (a photo or film taken on its side is turned)"),
+      int("height", "Height", "In pixels, as shown"),
+      text("ratio", "Shape", "1:1, 4:5, 9:16, 1.91:1, 16:9, or what it is"),
+      num("length", "Length", "A film's, in seconds"),
+      int("size", "Size", "In bytes"),
+      text("md5", "Fingerprint", "The MD5 of a picture's bytes, so the same picture is not brought in twice"),
+      { name: "checks", type: "json", label: "Checks", description: "Against Meta's specifications: errors, its shape, and per placement whether it fits and why not" },
+      { name: "fits", type: "json", label: "Fits", description: "The placements it fits: feed, stories, reels, right_column, search" },
+      text("problem", "Problem", "Why it cannot be used in an ad at all, or could not be checked"),
+      text("checked_file", "Checked file", "The file the checks are of; a new file is checked again"),
+      time("checked_at", "Checked"),
+      { name: "thumbnail", file_store: MEDIA_STORE, file_folder: THUMBNAIL_FOLDER, label: "Thumbnail", description: "A film's still, as Meta made it" },
+      text("source", "From", "upload, account (brought in from an ad account), ad (from an ad of the mirror) or brief"),
+      text("source_id", "Source id", "The image hash, video id or brief image it was brought in from"),
+      text("notes", "Notes"),
+    ],
+    indexes: [["client"], ["md5"], ["source", "source_id"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_media_uploads",
+    label: "Media uploads",
+    description:
+      "A file of the media library at one ad account: its image hash or video id there, and Meta's processing. " +
+      "Add a row (file and ad account) to upload it; the media service does the rest.",
+    fields: [
+      { name: "media", references: "ma_media", required: true, label: "File" },
+      { name: "account", references: "ma_accounts", required: true, label: "Ad account" },
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: UPLOAD_STATES.join(", ") },
+      text("image_hash", "Image hash", "The picture, as the ad account knows it"),
+      text("video_id", "Video id", "The film, as the ad account knows it"),
+      text("url", "Address", "Where Meta has a picture. The address ends after a while"),
+      text("problem", "Problem", "Why it is not uploaded, or why Meta could not process it"),
+      text("upload_session", "Upload session", "Meta's session of a film being sent in parts"),
+      { name: "sent_bytes", type: "int", label: "Sent", description: "How much of a film Meta has, in bytes" },
+      { name: "chunk_end", type: "int", label: "Next part ends", description: "Where the part of the film Meta asked for next ends, in bytes" },
+      { name: "attempts", type: "int", label: "Attempts", description: "Uploads that failed part way; it stops after five" },
+      { name: "thumbnails", type: "json", label: "Thumbnails", description: "The stills Meta made of a film" },
+      time("requested_at", "Asked for"),
+      time("uploaded_at", "Uploaded"),
+      time("ready_at", "Ready", "When Meta had processed it, and an ad could use it"),
+      time("polled_at", "Last looked at", "When Meta was last asked about its processing"),
+    ],
+    unique: [["media", "account"]],
+    indexes: [["status"], ["account", "image_hash"], ["account", "video_id"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_media_imports",
+    label: "Media imports",
+    description:
+      "Bringing pictures and films into the media library: an ad account's (its pictures and films at Meta, and those of its ads), " +
+      "or a brief's images. Add a row with the ad account, or with a brief and a client.",
+    fields: [
+      { name: "account", references: "ma_accounts", label: "Ad account", description: "Bring in its pictures and films, and those of its ads" },
+      text("brief", "Brief", "The id of a brief in the Marketing module's briefs, whose images to bring in"),
+      { name: "client", references: "ma_clients", label: "Client", description: "Whose the files are; the ad account's client when empty" },
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: "wanted, running, done or failed" },
+      { name: "found", type: "int", label: "Found" },
+      { name: "added", type: "int", label: "Added", description: "New files in the library; the others it had already" },
+      text("problem", "Problem", "What could not be brought in, and why"),
+      time("requested_at", "Asked for"),
+      time("done_at", "Done"),
+    ],
+    indexes: [["status"]],
+    ...ADMIN,
+  },
   {
     name: "ma_creatives",
     label: "Creatives",
@@ -293,6 +385,7 @@ const tables = [
       text("thumbnail_url", "Thumbnail"),
       { name: "placements", type: "json", label: "Placements", description: "Where it is shown, when the creative picks its media by placement" },
       { name: "in_feed", type: "bool", label: "In the feed" },
+      { name: "media", references: "ma_media", label: "In the library", description: "The media library's file, when it has this picture or film (MA5)" },
     ],
     indexes: [["creative"], ["account", "image_hash"], ["account", "video_id"]],
     ...ADMIN,
@@ -353,6 +446,31 @@ const tables = [
     ...ADMIN,
   },
   {
+    name: "ma_changes",
+    label: "Changes at Meta",
+    description:
+      "Every write the module sends to Meta, written before it is sent and completed after: what, for whom, the request (never a token), and Meta's answer. " +
+      "A change left at \"sending\" or \"unknown\" may or may not have been made.",
+    fields: [
+      { name: "method", type: "text", required: true, label: "Method", description: "POST or DELETE" },
+      { name: "path", type: "text", required: true, label: "Path" },
+      text("account_meta_id", "Ad account", "The ad account's id, without act_"),
+      text("object", "About", "What it is about: the media library's file, a launch, a Meta id"),
+      text("who", "For", "The person, or the module's service, it was sent for"),
+      { name: "request", type: "json", label: "Request", description: "What was sent, without secrets; long values are kept as their length" },
+      { name: "before", type: "json", label: "Before", description: "What the object was before, when the change is to one that exists" },
+      { name: "after", type: "json", label: "After" },
+      { name: "status", type: "text", required: true, label: "Status", description: "sending, done, refused (Meta said no: nothing was done), or unknown (no answer: it may have been done)" },
+      text("meta_id", "Made", "The id of what it made, from Meta's answer"),
+      { name: "response", type: "json", label: "Meta's answer" },
+      { name: "error", type: "json", label: "Error", description: "Meta's error: its message, codes and trace id" },
+      { name: "sent_at", type: "timestamp", required: true, label: "Sent" },
+      time("ended_at", "Answered"),
+    ],
+    indexes: [["account_meta_id", "sent_at"], ["status"]],
+    ...ADMIN,
+  },
+  {
     name: "ma_alerts",
     label: "Ad alerts",
     description: "What needs a person's attention. An alert ends by itself when the problem goes; dismiss one you have dealt with.",
@@ -374,4 +492,4 @@ const tables = [
   },
 ];
 
-module.exports = { ASSET_KINDS, BREAKDOWNS, EVENTS, tables };
+module.exports = { ASSET_KINDS, BREAKDOWNS, EVENTS, MEDIA_STORE, MEDIA_FOLDER, THUMBNAIL_FOLDER, UPLOAD_STATES, tables };

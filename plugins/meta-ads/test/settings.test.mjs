@@ -24,9 +24,8 @@ test("the manifest names the package, and asks only for Meta's hosts", () => {
 
 test("the plugin declares its settings, its reads, its tables and its service", () => {
   assert.deepEqual(Object.keys(plugin).sort(), ["configuration_workflow", "reads", "sc_plugin_api_version", "services", "tables"]);
-  assert.deepEqual(Object.keys(plugin.services), ["health", "sync"]);
-  assert.equal(typeof plugin.services.sync.start, "function");
-  assert.equal(typeof plugin.services.health.start, "function");
+  assert.deepEqual(Object.keys(plugin.services), ["health", "sync", "media"]);
+  for (const service of Object.values(plugin.services)) assert.equal(typeof service.start, "function");
   const [step] = plugin.configuration_workflow().steps;
   const fields = Object.fromEntries(step.form.fields.map((f) => [f.name, f]));
   assert.deepEqual(Object.keys(fields).sort(), [
@@ -53,6 +52,16 @@ test("the card lists the tables and the service the plugin declares", () => {
   // The token is a secret field, and the only one.
   const secrets = plugin.tables.flatMap((t) => t.fields.filter((f) => f.secret).map((f) => `${t.name}.${f.name}`));
   assert.deepEqual(secrets, ["ma_connections.token"]);
+  // The media library's files (MA5.1): one store, a folder for files and one for Meta's stills.
+  const fileFields = plugin.tables.flatMap((t) => t.fields.filter((f) => f.file_store).map((f) => [`${t.name}.${f.name}`, f.file_store, f.file_folder]));
+  assert.deepEqual(fileFields, [["ma_media.file", "meta-ads-media", "media"], ["ma_media.thumbnail", "meta-ads-media", "thumbnails"]]);
+  assert.ok(manifest.supplies.some((line) => line.includes("meta-ads-media")), "the card names the store");
+  // A table a reference names is declared before it, so a fresh install creates it first.
+  const seen = new Set(["users"]);
+  for (const table of plugin.tables) {
+    for (const f of table.fields.filter((f) => f.references)) assert.ok(seen.has(f.references) || f.references === table.name, `${table.name}.${f.name} → ${f.references}`);
+    seen.add(table.name);
+  }
 });
 
 test("empty settings are the defaults: Meta's hosts, the pinned version, proof on", () => {

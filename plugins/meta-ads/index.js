@@ -11,7 +11,8 @@
 // - `creatives.js`: what an ad says and what it is made of, as v1 worked it out.
 // - `common.js`: Meta's values as rows (the query for a kind of object, flattening, numbers).
 // - `tables.js`: the module's tables — clients, connections, ad accounts, pages and the like, alerts,
-//   and the mirror of campaigns, ad sets, ads and creatives.
+//   the mirror of campaigns, ad sets, ads and creatives, the history, the media library and the
+//   change log.
 // - `connections.js`: the service `health` (MA2): each connection's token checked and renewed, and
 //   the ad accounts, pages, Instagram accounts and datasets it reaches listed, daily.
 // - `alerts.js`: raising and ending alerts.
@@ -19,6 +20,10 @@
 //   account with a client, mirrored in tables, with what Meta no longer has marked so.
 // - `insights.js`: the performance history (MA4), read by the same service: what each ad cost and
 //   did by day, and by week split by audience, placement and device.
+// - `media.js`: the service `media` (MA5): the media library's pictures and films checked
+//   (`probe.js` says what a file is, `checks.js` holds Meta's specifications), uploaded to ad
+//   accounts, followed through Meta's processing, and brought in from accounts and briefs.
+// - `changes.js`: the change log every write to Meta goes through (MA7.1).
 
 "use strict";
 
@@ -40,6 +45,10 @@ module.exports = {
     sync: {
       description: "Keeps the campaigns, ad sets, ads and creatives of each ad account with a client in tables (changes every quarter of an hour, everything daily), and what each ad cost and did by day",
       start: (ctx) => require("./sync.js").start(ctx),
+    },
+    media: {
+      description: "Checks the media library's pictures and films against Meta's specifications, uploads them to ad accounts when asked, follows Meta's processing of films, and brings in an ad account's or a brief's",
+      start: (ctx) => require("./media.js").start(ctx),
     },
   },
 };

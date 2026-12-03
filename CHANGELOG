@@ -2,6 +2,96 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: the media library (TODO-meta-ads MA5)
+
+On the `meta-ads` branch only, and moved with the module (MA13). One core change, in the entry below
+and meant to be merged on its own: a module's `files.read` reads a part of a file. The new tables are
+the module's own declared tables, and `ma_creative_media.media` is a nullable addition that
+`sc-module::tables` makes on the next load. Its first writes to Meta: uploads of pictures and films,
+each in the change log. It still makes no campaign or ad.
+
+- **Tables (MA5.1).** `ma_media`: a name, the file (a File field in the store `meta-ads-media`, folder
+  `media/`, made on install as a local store when there is none), the client (empty for the agency's
+  own), and what the service found: kind, format, content type, width and height as shown, the shape
+  (`ratio`), a film's length, the size, a picture's MD5, the checks, the placements it fits, why it
+  cannot be used (`problem`), which file was checked and when; a thumbnail (folder `thumbnails/`, Meta's
+  still of a film); where it came from. `ma_media_uploads`: a file at one ad account (unique on both),
+  its status (`wanted`, `uploading`, `processing`, `ready`, `failed`), the image hash or video id there,
+  Meta's address of a picture, a film's upload session and progress, attempts, Meta's stills, and when
+  it was asked for, uploaded, ready and last looked at. `ma_media_imports`: an ad account, or a brief and
+  a client, to bring files in from, with what was found and added. `ma_creative_media` gains `media`.
+  `ma_changes` (MA7.1's table, brought forward): every write to Meta, written before it is sent
+  (`sending`) and completed after (`done`, `refused`, or `unknown` when no answer came), with the
+  method, path, ad account, what it was for, the request without secrets (a value over 2,000
+  characters, such as a picture's bytes, kept as its length), Meta's answer or error and the id it made;
+  `before` and `after` are for MA7.
+- **Checks (MA5.2).** `probe.js` says what a file is from its bytes without decoding it: JPEG (turned by
+  its EXIF orientation), PNG, GIF and WebP; MP4 and QuickTime read a part at a time — the top-level box
+  headers, then the movie box wherever it is — with the length from the movie header and the size from
+  the first video track, turned by its matrix (a phone's portrait film is stored landscape). `checks.js`
+  holds Meta's specifications in one place (after its Ads Guide; checking them against a live copy is a
+  hand check): JPEG or PNG up to 30 MB and at least 600 × 600; MP4 or MOV up to 4 GB, at least
+  120 × 120, 1 second to 241 minutes; and per placement the shapes it asks for, with 3% to spare (feeds
+  4:5 to 1.91:1; stories and reels 9:16, at least 500 pixels across, films up to 60 seconds and 15
+  minutes; Facebook's right column 1:1 or 1.91:1, pictures only; search results 1:1 or 1.91:1).
+  `fitFor(media, placements)`, for MA6's launch builder, refuses a file that fits none of an ad's
+  placements and warns, naming them, when it misses some; no placements is Advantage+, all of them.
+- **The service `media`** (`media.js`), in passes every minute, at once when one of its three tables is
+  changed by someone else: new and changed files checked (a picture read whole, a film a part at a time,
+  so a film larger than the worker's heap is never in it; a changed file sends its uploads back to
+  `wanted`); uploads; films being processed; imports.
+- **Pictures (MA5.3)** go to `/act_<id>/adimages` as their bytes and are ready with Meta's hash. A file
+  that failed its checks, or is another client's than the ad account's, is failed before Meta is called.
+  A picture Meta refuses is failed at once; one Meta did not answer is tried again in a quarter of an
+  hour.
+- **Films (MA5.4)** go by Meta's chunked upload to `/act_<id>/advideos` on the video host: the session's
+  start (logged), the parts Meta asks for (sixteen a pass, each a file part of a multipart request: the
+  Graph client's `graphFetch` takes `files`), and the finish (logged). The session and how much Meta has
+  are on the row, so a restart goes on from there. A part that fails is sent again up to three times,
+  from where Meta says when its error says so (`error_data`); Meta not answering holds the upload a
+  quarter of an hour in the same session; Meta refusing starts a new session, up to five attempts. A film
+  Meta is processing is asked about every minute, fifty to a call, for up to a day: `ready` keeps Meta's
+  stills and downloads the preferred one as the thumbnail; an error fails the upload with Meta's reasons
+  and raises the alert `media_failed`.
+- **Imports (MA5.5).** An ad account's pictures and films at Meta, and the mirror's creative media of its
+  ads that the listing did not have (a boosted post's picture, a film of the page, asked for by id when
+  it had no address), or a brief's images (read from `mk_briefs` through the module's `reads`), twenty a
+  pass. Each is brought in once: what the account already has an upload row for is not downloaded, and a
+  picture with the same bytes as one of the client's is not kept twice. What is brought in from an
+  account is recorded `ready` at it with its hash or id, so it is never uploaded again. Downloads are
+  only from Meta's CDN (`*.fbcdn.net` over https) and never carry the token.
+- **Linked to the mirror (MA5.1).** A creative's picture or film points at the library's file when its
+  ad account knows that file by the same image hash or video id: when the mirror reads the creative, when
+  an upload is ready, and when an import brings it in.
+- **Tests (MA5.6).** `test/library.test.mjs`, against the fake Graph server (which now takes binary
+  and multipart bodies and serves files under `/cdn/`, failing a test that sends the CDN a token), the
+  in-memory tables, and an in-memory file store with the server's area check (`test/fake-files.mjs`):
+  a picture checked, uploaded with its change logged (bytes not kept), the mirror's media linked, and a
+  new file checked and uploaded again; a film in parts with a part failed by Meta's transient error and
+  by a dropped connection, each sent again, never read whole, the start and finish logged, processed,
+  its preferred still kept and the mirror linked; a film that goes on after a restart in the same
+  session, from where Meta's error says; a film Meta fails to process, with its alert; files that fail
+  the checks (too small, a GIF, not a film) and another client's file, never sent; a picture Meta does
+  not answer for (`unknown`) and then refuses; an account import (library, ads' media, a post's picture,
+  a film of the page, one off Meta's CDN refused, nothing twice); a brief import; the CDN rule; and the
+  service started and stopped. `test/checks.test.mjs`: the probes (EXIF orientation, a camera's film
+  with its movie box last, read in small parts only) and the checks and `fitFor`. The mirror's test
+  checks a creative linked to the library on its first read. The declarations were parsed with
+  `sc_module::tables::parse_declarations` (16 tables, no issues, the two file areas), and
+  `bundled_catalog.rs` passes with the new manifest.
+
+## Module files: a part of a file (`files.read` with `offset` and `length`)
+
+A module's `files.read(store, path, { offset, length })` (TECHNICAL_DESIGN §15.1d) reads only that part
+of a file — to the end without `length`, shorter where the file ends — so a module can handle a file
+larger than its worker's 256 MB heap a part at a time. The server's `read` operation already took an
+offset and a length; the host script's `read` now passes the caller's through, still in pieces of 4 MB.
+An offset or length that is not a whole number of bytes is refused. Without the options, `read` is as
+before. Needed by the Meta ads module to send a film to Meta in parts (TODO-meta-ads MA5.4); a separate
+change, to be merged without it. Tested in `sc-module/tests/module_files.rs`: a 6 MB part across a 4 MB
+piece's edge and a part past the end of the 20 MB file, read from the fixture module's service, and a
+negative offset refused.
+
 ## Meta ads: the performance history (TODO-meta-ads MA4)
 
 On the `meta-ads` branch only, and moved with the module (MA13). No core change: the two new tables

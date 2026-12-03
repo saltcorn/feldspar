@@ -4,13 +4,18 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA4 of `TODO-meta-ads.md`) has its settings, the Marketing
+**Status: being built.** This version (MA5 of `TODO-meta-ads.md`) has its settings, the Marketing
 tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
 accounts, pages, Instagram accounts and datasets they reach, checked daily, a mirror of the
-campaigns, ad sets, ads and creatives of each client's ad accounts, and the history of what each ad
-cost and did, by day. It only reads from Meta; it creates and changes nothing there. What it will do
-next, in order: hold pictures and films, build campaigns as drafts a person approves before anything
-is spent, raise more alerts, put spend beside results, and give each client a portal of their own.
+campaigns, ad sets, ads and creatives of each client's ad accounts, the history of what each ad
+cost and did, by day, and a library of pictures and films, which it uploads to an ad account when
+asked. Uploading media is the only thing it writes to Meta, and every write is in a change log; it
+creates no campaign or ad and spends nothing. What it will do next, in order: build campaigns as
+drafts a person approves before anything is spent, raise more alerts, put spend beside results, and
+give each client a portal of their own.
+
+This version needs Feldspar 0.1.8 or later, whose module file reads take `{ offset, length }`, so a
+film is read a part at a time.
 
 It is developed as a bundled module and will move to its own repository; it imports nothing from
 the Feldspar repository.
@@ -167,7 +172,7 @@ once it is made (a changed ad gets a new one), so each is read once. Their media
 module found it: on the creative, in its carousel cards, among a flexible creative's assets with
 their placements, or, for an ad that boosts a page post, on the post (read with a token for the
 page, which needs `pages_read_engagement`; what could not be read is in `media_error`). The media
-library (MA5) will link these rows to its own files by image hash and video id.
+library (below) links these rows to its own files by image hash and video id.
 
 **Taking turns.** A read is done in turns of up to 20 pages of 100; after one, every other account
 that is due has its turn, so a large account does not hold up the others. A read stopped part way —
@@ -240,6 +245,83 @@ Whether Meta's insights give deleted ads' history with the filter on `ad.effecti
 whether its totals match Ads Manager's for each goal, is a hand check against a real account, not a
 test.
 
+## The media library
+
+Pictures and films for ads are kept in the file store **`meta-ads-media`**, under `media/` (and
+Meta's stills of films under `thumbnails/`). Installing the module makes that store on the data
+directory if there is none; to keep the files elsewhere (S3, another disk), make a store of that name
+before installing, or change the one made afterwards.
+
+| table | what a row is |
+|---|---|
+| `ma_media` | a picture or film: its file, the client it is for (empty for the agency's own, usable for any client), and what the service found: kind, format, width and height as shown, its shape (`ratio`), a film's length, its size, a picture's MD5 (`md5`), the checks against Meta's specifications (`checks`), the placements it fits (`fits`), and why it cannot be used at all (`problem`) |
+| `ma_media_uploads` | a file at one ad account: `wanted`, `uploading`, `processing`, `ready` or `failed`, with the image hash or video id the account knows it by, a film's progress, the stills Meta made, and what went wrong |
+| `ma_media_imports` | a request to bring files into the library: an ad account's, or a brief's images |
+| `ma_changes` | every write to Meta (so far, the uploads), written before it is sent and completed after |
+
+**Adding a file.** Add a row to `ma_media` with a name, a client and the file (Data → Tables until the
+agency's screens, MA11). The service **media** reads it within seconds and writes what it is. A
+picture is read whole; a film is read a part at a time (the headers of its boxes, then its movie
+box, wherever the camera put it), so a film larger than the worker's memory can be checked and sent.
+A portrait photo or film stored on its side (EXIF orientation, a film's turned track) is measured
+as it is shown. A new file in a row is checked again, and the ad accounts it was uploaded to get the
+new one.
+
+**The checks**, as Meta's Ads Guide gives its specifications (in `checks.js`; check them against
+the guide when Meta changes it, which this module cannot do for you):
+
+| | pictures | films |
+|---|---|---|
+| format | JPEG, PNG | MP4, MOV |
+| size | up to 30 MB, at least 600 × 600 | up to 4 GB, at least 120 × 120 |
+| length | | 1 second to 241 minutes |
+
+and per placement, the shapes Meta asks for, with 3% to spare: **feeds** from 4:5 to 1.91:1;
+**stories** 9:16 (films up to 60 seconds); **reels** 9:16 (films up to 15 minutes); **Facebook's
+right column** 1:1 or 1.91:1, pictures only; **search results** 1:1 or 1.91:1. Stories and reels
+also want at least 500 pixels across. A file that fails the overall checks says why in `problem`
+and is never uploaded. When a file is chosen for an ad (the launch builder, MA6), one that fits
+none of the ad's placements is refused there, and one that fits some is a warning naming the others
+(Advantage+ placements are all of them).
+
+**Uploading.** Add a row to `ma_media_uploads` with the file and the ad account (publishing a launch
+will do this itself, MA7). The file must have passed its checks and be the account's client's, or
+the agency's own. A **picture** goes to `/act_<id>/adimages` and is ready at once with its hash. A
+**film** goes by Meta's chunked upload to `/act_<id>/advideos` on `graph-video.facebook.com`: a
+session is started, the parts Meta asks for are sent (sixteen a pass, so other uploads go on), and
+the session is finished. Where it has got to is kept on the row, so a restart goes on from there. A
+part that fails is sent again, up to three times, from where Meta says to go on when it says so; if
+Meta does not answer, the upload waits a quarter of an hour and goes on in the same session; if Meta
+refuses, it starts again with a new session, up to five times. A picture Meta refuses is failed at
+once (sending the same bytes again would not help).
+
+Then Meta **processes** the film. The service asks every minute until it is `ready` (its stills are
+kept, and the one Meta prefers is downloaded as the file's thumbnail) or Meta gives up (the upload
+is `failed` with Meta's reason, and an alert `media_failed` is raised). After a day it stops asking.
+
+The upload of a picture and the start and finish of a film's session are **changes** in
+`ma_changes` (method, path, ad account, what it was for, the request without tokens and with a
+picture's bytes kept only as their length, Meta's answer, and the id it made). A change left at
+`sending`, or `unknown` (no answer came), may or may not have been made. The parts of a film are
+bytes for a session already logged, and are not logged one by one.
+
+**Bringing files in.** Add a row to `ma_media_imports`:
+
+- with an **ad account**: its pictures and films at Meta (`adimages`, `advideos`), and the pictures
+  and films of its ads in the mirror that the account's library did not list (a boosted post's
+  picture, a film of the page). Each is downloaded once, into the library, for the account's client,
+  and recorded as `ready` at that account with its hash or id, so nothing is uploaded again. A
+  picture or film the account already has an upload row for is not downloaded; a picture with the
+  same bytes as one of the client's is not kept twice.
+- with a **brief** (its id in the Marketing module's briefs) and a client: the brief's images.
+
+Downloads are from Meta's CDN only (`*.fbcdn.net`, over https) and never carry the token. The row
+says how many it found and added, and what could not be brought in.
+
+**Linked to the mirror.** Each of the mirror's creative media (`ma_creative_media`) points at the
+library's file (`media`) when the ad account knows that file by the same image hash or video id:
+when the mirror reads the creative, when an upload becomes ready, and when an import brings it in.
+
 ## The Graph API version
 
 One version, pinned in `settings.js` (`API_VERSION`): **`v27.0`**, introduced by Meta on 4 November
@@ -280,8 +362,12 @@ parts do with Meta goes through it.
   back, so a service can move on to another account.
 - **Batches** read up to 50 objects in one call; one object's error does not fail the others.
 - **Writes** (`post`, `del`) are each recorded in the module's change log before they are sent and
-  completed after (the `ma_changes` table arrives in MA7); without a change log a write is refused before
-  Meta is called. A write sent with `validate_only` is checked by Meta, creates nothing and is not logged.
+  completed after (`ma_changes`, `changes.js`); without a change log a write is refused before Meta is
+  called. A write sent with `validate_only` is checked by Meta, creates nothing and is not logged.
+- **Media** (MA5): a picture's upload (`uploadImage`), and a film's chunked upload in three steps
+  (`startVideoUpload`, `transferVideoChunk`, `finishVideoUpload`) to the video host. A part of a film
+  goes as a file in a multipart request (`graphFetch`'s `files`); it is never retried by the client,
+  since the caller knows where Meta wants it to go on from.
 - **Tokens**: a user token exchanged for a long-lived one, and `debug_token` (asked with the app's own
   token) for what a token may do and when it ends.
 - **What an ad says and shows** (`creatives.js`): v1's headline and primary text, and the pictures and
@@ -300,5 +386,8 @@ No test calls Meta: the tests run against a fake Graph server (`test/fake-graph.
 from recorded routes and fails a test that sends what Meta would refuse (a path outside the pinned
 version, a token in an address, a call signed wrongly, a token sent to a preview page). v1's `api`,
 `common` and `media` tests are `test/api.test.mjs`, `test/common.test.mjs` and `test/media.test.mjs`.
-The services' tests (`test/connections.test.mjs`, `test/sync.test.mjs`, `test/insights.test.mjs`) run against the fake Graph
-server and an in-memory copy of the module's tables (`test/fake-db.mjs`).
+The services' tests (`test/connections.test.mjs`, `test/sync.test.mjs`, `test/insights.test.mjs`,
+`test/library.test.mjs`) run against the fake Graph server and an in-memory copy of the module's
+tables (`test/fake-db.mjs`); the media library's also against an in-memory file store
+(`test/fake-files.mjs`), with pictures and films made byte by byte (`test/media-files.mjs`).
+`test/checks.test.mjs` tests what a file is and Meta's specifications.
