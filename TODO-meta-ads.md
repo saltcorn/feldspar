@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA9 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance); MA10 next.**
+**Status: MA0–MA10 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance, agents); MA11 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -378,15 +378,32 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA10 — Agents
 
-- [ ] MA10.1 An agent skill to read: a client's accounts, campaigns, results and alerts, as the
+- [x] MA10.1 An agent skill to read: a client's accounts, campaigns, results and alerts, as the
   run's caller.
-- [ ] MA10.2 An agent skill to draft: write primary texts and headlines from a brief and its landing
+  `agents.js`, *Meta ads: read* (`meta_ads_read`): clients, campaigns (an ad set's and ad's with
+  a campaign's id), results from `ma_periods`, alerts, and launches. No tool mutates.
+- [x] MA10.2 An agent skill to draft: write primary texts and headlines from a brief and its landing
   page, propose audiences, fill a launch in draft. `mutates: true`; never approve, publish or turn on.
-- [ ] MA10.3 An admin-only skill (`admin_only`) for publishing, pausing and budgets, so the
+  *Meta ads: draft* (`meta_ads_draft`): the client's materials, a brief, targeting searches (a row
+  the launches service answers while the tool waits), and saving a launch, ad set or ad, or removing
+  one. Only a launch in `draft` is changed, and a field a person sets is refused by name; each save
+  answers the launch with the problems `review` finds now. The agent writes the copy itself; the
+  landing page is the brief's (the module cannot fetch the page: its network is Meta's).
+- [x] MA10.3 An admin-only skill (`admin_only`) for publishing, pausing and budgets, so the
   agency's console run can act when an admin asks; approval is still a person's step.
-- [ ] MA10.4 Text from Meta (ad copy, comments, names) given to an agent is marked as outside text, as
+  *Meta ads: manage* (`meta_ads_manage`): turning on, pause, resume, budget, end, and how a change
+  ended. A tool's `db` is the caller's, which hides tokens, so a change is a row of the new table
+  `ma_requests`, made by the launches service as the admin's (`requests.js`; refused after an hour).
+  Publishing follows a person's approval, so for an agent it is turning on.
+- [x] MA10.4 Text from Meta (ad copy, comments, names) given to an agent is marked as outside text, as
   briefs are (WA10.3).
-- [ ] MA10.5 Tests: the draft skill cannot publish; the admin skill is refused to other runs.
+  `outside.js`: between a mark made new for each answer, after a sentence saying it is data. Names,
+  ad copy, review reasons, Meta's objections, briefs, alerts and problems. The module reads no
+  comments.
+- [x] MA10.5 Tests: the draft skill cannot publish; the admin skill is refused to other runs.
+  `test/agents.test.mjs`. The server's refusal of an `admin_only` skill to other runs is core's,
+  tested there; here the flags, and each tool's refusal of a caller who is not an admin. Loaded once
+  by hand in the real worker (a scratch test, not kept): no issues, three skills with their flags.
 
 # MA11 — The agency's screens and the client portal
 

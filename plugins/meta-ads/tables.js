@@ -1,6 +1,6 @@
 // **The module's tables** (TODO-meta-ads MA2.1, the mirror of MA3.1, the history of MA4, the media
 // library of MA5, the change log of MA7.1, the results next to spend of MA8 and the rules and
-// summaries of MA9), for admins only
+// summaries of MA9, and the changes asked through an agent of MA10), for admins only
 // until the client portal (MA11) gives a client's own people read rules on some of them.
 //
 // Money is as Meta gives it: budgets, limits and spend caps in the currency's minor unit (cents)
@@ -48,6 +48,11 @@ const LAUNCH_STATES = ["draft", "approved", "publishing", "published", "failed",
 /** The most texts of each kind an ad gives Meta to combine, and the most pictures. */
 const MAX_TEXTS = 5;
 const MAX_MEDIA = 10;
+
+/** The changes to what runs an admin asks for through an agent (`ma_requests`, MA10.3), and what
+ * such a request goes through. */
+const REQUEST_KINDS = ["pause", "resume", "set_budget", "set_end"];
+const REQUEST_STATES = ["wanted", "done", "refused"];
 
 /** The kinds of asset in `ma_assets`. */
 const ASSET_KINDS = ["page", "instagram", "dataset"];
@@ -716,6 +721,33 @@ const tables = [
     indexes: [["status"]],
     ...ADMIN,
   },
+  // Changes an admin asks for through an agent (MA10.3): the agent's tools read the tables as the
+  // run's caller, which hides the tokens, so the launches service makes the change and answers here.
+  {
+    name: "ma_requests",
+    label: "Changes asked for",
+    description:
+      "Pausing, resuming, a new budget or a new end of a campaign, ad set or ad, asked for by an admin through an agent's Meta ads (manage) tools. " +
+      "The launches service makes the change within seconds, as the action of the same name would, checked against the client's limits and logged in " +
+      "Changes at Meta as the admin's. One not made within an hour of being asked is not made.",
+    fields: [
+      { name: "kind", type: "text", required: true, label: "Change", description: REQUEST_KINDS.join(", ") },
+      { name: "meta_id", type: "text", required: true, label: "Meta id", description: "The campaign's, ad set's or ad's" },
+      cents("daily_budget", "Daily budget", "For set_budget: the new daily budget"),
+      cents("lifetime_budget", "Lifetime budget", "For set_budget: the new lifetime budget"),
+      time("end_time", "Ends", "For set_end: the new end"),
+      { name: "asked_by", references: "users", required: true, label: "Asked by" },
+      { name: "asked_by_email", type: "text", required: true, label: "Asked by (email)", description: "The admin the change log names" },
+      text("run", "Agent run", "The id of the run whose agent asked"),
+      { name: "asked_at", type: "timestamp", required: true, label: "Asked" },
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: REQUEST_STATES.join(", ") },
+      { name: "result", type: "json", label: "Result", description: "What the change came to, as the action answers" },
+      text("problem", "Problem", "Why it was refused, or what it waits for"),
+      time("done_at", "Done"),
+    ],
+    indexes: [["status"]],
+    ...ADMIN,
+  },
   {
     name: "ma_changes",
     label: "Changes at Meta",
@@ -805,4 +837,4 @@ const tables = [
   },
 ];
 
-module.exports = { OBJECTIVES, SPECIAL_AD_CATEGORIES, LAUNCH_STATES, MAX_TEXTS, MAX_MEDIA, ASSET_KINDS, BREAKDOWNS, EVENTS, MEDIA_STORE, MEDIA_FOLDER, THUMBNAIL_FOLDER, UPLOAD_STATES, tables };
+module.exports = { OBJECTIVES, SPECIAL_AD_CATEGORIES, LAUNCH_STATES, REQUEST_KINDS, REQUEST_STATES, MAX_TEXTS, MAX_MEDIA, ASSET_KINDS, BREAKDOWNS, EVENTS, MEDIA_STORE, MEDIA_FOLDER, THUMBNAIL_FOLDER, UPLOAD_STATES, tables };

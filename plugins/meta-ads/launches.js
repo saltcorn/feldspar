@@ -25,6 +25,9 @@
 //   gets Meta's preview in each of its placements (`/generatepreviews`).
 // - **Targeting searches** (MA6.3, `targeting.js`).
 //
+// The same service publishes and turns on what an admin approved (`publish.js`), and makes the
+// changes to what runs that an admin asked an agent for (MA10.3, `requests.js`).
+//
 // What publishing will send (MA7.3) is built here too, by `campaignParams`, `adsetParams` and
 // `creativeParams`, so that what Meta checked is what is published; every one of them says `PAUSED`.
 
@@ -960,7 +963,7 @@ const REVIEWED = ["draft", "approved", "failed", "published", "live"];
 /** The statuses of a launch at Meta whose ads' review is watched (MA7.6). */
 const AT_META = ["published", "live"];
 
-/** One pass: reviews, checks with Meta, targeting searches. Answers `{ more }`: whether it stopped part way. */
+/** One pass: reviews, checks with Meta, targeting searches, changes asked through an agent. Answers `{ more }`: whether it stopped part way. */
 async function pass(db, context, now = Date.now()) {
   const settings = settingsOf(context.configuration);
   const publish = require("./publish.js");
@@ -1043,6 +1046,9 @@ async function pass(db, context, now = Date.now()) {
   }
   // Targeting searches.
   await targeting.searchSome(db, context, reach, now);
+  if (context.stopped()) return { more: true };
+  // Changes to what runs an admin asked an agent for (MA10.3).
+  await require("./requests.js").doSome(db, context, now);
   return { more: false };
 }
 
@@ -1073,7 +1079,7 @@ async function start(ctx, extra) {
     schedule(more || again ? SOON_MS : MINUTE_MS);
   }
   if (typeof ctx.onTableChange === "function") {
-    for (const table of ["ma_launches", "ma_launch_adsets", "ma_launch_ads", "ma_targeting_searches"]) {
+    for (const table of ["ma_launches", "ma_launch_adsets", "ma_launch_ads", "ma_targeting_searches", "ma_requests"]) {
       await ctx.onTableChange(table, (change) => {
         if (!heard(context, table, change)) return;
         if (running) again = true;

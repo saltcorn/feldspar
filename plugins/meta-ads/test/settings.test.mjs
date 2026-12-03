@@ -22,8 +22,8 @@ test("the manifest names the package, and asks only for Meta's hosts", () => {
   for (const host of manifest.permissions.net) assert.ok(host.endsWith(".facebook.com") || host === "*.fbcdn.net", host);
 });
 
-test("the plugin declares its settings, its reads, its tables, its services and its actions", () => {
-  assert.deepEqual(Object.keys(plugin).sort(), ["actions", "configuration_workflow", "reads", "sc_plugin_api_version", "services", "tables"]);
+test("the plugin declares its settings, its reads, its tables, its services, its actions and its agent skills", () => {
+  assert.deepEqual(Object.keys(plugin).sort(), ["actions", "agent_skills", "configuration_workflow", "onLoad", "reads", "sc_plugin_api_version", "services", "tables"]);
   assert.deepEqual(Object.keys(plugin.actions({})), ["meta_ads_approve", "meta_ads_turn_on", "meta_ads_pause", "meta_ads_resume", "meta_ads_set_budget", "meta_ads_set_end"]);
   assert.deepEqual(Object.keys(plugin.services), ["health", "sync", "media", "launches", "guidance"]);
   for (const service of Object.values(plugin.services)) assert.equal(typeof service.start, "function");

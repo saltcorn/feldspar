@@ -37,16 +37,26 @@
 //   with a weekly summary of each client. Rules suggest; they never act.
 // - `running.js` (MA7.5): pausing, resuming, budgets and ends of what runs, checked against the
 //   client's limits; `actions.js` holds the actions that call it and `publish.js`.
+// - `agents.js` (MA10): three agent skills — reading the clients, campaigns, results, alerts and
+//   launches; drafting launches; and, for an admin at the console only, turning on, pausing,
+//   resuming, budgets and ends, which the launches service makes (`requests.js`), since an agent's
+//   tools never see a token. What Meta and the clients wrote reaches an agent marked as text from
+//   outside (`outside.js`).
 
 "use strict";
 
 const { configuration_workflow, reads } = require("./settings.js");
 const { tables } = require("./tables.js");
+const agents = require("./agents.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
   tables,
   configuration_workflow,
+  // The settings, for the agent skills, which are not given them (v1's place for a module's state).
+  onLoad: (configuration) => agents.configure(configuration),
+  // Agents (MA10): reading, drafting, and (an admin's at the console) managing what runs.
+  agent_skills: agents.skills,
   // The Marketing module's tables (decision 5), read-only, admitted by the server only because
   // the saved settings name them.
   reads,

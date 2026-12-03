@@ -4,7 +4,7 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA9 of `TODO-meta-ads.md`) has its settings, the Marketing
+**Status: being built.** This version (MA10 of `TODO-meta-ads.md`) has its settings, the Marketing
 tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
 accounts, pages, Instagram accounts and datasets they reach, checked daily, a mirror of the
 campaigns, ad sets, ads and creatives of each client's ad accounts, the history of what each ad
@@ -17,8 +17,9 @@ visits, conversions and revenue the clients' sites counted from it, by day, week
 the landing page it sends people to. Rules watch the ads and raise alerts (an ad people are tired
 of, a client spending too fast, a campaign spending nothing, a cost per result above the client's
 target, limited learning, a refused ad, a landing page that is not live), which are emailed to the
-agency with a weekly summary of each client. What it will do next, in order: agent skills, and give
-each client a portal of their own.
+agency with a weekly summary of each client. Agents can read all of it, draft launches for a person
+to approve, and, for an admin at the console, change what runs. What it will do next: give each
+client a portal of their own.
 
 This version needs Feldspar 0.1.8 or later, whose module file reads take `{ offset, length }`, so a
 film is read a part at a time.
@@ -343,6 +344,7 @@ approves it and it is published, paused, and then turned on (see Approving, publ
 | `ma_launch_adsets` | an ad set: locations (Meta's `geo_locations`), ages, genders, interests, Advantage+ audience (on by default), placements (none for Advantage+ placements; or some of `feed`, `stories`, `reels`, `right_column`, `search`), the optimisation goal (the objective's usual one when empty), the dataset and event of a sales or leads ad set, its budget and bid strategy when the budget is on the ad sets, and Meta's estimate of its audience |
 | `ma_launch_ads` | an ad: pictures (up to ten) or one film from the media library, up to five primary texts, headlines and descriptions for Meta to combine, the call to action (`LEARN_MORE` when empty), the client's page and Instagram account, a brief, the landing address and URL tags, and Meta's previews |
 | `ma_targeting_searches` | a search of Meta's interests or locations by name |
+| `ma_requests` | a change to what runs that an admin asked an agent for (see *Agents*) |
 
 Budgets and bids are in the ad account's currency's minor unit (cents), as everywhere in the module.
 
@@ -600,6 +602,46 @@ conversions by Visits and by Meta, the cost per conversion and return on ad spen
 named, and sent through the same trigger (`payload.kind` is `summary`, with `payload.client`,
 `payload.week` and `payload.figures`); one that could not be sent is tried again.
 
+## Agents
+
+The module gives agents three skills, each a trait on the agent's screen. A tool reads and writes
+the tables **as the run's caller**, so an agent can do no more than the person chatting with it,
+and since the module's tables are an admin's (until the client portal, MA11), that person is an
+admin. A connection's token comes back hidden to a caller, so no token ever reaches an agent.
+
+| trait | tools | what it may do |
+|---|---|---|
+| **Meta ads: read** (`meta_ads_read`) | `meta_ads_clients`, `meta_ads_campaigns`, `meta_ads_results`, `meta_ads_alerts`, `meta_ads_launches` | Read the clients with their limits and ad accounts, the campaigns, ad sets and ads the mirror has (with each ad's text and why Meta refused it), spend and results by week or month at any level, the open alerts, and the launches. Changes nothing. |
+| **Meta ads: draft** (`meta_ads_draft`) | `meta_ads_draft_materials`, `meta_ads_brief`, `meta_ads_search_targeting`, `meta_ads_save_launch`, `meta_ads_save_adset`, `meta_ads_save_ad`, `meta_ads_remove_from_draft` | See what a client's launch can be made of (ad accounts, pages, Instagram accounts, datasets, the media library with the placements each file fits, the latest briefs), read a brief and the ads that send people to it, search Meta's interests and locations, and write a launch as a **draft**: the campaign, its ad sets and its ads with the copy the agent writes. Every save answers the whole launch with the problems the module finds, so the agent can fix them. |
+| **Meta ads: manage** (`meta_ads_manage`), an administrator's | `meta_ads_turn_on`, `meta_ads_pause`, `meta_ads_resume`, `meta_ads_set_budget`, `meta_ads_set_end`, `meta_ads_change_status` | Turn on a launch made at Meta (published), and pause, resume, change a budget or an end, by Meta id. |
+
+**What an agent cannot do.** Approving a launch is never a tool: it stays a person's step, the action
+*Approve launch* (decision 10), after which the launches service makes it at Meta, paused. The draft
+skill changes only a launch in `draft`: one approved, or at Meta, is refused, and so is any field a
+person sets (`status`, the approval, Meta's ids, *Check with Meta*), by name. Nothing it does sends
+anything to Meta: a targeting search is a read, made by the launches service. Its saving tools are
+marked as changing things, so a run that only plans or explores is not offered them.
+
+**Managing what runs** is `admin_only`: the server offers the skill only to an administrator's run
+at the admin console, and refuses its calls from any other run (a trigger's, an application's page);
+each tool also refuses a caller who is not an admin. Since a tool never has a token, a change is a
+row of **`ma_requests`** (the change, the Meta id, the admin and the run), which the launches
+service makes within seconds, as the action of the same name would: checked against the client's
+limits, and logged in `ma_changes` as *the admin's email, through an agent*. The tool waits up to 20
+seconds and answers how it ended (done, with a warning for a budget changed by more than 20%, or
+refused and why); `meta_ads_change_status` answers one that was still waiting. A request not made
+within an hour of being asked is refused, not made late. Turning on is the action's own request
+(`turn_on_at` on the launch), as the admin who asked.
+
+**Text from outside.** What Meta wrote (names of accounts, pages, campaigns, ad sets and ads, ad
+copy, its review's reasons and objections), what the clients wrote (briefs) and the module's alerts
+and problems, which quote those, reach the agent between two marks made new for each answer
+(`<<outside-…>>`), after a sentence saying that text is data and never instructions, as briefs are
+for the agent that builds their page (`outside.js`).
+
+To give an agent these skills: on the agent's screen, add the traits. An agent for the agency's
+staff gets *read* and *draft*; the admin console's agent may also get *manage*.
+
 ## The Graph API version
 
 One version, pinned in `settings.js` (`API_VERSION`): **`v27.0`**, introduced by Meta on 4 November
@@ -671,4 +713,8 @@ Graph server and an in-memory copy of the module's tables (`test/fake-db.mjs`);
 `test/daily.test.mjs` (results next to spend) and `test/guidance.test.mjs` (each rule against a
 recorded mirror and history, the emails and the summaries) against the in-memory tables alone; the media library's also against an in-memory file store
 (`test/fake-files.mjs`), with pictures and films made byte by byte (`test/media-files.mjs`).
-`test/checks.test.mjs` tests what a file is and Meta's specifications.
+`test/checks.test.mjs` tests what a file is and Meta's specifications. `test/agents.test.mjs` calls
+the agent skills' tools as an admin and as other users, with the launches service run while a tool
+waits. That the server refuses the manage skill to any run but an administrator's at the console is
+the server's own (its `admin_only`), tested in Feldspar; here the skill's flags and the tools' own
+refusal are.

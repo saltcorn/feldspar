@@ -2,6 +2,38 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: agents (TODO-meta-ads MA10)
+
+On the `meta-ads` branch only, and moved with the module (MA13). No core change: one new table,
+`ma_requests`, declared by the module, which `sc-module::tables` creates on the next load.
+
+- **Three agent skills** (`agents.js`), traits on the agent's screen, whose tools read and write the
+  tables as the run's caller. *Meta ads: read* (MA10.1): the clients with their limits and ad
+  accounts, campaigns (with a campaign's ad sets and ads, their text and Meta's refusals), spend and
+  results by week or month from `ma_periods`, open alerts and launches; nothing mutates. *Meta ads:
+  draft* (MA10.2): what a client's launch can be made of, a brief and the ads sending to it, Meta's
+  interests and locations, and saving or removing a launch's campaign, ad sets and ads, with the copy
+  the agent writes. Saving tools are `mutates`; only a launch in `draft` is changed, any field a
+  person sets (status, approval, Meta ids, Check with Meta) is refused by name, and each save
+  answers the launch with the problems the module finds. Nothing of it sends anything to Meta.
+- **Managing what runs (MA10.3).** *Meta ads: manage* is `admin_only`: turning on a published
+  launch, pausing, resuming, budgets and ends, and how a change ended. A tool's `db` hides the
+  tokens, so a change is a row of `ma_requests`, made by the launches service as the action would
+  (the client's limits, the change log, as "*email*, through an agent"); the tool waits up to 20
+  seconds for the answer. A request not made within an hour is refused. Approving a launch is no
+  agent's tool.
+- **Text from outside (MA10.4).** `outside.js`: Meta's names, ad copy and reasons, briefs, alerts and
+  problems reach an agent between two marks made new for each answer, after a sentence saying it is
+  data and never instructions, as WA10.3 does for briefs.
+- **The settings reach the skills** through `onLoad`, which keeps the configuration the module was
+  loaded with (the skills are not given it).
+- **Tests (MA10.5).** `test/agents.test.mjs`: the skills' flags (no draft tool approves, publishes or
+  turns on; no tool approves), reading changes nothing and marks Meta's text, drafting writes drafts
+  only and reaches nothing at Meta, a draft approved by a person is refused, a targeting search, and
+  the manage tools refused to a user who is not an admin and to a run with nobody, a pause and a
+  budget made by the service and logged as the admin's, a budget over the limit refused, and a
+  request left an hour refused.
+
 ## Meta ads: guidance, rules and alerts (TODO-meta-ads MA9)
 
 On the `meta-ads` branch only, and moved with the module (MA13). No core change: two new tables and
