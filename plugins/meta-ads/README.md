@@ -4,12 +4,12 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA3 of `TODO-meta-ads.md`) has its settings, the Marketing
+**Status: being built.** This version (MA4 of `TODO-meta-ads.md`) has its settings, the Marketing
 tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
-accounts, pages, Instagram accounts and datasets they reach, checked daily, and a mirror of the
-campaigns, ad sets, ads and creatives of each client's ad accounts. It only reads from Meta; it
-creates and changes nothing there. What it will do next, in order: keep a history of what the ads
-cost and did, hold pictures and films, build campaigns as drafts a person approves before anything
+accounts, pages, Instagram accounts and datasets they reach, checked daily, a mirror of the
+campaigns, ad sets, ads and creatives of each client's ad accounts, and the history of what each ad
+cost and did, by day. It only reads from Meta; it creates and changes nothing there. What it will do
+next, in order: hold pictures and films, build campaigns as drafts a person approves before anything
 is spent, raise more alerts, put spend beside results, and give each client a portal of their own.
 
 It is developed as a bundled module and will move to its own repository; it imports nothing from
@@ -35,6 +35,7 @@ the Feldspar repository.
 | Meta app secret | — | kept secret: never shown again, never logged. Signs every call |
 | Sign calls with appsecret_proof | on | leave it on, and turn on *Require App Secret* in the app's advanced settings |
 | Graph API version | `v27.0` | the version every call uses; change it only when this README says a newer one is supported |
+| History to read for a new ad account (months) | `37` | how far back an account's results are read once, when it is given a client; 37 is as far back as Meta keeps them, and 0 reads only the last four weeks |
 | Marketing results table | `mk_results` | visits, conversions and revenue by day and ad, read only |
 | Marketing briefs table | `mk_briefs` | the landing pages asked for, read only |
 | Marketing properties table | `mk_properties` | the instances the landing pages are on, read only |
@@ -181,6 +182,64 @@ An account given a client is read within seconds. Whether Meta returns archived 
 objects in the edges when asked for every status, as its documentation says, is a hand check
 against a real account, not a test.
 
+## The performance history
+
+The same service, **sync**, keeps what each ad of a mirrored account cost and did, for longer than
+Meta keeps it (37 months), in two tables:
+
+| table | what a row is |
+|---|---|
+| `ma_insights` | one ad on one day: spend, impressions, people reached, frequency, clicks (all and link clicks), CTR, CPM; the ad set's **results** and **cost per result**; purchases, leads, registrations, adds to cart and checkouts started, each with its value; 3-second plays, plays to 50% and to 100%, and ThruPlays; and every action Meta counted (`actions`, `action_values`) |
+| `ma_insights_breakdowns` | one ad in one week (from Monday), for one group: by age and gender, by placement (platform and position) or by device; the same figures |
+
+Each row has its ad account, campaign, ad set and ad (as references to the mirror, and as Meta's
+ids, which are always there even when the mirror does not have the ad yet), the account's time zone
+and its currency.
+
+**Days are the ad account's.** Meta counts by day in the account's time zone, and so does the
+history, so its totals match Ads Manager; the Marketing module's results count by UTC day. Compare
+the two over a week or more, where the hours between them do not matter, and give a new ad account
+the time zone UTC where you can.
+
+**Money** is as Meta gives it: spend and values in the currency's major unit (`12.34`), each row
+with its account's currency. Never add up rows of different currencies.
+
+**Results** are counted as Ads Manager counts them for the ad set's optimisation goal (`result_type`
+says what was counted): for a sales or leads ad set, the conversion it optimises for on its dataset
+(a purchase, a lead, a custom conversion); otherwise link clicks, landing page views, reach (cost per
+1,000 people), impressions (per 1,000), ThruPlays, post engagement, page likes, conversations or app
+installs. One purchase is reported by Meta under several names (`omni_purchase`, `purchase`,
+`offsite_conversion.fb_pixel_purchase`); it is counted once. A goal with no plain count (ad recall
+lift) has no results, and `actions` has what Meta counted. Every read uses each ad set's own
+attribution setting (`use_unified_attribution_setting`), as Ads Manager does.
+
+**How it reads**, per account, once its mirror has had its first whole read:
+
+- **yesterday and today, every hour**, by day in the account's time zone;
+- **the last 28 days again, daily**, because Meta revises its figures for days within its
+  attribution window, together with the breakdowns of the weeks from the Monday before them;
+- **the history, once**: when an account is given a client, its results are read back as far as the
+  setting says (37 months), four weeks at a time, Monday to Sunday, with the breakdowns. The oldest
+  week may start on another day, where Meta's 37 months end. How far it has got is on the account
+  (`insights_backfilled_to`), so after a restart it goes on from the four weeks it was reading.
+
+The 28 days and the history are read through Meta's asynchronous report runs, which Meta works on
+while the service reads other accounts; a report Meta fails is asked for again, up to three times.
+
+**A day read again replaces its row**, and a day Meta no longer reports (revised to nothing) is
+removed. Deleted and archived ads are asked for too (Meta's insights leave them out unless asked), so
+their history stays. A day outside what was read is never touched.
+
+Each account shows when its yesterday and today were last read (`insights_recent_at`), when the 28
+days were (`insights_window_at`), how far back the history goes (`insights_backfilled_to`), and why
+the last read stopped (`insights_problem`). Meta's rate limit, or Meta not answering, holds the read
+until Meta's time is up; a refused token, or something else, stops it, and it starts again a quarter
+of an hour later.
+
+Whether Meta's insights give deleted ads' history with the filter on `ad.effective_status`, and
+whether its totals match Ads Manager's for each goal, is a hand check against a real account, not a
+test.
+
 ## The Graph API version
 
 One version, pinned in `settings.js` (`API_VERSION`): **`v27.0`**, introduced by Meta on 4 November
@@ -241,5 +300,5 @@ No test calls Meta: the tests run against a fake Graph server (`test/fake-graph.
 from recorded routes and fails a test that sends what Meta would refuse (a path outside the pinned
 version, a token in an address, a call signed wrongly, a token sent to a preview page). v1's `api`,
 `common` and `media` tests are `test/api.test.mjs`, `test/common.test.mjs` and `test/media.test.mjs`.
-The services' tests (`test/connections.test.mjs`, `test/sync.test.mjs`) run against the fake Graph
+The services' tests (`test/connections.test.mjs`, `test/sync.test.mjs`, `test/insights.test.mjs`) run against the fake Graph
 server and an in-memory copy of the module's tables (`test/fake-db.mjs`).

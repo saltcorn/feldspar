@@ -30,7 +30,7 @@ test("the plugin declares its settings, its reads, its tables and its service", 
   const [step] = plugin.configuration_workflow().steps;
   const fields = Object.fromEntries(step.form.fields.map((f) => [f.name, f]));
   assert.deepEqual(Object.keys(fields).sort(), [
-    "api_version", "app_id", "app_secret", "appsecret_proof", "briefs_table",
+    "api_version", "app_id", "app_secret", "appsecret_proof", "backfill_months", "briefs_table",
     "graph_base_url", "properties_table", "results_table", "video_base_url",
   ]);
   // The secret is a password field, which the server keeps secret.
@@ -63,7 +63,10 @@ test("empty settings are the defaults: Meta's hosts, the pinned version, proof o
   assert.equal(s.appsecret_proof, true);
   assert.equal(s.app_secret, "");
   assert.deepEqual([s.results_table, s.briefs_table, s.properties_table], ["mk_results", "mk_briefs", "mk_properties"]);
+  assert.equal(s.backfill_months, 37, "the history goes back as far as Meta keeps it");
   assert.deepEqual(settingsOf(undefined), s);
+  // No further than Meta keeps; none at all for 0; a form's text is read as a number.
+  assert.deepEqual([settingsOf({ backfill_months: 60 }).backfill_months, settingsOf({ backfill_months: 0 }).backfill_months, settingsOf({ backfill_months: "6" }).backfill_months], [37, 0, 6]);
 });
 
 test("saved settings are used, trimmed, with a trailing slash dropped", () => {
@@ -98,6 +101,8 @@ test("an address that would send calls elsewhere is refused by setting name", ()
   }
   assert.throws(() => settingsOf({ api_version: "26" }), /api_version/);
   assert.throws(() => settingsOf({ app_id: "my app" }), /app_id/);
+  assert.throws(() => settingsOf({ backfill_months: "a year" }), /backfill_months/);
+  assert.throws(() => settingsOf({ backfill_months: -1 }), /backfill_months/);
 });
 
 test("an error never carries the app secret", () => {

@@ -20,10 +20,14 @@ const DEFAULTS = Object.freeze({
   app_id: "",
   app_secret: "",
   appsecret_proof: true,
+  backfill_months: 37,
   results_table: "mk_results",
   briefs_table: "mk_briefs",
   properties_table: "mk_properties",
 });
+
+/** How far back Meta keeps ads' results: the most the history of a new account can be read back. */
+const MAX_BACKFILL_MONTHS = 37;
 
 // The settings that name a table of the Marketing module, which `reads` asks for.
 const READ_SETTINGS = ["results_table", "briefs_table", "properties_table"];
@@ -55,6 +59,13 @@ const SETTINGS_FIELDS = [
     type: "String",
     default: DEFAULTS.api_version,
     sublabel: `Like ${API_VERSION}. Change it only when this module's documentation says a newer one is supported`,
+  },
+  {
+    name: "backfill_months",
+    label: "History to read for a new ad account (months)",
+    type: "Integer",
+    default: DEFAULTS.backfill_months,
+    sublabel: `How far back an ad account's results are read when it is given a client, up to ${MAX_BACKFILL_MONTHS}, which is as far back as Meta keeps them. 0 reads only the last four weeks`,
   },
   {
     name: "results_table",
@@ -122,6 +133,14 @@ function baseUrl(name, value) {
   return url.origin;
 }
 
+/** The history's depth: a whole number of months up to Meta's 37; the default when not set. */
+function months(value) {
+  if (value === undefined || value === null || value === "") return DEFAULTS.backfill_months;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`the setting backfill_months must be a whole number of months, not ${JSON.stringify(value)}`);
+  return Math.min(n, MAX_BACKFILL_MONTHS);
+}
+
 /**
  * The settings with their defaults, checked. Throws, naming the setting, on a value that would
  * send calls somewhere other than meant. The secret is passed through and never echoed.
@@ -142,6 +161,7 @@ function settingsOf(configuration) {
     app_id,
     app_secret: typeof c.app_secret === "string" ? c.app_secret : "",
     appsecret_proof: c.appsecret_proof === undefined || c.appsecret_proof === null ? DEFAULTS.appsecret_proof : !!c.appsecret_proof && c.appsecret_proof !== "false",
+    backfill_months: months(c.backfill_months),
     results_table: pick("results_table"),
     briefs_table: pick("briefs_table"),
     properties_table: pick("properties_table"),
@@ -159,4 +179,4 @@ function reads(configuration) {
   return [...new Set(names)];
 }
 
-module.exports = { API_VERSION, DEFAULTS, SETTINGS_FIELDS, configuration_workflow, settingsOf, reads };
+module.exports = { API_VERSION, DEFAULTS, MAX_BACKFILL_MONTHS, SETTINGS_FIELDS, configuration_workflow, settingsOf, reads };

@@ -23,12 +23,16 @@
 // one. A read that stops part way — Meta's rate limit (`RateLimited`, MA1.3), Meta unreachable, the
 // service stopped — keeps what it wrote, and the next turn goes on from the page it stopped at
 // (while the service runs; after a restart, from the start). Writing a page twice changes nothing.
+//
+// After each pass of the mirror, the same service reads the performance history of the accounts it
+// has mirrored (`insights.js`, MA4).
 
 "use strict";
 
 const graph = require("./graph.js");
 const creatives = require("./creatives.js");
 const { settingsOf } = require("./settings.js");
+const { stable, byMetaId } = require("./common.js");
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -113,12 +117,6 @@ const at = (t) => {
   const ms = t ? Date.parse(t) : NaN;
   return Number.isFinite(ms) ? iso(ms) : null;
 };
-
-/** JSON with every object's keys in order: the database may give a JSON column back reordered. */
-const stable = (v) =>
-  JSON.stringify(v ?? null, (_k, x) =>
-    x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x,
-  );
 
 /** Meta says the token itself is no good; the health service deals with it. */
 const tokenRefused = (e) => +e?.code === 190 || +e?.code === 102;
@@ -263,16 +261,6 @@ async function creativeOf(c, cfg) {
 // Writing what was read
 //
 
-/** The mirror's rows of `table` with these Meta ids, by Meta id. */
-async function byMetaId(db, table, ids) {
-  const out = new Map();
-  const unique = [...new Set(ids.filter(Boolean).map(String))];
-  for (let i = 0; i < unique.length; i += ROWS) {
-    for (const r of await db[table].where({ meta_id: { in: unique.slice(i, i + ROWS) } }).rows()) out.set(r.meta_id, r);
-  }
-  return out;
-}
-
 /** Read and write the creatives the ads name that the mirror does not have yet. */
 async function addCreatives(db, cfg, acct, ids, read_at) {
   const have = await byMetaId(db, TABLE.creative, ids);
@@ -337,12 +325,16 @@ async function writePage(db, cfg, acct, kind, objects, job, now) {
     } else {
       const saved = await db[table].insert({ meta_id: id, ...values });
       counts.new += 1;
-      // Children written before their parent (made at Meta between the reads) get it now.
+      // Children written before their parent (made at Meta between the reads) get it now, and so
+      // does the history (MA4) of what was read before the mirror had it.
       if (kind === "campaign") {
         await db.ma_adsets.where({ campaign_meta_id: id, campaign: null }).update({ campaign: saved.id });
         await db.ma_ads.where({ campaign_meta_id: id, campaign: null }).update({ campaign: saved.id });
       } else if (kind === "adset") {
         await db.ma_ads.where({ adset_meta_id: id, adset: null }).update({ adset: saved.id });
+      }
+      for (const history of ["ma_insights", "ma_insights_breakdowns"]) {
+        await db[history].where({ [`${kind}_meta_id`]: id, [kind]: null }).update({ [kind]: saved.id });
       }
     }
   }
@@ -504,6 +496,8 @@ async function sweep(db, context, now = Date.now()) {
 
 /** The service's `start`. `extra` is passed to every connection (tests: `fetch`, `sleep`, `now`). */
 async function start(ctx, extra) {
+  // Not at the top: the history reads the mirror's statuses from this file.
+  const insights = require("./insights.js");
   let timer = null;
   let stopped = false;
   let running = false;
@@ -523,6 +517,12 @@ async function start(ctx, extra) {
       more = (await sweep(ctx.db, context)).more;
     } catch (e) {
       ctx.log.error(`meta-ads: ${(e && e.message) || e}`);
+    }
+    // The performance history (MA4), of the accounts the mirror has read.
+    try {
+      if (!stopped) more = (await insights.sweep(ctx.db, context)).more || more;
+    } catch (e) {
+      ctx.log.error(`meta-ads: results: ${(e && e.message) || e}`);
     }
     running = false;
     schedule(more || again ? SOON_MS : INTERVAL_MS);

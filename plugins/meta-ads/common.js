@@ -121,4 +121,20 @@ const coerceValue = (value, type) => {
   }
 };
 
-module.exports = { splitList, parseJSONish, fieldsFor, buildQuery, flattenRow, fieldType, coerceValue, MONEY_FIELD_RE };
+/** JSON with every object's keys in order: the database may give a JSON column back reordered. */
+const stable = (v) =>
+  JSON.stringify(v ?? null, (_k, x) =>
+    x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x,
+  );
+
+/** The rows of the module's `table` with these Meta ids (`meta_id`), by Meta id, a thousand to a read. */
+async function byMetaId(db, table, ids) {
+  const out = new Map();
+  const unique = [...new Set(ids.filter(Boolean).map(String))];
+  for (let i = 0; i < unique.length; i += 1000) {
+    for (const r of await db[table].where({ meta_id: { in: unique.slice(i, i + 1000) } }).rows()) out.set(r.meta_id, r);
+  }
+  return out;
+}
+
+module.exports = { splitList, parseJSONish, fieldsFor, buildQuery, flattenRow, fieldType, coerceValue, MONEY_FIELD_RE, stable, byMetaId };

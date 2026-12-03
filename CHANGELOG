@@ -2,6 +2,61 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: the performance history (TODO-meta-ads MA4)
+
+On the `meta-ads` branch only, and moved with the module (MA13). No core change: the two new tables
+are the module's own declared tables, and the four new fields of `ma_accounts` are nullable additions
+that `sc-module::tables` makes on the next load. It still only reads from Meta.
+
+- **Tables (MA4.1, MA4.4).** `ma_insights`, one row per ad and day of its ad account (unique on Meta's
+  ad id and the day), and `ma_insights_breakdowns`, one row per ad, week (from Monday), breakdown
+  (`age_gender`, `placement`, `device`) and group (unique on those four), admins only. Each row has the
+  account, campaign, ad set and ad as references to the mirror and as Meta's ids (a row read before the
+  mirror has its ad keeps the ids, and the mirror links it when it writes the ad, ad set or campaign),
+  the account's time zone and currency, spend (decimal, major unit), impressions, reach, frequency,
+  clicks, link clicks, CTR, CPM, the result type, results and cost per result for the ad set's goal,
+  purchases, leads, registrations, adds to cart and checkouts started each with its value, 3-second
+  plays, plays to 50% and 100%, ThruPlays, and Meta's `actions` and `action_values` whole.
+  `ma_accounts` gains `insights_recent_at`, `insights_window_at`, `insights_backfilled_to` and
+  `insights_problem`.
+- **Results for the goal.** What a result is follows the ad set's optimisation goal from the mirror:
+  for `OFFSITE_CONVERSIONS` and `VALUE`, the dataset event (or custom conversion) it optimises for;
+  otherwise link clicks, landing page views, reach and impressions (cost per 1,000, as Ads Manager
+  shows), ThruPlays, post engagement, page likes, leads, conversations or app installs. A conversion
+  Meta reports under several names (`omni_purchase`, `purchase`, `offsite_conversion.fb_pixel_purchase`)
+  is counted once. Reads ask for `use_unified_attribution_setting`, as Ads Manager counts.
+- **Reading (MA4.2).** In the service `sync` (`insights.js`), after each pass of the mirror, for each
+  account whose mirror has had a whole read: yesterday and today **every hour** (more often than the
+  plan's "daily", so pacing rules have today's spend), at once from the insights edge; the **last 28
+  days daily**, with the breakdowns of the weeks from the Monday before them, through asynchronous
+  report runs. "Today" is today in the ad account's time zone (decision 6). A day read again replaces
+  its row in place (an unchanged row is only stamped), and when a range is read in full, its rows the
+  read did not give are deleted (a day revised to nothing). Every read asks for ads in every status,
+  since Meta's insights leave out deleted and archived ads otherwise and their history would be taken
+  for revised away.
+- **Backfill (MA4.3).** Once an account has its recent days and window, its history is read back in
+  pieces of four weeks, Monday to Sunday, from before the window's weeks, each piece its days and its
+  three breakdowns as report runs, to as many months back as the new setting `backfill_months` says
+  (default and most 37, Meta's limit; 0 for none; the oldest piece is cut where Meta's months end).
+  How far it has got is on the account, so a restart goes on from the piece it was in. A report Meta
+  has not finished is looked at again after ten seconds while other accounts go on; one Meta failed,
+  skipped or forgot is asked for again, up to three times. Rate limits and failures are handled as the
+  mirror's are, with the account's `insights_problem` saying why.
+- **Shared.** `byMetaId` and `stable` moved from `sync.js` to `common.js`, for both.
+- **Tests (MA4.5).** `test/insights.test.mjs`, against the fake Graph server with a fake insights edge
+  (by day or by week from `since`, split by breakdowns, deleted ads left out unless the filter asks,
+  read at once or through report runs) and the in-memory tables: yesterday and today by the account's
+  day, with the query Meta is sent, each figure, a purchase counted once, results and cost per result
+  for a sales and a traffic ad set, links to the mirror and a deleted ad's history; revised figures
+  replacing the old in place, a day revised to nothing removed, a day outside the window kept, unchanged
+  rows only stamped, and the weekly breakdowns revised with them; a backfill in pieces, waiting for a
+  report Meta is still running, interrupted by a restart and resumed at the piece it was in, a failed
+  report asked for again, cut at the oldest day and then complete; two currencies and two time zones
+  (Copenhagen and Los Angeles, whose today differs); history linked when the mirror writes its
+  campaign; an account read only after its mirror's whole read, and a refused token; and the goals.
+  The settings test checks `backfill_months`. The declarations were checked once with
+  `sc_module::tables::parse_declarations`, and `bundled_catalog.rs` passes with the new manifest.
+
 ## Meta ads: the mirror of campaigns, ad sets, ads and creatives (TODO-meta-ads MA3)
 
 On the `meta-ads` branch only, and moved with the module (MA13). No core change: the new tables are

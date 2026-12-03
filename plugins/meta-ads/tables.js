@@ -1,4 +1,4 @@
-// **The module's tables** (TODO-meta-ads MA2.1, and the mirror of MA3.1), for admins only until the
+// **The module's tables** (TODO-meta-ads MA2.1, the mirror of MA3.1, the history of MA4), for admins only until the
 // client portal (MA11) gives a client's own people read rules on some of them.
 //
 // Money is as Meta gives it: budgets, limits and spend caps in the currency's minor unit (cents)
@@ -41,6 +41,72 @@ const MIRROR_END = [
 ];
 const TIMES = [time("created_time", "Created at Meta"), time("updated_time", "Changed at Meta", "Meta's updated_time")];
 const currency = text("currency", "Currency", "The ad account's: budgets and bids are in its minor unit");
+
+const int = (name, label, description) => ({ name, type: "int", label, ...(description ? { description } : {}) });
+const num = (name, label, description) => ({ name, type: "float", label, ...(description ? { description } : {}) });
+
+/**
+ * The conversions the history keeps as plain columns (MA4.1): a count and a value each. Meta
+ * reports one conversion under several names (`omni_purchase`, `purchase`,
+ * `offsite_conversion.fb_pixel_purchase`): the first of `types` it gives is taken, so none is
+ * counted twice. Every other action is in the rows' `actions` and `action_values`.
+ */
+const EVENTS = [
+  { key: "purchase", event: "PURCHASE", count: "purchases", value: "purchase_value", label: "Purchases", types: ["omni_purchase", "purchase", "offsite_conversion.fb_pixel_purchase"] },
+  { key: "lead", event: "LEAD", count: "leads", value: "lead_value", label: "Leads", types: ["lead", "onsite_conversion.lead_grouped", "offsite_conversion.fb_pixel_lead"] },
+  {
+    key: "complete_registration", event: "COMPLETE_REGISTRATION", count: "registrations", value: "registration_value", label: "Registrations",
+    types: ["omni_complete_registration", "complete_registration", "offsite_conversion.fb_pixel_complete_registration"],
+  },
+  { key: "add_to_cart", event: "ADD_TO_CART", count: "adds_to_cart", value: "add_to_cart_value", label: "Adds to cart", types: ["omni_add_to_cart", "add_to_cart", "offsite_conversion.fb_pixel_add_to_cart"] },
+  {
+    key: "initiate_checkout", event: "INITIATED_CHECKOUT", count: "checkouts", value: "checkout_value", label: "Checkouts started",
+    types: ["omni_initiated_checkout", "initiate_checkout", "offsite_conversion.fb_pixel_initiate_checkout"],
+  },
+];
+
+/** The breakdowns of `ma_insights_breakdowns` (MA4.4), as Meta's `breakdowns` parameter names them. */
+const BREAKDOWNS = {
+  age_gender: ["age", "gender"],
+  placement: ["publisher_platform", "platform_position"],
+  device: ["impression_device"],
+};
+
+/** What a row of the performance history is about (MA4): the ad, its parents and its account. */
+const HISTORY_OF = [
+  { name: "account", references: "ma_accounts", required: true, label: "Ad account" },
+  { name: "campaign", references: "ma_campaigns", label: "Campaign" },
+  { name: "adset", references: "ma_adsets", label: "Ad set" },
+  { name: "ad", references: "ma_ads", label: "Ad", description: "Empty until the mirror has the ad; the ids beside it are always there" },
+  text("campaign_meta_id", "Campaign id"),
+  text("adset_meta_id", "Ad set id"),
+  { name: "ad_meta_id", type: "text", required: true, label: "Ad id", description: "Meta's id, as in the Marketing module's results" },
+];
+
+/** The figures of a row of the performance history, as Meta gives them for the ad and the period. */
+const METRICS = [
+  text("timezone", "Time zone", "The ad account's, whose days these are"),
+  text("currency", "Currency", "The ad account's. Rows of different currencies are never added up"),
+  num("spend", "Spend", "In the currency's major unit (12.34), as Meta gives it"),
+  int("impressions", "Impressions"),
+  int("reach", "People reached", "Not to be added up over days or ads: one person is counted in each"),
+  num("frequency", "Frequency", "Impressions per person reached"),
+  int("clicks", "Clicks (all)"),
+  int("link_clicks", "Link clicks"),
+  num("ctr", "CTR (all)", "Clicks per 100 impressions"),
+  num("cpm", "CPM", "Spend per 1,000 impressions"),
+  text("result_type", "Result", "What a result is, from the ad set's optimisation goal: purchase, lead, link_click, landing_page_view, reach, …"),
+  num("results", "Results", "As many as Meta counted of the result"),
+  num("cost_per_result", "Cost per result", "Spend per result; per 1,000 for reach and impressions, as Ads Manager shows it"),
+  ...EVENTS.flatMap((e) => [int(e.count, e.label), num(e.value, `${e.label}: value`, "What the dataset said they were worth, in the currency's major unit")]),
+  int("video_3s_plays", "3-second plays"),
+  int("video_p50", "Played to 50%"),
+  int("video_p100", "Played to 100%"),
+  int("thruplays", "ThruPlays", "Played to the end, or for 15 seconds"),
+  { name: "actions", type: "json", label: "Actions", description: "Every action Meta counted, by its action type" },
+  { name: "action_values", type: "json", label: "Action values", description: "What those actions were worth, by action type" },
+  time("read_at", "Last read", "When it was last read from Meta"),
+];
 
 const tables = [
   {
@@ -103,6 +169,11 @@ const tables = [
       time("mirrored_at", "Mirrored", "When the sync service last finished reading its campaigns and ads; changes since then are read next"),
       time("mirror_full_at", "Last whole read", "When it last read every campaign and ad, which is how it notices what has gone"),
       text("mirror_problem", "Mirror problem", "Why the last read did not finish"),
+      // The performance history's progress (MA4), written by the sync service.
+      time("insights_recent_at", "Results read", "When its results of yesterday and today were last read"),
+      time("insights_window_at", "Results read again", "When its last 28 days of results (and five weeks by audience, placement and device) were last read again"),
+      { name: "insights_backfilled_to", type: "date", label: "History from", description: "The earliest day its history has been read back to, in pieces of four weeks" },
+      text("insights_problem", "Results problem", "Why the last read of its results did not finish"),
     ],
     indexes: [["client"], ["connection"]],
     ...ADMIN,
@@ -248,6 +319,39 @@ const tables = [
     indexes: [["account"], ["adset"], ["campaign"], ["creative"]],
     ...ADMIN,
   },
+  // The performance history (MA4): what each ad cost and did, by day, kept for longer than Meta
+  // keeps it. Written by the sync service; a day read again replaces its row.
+  {
+    name: "ma_insights",
+    label: "Ad results by day",
+    description:
+      "What each ad cost and did, one row per ad and day of its ad account (in the account's time zone, so totals match Ads Manager). " +
+      "Read again for 28 days, as Meta revises its figures; the history goes back as far as the module's settings say.",
+    fields: [...HISTORY_OF, { name: "day", type: "date", required: true, label: "Day", description: "The ad account's day" }, ...METRICS],
+    unique: [["ad_meta_id", "day"]],
+    indexes: [["account", "day"], ["campaign", "day"], ["adset", "day"], ["ad"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_insights_breakdowns",
+    label: "Ad results by audience, placement and device",
+    description: "What each ad cost and did by week, split by age and gender, by placement, or by device: one row per ad, week and group.",
+    fields: [
+      ...HISTORY_OF,
+      { name: "week", type: "date", required: true, label: "Week", description: "Its Monday, in the ad account's days. The oldest week of the history may start later" },
+      { name: "breakdown", type: "text", required: true, label: "Split by", description: Object.keys(BREAKDOWNS).join(", ") },
+      { name: "segment", type: "text", required: true, label: "Group", description: "The group's values together, like 25-34/female or instagram/story" },
+      text("age", "Age"),
+      text("gender", "Gender"),
+      text("publisher_platform", "Platform", "facebook, instagram, audience_network, messenger, threads"),
+      text("platform_position", "Placement", "feed, story, reels, …"),
+      text("device", "Device", "Meta's impression_device: iphone, android_smartphone, desktop, …"),
+      ...METRICS,
+    ],
+    unique: [["ad_meta_id", "week", "breakdown", "segment"]],
+    indexes: [["account", "week"], ["campaign", "week"], ["breakdown", "week"]],
+    ...ADMIN,
+  },
   {
     name: "ma_alerts",
     label: "Ad alerts",
@@ -270,4 +374,4 @@ const tables = [
   },
 ];
 
-module.exports = { ASSET_KINDS, tables };
+module.exports = { ASSET_KINDS, BREAKDOWNS, EVENTS, tables };

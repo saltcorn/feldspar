@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA3 done (the empty module, the Graph client, clients and connections, the mirror); MA4 next.**
+**Status: MA0–MA4 done (the empty module, the Graph client, clients and connections, the mirror, the performance history); MA5 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -197,18 +197,26 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA4 — Performance history
 
-- [ ] MA4.1 `ma_insights`: one row per ad per day — account, campaign, ad set, ad, day (the account's),
+- [x] MA4.1 `ma_insights`: one row per ad per day — account, campaign, ad set, ad, day (the account's),
   time zone, currency, spend, impressions, reach, frequency, clicks, link clicks, CTR, CPM, results
   and cost per result for the ad set's goal, the conversions of the configured events (purchases,
   leads, …) with their values as plain columns, and the 3-second, 50% and 100% video plays.
-- [ ] MA4.2 Daily read of yesterday and today, and again of the last 28 days, because Meta revises
+  The events are a fixed list in `tables.js` (`EVENTS`: purchases, leads, registrations, adds to
+  cart, checkouts started); every other action, custom conversions included, is in `actions` and
+  `action_values`. ThruPlays too. Results are counted from the mirror's ad set goal, from `actions`.
+- [x] MA4.2 Daily read of yesterday and today, and again of the last 28 days, because Meta revises
   figures within its attribution window. A repeat replaces the day's row.
-- [ ] MA4.3 Backfill of a new account through asynchronous report runs (up to 37 months), in pieces,
-  resumable after a restart.
-- [ ] MA4.4 `ma_insights_breakdowns`: the same metrics by age and gender, by placement, and by
-  device, weekly, for the reports that need them.
-- [ ] MA4.5 Tests: revised figures replace the old, a backfill interrupted and resumed, two
-  currencies.
+  Yesterday and today hourly rather than daily (today's spend for pacing, MA9.2); the 28 days daily,
+  through report runs. A day the re-read no longer gives is deleted.
+- [x] MA4.3 Backfill of a new account through asynchronous report runs (up to 37 months), in pieces,
+  resumable after a restart. Pieces of four weeks, Monday to Sunday, with the breakdowns; the depth
+  is the setting `backfill_months`; `insights_backfilled_to` on the account is where it resumes.
+- [x] MA4.4 `ma_insights_breakdowns`: the same metrics by age and gender, by placement, and by
+  device, weekly, for the reports that need them. Weeks from Monday; read again daily for the weeks
+  of the 28 days, and backfilled with the days.
+- [x] MA4.5 Tests: revised figures replace the old, a backfill interrupted and resumed, two
+  currencies. `test/insights.test.mjs`; whether Meta's totals match Ads Manager's per goal is a hand
+  check against a real account.
 
 # MA5 — The media library
 

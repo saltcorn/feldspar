@@ -17,6 +17,8 @@
 // - `alerts.js`: raising and ending alerts.
 // - `sync.js`: the service `sync` (MA3): the campaigns, ad sets, ads and creatives of every ad
 //   account with a client, mirrored in tables, with what Meta no longer has marked so.
+// - `insights.js`: the performance history (MA4), read by the same service: what each ad cost and
+//   did by day, and by week split by audience, placement and device.
 
 "use strict";
 
@@ -36,7 +38,7 @@ module.exports = {
       start: (ctx) => require("./connections.js").start(ctx),
     },
     sync: {
-      description: "Keeps the campaigns, ad sets, ads and creatives of each ad account with a client in tables: changes every quarter of an hour, everything daily",
+      description: "Keeps the campaigns, ad sets, ads and creatives of each ad account with a client in tables (changes every quarter of an hour, everything daily), and what each ad cost and did by day",
       start: (ctx) => require("./sync.js").start(ctx),
     },
   },
