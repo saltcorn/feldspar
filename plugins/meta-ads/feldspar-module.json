@@ -2,11 +2,13 @@
   "name": "@feldspar/meta-ads",
   "language": "javascript",
   "title": "Meta ads",
-  "description": "For an agency running Facebook and Instagram ads for its clients, from the instance it runs its ads from. Being built: so far it connects to the agency's Meta business, lists the ad accounts, pages and datasets it reaches, and watches over the tokens and accounts. It creates and changes nothing at Meta yet.",
+  "description": "For an agency running Facebook and Instagram ads for its clients, from the instance it runs its ads from. Being built: so far it connects to the agency's Meta business, lists the ad accounts, pages and datasets it reaches, watches over the tokens and accounts, and keeps the campaigns and ads of each client's accounts in tables. It creates and changes nothing at Meta yet.",
   "supplies": [
     "Settings for the agency's own Meta app (its app id and app secret, kept secret) and the Graph API version every call uses (v27.0).",
     "Five tables, readable by admins only: ma_clients (the agency's clients, with their spending limits), ma_connections (Meta access tokens, kept secret), ma_accounts (the ad accounts they reach), ma_assets (the Facebook pages, Instagram accounts and datasets they reach) and ma_alerts (what needs a person's attention).",
     "A service, health, that checks each connection's token daily, renews a person's token before it ends, and lists the ad accounts, pages, Instagram accounts and datasets it reaches. New ones have no client: give each its client. A disabled account, a failed payment, a token about to end or lacking a permission, and anything no longer reached is written on its row and raised as an alert.",
+    "Five more tables, the mirror of what each ad account with a client has at Meta, written by the service sync: ma_campaigns, ma_adsets, ma_ads (with Meta's review, so a refused ad says why), ma_creatives (their text, link and media) and ma_creative_media (each picture or film of a creative). Rows are never deleted: what Meta no longer has is marked so.",
+    "A service, sync, that reads each ad account with a client: what changed every quarter of an hour, everything once a day. Accounts take turns, so a large one does not hold up the others, and it slows down before Meta's rate limits.",
     "Before connecting: the agency needs a Meta business with business verification, partner access to each client's ad accounts, pages and datasets, an app, and a system user with those assets assigned. Use the system user's token: it does not end, where a person's ends after 60 days. Managing accounts the app does not own at volume needs Advanced Access for ads_management, ads_read, business_management, pages_read_engagement and pages_show_list, granted in App Review.",
     "Read-only access to three tables of the Marketing module, named in its settings (mk_results, mk_briefs and mk_properties), so that an ad's cost can later be put beside the visits and sales it brought. Install Marketing first, and save this module's settings once so it may read them."
   ],
@@ -24,9 +26,15 @@
     "ma_connections",
     "ma_accounts",
     "ma_assets",
+    "ma_campaigns",
+    "ma_adsets",
+    "ma_creatives",
+    "ma_creative_media",
+    "ma_ads",
     "ma_alerts"
   ],
   "services": [
-    "health"
+    "health",
+    "sync"
   ]
 }

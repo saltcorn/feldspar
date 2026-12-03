@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0, MA1 and MA2 done (the empty module, the Graph client, clients and connections); MA3 next.**
+**Status: MA0–MA3 done (the empty module, the Graph client, clients and connections, the mirror); MA4 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -176,18 +176,24 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA3 — The mirror
 
-- [ ] MA3.1 Tables `ma_campaigns`, `ma_adsets`, `ma_ads`, `ma_creatives`: the Meta id, the account,
+- [x] MA3.1 Tables `ma_campaigns`, `ma_adsets`, `ma_ads`, `ma_creatives`: the Meta id, the account,
   the parent, name, status, effective status, the plain fields a report groups by (objective, budget,
   bid strategy, optimisation goal, schedule, the creative's media kind, headline and text), the whole
-  object as JSON, `updated_time`, and whether Meta still has it.
-- [ ] MA3.2 A `sync` service: per account, objects changed since the last read (filtering on
+  object as JSON, `updated_time`, and whether Meta still has it. Also `ma_creative_media` (MA3.4), and
+  `mirrored_at`, `mirror_full_at` and `mirror_problem` on `ma_accounts`.
+- [x] MA3.2 A `sync` service: per account, objects changed since the last read (filtering on
   `updated_time`), all statuses including archived and deleted; a whole read once a day to notice
   what has gone. Accounts are spread over the interval so a large one does not starve the others.
-- [ ] MA3.3 The ad's review state: `effective_status` and `ad_review_feedback` kept, so a refused ad
-  says why.
-- [ ] MA3.4 Creatives' media resolved through MA1.6 and linked to `ma_media` (MA5) where it is a
-  file the library has.
-- [ ] MA3.5 Tests: a first read, a change, a deletion, an account that hits its rate limit midway.
+  Every 15 minutes the changes; daily a whole read. Also read again: the children of a campaign or ad
+  set whose effective status changed, and ads in review, by id (neither moves `updated_time`). Turns
+  of at most 20 pages, round the accounts; a stopped read goes on from its page.
+- [x] MA3.3 The ad's review state: `effective_status` and `ad_review_feedback` kept, so a refused ad
+  says why. In words in `refused_because`, overall and per placement; `issues_info` as `issues`.
+- [x] MA3.4 Creatives' media resolved through MA1.6 and linked to `ma_media` (MA5) where it is a
+  file the library has. Resolved into `ma_creative_media`, one row per picture or film, keyed by
+  account and image hash or video id (boosted posts through `postMedia`). The link itself is MA5's:
+  `ma_media` does not exist yet, so the reference column is added with it (MA5.1).
+- [x] MA3.5 Tests: a first read, a change, a deletion, an account that hits its rate limit midway.
 
 # MA4 — Performance history
 
@@ -208,7 +214,8 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 - [ ] MA5.1 `ma_media`: a file field in the store `meta-ads-media` (§15.1d), the client, kind (image
   or video), width, height, length, size, the checks it passed or failed, and per ad account the
-  Meta image hash or video id and its processing state.
+  Meta image hash or video id and its processing state. Also a `media` reference on
+  `ma_creative_media` (MA3.4), filled by matching its account and image hash or video id.
 - [ ] MA5.2 Checks before upload against Meta's specifications: formats, sizes, the aspect ratios
   each placement needs (1:1, 4:5, 9:16, 1.91:1) and length. A picture or film that fits no placement
   of the ad it is chosen for is refused there; one that fits some is a warning naming the others.

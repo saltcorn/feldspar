@@ -2,6 +2,55 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: the mirror of campaigns, ad sets, ads and creatives (TODO-meta-ads MA3)
+
+On the `meta-ads` branch only, and moved with the module (MA13). No core change: the new tables are
+the module's own declared tables, and the three new fields of `ma_accounts` are nullable additions
+that `sc-module::tables` makes on the next load. It still only reads from Meta.
+
+- **Tables (MA3.1).** `ma_campaigns`, `ma_adsets`, `ma_ads` and `ma_creatives`, admins only: Meta's id
+  (unique), the ad account, the parent (both as a reference and as Meta's id, so a child read before its
+  parent is linked when the parent arrives), name, `status` and `effective_status`, the plain fields a
+  report groups by (objective, buying type, bid strategy, budgets and bids in cents with the account's
+  currency, optimisation goal, billing event, the dataset and event an ad set optimises for, learning
+  stage, schedule; a creative's media kind, carousel, headline, primary text and all of them, landing
+  address, URL tags, call to action, page, Instagram account, boosted post), the whole object as JSON
+  (`data`), `created_time` and `updated_time`, when it was last read, and whether Meta still has it
+  (`at_meta`, `gone_at`). Rows are never deleted. `ma_accounts` gains `mirrored_at`, `mirror_full_at`
+  and `mirror_problem`.
+- **The service `sync` (MA3.2).** Per ad account with a client, reached by an enabled connection: a
+  whole read first and then daily (every status, archived and deleted included), and every 15 minutes
+  the changes, filtered on `updated_time` from five minutes before the last read. What a whole read no
+  longer lists is marked gone. Changes that do not move `updated_time` are read too: a campaign or ad
+  set whose effective status changed has its children read again through it, and ads still in review
+  are read again by id, in batches. Reads are done in turns of at most 20 pages of 100, every due
+  account having one before an account has another, so a large account does not hold up the others. A
+  read stopped by Meta's rate limit (`RateLimited` with `retry_at`, MA1.3) or by Meta not answering
+  keeps what it wrote, says so on the account and goes on from the page it stopped at; a refused token
+  or permission stops it, and it starts again 15 minutes later. Unchanged rows are only stamped as
+  read, in one write per page. An account given a client is read within seconds (`onTableChange` on
+  `ma_accounts`).
+- **Review state (MA3.3).** `ma_ads` keeps `effective_status` and Meta's `ad_review_feedback`, and
+  `refused_because` says in words why an ad was refused, overall and per placement; `issues` holds
+  what `issues_info` says stops delivery.
+- **Creatives' media (MA3.4).** A creative is read in a batch when an ad first names it, and once
+  (Meta does not change one). Its media is found by v1's `creativeMedia`, or for a boosted post by
+  `postMedia` with a token for the page, and kept one row per picture or film in `ma_creative_media`
+  (position, kind, image hash, video id, address, thumbnail, placements, in the feed), indexed by
+  account and hash and by account and video id. The link to `ma_media` is a reference column MA5 adds
+  when that table exists, matched on those keys; MA5.1 says so.
+- **Tests (MA3.5).** `test/sync.test.mjs`, against the fake Graph server and the in-memory tables, with a
+  fake ad account whose edges filter by status and `updated_time` and page as Meta's do: a first read
+  (every kind, every status, parents linked, money in cents, a refused ad's reasons, the media of a link,
+  video, carousel and boosted-post creative), a changes read (the filter, a rename, a paused campaign's
+  children, a review ending in a refusal, a new ad and creative, unchanged rows untouched), a deletion
+  (a `DELETED` ad kept, a purged ad and ad set marked gone only by the whole read, and back again), an
+  account that hits its rate limit midway (its first pages kept, another account read meanwhile, left
+  alone until Meta's time, then resumed at the third page with nothing taken for gone), accounts taking
+  turns, which accounts are mirrored, a refused token, and the service reacting to an account given a
+  client. The settings test checks the new service on the card. The declarations were checked once with
+  `sc_module::tables::parse_declarations`, and `bundled_catalog.rs` passes with the new manifest.
+
 ## Meta ads: clients, connections and accounts (TODO-meta-ads MA2)
 
 On the `meta-ads` branch only, and moved with the module (MA13). No core change: the module's new tables

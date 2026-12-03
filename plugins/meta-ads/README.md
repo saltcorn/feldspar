@@ -4,13 +4,13 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA2 of `TODO-meta-ads.md`) has its settings, the Marketing
-tables it reads, the Graph API client, and its first tables and service: the agency's clients, its
-connections to Meta, and the ad accounts, pages, Instagram accounts and datasets they reach, checked
-daily. It only reads from Meta; it creates and changes nothing there. What it will do next, in order:
-keep a history of the campaigns and spend, hold pictures and films, build campaigns as drafts a
-person approves before anything is spent, raise more alerts, put spend beside results, and give each
-client a portal of their own.
+**Status: being built.** This version (MA3 of `TODO-meta-ads.md`) has its settings, the Marketing
+tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
+accounts, pages, Instagram accounts and datasets they reach, checked daily, and a mirror of the
+campaigns, ad sets, ads and creatives of each client's ad accounts. It only reads from Meta; it
+creates and changes nothing there. What it will do next, in order: keep a history of what the ads
+cost and did, hold pictures and films, build campaigns as drafts a person approves before anything
+is spent, raise more alerts, put spend beside results, and give each client a portal of their own.
 
 It is developed as a bundled module and will move to its own repository; it imports nothing from
 the Feldspar repository.
@@ -131,6 +131,56 @@ problem goes, and is raised again if it comes back after being dismissed. Meta b
 asking to wait is not a problem of the token: the connection says *could not check it* and is tried
 again after a quarter of an hour.
 
+## The mirror
+
+The service **sync** keeps what Meta has in each ad account **with a client** (and reached by an
+enabled connection) in five tables, for reports, rules and the portal to read without asking Meta.
+They are written by the service: change a campaign at Meta (later, through a launch), not here.
+
+| table | what a row is |
+|---|---|
+| `ma_campaigns` | a campaign: objective, buying type, bid strategy, daily or lifetime budget and spend cap (cents, with the account's currency), special ad categories, start and stop |
+| `ma_adsets` | an ad set, under its campaign: optimisation goal, billing event, bid strategy and bid, budget, the dataset and event a sales or leads ad set optimises for, its destination, Meta's learning stage, start and end |
+| `ma_ads` | an ad, under its ad set and campaign, with its creative; Meta's review (`review_feedback`), and `refused_because`, which says in words why Meta refused it, everywhere or on some placements; and what Meta says stops its delivery (`issues`) |
+| `ma_creatives` | what an ad shows: its kind of media (image, video, mixed), whether it is a carousel, its headline and primary text (and all of them, for a creative that gives Meta several), landing address, URL tags, call to action, page, Instagram account, and the post it boosts |
+| `ma_creative_media` | each picture or film of a creative, in the order shown, as the ad account knows it (image hash, video id), with the placements it is for |
+
+Every row has Meta's id, its ad account, its name and status (`status`, what was set, and
+`effective_status`, what Meta does with it, which a paused parent or a review also decides), the
+plain fields above, the whole object as Meta gave it (`data`), Meta's `updated_time`, and whether
+Meta still has it (`at_meta`).
+
+**How it reads.** The first read of an account, and then one a day, is **whole**: every campaign,
+ad set and ad, in every status, archived and deleted included. Every quarter of an hour in between,
+it reads the **changes**: what Meta's `updated_time` says changed since the last read (from five
+minutes before it, for the clocks). Two kinds of change do not move `updated_time`, so they are read
+as well: a campaign or ad set whose effective status changed has its ad sets and ads read again
+(pausing a campaign pauses them), and ads still in review are read again by id until Meta decides.
+
+**What is gone.** A deleted object that Meta still lists keeps its row with the status `DELETED`.
+One the daily whole read no longer lists is marked `at_meta` off, with the time (`gone_at`); rows
+are never deleted, so the history of its spend (MA4) still has it. If it comes back, so does it.
+
+**Creatives** are read when an ad first names them, fifty to a call. Meta does not change a creative
+once it is made (a changed ad gets a new one), so each is read once. Their media is found as the v1
+module found it: on the creative, in its carousel cards, among a flexible creative's assets with
+their placements, or, for an ad that boosts a page post, on the post (read with a token for the
+page, which needs `pages_read_engagement`; what could not be read is in `media_error`). The media
+library (MA5) will link these rows to its own files by image hash and video id.
+
+**Taking turns.** A read is done in turns of up to 20 pages of 100; after one, every other account
+that is due has its turn, so a large account does not hold up the others. A read stopped part way —
+by Meta's rate limit, by Meta not answering, by the service stopping — keeps what it wrote, says so
+on the account (`mirror_problem`), and goes on from the page it stopped at once Meta's wait is over
+(after a restart of the service, from the start; reading a page twice changes nothing). Each
+account shows when it was last mirrored (`mirrored_at`) and last read whole (`mirror_full_at`). A
+token Meta refuses stops the read and is left to the health service; the account is tried again in
+a quarter of an hour.
+
+An account given a client is read within seconds. Whether Meta returns archived and deleted
+objects in the edges when asked for every status, as its documentation says, is a hand check
+against a real account, not a test.
+
 ## The Graph API version
 
 One version, pinned in `settings.js` (`API_VERSION`): **`v27.0`**, introduced by Meta on 4 November
@@ -191,5 +241,5 @@ No test calls Meta: the tests run against a fake Graph server (`test/fake-graph.
 from recorded routes and fails a test that sends what Meta would refuse (a path outside the pinned
 version, a token in an address, a call signed wrongly, a token sent to a preview page). v1's `api`,
 `common` and `media` tests are `test/api.test.mjs`, `test/common.test.mjs` and `test/media.test.mjs`.
-The service's tests (`test/connections.test.mjs`) run against the fake Graph server and an in-memory
-copy of the module's tables (`test/fake-db.mjs`).
+The services' tests (`test/connections.test.mjs`, `test/sync.test.mjs`) run against the fake Graph
+server and an in-memory copy of the module's tables (`test/fake-db.mjs`).

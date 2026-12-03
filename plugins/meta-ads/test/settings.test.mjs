@@ -24,7 +24,8 @@ test("the manifest names the package, and asks only for Meta's hosts", () => {
 
 test("the plugin declares its settings, its reads, its tables and its service", () => {
   assert.deepEqual(Object.keys(plugin).sort(), ["configuration_workflow", "reads", "sc_plugin_api_version", "services", "tables"]);
-  assert.deepEqual(Object.keys(plugin.services), ["health"]);
+  assert.deepEqual(Object.keys(plugin.services), ["health", "sync"]);
+  assert.equal(typeof plugin.services.sync.start, "function");
   assert.equal(typeof plugin.services.health.start, "function");
   const [step] = plugin.configuration_workflow().steps;
   const fields = Object.fromEntries(step.form.fields.map((f) => [f.name, f]));

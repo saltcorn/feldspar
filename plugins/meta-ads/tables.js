@@ -1,5 +1,5 @@
-// **The module's tables** (TODO-meta-ads MA2.1), for admins only until the client portal (MA11)
-// gives a client's own people read rules on some of them.
+// **The module's tables** (TODO-meta-ads MA2.1, and the mirror of MA3.1), for admins only until the
+// client portal (MA11) gives a client's own people read rules on some of them.
 //
 // Money is as Meta gives it: budgets, limits and spend caps in the currency's minor unit (cents)
 // as integers, each beside its currency. Meta's ids are text: they are too long for a number in
@@ -24,6 +24,23 @@ const BUSINESS = [text("business_id", "Business id", "The Meta business it was f
 
 /** The kinds of asset in `ma_assets`. */
 const ASSET_KINDS = ["page", "instagram", "dataset"];
+
+/** What the sync service keeps on every row of the mirror (MA3.1). */
+const MIRRORED = (kind) => [
+  { name: "meta_id", type: "text", required: true, unique: true, label: `${kind} id`, description: "Meta's id" },
+  { name: "account", references: "ma_accounts", required: true, label: "Ad account" },
+  text("name", "Name"),
+  text("status", "Status", "What was set: ACTIVE, PAUSED, ARCHIVED or DELETED"),
+  text("effective_status", "Effective status", "What Meta does with it, which a parent's status or a review decides as well"),
+];
+const MIRROR_END = [
+  { name: "data", type: "json", label: "As Meta gave it", description: "The whole object, as last read" },
+  { name: "at_meta", type: "bool", required: true, default: true, label: "At Meta", description: "Whether Meta still has it. Off once a whole read of its account no longer lists it" },
+  time("read_at", "Last read", "When the sync service last read it from Meta"),
+  time("gone_at", "Gone", "When a whole read first did not list it"),
+];
+const TIMES = [time("created_time", "Created at Meta"), time("updated_time", "Changed at Meta", "Meta's updated_time")];
+const currency = text("currency", "Currency", "The ad account's: budgets and bids are in its minor unit");
 
 const tables = [
   {
@@ -82,6 +99,10 @@ const tables = [
       cents("amount_spent", "Amount spent", "Spent in the account's life, against the spend cap"),
       ...BUSINESS,
       ...FOUND,
+      // The mirror's progress (MA3.2), written by the sync service.
+      time("mirrored_at", "Mirrored", "When the sync service last finished reading its campaigns and ads; changes since then are read next"),
+      time("mirror_full_at", "Last whole read", "When it last read every campaign and ad, which is how it notices what has gone"),
+      text("mirror_problem", "Mirror problem", "Why the last read did not finish"),
     ],
     indexes: [["client"], ["connection"]],
     ...ADMIN,
@@ -103,6 +124,128 @@ const tables = [
     ],
     unique: [["kind", "meta_id"]],
     indexes: [["client"], ["connection"]],
+    ...ADMIN,
+  },
+  // The mirror (MA3): what Meta has in each ad account with a client, kept by the sync service.
+  // Rows are never deleted: what Meta no longer has is marked so (`at_meta` off), and its history
+  // (MA4) still points at it.
+  {
+    name: "ma_campaigns",
+    label: "Campaigns",
+    description: "The campaigns of the ad accounts with a client, as Meta has them. Written by the sync service: change a campaign at Meta (or through a launch), not here.",
+    fields: [
+      ...MIRRORED("Campaign"),
+      text("objective", "Objective", "Meta's objective, like OUTCOME_SALES"),
+      text("buying_type", "Buying type"),
+      text("bid_strategy", "Bid strategy", "Set here when the budget is the campaign's"),
+      cents("daily_budget", "Daily budget", "The campaign's budget, when it has one"),
+      cents("lifetime_budget", "Lifetime budget", "The campaign's budget over its life, when it has one"),
+      cents("spend_cap", "Spend cap", "The campaign's own limit; empty for none"),
+      currency,
+      { name: "special_ad_categories", type: "json", label: "Special ad categories" },
+      time("start_time", "Starts"),
+      time("stop_time", "Stops"),
+      ...TIMES,
+      ...MIRROR_END,
+    ],
+    indexes: [["account"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_adsets",
+    label: "Ad sets",
+    description: "The ad sets of the mirrored campaigns: who sees the ads, what Meta optimises for, and the budget when it is the ad set's.",
+    fields: [
+      ...MIRRORED("Ad set"),
+      { name: "campaign", references: "ma_campaigns", label: "Campaign" },
+      text("campaign_meta_id", "Campaign id"),
+      text("optimization_goal", "Optimisation goal", "What Meta optimises delivery for, like OFFSITE_CONVERSIONS"),
+      text("billing_event", "Billing event"),
+      text("bid_strategy", "Bid strategy"),
+      cents("bid_amount", "Bid", "The bid or cost cap, when there is one"),
+      cents("daily_budget", "Daily budget", "The ad set's budget, when it has one"),
+      cents("lifetime_budget", "Lifetime budget", "The ad set's budget over its life, when it has one"),
+      currency,
+      text("dataset_id", "Dataset", "The dataset a sales or leads ad set optimises for"),
+      text("conversion_event", "Conversion event", "The event it optimises for, like PURCHASE"),
+      text("destination_type", "Destination"),
+      text("learning_stage", "Learning", "Meta's learning stage: LEARNING, SUCCESS or FAIL (limited learning)"),
+      time("start_time", "Starts"),
+      time("end_time", "Ends"),
+      ...TIMES,
+      ...MIRROR_END,
+    ],
+    indexes: [["account"], ["campaign"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_creatives",
+    label: "Creatives",
+    description: "What the mirrored ads show: their text, link and pictures or films. Meta does not change a creative once made; a changed ad gets a new one.",
+    fields: [
+      { name: "meta_id", type: "text", required: true, unique: true, label: "Creative id", description: "Meta's id" },
+      { name: "account", references: "ma_accounts", required: true, label: "Ad account" },
+      text("name", "Name"),
+      text("status", "Status"),
+      text("object_type", "Kind", "Meta's object_type: SHARE, VIDEO, PHOTO, …"),
+      text("media_kind", "Media", "image, video, mixed (pictures and films for Meta to choose between) or unknown"),
+      { name: "carousel", type: "bool", label: "Carousel", description: "Whether it has more than one card" },
+      text("headline", "Headline", "The first of its headlines"),
+      text("body", "Primary text", "The first of its primary texts"),
+      { name: "headlines", type: "json", label: "Headlines", description: "Every headline, for a creative that gives Meta several" },
+      { name: "bodies", type: "json", label: "Primary texts", description: "Every primary text" },
+      text("link_url", "Landing address"),
+      text("url_tags", "URL tags", "What Meta adds to the landing address"),
+      text("call_to_action", "Call to action"),
+      text("page_id", "Page"),
+      text("instagram_id", "Instagram account"),
+      text("story_id", "Post", "The page post it boosts, or the one Meta made for it"),
+      text("thumbnail_url", "Thumbnail", "Meta's picture of it. The address ends after a while"),
+      text("media_error", "Media problem", "Why its pictures or films could not be found"),
+      ...MIRROR_END,
+    ],
+    indexes: [["account"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_creative_media",
+    label: "Creative media",
+    description: "The pictures and films of each creative, in the order shown, named the way the ad account knows them (an image hash, a video id).",
+    fields: [
+      { name: "creative", references: "ma_creatives", required: true, label: "Creative" },
+      { name: "account", references: "ma_accounts", required: true, label: "Ad account" },
+      { name: "position", type: "int", required: true, label: "Position", description: "0 is what the ad is mostly seen with" },
+      { name: "kind", type: "text", required: true, label: "Kind", description: "image or video" },
+      text("image_hash", "Image hash", "The picture, as the ad account knows it"),
+      text("video_id", "Video id", "The film, as the ad account knows it"),
+      text("url", "Address", "Where Meta has it. The address ends after a while"),
+      text("thumbnail_url", "Thumbnail"),
+      { name: "placements", type: "json", label: "Placements", description: "Where it is shown, when the creative picks its media by placement" },
+      { name: "in_feed", type: "bool", label: "In the feed" },
+    ],
+    indexes: [["creative"], ["account", "image_hash"], ["account", "video_id"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_ads",
+    label: "Ads",
+    description: "The ads of the mirrored ad sets, with Meta's review: a refused ad says why.",
+    fields: [
+      ...MIRRORED("Ad"),
+      { name: "campaign", references: "ma_campaigns", label: "Campaign" },
+      { name: "adset", references: "ma_adsets", label: "Ad set" },
+      { name: "creative", references: "ma_creatives", label: "Creative" },
+      text("campaign_meta_id", "Campaign id"),
+      text("adset_meta_id", "Ad set id"),
+      text("creative_meta_id", "Creative id"),
+      text("refused_because", "Why refused", "Meta's reasons, when its review refused the ad in some or all placements"),
+      { name: "review_feedback", type: "json", label: "Review", description: "Meta's ad_review_feedback" },
+      text("issues", "Issues", "What Meta says is stopping delivery (issues_info)"),
+      text("preview_link", "Preview", "A link to see the ad as Meta shows it"),
+      ...TIMES,
+      ...MIRROR_END,
+    ],
+    indexes: [["account"], ["adset"], ["campaign"], ["creative"]],
     ...ADMIN,
   },
   {

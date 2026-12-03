@@ -10,10 +10,13 @@
 // - `ratelimit.js`: Meta's usage headers, per ad account, shared by every call on the worker.
 // - `creatives.js`: what an ad says and what it is made of, as v1 worked it out.
 // - `common.js`: Meta's values as rows (the query for a kind of object, flattening, numbers).
-// - `tables.js`: the module's tables — clients, connections, ad accounts, pages and the like, alerts.
+// - `tables.js`: the module's tables — clients, connections, ad accounts, pages and the like, alerts,
+//   and the mirror of campaigns, ad sets, ads and creatives.
 // - `connections.js`: the service `health` (MA2): each connection's token checked and renewed, and
 //   the ad accounts, pages, Instagram accounts and datasets it reaches listed, daily.
 // - `alerts.js`: raising and ending alerts.
+// - `sync.js`: the service `sync` (MA3): the campaigns, ad sets, ads and creatives of every ad
+//   account with a client, mirrored in tables, with what Meta no longer has marked so.
 
 "use strict";
 
@@ -31,6 +34,10 @@ module.exports = {
     health: {
       description: "Checks each Meta connection's token daily, renews a person's, and lists the ad accounts, pages and datasets it reaches",
       start: (ctx) => require("./connections.js").start(ctx),
+    },
+    sync: {
+      description: "Keeps the campaigns, ad sets, ads and creatives of each ad account with a client in tables: changes every quarter of an hour, everything daily",
+      start: (ctx) => require("./sync.js").start(ctx),
     },
   },
 };
