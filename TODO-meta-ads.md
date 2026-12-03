@@ -1,0 +1,326 @@
+# Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
+
+**Status: planned. Nothing is implemented yet.**
+
+A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
+agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
+campaigns and ads (with their pictures and films) as drafts that a person approves before anything is
+spent, watches the running ads and says what needs attention, and gives each client a portal showing
+their own results. Ads send their visitors to landing pages on other Feldspar instances (properties),
+whose visits and sales come back over the marketing link, so cost and result can be put side by side.
+
+It is developed on the `meta-ads` branch as a bundled module in `plugins/meta-ads`, and **moved to its
+own repository before anything is merged** (MA13). It is not meant to stay a bundled module. Nothing
+from this branch is released. Core changes it turns out to need are made in separate commits, with
+their own CHANGELOG entries and tests, so they can be merged without the module; the aim is none.
+
+It replaces nothing: v1's `@saltcorn/meta-marketing-api` stays as it is, for Saltcorn 1. Its Graph API
+client and the tests of it are carried over (MA1); its table provider, sync action and configuration
+are not, because they are built on `getState`, `Plugin` and `processSend`, which are stubs here
+(TECHNICAL_DESIGN §15.1), and on a single ad account.
+
+Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
+
+---
+
+## The shape
+
+- **The module**, `plugins/meta-ads` (`@feldspar/meta-ads`, card title "Meta ads"). Tables are `ma_*`.
+  A JavaScript module on the module worker, using only the public module API: declared tables
+  (§15.1b), services (§15.1c), file fields (§15.1d), webhooks (§15.1e), `reads` of the marketing
+  module's tables, agent skills (§15.1h), admin screens (§15.1l) and `apps` (§15.1j). No import from
+  this repository, so moving it out is a copy.
+- **Clients and connections.** A client is one of the agency's customers. A connection is one Meta
+  access token (a system user token of the agency's business, which has partner access to the
+  client's assets). Each client has its ad accounts, Facebook pages, Instagram accounts and datasets.
+- **A mirror.** A service keeps campaigns, ad sets, ads and creatives of every connected account in
+  tables, and their performance by day, for longer than Meta keeps it.
+- **A media library.** Pictures and films in a file store, uploaded to an ad account when an ad uses
+  them, with Meta's processing state.
+- **Launches.** A campaign, its ad sets and its ads are first a draft in the module's tables. A person
+  approves it; it is created at Meta **paused**; a person (or a schedule they set) turns it on.
+  Every write to Meta is in a log.
+- **Guidance.** Rules over the mirror and the results raise alerts: an ad people are tired of, a
+  campaign spending too fast or not at all, cost per conversion above the client's target, a refused
+  ad, a token about to end.
+- **The client portal**, an application on the marketing instance whose users are the clients' people,
+  each seeing only their own client's rows.
+
+## Decisions this plan makes (please confirm or overrule)
+
+1. **A new module, not a port of v1** (discussed on 2026-12-03). v1's `api.js` and its tests are kept.
+2. **Package name `@feldspar/meta-ads`**, kept when it moves out and published to npm under that name,
+   so a test instance that installed the bundled copy can move to the npm one by name. (Alternative:
+   an unscoped `feldspar-meta-ads`.)
+3. **The agency brings its own Meta app.** App id, app secret and system user tokens are the
+   agency's. Business verification is done; **Advanced Access** for `ads_management`,
+   `ads_read`, `business_management`, `pages_read_engagement` and `pages_show_list` must be granted in
+   App Review before accounts the app does not own can be managed at volume (MA2.6 says so on the card).
+4. **Nothing spends money without a person.** Everything is created `PAUSED`. Approving a launch and
+   turning it on are separate steps, each by a named user. Budgets above a client's limits are refused
+   by the module, before Meta is called.
+5. **Spend and results are joined by ad id and day, outside the module's code.** The module reads the
+   marketing module's `mk_results` and `mk_briefs` through `reads` (named in its settings), read-only.
+   It does not call the Visits module, and Visits does not call it (TODO-web-analytics decision 6a).
+6. **Days are the ad account's days.** Meta reports by day in the ad account's time zone; `mk_results`
+   counts by UTC day. Rows keep Meta's day (so totals match Ads Manager), the account's time zone is
+   stored with them, and cost per conversion is shown over periods of a week or more, where the
+   offset does not matter. The docs suggest a UTC account time zone for new ad accounts.
+7. **Ads are tagged for Visits.** Every creative's `url_tags` is the string from
+   `docs/tutorial-visits.md` §4 (`utm_source=facebook&utm_medium=paid&…&utm_content={{ad.id}}`), so the
+   ad ids in `mk_results` are the ones in the mirror. An ad that would go out without them is refused.
+8. **Conversion optimisation uses the dataset Visits sends to.** A sales or leads campaign's ad sets
+   name the client's dataset (the one Visits' Meta destination posts to through the Conversions API)
+   and the event. No pixel. The module does not send conversions.
+9. **The agency's own screens are admin screens; the clients' portal is an application.** Agency staff
+   are admins of the marketing instance. Clients are users of the portal application with a `client`
+   role, never admins. The module writes the portal's starting project into an application an admin
+   has made (with the `apps: build` permission) and the agency's coding agent changes it from there.
+10. **The module's agent skills draft; they never publish.** An agent can write copy, propose
+    targeting and fill a draft. Approving, publishing, turning on and changing budgets are tools only an
+    admin's console run has, and approval itself is never a tool.
+11. **One Graph API version, pinned in one place**, with its end date in a comment and in the README.
+    v1's default is `v26.0`; the newest version is checked when MA1 starts.
+
+## Ground rules
+
+- **No test calls Meta.** The Graph base URL (and the video upload host) are settings; the tests point
+  them at a fake Graph server (`test/fake-graph.mjs`) that checks request shapes and plays back
+  recorded answers. Checking a draft against real Meta uses `execution_options=["validate_only"]`,
+  which creates nothing; that is a button, and a hand check, not a test.
+- Tests are the module's own, `node --test test/*.test.mjs`, so they move with it. A Rust test is
+  added only for a core change, and registers its catalog teardown (CLAUDE.md).
+- No migration and no change to core tables. Both databases (the module's tables are created by
+  `sc-module::tables` on Postgres and SQLite).
+- Tokens and the app secret are `secret: true` fields. They are never logged, never in an error, and
+  never in an agent's context.
+- Money as Meta gives it: budgets and bids in the currency's minor unit (cents) as integers, spend as
+  decimals, each row with its currency. Never added across currencies.
+- Every write to Meta is a row in `ma_changes` before it is sent and updated after, so a crash in the
+  middle leaves a record of what may have been created.
+- Rate limits are read from Meta's `X-Business-Use-Case-Usage` and `X-Ad-Account-Usage` headers and
+  obeyed per ad account; a service backs off before Meta refuses, not after.
+- The module's network permission names only Meta's hosts (`graph.facebook.com`,
+  `graph-video.facebook.com`, and the CDN hosts media is downloaded from; checked in MA1).
+- Each milestone ends runnable, with tests, a CHANGELOG entry and the README updated.
+
+---
+
+# MA0 — The module, empty
+
+- [ ] MA0.1 `plugins/meta-ads` with `package.json`, `feldspar-module.json` (title, description,
+  supplies, permissions `net` for Meta's hosts), `index.js`, `README.md`, `test/`. A line in
+  `plugins/README.md`. `bundled_catalog.rs` passes with the new manifest.
+- [ ] MA0.2 Module settings: the Graph base URL and video host (for tests), API version, the app id and
+  app secret, whether to send `appsecret_proof`, and the names of the marketing module's tables it
+  reads (`mk_results`, `mk_briefs`, `mk_properties`) as `reads`.
+- [ ] MA0.3 Installs on a scratch instance next to `@feldspar/marketing`; the card shows what it reads.
+
+# MA1 — The Graph client, carried over from v1
+
+- [ ] MA1.1 v1's `api.js` becomes `graph.js`: `node-fetch` replaced by the worker's `fetch`; the
+  version, base URL and token passed in rather than read from a global configuration; paging,
+  `appsecret_proof`, long-lived token exchange, `debug_token`.
+- [ ] MA1.2 Errors: Meta's `error.code`, `error_subcode`, `error_user_title`, `error_user_msg` and
+  `fbtrace_id` kept on the thrown error, with the user message first; the token never in the message.
+  Transient codes (1, 2, 4, 17, 32, 613, 80000–80014) retried with backoff; the rest are not.
+- [ ] MA1.3 Rate limits from the usage headers (decision above), per ad account, shared by every
+  call on the worker.
+- [ ] MA1.4 Batch requests (Graph's batch endpoint, up to 50 calls) for reading many objects, with
+  each answer's error kept apart.
+- [ ] MA1.5 Writes: `post` and `delete`, with `validate_only`, logged through `ma_changes` (MA7).
+- [ ] MA1.6 v1's ad text and media resolution (placements, boosted posts with a page token, image
+  hashes, films from the preview) carried over unchanged, with v1's `api`, `common` and `media` tests
+  moved to `node --test` against the fake Graph server.
+- [ ] MA1.7 The newest Graph API version checked and pinned, with its end date.
+
+# MA2 — Clients, connections and accounts
+
+- [ ] MA2.1 Tables: `ma_clients` (name, contact, monthly spend limit, daily budget limit, target cost
+  per result, currency, notes), `ma_connections` (name, token as a secret, the system user it belongs
+  to, scopes, expires at, data access expires at, last checked, problem), `ma_accounts` (Meta id,
+  name, client, connection, currency, time zone, status, disable reason, spend cap, amount spent,
+  business), `ma_assets` (pages, Instagram accounts and datasets: kind, Meta id, name, client,
+  connection, and for a page whether the token can read its posts).
+- [ ] MA2.2 Discovery: adding a connection lists the ad accounts, pages, Instagram accounts and
+  datasets the token reaches (owned and client assets of the business), as rows without a client.
+  An admin gives each a client.
+- [ ] MA2.3 A `health` service: `debug_token` daily per connection, account status and disable
+  reason, assets no longer reachable. Each problem is written to the row it concerns and raised as an
+  alert (MA9).
+- [ ] MA2.4 A user token is exchanged for a long-lived one and renewed before it ends; a system user
+  token needs neither, and the card says which kind is better.
+- [ ] MA2.5 Tests: discovery, a token without `ads_management`, an expired token, a disabled account.
+- [ ] MA2.6 The card and README explain the agency's Meta setup: a business, partner access to each
+  client's business, a system user with assets assigned, and Advanced Access through App Review.
+
+# MA3 — The mirror
+
+- [ ] MA3.1 Tables `ma_campaigns`, `ma_adsets`, `ma_ads`, `ma_creatives`: the Meta id, the account,
+  the parent, name, status, effective status, the plain fields a report groups by (objective, budget,
+  bid strategy, optimisation goal, schedule, the creative's media kind, headline and text), the whole
+  object as JSON, `updated_time`, and whether Meta still has it.
+- [ ] MA3.2 A `sync` service: per account, objects changed since the last read (filtering on
+  `updated_time`), all statuses including archived and deleted; a whole read once a day to notice
+  what has gone. Accounts are spread over the interval so a large one does not starve the others.
+- [ ] MA3.3 The ad's review state: `effective_status` and `ad_review_feedback` kept, so a refused ad
+  says why.
+- [ ] MA3.4 Creatives' media resolved through MA1.6 and linked to `ma_media` (MA5) where it is a
+  file the library has.
+- [ ] MA3.5 Tests: a first read, a change, a deletion, an account that hits its rate limit midway.
+
+# MA4 — Performance history
+
+- [ ] MA4.1 `ma_insights`: one row per ad per day — account, campaign, ad set, ad, day (the account's),
+  time zone, currency, spend, impressions, reach, frequency, clicks, link clicks, CTR, CPM, results
+  and cost per result for the ad set's goal, the conversions of the configured events (purchases,
+  leads, …) with their values as plain columns, and the 3-second, 50% and 100% video plays.
+- [ ] MA4.2 Daily read of yesterday and today, and again of the last 28 days, because Meta revises
+  figures within its attribution window. A repeat replaces the day's row.
+- [ ] MA4.3 Backfill of a new account through asynchronous report runs (up to 37 months), in pieces,
+  resumable after a restart.
+- [ ] MA4.4 `ma_insights_breakdowns`: the same metrics by age and gender, by placement, and by
+  device, weekly, for the reports that need them.
+- [ ] MA4.5 Tests: revised figures replace the old, a backfill interrupted and resumed, two
+  currencies.
+
+# MA5 — The media library
+
+- [ ] MA5.1 `ma_media`: a file field in the store `meta-ads-media` (§15.1d), the client, kind (image
+  or video), width, height, length, size, the checks it passed or failed, and per ad account the
+  Meta image hash or video id and its processing state.
+- [ ] MA5.2 Checks before upload against Meta's specifications: formats, sizes, the aspect ratios
+  each placement needs (1:1, 4:5, 9:16, 1.91:1) and length. A picture or film that fits no placement
+  of the ad it is chosen for is refused there; one that fits some is a warning naming the others.
+- [ ] MA5.3 Pictures uploaded to `/act_<id>/adimages`, giving a hash.
+- [ ] MA5.4 Films uploaded by Meta's chunked upload (start, transfer, finish) to `/act_<id>/advideos`
+  from a service, not an action, because a large film outlasts a call's 120 seconds. Processing state
+  polled until ready; the thumbnails Meta makes are kept.
+- [ ] MA5.5 Importing: the pictures and films already in an account, the media of existing ads
+  (MA1.6), and the images of a brief (`mk_briefs.images`).
+- [ ] MA5.6 Tests: a picture, a film in several chunks with a failed chunk retried, a film Meta
+  fails to process, a file that fails the checks.
+
+# MA6 — Launches: campaigns and ads as drafts
+
+- [ ] MA6.1 Tables `ma_launches` (client, account, name, objective — Meta's six outcome objectives —,
+  special ad categories, budget at campaign or ad set level, schedule, status: draft, approved,
+  publishing, published, failed, live, ended; who approved and when), `ma_launch_adsets` (audience,
+  locations, ages, Advantage+ audience on or off, placements (Advantage+ by default), optimisation goal,
+  the dataset and event for sales and leads, budget, bid strategy), `ma_launch_ads` (the media, up to
+  five primary texts, headlines and descriptions for Meta to combine, the call to action, the page and
+  Instagram account, the landing address, the brief it is for).
+- [ ] MA6.2 The landing address from a brief: choosing a brief in `mk_briefs` fills in its
+  `live_url`; a brief that is not published yet holds the launch at draft. The URL tags of decision 7
+  are added and cannot be removed.
+- [ ] MA6.3 Help with targeting: searching Meta's interests and locations, and the estimated audience
+  size of an ad set, from the admin screen.
+- [ ] MA6.4 "Check with Meta": every object of the launch sent with `validate_only`, and Meta's
+  objections written to the row they concern. Previews of each ad in each placement
+  (`/generatepreviews`).
+- [ ] MA6.5 Limits checked before anything is sent: the client's daily and monthly budget limits,
+  the account's currency, a schedule in the past, a sales campaign with no dataset.
+- [ ] MA6.6 Tests: a valid launch, each limit, Meta's objections from a recorded `validate_only` answer.
+
+# MA7 — Approval, publishing and changes
+
+- [ ] MA7.1 `ma_changes`: every write to Meta — who, which object, the request (without the token),
+  before and after, Meta's answer, and when. Written before the call, completed after.
+- [ ] MA7.2 Approving a launch: an admin, or the client in the portal when the client's setting asks
+  for it (MA11). A change to an approved launch sends it back to draft.
+- [ ] MA7.3 Publishing: campaign, ad sets, creatives and ads created in that order, **all paused**,
+  each Meta id stored as soon as it is known, so a failure halfway resumes without making twice what
+  exists. Media uploaded first (MA5).
+- [ ] MA7.4 Turning on: a separate step by a person, now or at a set time; the launch becomes live.
+- [ ] MA7.5 Changes to what runs: pause and resume, budget changes (with the warning that a change of
+  more than 20% restarts Meta's learning), a new ad in an ad set, an end date. Each is a logged change,
+  checked against the client's limits. Changing a running ad's text or media makes a new ad and
+  pauses the old one, as Meta requires.
+- [ ] MA7.6 Ads Meta refuses: the reason shown on the launch, and an alert.
+- [ ] MA7.7 Actions for triggers: pause, resume and set budget, by Meta id, checked against the
+  limits and logged, so an application can react to its own rules.
+- [ ] MA7.8 Tests: a launch published in full, a failure after the ad sets resumed without
+  duplicates, a budget change above a limit refused, a refused ad, nothing ever created active.
+
+# MA8 — Results next to spend
+
+- [ ] MA8.1 `ma_daily`: per client, campaign, ad set and ad and day, spend from `ma_insights` and
+  visits, conversions and revenue from `mk_results` (read through `reads`), written by the sync
+  service. Plain columns, so the Analytics UI's datasets and the portal read it without joins.
+- [ ] MA8.2 Cost per conversion and return on ad spend by week and month, by Visits' count and by
+  Meta's own, side by side, with the docs explaining why they differ (consent, attribution windows,
+  view-through).
+- [ ] MA8.3 Landing pages: which brief and page each ad sends to, and its status on the property.
+- [ ] MA8.4 Tests: a join on ad and day, an ad with no visits, visits from an ad the mirror does not
+  have, two currencies.
+
+# MA9 — Guidance: rules and alerts
+
+- [ ] MA9.1 `ma_rules` (built-in kinds with their thresholds, per client or for all) and `ma_alerts`
+  (client, object, kind, what was seen, when, seen by, dismissed).
+- [ ] MA9.2 Built-in rules: tired creative (frequency rising and CTR falling over 7 days); pacing (the
+  month's spend against the client's limit, and campaigns spending nothing); cost per result above the
+  client's target for 3 days; ad sets stuck in limited learning; refused ads; a disabled account or a
+  failing payment method; a token or data access about to end; a landing page retired or refused while
+  its ads still run.
+- [ ] MA9.3 Alerts by email to the agency, and as a trigger event (`ma_alerts` insert) for anything
+  else. A weekly summary per client.
+- [ ] MA9.4 Rules suggest; they do not act. A rule set to pause an ad is a later option, off by default.
+- [ ] MA9.5 Tests per built-in rule against recorded mirrors.
+
+# MA10 — Agents
+
+- [ ] MA10.1 An agent skill to read: a client's accounts, campaigns, results and alerts, as the
+  run's caller.
+- [ ] MA10.2 An agent skill to draft: write primary texts and headlines from a brief and its landing
+  page, propose audiences, fill a launch in draft. `mutates: true`; never approve, publish or turn on.
+- [ ] MA10.3 An admin-only skill (`admin_only`) for publishing, pausing and budgets, so the
+  agency's console run can act when an admin asks; approval is still a person's step.
+- [ ] MA10.4 Text from Meta (ad copy, comments, names) given to an agent is marked as outside text, as
+  briefs are (WA10.3).
+- [ ] MA10.5 Tests: the draft skill cannot publish; the admin skill is refused to other runs.
+
+# MA11 — The agency's screens and the client portal
+
+- [ ] MA11.1 Admin screens (§15.1l): clients and their accounts; the media library with upload;
+  the launch builder with previews and "Check with Meta"; alerts; the change log.
+- [ ] MA11.2 Ownership: `ma_client_users` (user, client, may approve). The tables a client may see
+  (`ma_clients`, `ma_launches` and their ads, `ma_daily`, `ma_alerts`, `ma_media`) get read rules
+  through it, so a client's users see only their client's rows; nothing else is readable by them.
+- [ ] MA11.3 The portal: the module writes a starting project (React) into an application an admin
+  made, with the `apps: build` permission. It shows spend and results by week and month, the running
+  ads with their previews, the launches waiting for the client's approval with Approve and Comment, and
+  the landing pages. The agency's coding agent changes it from there.
+- [ ] MA11.4 Content security: a `csp` suggestion for Meta's preview frames, which the portal switches on.
+- [ ] MA11.5 Tests: a client user reads only their client's rows; approval in the portal requires
+  "may approve"; the portal project builds.
+
+# MA12 — Documentation
+
+- [ ] MA12.1 The module's `README.md`: setting up the Meta app and the business, connections,
+  clients, the mirror, media, launches, approval, rules, the portal, rate limits, the API version.
+- [ ] MA12.2 A tutorial in the module: an agency, one client, one property, a launch from a brief to
+  results.
+- [ ] MA12.3 `docs/tutorial-visits.md` §13 points to the module for spend.
+
+# MA13 — Moving it out
+
+- [ ] MA13.1 A repository for the module, its history copied from `plugins/meta-ads`; its tests run
+  there with no file from this repository.
+- [ ] MA13.2 Published to npm. Installed from npm on a scratch instance with the bundled copy
+  uninstalled first: tables, files and settings are kept.
+- [ ] MA13.3 `plugins/meta-ads` and its line in `plugins/README.md` removed from the branch;
+  `bundled_catalog.rs` passes.
+- [ ] MA13.4 What is left on the branch for core is only the separate commits named above, each with
+  its CHANGELOG entry; that is what is merged.
+
+# Later (not part of this plan)
+
+- Lead ads: lead forms on ads, and the leads into a table by Meta's `leadgen` webhook (needs
+  `leads_retrieval` and a page subscription).
+- Custom audiences from consented customers, and lookalikes (overlaps TODO-web-analytics WA8; the
+  credentials are this module's, so it would live here).
+- Meta's own A/B tests (ad studies), and catalogs for Advantage+ shopping campaigns.
+- Rules that act (pause, budget) by themselves.
+- The Ad Library, for looking at competitors' ads.
+- A Google Ads module of the same shape.
