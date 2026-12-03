@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA8 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend); MA9 next.**
+**Status: MA0–MA9 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance); MA10 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -349,18 +349,32 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA9 — Guidance: rules and alerts
 
-- [ ] MA9.1 `ma_rules` (built-in kinds with their thresholds, per client or for all) and `ma_alerts`
+- [x] MA9.1 `ma_rules` (built-in kinds with their thresholds, per client or for all) and `ma_alerts`
   (client, object, kind, what was seen, when, seen by, dismissed). `ma_alerts` and `alerts.js`
   exist since MA2.3 (with `connection`, `account`, `details` and `resolved_at` as well).
-- [ ] MA9.2 Built-in rules: tired creative (frequency rising and CTR falling over 7 days); pacing (the
+  A row per kind for all clients, made on the first pass; a client's row wins for that client. The
+  other services' kinds are listed too, so their emails can be switched off. A dismissed alert now
+  stays dismissed while the problem lasts.
+- [x] MA9.2 Built-in rules: tired creative (frequency rising and CTR falling over 7 days); pacing (the
   month's spend against the client's limit, and campaigns spending nothing); cost per result above the
   client's target for 3 days; ad sets stuck in limited learning; refused ads; a disabled account or a
   failing payment method; a token or data access about to end; a landing page retired or refused while
   its ads still run.
-- [ ] MA9.3 Alerts by email to the agency, and as a trigger event (`ma_alerts` insert) for anything
+  `rules.js`, run by the new service `guidance` every quarter of an hour: `tired_creative`,
+  `pacing`, `not_spending`, `cost_above_target` (conversion results only), `limited_learning`,
+  `ad_refused` (ads not from a launch) and `landing_page`. The account, payment and token alerts
+  were the health service's already (MA2.3).
+- [x] MA9.3 Alerts by email to the agency, and as a trigger event (`ma_alerts` insert) for anything
   else. A weekly summary per client.
-- [ ] MA9.4 Rules suggest; they do not act. A rule set to pause an ad is a later option, off by default.
-- [ ] MA9.5 Tests per built-in rule against recorded mirrors.
+  A module cannot send mail, so the service runs a trigger the settings name (`alert_trigger`, a
+  `send_email` one), new alerts together at most once a minute; the summaries are `ma_summaries`,
+  Monday from 06:00 UTC. Whether the server's `send_email` renders `{{ payload.… }}` from a run by
+  name as expected is a hand check.
+- [x] MA9.4 Rules suggest; they do not act. A rule set to pause an ad is a later option, off by default.
+  Nothing in the guidance service calls Meta; an alert's `details` name the action and Meta id
+  that would act, for the agency's own trigger.
+- [x] MA9.5 Tests per built-in rule against recorded mirrors.
+  `test/guidance.test.mjs`, with the emails and the summary.
 
 # MA10 — Agents
 

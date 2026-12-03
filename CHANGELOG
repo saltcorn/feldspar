@@ -2,6 +2,43 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: guidance, rules and alerts (TODO-meta-ads MA9)
+
+On the `meta-ads` branch only, and moved with the module (MA13). No core change: two new tables and
+two nullable columns on `ma_alerts`, declared by the module, which `sc-module::tables` creates on the
+next load.
+
+- **Rules (MA9.1).** `ma_rules`: a row per built-in kind for all clients, made with its thresholds
+  on the first pass, and optionally a row per kind for one client, whose thresholds, *On* and
+  *Email* win for that client. A threshold that is not a number is written on the row as its
+  `problem` and the default used. The kinds the other services raise (tokens, accounts, failed
+  launches, films) are listed so their emails can be switched off.
+- **Built-in rules (MA9.2)**, run by a new service `guidance` (`rules.js`, `guidance.js`) every
+  quarter of an hour, and at once when `ma_rules` changes: `tired_creative` (frequency up and CTR
+  down by 20% between the halves of the last 7 days), `pacing` (the month's spend, or its course,
+  against the client's monthly limit, in the client's currency), `not_spending` (a campaign on with
+  an ad on and no spend for 2 days, only when the account's history is fresh), `cost_above_target`
+  (an ad set's cost per conversion above the client's target on each of 3 days), `limited_learning`,
+  `ad_refused` (ads not made by a launch; a launch's stay the launches service's) and `landing_page`
+  (from `ma_landing_pages`). A disabled account, a failing payment and a token or data access about
+  to end were already raised by the health service. Each alert ends by itself when the problem goes.
+- **Dismissing** an alert now keeps it dismissed while the problem lasts (`alerts.js`); before, the
+  next check raised it again as a new row. The problem coming back after it ended is a new alert.
+- **Email (MA9.3).** A module cannot send mail, so the service runs a trigger named in the new
+  setting *Trigger that emails alerts* (a `send_email` trigger with `{{ payload.subject }}` and so
+  on), with *Send alerts to* as `payload.to`: new alerts together, at most once a minute, each told
+  of once (`ma_alerts.notified_at`, `notified`), leaving out those dismissed or ended first, those
+  whose rule has *Email* off and those raised more than a day before. Anything else is a trigger on
+  `ma_alerts`' inserts. **Weekly summary**: `ma_summaries`, each client's week on Monday from 06:00
+  UTC once its days are built (spend, conversions, cost per conversion and return on ad spend by
+  Visits and by Meta, the top five campaigns, the open alerts), sent through the same trigger.
+- **Rules suggest (MA9.4).** Nothing in the guidance service calls Meta. An alert's `details` says
+  what to do (`suggest`) and, where an action would do it, `action` and `meta_id`, for a trigger of
+  the agency's to use.
+- **Tests (MA9.5).** `test/guidance.test.mjs`: each rule against a recorded mirror and history, the
+  rules that stay quiet, a rule ending, a client's own rule, a bad threshold, a dismissed alert, the
+  emails (one failing and retried, not sent ones marked, none without a trigger) and the summary.
+
 ## Meta ads: results next to spend (TODO-meta-ads MA8)
 
 On the `meta-ads` branch only, and moved with the module (MA13). No core change: four new tables

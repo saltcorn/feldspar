@@ -1,5 +1,5 @@
 // The module's settings (TODO-meta-ads MA0.2): where the Graph API is, which version every call
-// uses, the agency's Meta app, and the Marketing module's tables it reads.
+// uses, the agency's Meta app, the Marketing module's tables it reads, and how alerts are emailed.
 //
 // The base URLs are settings so that the tests can point them at a fake Graph server; an admin
 // leaves them alone. The app secret is a password field, so the server keeps it secret: redacted
@@ -24,6 +24,8 @@ const DEFAULTS = Object.freeze({
   results_table: "mk_results",
   briefs_table: "mk_briefs",
   properties_table: "mk_properties",
+  alert_trigger: "",
+  alert_email: "",
 });
 
 /** How far back Meta keeps ads' results: the most the history of a new account can be read back. */
@@ -87,6 +89,20 @@ const SETTINGS_FIELDS = [
     type: "String",
     default: DEFAULTS.properties_table,
     sublabel: "The Marketing module's properties, the instances the landing pages are on. Read only",
+  },
+  {
+    name: "alert_trigger",
+    label: "Trigger that emails alerts",
+    type: "String",
+    sublabel:
+      "The name of a trigger the module runs with each email of new alerts and each client's weekly summary: make one of the send_email action " +
+      "with To {{ payload.to }}, Subject {{ payload.subject }}, HTML {{ payload.html }} and Text {{ payload.text }}. Empty sends nothing",
+  },
+  {
+    name: "alert_email",
+    label: "Send alerts to",
+    type: "String",
+    sublabel: "The agency's addresses, with commas between, given to the trigger as payload.to",
   },
   {
     name: "graph_base_url",
@@ -165,6 +181,8 @@ function settingsOf(configuration) {
     results_table: pick("results_table"),
     briefs_table: pick("briefs_table"),
     properties_table: pick("properties_table"),
+    alert_trigger: text(c.alert_trigger),
+    alert_email: text(c.alert_email),
   };
 }
 

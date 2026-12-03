@@ -1,5 +1,6 @@
 // **The module's tables** (TODO-meta-ads MA2.1, the mirror of MA3.1, the history of MA4, the media
-// library of MA5, the change log of MA7.1 and the results next to spend of MA8), for admins only
+// library of MA5, the change log of MA7.1, the results next to spend of MA8 and the rules and
+// summaries of MA9), for admins only
 // until the client portal (MA11) gives a client's own people read rules on some of them.
 //
 // Money is as Meta gives it: budgets, limits and spend caps in the currency's minor unit (cents)
@@ -740,6 +741,46 @@ const tables = [
     indexes: [["account_meta_id", "sent_at"], ["status"], ["object"]],
     ...ADMIN,
   },
+  // Guidance (MA9): the rules the guidance service runs, and its weekly summaries.
+  {
+    name: "ma_rules",
+    label: "Ad rules",
+    description:
+      "What the guidance service looks for, and raises an alert about. A row per kind for all clients is made with the kind's thresholds; " +
+      "add a row of the same kind for one client to change its thresholds or switch it off for that client. Rules suggest: they never change an ad.",
+    fields: [
+      { name: "kind", type: "text", required: true, label: "Kind", description: "tired_creative, pacing, not_spending, cost_above_target, limited_learning, ad_refused, landing_page, or one the other services raise" },
+      { name: "client", references: "ma_clients", label: "Client", description: "Empty for all clients" },
+      { name: "enabled", type: "bool", required: true, default: true, label: "On", description: "Off raises nothing of this kind, and ends its open alerts. A kind another service raises is raised still" },
+      { name: "email", type: "bool", required: true, default: true, label: "Email", description: "Whether its alerts are in the emails" },
+      { name: "thresholds", type: "json", label: "Thresholds", description: "Numbers by name, like {\"days\": 3}. One left out is the all-clients row's, or the default" },
+      text("about", "What it looks for"),
+      text("problem", "Problem", "A threshold that is not a number; the default is used meanwhile"),
+    ],
+    indexes: [["kind"], ["client"]],
+    ...ADMIN,
+  },
+  {
+    name: "ma_summaries",
+    label: "Weekly summaries",
+    description: "Each client's week, Monday to Sunday, written on the Monday after: spend, conversions by Meta and by Visits, the campaigns that spent most, and the open alerts.",
+    fields: [
+      { name: "client", references: "ma_clients", required: true, label: "Client" },
+      { name: "week", type: "date", required: true, label: "Week", description: "Its Monday" },
+      { name: "ends", type: "date", label: "To" },
+      { name: "figures", type: "json", label: "Figures", description: "The totals by currency, the five campaigns that spent most, and the open alerts" },
+      text("subject", "Subject"),
+      text("text", "Text"),
+      text("html", "HTML"),
+      { name: "status", type: "text", required: true, default: "written", label: "Status", description: "written (no trigger named to send it), sent, or failed" },
+      time("written_at", "Written"),
+      time("sent_at", "Sent"),
+      text("problem", "Problem", "Why the trigger did not send it"),
+    ],
+    unique: [["client", "week"]],
+    indexes: [["week"]],
+    ...ADMIN,
+  },
   {
     name: "ma_alerts",
     label: "Ad alerts",
@@ -756,8 +797,10 @@ const tables = [
       time("resolved_at", "Ended", "When the problem was no longer seen"),
       { name: "dismissed", type: "bool", required: true, default: false, label: "Dismissed" },
       { name: "seen_by", references: "users", label: "Seen by" },
+      time("notified_at", "Told of", "When the guidance service sent it by email, or decided not to"),
+      text("notified", "Email", "sent, or why it was not"),
     ],
-    indexes: [["kind", "object"], ["client"]],
+    indexes: [["kind", "object"], ["client"], ["notified_at"]],
     ...ADMIN,
   },
 ];

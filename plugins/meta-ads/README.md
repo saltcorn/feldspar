@@ -4,7 +4,7 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA8 of `TODO-meta-ads.md`) has its settings, the Marketing
+**Status: being built.** This version (MA9 of `TODO-meta-ads.md`) has its settings, the Marketing
 tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
 accounts, pages, Instagram accounts and datasets they reach, checked daily, a mirror of the
 campaigns, ad sets, ads and creatives of each client's ad accounts, the history of what each ad
@@ -14,7 +14,10 @@ asked, by Meta. An admin approves a launch, which is then made at Meta paused, a
 what runs can be paused, resumed, given a new budget or end, within the client's limits, by a
 person or by a trigger. Every write to Meta is in a change log. Each ad's spend is put beside the
 visits, conversions and revenue the clients' sites counted from it, by day, week and month, with
-the landing page it sends people to. What it will do next, in order: raise more alerts, and give
+the landing page it sends people to. Rules watch the ads and raise alerts (an ad people are tired
+of, a client spending too fast, a campaign spending nothing, a cost per result above the client's
+target, limited learning, a refused ad, a landing page that is not live), which are emailed to the
+agency with a weekly summary of each client. What it will do next, in order: agent skills, and give
 each client a portal of their own.
 
 This version needs Feldspar 0.1.8 or later, whose module file reads take `{ offset, length }`, so a
@@ -47,6 +50,8 @@ the Feldspar repository.
 | Marketing results table | `mk_results` | visits, conversions and revenue by day and ad, read only |
 | Marketing briefs table | `mk_briefs` | the landing pages asked for, read only |
 | Marketing properties table | `mk_properties` | the instances the landing pages are on, read only |
+| Trigger that emails alerts | — | the name of a trigger the module runs to email new alerts and the weekly summaries (see *Guidance*); empty sends nothing |
+| Send alerts to | — | the agency's addresses, with commas between, given to that trigger as `payload.to` |
 | Graph API address | `https://graph.facebook.com` | for tests only |
 | Graph API address for film uploads | `https://graph-video.facebook.com` | for tests only |
 
@@ -135,8 +140,9 @@ service checks each enabled connection again and writes what it finds on the row
 
 Something counts as no longer reached only when every list it could have been in was read: a list
 Meta refused leaves its rows as they were. A row another connection still reaches keeps that
-connection. An alert is raised once while it is open, ends by itself (`resolved_at`) when the
-problem goes, and is raised again if it comes back after being dismissed. Meta being unreachable or
+connection. An alert is raised once while it is open and ends by itself (`resolved_at`) when the
+problem goes. A dismissed alert stays dismissed while the problem lasts; if the problem comes back
+after it ended, it is raised again. Meta being unreachable or
 asking to wait is not a problem of the token: the connection says *could not check it* and is tried
 again after a quarter of an hour.
 
@@ -366,8 +372,8 @@ naming the table, row and field it is about. An error stops the launch being app
   lifetime budgets, which Meta may spend in any month) with, for this month, what the client's ad
   accounts in that currency have already spent (from the performance history), not over the
   client's monthly spend limit. A launch with no end is checked for the month it starts and the next,
-  whole, month. Other running campaigns are not counted here; pacing over all of them is an alert
-  (MA9).
+  whole, month. Other running campaigns are not counted here; pacing over all of them is the
+  guidance service's `pacing` alert.
 - **The currency**: an ad account spending in another currency than the client's limits cannot be
   launched from, since the limits could not be applied.
 - **The schedule**: no start or end in the past, an end after the start, and an end for a lifetime
@@ -524,8 +530,8 @@ Expect Meta's count to be the higher. The cost per conversion that matters for t
 
 **Landing pages.** Each ad's brief is found through the launch that made it, else the ad ids on the
 brief (`mk_briefs.ads`), else the brief's live address being the ad's. An ad that runs to a page that
-is not published, is retired or refused, or is past its last day has a `problem`; an alert for it is
-MA9's.
+is not published, is retired or refused, or is past its last day has a `problem`, and the guidance
+service raises the alert `landing_page` for it (below).
 
 **When it is built.** A day is built again when its figures change, newest first, a few at a time:
 when the history writes a changed day (hourly for yesterday and today, daily for the last 28 days),
@@ -537,6 +543,62 @@ setting not saved), the tables have spend alone, and Visits' columns are empty.
 
 Rows are written by the service: change nothing in these tables by hand, since the next build
 replaces it.
+
+## Guidance: rules and alerts
+
+The service **guidance** runs rules over what the other services wrote (the mirror, the history,
+results next to spend and the landing pages) every quarter of an hour, and at once when a rule is
+changed. Each raises an alert in `ma_alerts` while it sees the problem, which ends by itself when it
+no longer does. **Rules suggest; they never act**: nothing the guidance service does reaches Meta.
+An alert's `details` has `suggest`, what a person might do, and where one of the module's actions
+would do it, `action` and `meta_id` (`meta_ads_pause` for a tired ad, `meta_ads_set_budget` for an
+ad set costing too much), for a trigger of the agency's own to use. A rule that pauses an ad by
+itself is a later option, and would be off by default.
+
+| rule (`kind`) | raises an alert when | thresholds (default) |
+|---|---|---|
+| `tired_creative` | an ad on, over the last `days` days before today (at least four with impressions, and `min_impressions` in all), split in two halves: people saw it more often in the later half (frequency up) and clicked less (CTR down by at least `ctr_drop_pct`) | `days` 7, `ctr_drop_pct` 20, `min_impressions` 1000 |
+| `pacing` | a client with a monthly spend limit has spent it this calendar month, or, at the rate of the month's days before today, is on course to spend `warn_at_pct` of it. Ad accounts in another currency than the client's are not counted, and the alert says so. One alert a month | `warn_at_pct` 100 |
+| `not_spending` | a campaign on, with an ad on, started before the last `days` days began (today counts), has spent nothing in them. Only for an ad account whose history was read in the last two hours | `days` 2 |
+| `cost_above_target` | an ad set on, whose result is a conversion (a purchase, lead, registration, …, as Meta counts it), cost more per result than the client's `target_cost_per_result` on each of the last `days` days before today; a day with spend and no result counts when the spend alone is above it | `days` 3 |
+| `limited_learning` | an ad set on is in limited learning (Meta's learning stage `FAIL`) | — |
+| `ad_refused` | Meta's review refused an ad, in some or all placements. A launch's ads are the launches service's (same kind) | — |
+| `landing_page` | an ad runs to a page with a problem in `ma_landing_pages`: not published, retired, refused, past its last day, or not the brief's address | — |
+
+The other services' alerts (above: the tokens, the accounts, a launch that failed, a film Meta could
+not process) are listed in `ma_rules` too, so their emails can be switched off; switching one off
+does not stop it being raised.
+
+**`ma_rules`** has a row per kind for all clients, made with the defaults on the service's first
+pass. Change a threshold there (`thresholds` is JSON, like `{"days": 5}`), or switch a rule off
+(*On*) or out of the emails (*Email*). For one client, add a row of the same kind with the client:
+its thresholds win for that client (one it leaves out is the all-clients row's), and so do its *On*
+and *Email*. A threshold that is not a number is written on the row as its `problem`, and the
+default is used until it is fixed. Days are the ad account's, compared with today's UTC date.
+
+**Alerts by email.** A module cannot send mail itself, so the module runs a trigger the agency makes:
+
+1. Make a trigger of the `send_email` action, with no event of its own (it is run by name), and set
+   *To* `{{ payload.to }}`, *Subject* `{{ payload.subject }}`, *HTML* `{{ payload.html }}` and
+   *Text* `{{ payload.text }}`.
+2. Put its name in the setting *Trigger that emails alerts*, and the agency's addresses in *Send
+   alerts to*.
+
+Each minute, the alerts raised since the last email go together in one, grouped by client
+(`payload.kind` is `alerts`, and `payload.alerts` lists them). Each alert is told of once
+(`notified_at`, `notified`): one dismissed or ended before it was sent, one whose rule has *Email*
+off, and one raised more than a day before (so naming a trigger later does not send old ones) are
+marked so, not sent. A trigger that fails is tried again after a quarter of an hour. For anything
+else (a chat message, a ticket), make a trigger on `ma_alerts`' **inserts**, which fire for the
+module's rows as for any table.
+
+**The weekly summary.** On Monday from 06:00 UTC, once last week's days are built (*Results next to
+spend*), each client with an ad account gets a row in **`ma_summaries`**: the week's spend,
+conversions by Visits and by Meta, the cost per conversion and return on ad spend by both (from
+`ma_periods`, a line per currency), the five campaigns that spent most, and the open alerts, as
+`figures` and as an email's subject, text and HTML. It is written whether or not a trigger is
+named, and sent through the same trigger (`payload.kind` is `summary`, with `payload.client`,
+`payload.week` and `payload.figures`); one that could not be sent is tried again.
 
 ## The Graph API version
 
@@ -606,6 +668,7 @@ version, a token in an address, a call signed wrongly, a token sent to a preview
 The services' tests (`test/connections.test.mjs`, `test/sync.test.mjs`, `test/insights.test.mjs`,
 `test/library.test.mjs`, `test/launches.test.mjs`, `test/publish.test.mjs`) run against the fake
 Graph server and an in-memory copy of the module's tables (`test/fake-db.mjs`);
-`test/daily.test.mjs` (results next to spend) against the in-memory tables alone; the media library's also against an in-memory file store
+`test/daily.test.mjs` (results next to spend) and `test/guidance.test.mjs` (each rule against a
+recorded mirror and history, the emails and the summaries) against the in-memory tables alone; the media library's also against an in-memory file store
 (`test/fake-files.mjs`), with pictures and films made byte by byte (`test/media-files.mjs`).
 `test/checks.test.mjs` tests what a file is and Meta's specifications.

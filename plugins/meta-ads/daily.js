@@ -522,4 +522,4 @@ async function sweep(db, context, now = Date.now()) {
   return { more };
 }
 
-module.exports = { CONVERSIONS, LEVELS, markDays, buildDay, buildPeriod, landingPages, pageOf, isMetaAd, sweep };
+module.exports = { CONVERSIONS, LEVELS, allRows, byIds, monday, addDays, markDays, buildDay, buildPeriod, landingPages, pageOf, isMetaAd, sweep };
