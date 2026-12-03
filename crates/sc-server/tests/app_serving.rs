@@ -183,6 +183,7 @@ fn write_app_source(root: &Path) {
          mkdir -p dist/assets\n\
          printf '<!doctype html><div id=root></div>' > dist/index.html\n\
          printf 'console.log(\"blog\")' > dist/assets/app.js\n\
+         printf 'console.log(\"hashed\")' > dist/assets/index-Z092cT04.js\n\
          cp src/client.ts dist/assets/client.js\n",
     )
     .unwrap();
@@ -565,5 +566,50 @@ async fn two_apps_cannot_claim_the_same_subdomain() -> sc_error::Result<()> {
         .mount(two)
         .expect_err("a subdomain collision must fail");
     assert!(err.to_string().contains("blog"), "{err}");
+    Ok(())
+}
+
+/// A browser keeps a hashed asset for good and revalidates the document, on
+/// the responses the whole stack sends (feedback: every page load downloaded
+/// the bundle again).
+#[tokio::test]
+async fn a_built_apps_assets_are_cacheable() -> sc_error::Result<()> {
+    let tmp = TempDir::new("caching");
+    let (router, _catalog, _db) = setup(&tmp).await?;
+    let get = |path: &str, held: Option<String>| {
+        let mut request = Request::builder()
+            .uri(path)
+            .header(header::HOST, APP_HOST)
+            .header(header::ACCEPT_ENCODING, "br");
+        if let Some(tag) = held {
+            request = request.header(header::IF_NONE_MATCH, tag);
+        }
+        router.clone().oneshot(request.body(Body::empty()).unwrap())
+    };
+
+    let asset = get("/assets/index-Z092cT04.js", None).await.unwrap();
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(
+        asset.headers()[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+
+    for path in [
+        "/",
+        "/posts/42",
+        "/assets/app.js",
+        "/assets/gone-Q7xK2b9Z.js",
+    ] {
+        let first = get(path, None).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK, "{path}");
+        assert_eq!(first.headers()[header::CACHE_CONTROL], "private, no-cache");
+        let tag = first.headers()[header::ETAG].to_str().unwrap().to_owned();
+
+        let again = get(path, Some(tag.clone())).await.unwrap();
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED, "{path}");
+        assert_eq!(again.headers()[header::ETAG], tag.as_str());
+        let body = axum::body::to_bytes(again.into_body(), 1024).await.unwrap();
+        assert!(body.is_empty(), "{path}");
+    }
     Ok(())
 }
