@@ -385,7 +385,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-agent` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-llm` `sc-log` `sc-query` `sc-types` |
 | `sc-workflow` | `sc-action` `sc-agent` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-log` `sc-query` `sc-types` |
 | `sc-api` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-docs` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-model` `sc-net` `sc-query` `sc-ratelimit` `sc-types` |
-| `sc-app` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-files` `sc-i18n` `sc-proc` `sc-query` `sc-stream` `sc-types` |
+| `sc-app` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-proc` `sc-query` `sc-stream` `sc-types` |
 | `sc-live` | `sc-access` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-log` `sc-query` `sc-stream` `sc-types` |
 | `sc-action-builtins` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-config` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-model` `sc-net` `sc-query` `sc-types` |
 | `sc-viewpattern` | `sc-access` `sc-action` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-query` `sc-types` |
@@ -2851,6 +2851,89 @@ erDiagram
     timestamp created_at
     timestamp expires_at "7 days for an invitation, 1 hour for a reset"
     int auth_epoch "a challenge's: the account's epoch at its password"
+  }
+  IMPERSONATIONLINKS["_fd_impersonation_links"] {
+    text token_hash PK "SHA-256 of the link's token"
+    uuid user_id "deliberately NOT a foreign key"
+    uuid application_id "deliberately NOT a foreign key"
+    uuid admin_id "who made it; deliberately NOT a foreign key"
+    timestamp created_at
+    timestamp expires_at "5 minutes after it was made"
+    timestamp used_at "null until used; the row is kept as the record"
+  }
+  MARKETINGLINKS["_fd_marketing_links"] {
+    uuid id PK
+    text name
+    text token_hash UK "the token itself is never stored"
+    json permissions "briefs | status | results"
+    json applications
+    bool auto_build
+    text publish_dir "nullable: publish here without approval"
+    int min_group "smaller groups of visitors are merged"
+    uuid created_by
+    timestamp created_at
+    timestamp expires_at
+    timestamp last_used_at
+    timestamp revoked_at
+  }
+  MARKETINGCALLS["_fd_marketing_calls"] {
+    uuid id PK
+    uuid link "-> _fd_marketing_links.id, not a REFERENCES"
+    timestamp at "kept for 90 days"
+    text call
+    int status
+    text ip
+  }
+  MARKETINGBRIEFS["_fd_marketing_briefs"] {
+    uuid id PK
+    text key UK "link/external_id: a repeat is the same brief"
+    uuid link "-> _fd_marketing_links.id, not a REFERENCES"
+    text external_id "chosen by the sender"
+    uuid application
+    text title
+    text text
+    text path
+    text goal
+    json images
+    json ads
+    text starts_on
+    text ends_on
+    text after_end
+    int revision
+    text status
+    text reason
+    text notes
+    int draft_revision
+    text live_path
+    timestamp published_at
+    uuid published_by
+    text preview_token
+    timestamp preview_until
+    timestamp created_at
+    timestamp updated_at
+  }
+  LLMUSAGE["_fd_llm_usage"] {
+    uuid id PK
+    text name
+    text description
+    timestamp at
+    text provider
+    text model
+    text kind
+    uuid application_id
+    uuid user_id
+    text source_kind
+    text source
+    int input_tokens
+    int cached_tokens
+    int output_tokens
+    int units
+    float cost
+    decimal credits_charged
+    int elapsed_ms
+    bool ok
+    text error
+    json attributes
   }
   SECONDFACTOR["_fd_second_factor"] {
     uuid user_id PK "deliberately NOT a foreign key"

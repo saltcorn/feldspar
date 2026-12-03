@@ -2,6 +2,18 @@
 
 Changes in reverse chronological order.
 
+## Failing tests fixed
+
+Nothing stored changes, and no API changes.
+
+- **Branding.** The messages about an unsuitable icon are now written inside `t()`, so the translation scanner
+  finds them.
+- **Page caching.** The page-script tests expect `private, no-cache`, which pages now send. A new check: a page
+  kept without a visitor's cookie is not reused for a visitor who has it.
+- **Marketing link.** The test waits for the A/B test results, which are written after the traffic results.
+- **The schema module.** Its tests run on newer Node versions, which refuse a folder after `--test`.
+- **Technical design.** Five tables added to the diagram in §9.2, and `sc-http` to what `sc-app` depends on.
+
 ## Settings: the marketing link is under Visitors
 
 The admin UI's Settings screen has one tab fewer. Marketing links, briefs and calls moved from the Marketing

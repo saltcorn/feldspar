@@ -1013,7 +1013,9 @@ async fn a_marketing_instance_works_with_a_property() {
             .map(|r| r["visitors"].as_i64().unwrap())
             .sum();
         assert_eq!(visitors, 28, "{results:?}");
-        assert_eq!(m.rows("mk_test_results").await.len(), 2);
+        // The tests' results are written after the traffic's.
+        let tests = eventually(&m, "mk_test_results", |r| r.len() >= 2).await;
+        assert_eq!(tests.len(), 2, "{tests:?}");
         let there = m.rows("mk_properties").await;
         assert_eq!(there[0]["problem"], Value::Null, "{there:?}");
 

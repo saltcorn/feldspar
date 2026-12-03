@@ -348,7 +348,7 @@ fn the_schema_module_ships_and_requests_create_and_edit_on_a_prefix() {
         );
     }
     let output = std::process::Command::new("node")
-        .args(["--test", "test/"])
+        .args(["--test", "test/actions.test.js"])
         .current_dir(&schema.directory)
         .output()
         .expect("node ran above");

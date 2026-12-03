@@ -14,7 +14,7 @@ import { createContext, useContext } from "react";
 
 import type { AuthStatusResponse } from "./client";
 import { setProductTitle } from "./documentTitle";
-import { T } from "./i18n";
+import { T, type Translator } from "./i18n";
 import { SaltcornLogo } from "./icons";
 
 export type Branding = AuthStatusResponse["branding"];
@@ -95,22 +95,22 @@ export const MAX_ICON_BYTES = 256 * 1024;
 /** What the file picker offers: the types the server accepts. */
 export const ICON_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml";
 
-/** Why `file` cannot be the icon, as a message for `t()` — or `null` when it
- * may be sent. The server reads the type from the bytes and checks again; this
+/** Why `file` cannot be the icon, translated by `t` — or `null` when it may be
+ * sent. The server reads the type from the bytes and checks again; this
  * only saves sending a file it would refuse. */
-export function iconFileProblem(file: {
-  size: number;
-  type: string;
-}): { message: string; args?: Record<string, string | number> } | null {
-  if (file.size === 0) return { message: "The icon is empty." };
+export function iconFileProblem(
+  file: { size: number; type: string },
+  t: Translator["t"],
+): string | null {
+  if (file.size === 0) return t("The icon is empty.");
   if (file.size > MAX_ICON_BYTES) {
-    return {
-      message: "The icon is {size} KiB; the most an icon may be is {max} KiB.",
-      args: { size: Math.ceil(file.size / 1024), max: MAX_ICON_BYTES / 1024 },
-    };
+    return t("The icon is {size} KiB; the most an icon may be is {max} KiB.", {
+      size: Math.ceil(file.size / 1024),
+      max: MAX_ICON_BYTES / 1024,
+    });
   }
   if (file.type && !ICON_ACCEPT.split(",").includes(file.type)) {
-    return { message: "The icon must be a PNG, JPEG, GIF, WebP or SVG image." };
+    return t("The icon must be a PNG, JPEG, GIF, WebP or SVG image.");
   }
   return null;
 }

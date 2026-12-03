@@ -734,7 +734,7 @@ async fn a_modules_page_script_reaches_an_apps_pages_only_once_switched_on() -> 
     // The page varies by the cookie the script reads, and without it is
     // nobody's in particular.
     assert!(varies_by_cookie(&page), "{:?}", page.headers);
-    assert!(page.headers.get(header::CACHE_CONTROL).is_none());
+    assert_eq!(page.headers[header::CACHE_CONTROL], "private, no-cache");
 
     // With the cookie, its value is on the tag, and the page is the visitor's.
     let theirs = browse(
@@ -755,7 +755,31 @@ async fn a_modules_page_script_reaches_an_apps_pages_only_once_switched_on() -> 
         !html.contains("other"),
         "only the cookies it declared: {html}"
     );
-    assert_eq!(theirs.headers[header::CACHE_CONTROL], "private");
+    assert_eq!(theirs.headers[header::CACHE_CONTROL], "private, no-cache");
+
+    // A kept page is current only for the same tags: revalidating one kept
+    // without the cookie is a `304` without it, and the whole page with it.
+    let kept = page.headers[header::ETAG].to_str().unwrap();
+    assert_ne!(theirs.headers[header::ETAG], page.headers[header::ETAG]);
+    for (cookie, expected) in [
+        (None, StatusCode::NOT_MODIFIED),
+        (Some("pv_consent=yes"), StatusCode::OK),
+    ] {
+        let mut request = Request::builder()
+            .uri("/")
+            .header(header::HOST, "shop.example.com")
+            .header(header::IF_NONE_MATCH, kept);
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let again = server
+            .router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(again.status(), expected, "{cookie:?}");
+    }
 
     let asset = browse(&server.router, "shop.example.com", "/assets/app.js", None).await;
     assert_eq!(asset.body, b"console.log('app')");
@@ -1393,7 +1417,7 @@ async fn a_webhook_knows_the_visitor_and_where_they_are() -> sc_error::Result<()
         html.contains("data-country=\"AT\" data-region=\"AT-9\"></script></head>"),
         "{html}"
     );
-    assert_eq!(page.headers[header::CACHE_CONTROL], "private");
+    assert_eq!(page.headers[header::CACHE_CONTROL], "private, no-cache");
     // Unknown, it is not on the tag.
     let page = visit(&router, shop, "/", None, &[], None).await;
     let html = String::from_utf8(page.body).unwrap();
