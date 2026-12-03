@@ -728,7 +728,7 @@ a property needs no access to it. Conversions keep flowing to the ad platforms w
   stored as a hash, revocable, with an expiry and three separate permissions (briefs, page status,
   results). It works for nothing else, and every call is logged and rate limited. On the marketing
   instance the admin enters the address and the token (secret). *(Done: `sc_app::marketing::{links, calls}`,
-  `sc-server/src/marketing/routes.rs`, Settings → Marketing.)*
+  `sc-server/src/marketing/routes.rs`, Settings → Visitors.)*
 - [x] WA10.2 **Results** as totals by day, application, landing page, campaign, ad set, ad,
   experiment and variant: visits, conversions, revenue by currency. No visitor rows or ids. Groups
   below a minimum size (default 10 visitors) are merged into "other". Corrected totals for past days

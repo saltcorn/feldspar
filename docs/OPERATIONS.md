@@ -1711,7 +1711,7 @@ was started with, and never prompts for a password.
 
 #### Marketing links
 
-Settings → Marketing lets another instance ask for pages and read totals (tutorial-visits.md, section 13).
+Settings → Visitors lets another instance ask for pages and read totals (tutorial-visits.md, section 13).
 
 - A link's token is like a password with few rights. If it leaks, revoke the link there. It stops at once.
 - Drafts are copies of a project, in the file store `page-drafts`, which is made the first time. Leave room on the disk: each has two

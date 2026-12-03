@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::*;
 use crate::marketing::{self, Marketing, drafting, preview, publishing};
 
-/// How many calls the Marketing page shows.
+/// How many calls Settings → Visitors shows.
 const CALLS_SHOWN: u64 = 200;
 
 fn id_of(text: &str) -> Result<Uuid> {

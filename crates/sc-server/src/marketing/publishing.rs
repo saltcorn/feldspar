@@ -1,7 +1,7 @@
 //! **Publishing** (TODO-web-analytics WA10.5): a draft's files are copied into the live project, and
 //! the application is built and mounted.
 //!
-//! A person does it, from the Marketing page. Without a person it happens only for a link whose
+//! A person does it, from Settings → Visitors. Without a person it happens only for a link whose
 //! setting names a directory, and only when everything the draft changes is in it.
 
 use std::sync::Arc;

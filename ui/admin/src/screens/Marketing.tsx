@@ -1,4 +1,4 @@
-// Settings → Marketing (TODO-web-analytics WA10): the links another Feldspar instance calls with,
+// Settings → Visitors (TODO-web-analytics WA10): the links another Feldspar instance calls with,
 // the briefs it sent, and the calls it made.
 //
 // - **A link's token is shown once.** The table keeps only its hash.
@@ -44,7 +44,7 @@ type Applications = ListApplicationsResponse;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function MarketingTab() {
+export function MarketingPanels() {
   const [apps, setApps] = useState<Applications>([]);
   const [links, setLinks] = useState<MarketingLink[] | null>(null);
   const [briefs, setBriefs] = useState<MarketingBrief[]>([]);

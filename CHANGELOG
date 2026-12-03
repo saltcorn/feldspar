@@ -2,6 +2,11 @@
 
 Changes in reverse chronological order.
 
+## Settings: the marketing link is under Visitors
+
+The admin UI's Settings screen has one tab fewer. Marketing links, briefs and calls moved from the Marketing
+tab to the bottom of Settings → Visitors. Nothing stored changes, and no API changes.
+
 ## The marketing link (TODO-web-analytics WA10)
 
 A marketing instance can ask other Feldspar instances ("properties") for landing pages, and read totals of

@@ -39,7 +39,7 @@ struct Pass {
     brief: Uuid,
     revision: i64,
     until: DateTime<Utc>,
-    /// Whether it is an admin's, from the Marketing page, and not a shared link's.
+    /// Whether it is an admin's, from Settings → Visitors, and not a shared link's.
     own: bool,
 }
 

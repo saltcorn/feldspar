@@ -16021,7 +16021,7 @@ it. Conversions are sent to the ad platforms by the property itself, so they do 
 | Links, call log, briefs, drafts | `sc_app::marketing` |
 | Totals | `sc_analytics::marketing` |
 | Routes, building, publishing, previews | `sc-server/src/marketing` |
-| Admin API and page (Settings → Marketing) | `sc-api/src/admin/marketing.rs`, `ui/admin/src/screens/Marketing.tsx` |
+| Admin API and page (Settings → Visitors) | `sc-api/src/admin/marketing.rs`, `ui/admin/src/screens/Marketing.tsx` |
 | The marketing instance's side | `plugins/marketing` |
 
 **The link** (`_fd_marketing_links`). A token starting with `fsmk_`, of which only the hash is stored. It has

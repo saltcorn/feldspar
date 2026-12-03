@@ -449,7 +449,7 @@ landing pages and read totals. It sees no visitors.
 
 **On the property:**
 
-1. Open **Settings → Marketing** and add a link. Choose what it may do and which applications it takes
+1. Open **Settings → Visitors** and add a link. Choose what it may do and which applications it takes
    briefs for.
 2. Copy the token. It is shown once.
 
@@ -461,7 +461,7 @@ landing pages and read totals. It sees no visitors.
 4. Read `mk_results` and `mk_test_results`. They arrive every six hours, and the last 35 days are fetched
    again, so refunds and late sales are included. To compare with what an ad cost, match the day and the ad id.
 
-**What happens to a brief.** It appears on the property under Settings → Marketing.
+**What happens to a brief.** It appears on the property under Settings → Visitors.
 
 1. **Build a draft**: the application's coding agent makes the page in a copy of the project. The application
    needs a builder agent.

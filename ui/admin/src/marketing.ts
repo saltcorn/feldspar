@@ -1,4 +1,4 @@
-// Settings → Marketing (TODO-web-analytics WA10): the pure half of the tab, so it is testable.
+// Settings → Visitors (TODO-web-analytics WA10): the pure half of the marketing panels, so it is testable.
 
 import type { ListMarketingBriefsResponse, ListMarketingLinksResponse } from "./client";
 
