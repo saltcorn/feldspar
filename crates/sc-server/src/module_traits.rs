@@ -19,17 +19,43 @@
 //! only in `act` mode. Elsewhere the trait contributes no tools and no prompt,
 //! and a call is refused saying why.
 //!
+//! # Beyond v1: admins only, read-only modes, the tables and the session header
+//!
+//! A skill may say `static admin_only = true`, and a tool `admin_only: true`:
+//! such a tool is offered only to an administrator at the console, like an
+//! unsafe module's, but in every mode. A tool that says `mutates: true` is
+//! offered only to a run that acts, never to one that plans or explores. A
+//! tool's `process` gets `db`, the tables as the run's caller: it reads and
+//! writes what the caller's role may, and never with anyone else's authority
+//! (a [`TableHost`] for the caller's principal, `viewer_only`, as a route's).
+//! A skill with a `sessionHeader()` adds to the start of every session
+//! (TODO-app-constructor AC12.1).
+//!
+//! # Which run
+//!
+//! A tool's `process` and `sessionHeader` get `run`, `{ id, context }`.
+//! `context` is what the skill's own module passed as `skill_context` when it
+//! started the run (`agents.start`), so a skill finds the record the run works
+//! on from the run, not from the agent: one agent can work for many records.
+//! It is `null` for a run the module did not start, such as a chat.
+//!
 //! [`AgentServices::install_module_traits`]: crate::agents::AgentServices::install_module_traits
 
 use std::sync::Arc;
 
-use sc_agent::{AgentTrait, RunCaller, RunMode, ToolsContext, TraitCheck, TraitContext};
-use sc_catalog::ConsoleAdmin;
+use sc_agent::{
+    AgentTrait, RunCaller, RunId, RunMode, SessionContext, ToolsContext, TraitCheck, TraitContext,
+};
+use sc_api::code_host::{TableHost, TriggerRunHost, schema_snapshot};
+use sc_catalog::{Catalog, ConsoleAdmin};
 use sc_error::{Error, Result};
+use sc_expr::{CodeHosts, JsEvaluator, TriggerHost};
 use sc_llm::ToolSpec;
-use sc_module::{ModuleAgentSkill, SkillCaller, SkillDescription};
+use sc_module::{CallHosts, ModuleAgentSkill, SkillCaller, SkillDescription, SkillTool};
 use sc_types::{Attrs, FormField};
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
+
+use crate::module_agents::skill_context;
 
 /// One module's agent skill, as an agent trait.
 pub struct ModuleAgentTrait {
@@ -42,24 +68,86 @@ impl ModuleAgentTrait {
         ModuleAgentTrait { skill }
     }
 
-    /// Whether this run may be offered the skill's tools: always, unless its
+    /// Whether this run may be offered the skill at all: always, unless its
     /// module is unsafe — then only an administrator's run at the console, in
-    /// `act` mode. `None` is no run in particular (validation, the admin UI),
-    /// which sees the tools as configured.
+    /// `act` mode — or the skill is `admin_only`, then only an administrator's
+    /// run at the console. `None` is no run in particular (validation, the
+    /// admin UI), which sees the tools as configured.
     fn offered(&self, caller: Option<&RunCaller>, mode: RunMode) -> bool {
-        if !self.skill.is_unsafe() {
+        let Some(caller) = caller else {
             return true;
+        };
+        let at_console = caller.console_admin().is_some();
+        if self.skill.is_unsafe() && !(at_console && mode == RunMode::Act) {
+            return false;
         }
-        match caller {
-            None => true,
-            Some(caller) => caller.console_admin().is_some() && mode == RunMode::Act,
-        }
+        !self.skill.is_admin_only() || at_console
     }
 
     fn described(&self, cx: &ToolsContext<'_>, config: &Attrs) -> Option<SkillDescription> {
         self.offered(cx.caller, cx.mode)
             .then(|| self.skill.described(config))
     }
+
+    /// The hosts a call into the skill is served from: the tables as `caller`,
+    /// with only the caller's authority (reads and writes their role allows),
+    /// and the triggers they may set off, as a route's call.
+    async fn with_caller_hosts<T>(
+        &self,
+        catalog: &Catalog,
+        caller: &RunCaller,
+        triggers: Option<&Arc<sc_action::TriggerDispatcher>>,
+        evaluator: Option<&Arc<dyn JsEvaluator>>,
+        call: impl AsyncFnOnce(CallHosts<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let principal = caller.principal();
+        let table = TableHost::new(catalog)
+            .for_caller(&principal)
+            .viewer_only()
+            .with_evaluator(evaluator.cloned());
+        let trigger_host = triggers.map(|d| {
+            TriggerRunHost::new(d, catalog).caused_by(principal.role(), principal.user().cloned())
+        });
+        let schema = schema_snapshot(catalog).ok();
+        let hosts = CallHosts {
+            hosts: CodeHosts {
+                host: Some(&table),
+                triggers: trigger_host.as_ref().map(|t| t as &dyn TriggerHost),
+                ..CodeHosts::default()
+            },
+            schema: schema.as_deref(),
+            ..CallHosts::default()
+        };
+        call(hosts).await
+    }
+}
+
+/// Whether a run in `mode`, for `caller`, may have `tool`: one that changes
+/// something only in `act` mode, and one marked `admin_only` only for an
+/// administrator at the console. With no caller (the trait picker,
+/// validation) every tool is listed.
+fn tool_offered(tool: &SkillTool, caller: Option<&RunCaller>, mode: RunMode) -> bool {
+    (!tool.mutates || mode == RunMode::Act)
+        && (!tool.admin_only || caller.is_none_or(|c| c.console_admin().is_some()))
+}
+
+/// Who calls `skill`, in run `run`: with what the skill's own module started
+/// the run with (`skill_context`), read from the run's attributes.
+async fn skill_caller(
+    catalog: &Catalog,
+    caller: &RunCaller,
+    run: RunId,
+    skill: &ModuleAgentSkill,
+) -> Result<SkillCaller> {
+    let context = match sc_agent::load_run_attributes(catalog, run).await? {
+        Some(attributes) => skill_context(&attributes, skill.module()),
+        None => Json::Null,
+    };
+    Ok(SkillCaller {
+        user: caller.user_ref().map(sc_auth::User::fields_json),
+        admin: caller.console_admin().map(ConsoleAdmin::spawn_proof),
+        run: json!({ "id": run.to_string(), "context": context }),
+    })
 }
 
 /// Every agent skill the loaded modules supply, as traits.
@@ -110,6 +198,7 @@ impl AgentTrait for ModuleAgentTrait {
                 described
                     .tools
                     .into_iter()
+                    .filter(|tool| tool_offered(tool, cx.caller, cx.mode))
                     .map(|tool| ToolSpec::new(tool.name, tool.description, tool.parameters))
                     .collect()
             })
@@ -128,19 +217,69 @@ impl AgentTrait for ModuleAgentTrait {
         ctx: &mut TraitContext<'_>,
     ) -> Result<Json> {
         if !self.offered(Some(ctx.caller), ctx.mode) {
-            return Err(Error::invalid(format!(
-                "agent `{}` may not use `{tool}` in this run: it comes from the module {}, which \
-                 declares itself unsafe (it can run programs on the server), so it is only for \
-                 an administrator's run at the admin console, in act mode",
-                ctx.agent,
-                self.skill.module()
-            )));
+            return Err(if self.skill.is_unsafe() {
+                Error::invalid(format!(
+                    "agent `{}` may not use `{tool}` in this run: it comes from the module {}, \
+                     which declares itself unsafe (it can run programs on the server), so it is \
+                     only for an administrator's run at the admin console, in act mode",
+                    ctx.agent,
+                    self.skill.module()
+                ))
+            } else {
+                Error::auth(format!(
+                    "`{tool}` is for an administrator at the console, and this run is not one's"
+                ))
+            });
         }
-        let caller = SkillCaller {
-            user: ctx.caller.user_ref().map(sc_auth::User::fields_json),
-            admin: ctx.caller.console_admin().map(ConsoleAdmin::spawn_proof),
-        };
-        self.skill.call(config, tool, args, &caller).await
+        if let Some(declared) = self
+            .skill
+            .described(config)
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+        {
+            if declared.admin_only && ctx.caller.console_admin().is_none() {
+                return Err(Error::auth(format!(
+                    "`{tool}` is for an administrator at the console, and this run is not one's"
+                )));
+            }
+            if declared.mutates && ctx.mode != RunMode::Act {
+                return Err(Error::invalid(format!(
+                    "`{tool}` changes things, and this run is in {} mode, which only reads",
+                    ctx.mode.as_str()
+                )));
+            }
+        }
+        let caller = skill_caller(ctx.catalog, ctx.caller, ctx.run, &self.skill).await?;
+        let skill = &self.skill;
+        self.with_caller_hosts(
+            ctx.catalog,
+            ctx.caller,
+            ctx.triggers,
+            ctx.evaluator,
+            async |hosts| skill.call(config, tool, args, &caller, hosts).await,
+        )
+        .await
+    }
+
+    async fn session_header(
+        &self,
+        config: &Attrs,
+        cx: &mut SessionContext<'_>,
+    ) -> Result<Option<String>> {
+        if !self.skill.has_session_header() || !self.offered(Some(cx.caller), cx.mode) {
+            return Ok(None);
+        }
+        let caller = skill_caller(cx.catalog, cx.caller, cx.run, &self.skill).await?;
+        let skill = &self.skill;
+        self.with_caller_hosts(
+            cx.catalog,
+            cx.caller,
+            cx.triggers,
+            cx.evaluator,
+            async |hosts| skill.session_header(config, &caller, hosts).await,
+        )
+        .await
     }
 }
 
@@ -151,6 +290,10 @@ mod tests {
     use serde_json::json;
 
     fn module_trait(unsafe_module: bool) -> ModuleAgentTrait {
+        skill_trait(unsafe_module, false)
+    }
+
+    fn skill_trait(unsafe_module: bool, admin_only: bool) -> ModuleAgentTrait {
         let manifest = AgentSkillManifest {
             name: "run_bash".into(),
             label: "Bash".into(),
@@ -158,6 +301,8 @@ mod tests {
             config_fields: Vec::new(),
             tools: vec![json!({ "name": "run_bash", "description": "Run a bash command" })],
             prompt: Some("use run_bash".into()),
+            admin_only,
+            session_header: false,
         };
         ModuleAgentTrait::new(Arc::new(ModuleAgentSkill::new(
             "@feldspar/bash",
@@ -189,6 +334,63 @@ mod tests {
         ] {
             assert!(!bash.offered(Some(&caller), RunMode::Act), "{caller:?}");
         }
+    }
+
+    #[test]
+    fn an_admin_only_skill_is_an_administrators_at_the_console_in_every_mode() {
+        let skill = skill_trait(false, true);
+        assert!(skill.offered(None, RunMode::Plan));
+        assert!(skill.offered(Some(&RunCaller::system()), RunMode::Plan));
+        assert!(skill.offered(Some(&RunCaller::system()), RunMode::Act));
+        for caller in [
+            RunCaller::user(user(sc_types::Role::ADMIN)),
+            RunCaller::exposed(user(sc_types::Role::ADMIN)),
+            RunCaller::triggered(),
+            RunCaller::anonymous(),
+        ] {
+            assert!(!skill.offered(Some(&caller), RunMode::Act), "{caller:?}");
+        }
+    }
+
+    #[test]
+    fn a_mutating_tool_is_a_run_that_acts_and_an_admin_only_one_an_administrators() {
+        let tool = |mutates, admin_only| SkillTool {
+            name: "t".into(),
+            description: String::new(),
+            parameters: json!({}),
+            mutates,
+            admin_only,
+        };
+        let console = RunCaller::system();
+        let visitor = RunCaller::anonymous();
+        assert!(tool_offered(
+            &tool(false, false),
+            Some(&visitor),
+            RunMode::Plan
+        ));
+        assert!(!tool_offered(
+            &tool(true, false),
+            Some(&console),
+            RunMode::Plan
+        ));
+        assert!(tool_offered(
+            &tool(true, false),
+            Some(&visitor),
+            RunMode::Act
+        ));
+        assert!(!tool_offered(
+            &tool(false, true),
+            Some(&visitor),
+            RunMode::Act
+        ));
+        assert!(tool_offered(
+            &tool(false, true),
+            Some(&console),
+            RunMode::Explore
+        ));
+        // With no run in particular (the trait picker, validation), an act-mode
+        // listing has every tool.
+        assert!(tool_offered(&tool(true, true), None, RunMode::Act));
     }
 
     #[test]

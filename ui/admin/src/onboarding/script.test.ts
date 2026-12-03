@@ -9,8 +9,12 @@ import { ONBOARDING, providerFields, REACT, SALTCORN_UI, type OnboardingFx } fro
 import { subdomainFor, unusedName } from "./naming";
 
 /** Fake effects that record what they were asked to do. */
-function fakes(providers: { name: string; is_default: boolean }[] = []) {
+function fakes(
+  providers: { name: string; is_default: boolean }[] = [],
+  { hasConstructor = true }: { hasConstructor?: boolean } = {},
+) {
   const calls: string[] = [];
+  let installed = hasConstructor;
   const fx: OnboardingFx = {
     providers: async () => providers,
     backends: async () => [
@@ -29,6 +33,16 @@ function fakes(providers: { name: string; is_default: boolean }[] = []) {
     copilot: async (provider) => {
       calls.push(`copilot on ${provider}`);
       return "Admin copilot";
+    },
+    constructorInstalled: async () => installed,
+    installConstructor: async () => {
+      calls.push("install the App Constructor");
+      installed = true;
+    },
+    constructApplication: async (app) => {
+      if (!installed) throw new Error("not installed");
+      calls.push(`construct ${app.name} with ${app.agent ?? "no agent yet"}`);
+      return { id: "app-1", name: app.name };
     },
     createApplication: async (app) => {
       calls.push(`app ${app.name} ${app.framework}`);
@@ -84,6 +98,8 @@ describe("the onboarding script", () => {
         fx,
       );
       state = await settle(ONBOARDING, state, fx);
+      expect(at(state)).toBe("ai-choose");
+      state = await settle(ONBOARDING, pick(state, "Chat with the admin copilot"), fx);
       expect(state).toMatchObject({ done: { to: "/agents/Admin%20copilot/chat" } });
       expect(calls).toEqual([
         'provider house anthropic {"api_key":"sk-1"} claude-sonnet-5-5',
@@ -100,8 +116,36 @@ describe("the onboarding script", () => {
       expect(at(state)).toBe("ai-provider");
       expect(state.ctx.vars.provider).toBe("main");
       state = await settle(ONBOARDING, pick(state, "Use {provider}"), fx);
+      expect(at(state)).toBe("ai-choose");
+      state = await settle(ONBOARDING, pick(state, "Chat with the admin copilot"), fx);
       expect(state).toMatchObject({ done: { to: "/agents/Admin%20copilot/chat" } });
       expect(calls).toEqual(["copilot on main"]);
+    });
+
+    it("can build an application from a description instead, ending on Plan & build", async () => {
+      const { fx, calls } = fakes([{ name: "main", is_default: true }]);
+      let state = await settle(ONBOARDING, pick(startFlow(ONBOARDING), "Generative AI"), fx);
+      state = await settle(ONBOARDING, pick(state, "Use {provider}"), fx);
+      state = await settle(ONBOARDING, pick(state, "Application from a description"), fx);
+      expect(at(state)).toBe("ai-app");
+      state = await submit(ONBOARDING, state, { name: " Gym log " }, fx);
+      // Plan & build is the App Constructor module's screen.
+      expect(state).toMatchObject({ done: { to: "/applications/app-1/m/app-constructor/construct" } });
+      expect(calls).toEqual(["construct Gym log with no agent yet"]);
+    });
+
+    it("installs the App Constructor module first when it is not installed", async () => {
+      const { fx, calls } = fakes([{ name: "main", is_default: true }], { hasConstructor: false });
+      let state = await settle(ONBOARDING, pick(startFlow(ONBOARDING), "Generative AI"), fx);
+      state = await settle(ONBOARDING, pick(state, "Use {provider}"), fx);
+      state = await settle(ONBOARDING, pick(state, "Application from a description"), fx);
+      expect(at(state)).toBe("ai-app-install");
+      expect(calls).toEqual([]);
+      state = await settle(ONBOARDING, pick(state, "Install the App Constructor"), fx);
+      expect(at(state)).toBe("ai-app");
+      state = await submit(ONBOARDING, state, { name: "Gym log" }, fx);
+      expect(state).toMatchObject({ done: { to: "/applications/app-1/m/app-constructor/construct" } });
+      expect(calls).toEqual(["install the App Constructor", "construct Gym log with no agent yet"]);
     });
 
     it("with a provider, can still set up a new one", async () => {

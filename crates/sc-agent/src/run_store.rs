@@ -17,7 +17,9 @@ use chrono::{DateTime, Utc};
 use sc_catalog::{Catalog, DataField, Table};
 use sc_db::Row;
 use sc_error::{Error, Result};
-use sc_query::{Assignment, Delete, Expr, Insert, OrderBy, Select, Source, Statement, Value};
+use sc_query::{
+    Assignment, Delete, Expr, Insert, OrderBy, Projection, Select, Source, Statement, Value,
+};
 use sc_types::{Attrs, BasicType, TypeRef};
 use serde_json::Value as Json;
 
@@ -168,6 +170,18 @@ pub async fn load_run(catalog: &Catalog, id: RunId) -> Result<Option<Run>> {
         Select::from(Source::table(RUNS_TABLE)).filter(Expr::col(COL_ID).eq(Expr::lit(id.0)));
     match rows(catalog, select).await?.first() {
         Some(row) => Ok(Some(run_from_row(row)?)),
+        None => Ok(None),
+    }
+}
+
+/// The attributes of the run with this id, if it exists: what a caller that
+/// needs only them reads, without the run's transcript.
+pub async fn load_run_attributes(catalog: &Catalog, id: RunId) -> Result<Option<Attrs>> {
+    let select = Select::from(Source::table(RUNS_TABLE))
+        .columns(vec![Projection::expr(Expr::col(COL_ATTRIBUTES))])
+        .filter(Expr::col(COL_ID).eq(Expr::lit(id.0)));
+    match rows(catalog, select).await?.first() {
+        Some(row) => Ok(Some(object(row, COL_ATTRIBUTES)?)),
         None => Ok(None),
     }
 }

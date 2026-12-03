@@ -77,6 +77,8 @@ import { ApplicationViews } from "./screens/ApplicationViews";
 import { ChecklistDetail } from "./screens/ChecklistDetail";
 import { ChecklistRun } from "./screens/ChecklistRun";
 import { Checklists } from "./screens/Checklists";
+import { ModuleScreen } from "./screens/ModuleScreen";
+import { moduleScreenRoute } from "./moduleScreens";
 import { PageProperties } from "./screens/PageProperties";
 import { ViewEditor } from "./screens/ViewEditor";
 import { DbConnections } from "./screens/DbConnections";
@@ -103,6 +105,7 @@ import { TableData } from "./screens/TableData";
 import { ChangesetDetail, Changesets } from "./screens/Changesets";
 import { TableDetail } from "./screens/TableDetail";
 import { RunDetail } from "./screens/RunDetail";
+import { RunTokens } from "./screens/RunTokens";
 import { Triggers } from "./screens/Triggers";
 import { TriggerForm } from "./screens/TriggerForm";
 import { Users } from "./screens/Users";
@@ -871,6 +874,12 @@ function Screen({ route, user }: { route: string; user: CurrentUser }) {
       />
     );
   }
+  // A screen a module adds (TODO-app-constructor AC12.4), an application's or
+  // the admin's.
+  const moduleScreenAt = moduleScreenRoute(path);
+  if (moduleScreenAt) {
+    return <ModuleScreen route={moduleScreenAt} />;
+  }
   // An application's checklists (TODO-checklists C1.16) live under its own
   // route, so the sidebar keeps it current; the data-only ones are below.
   const appChecklistRunMatch = path.match(
@@ -1078,6 +1087,10 @@ function Screen({ route, user }: { route: string; user: CurrentUser }) {
   const runMatch = path.match(/^\/runs\/([^/]+)$/);
   if (runMatch) {
     return <RunDetail runId={decodeURIComponent(runMatch[1])} />;
+  }
+  const tokensMatch = path.match(/^\/runs\/([^/]+)\/tokens$/);
+  if (tokensMatch) {
+    return <RunTokens runId={decodeURIComponent(tokensMatch[1])} />;
   }
   const checklistRunMatch = path.match(/^\/checklist-runs\/([^/]+)$/);
   if (checklistRunMatch) {

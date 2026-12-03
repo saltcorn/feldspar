@@ -109,6 +109,15 @@ pub enum AskSurface {
     /// a module declares asks of the run it is a step of (TODO-checklists C3.5).
     /// The server answers it in the step's own context (`sc_check::declared`).
     Check,
+    /// `agents`: `{ op, … }`, the agents a module makes and the runs it starts,
+    /// follows and stops (TODO-app-constructor AC12.2), held to the `agents`
+    /// permission an admin granted. A route's call asks as its caller; a
+    /// service's only continues runs the module started. Answered by the server.
+    Agents,
+    /// `apps`: `{ op, … }`, the applications a module reads, and the projects it
+    /// changes and builds (TODO-app-constructor AC12.3), held to the `apps`
+    /// permission. Answered by the server.
+    Apps,
     /// `shell`: `{ op: "bash", script, cwd, env, timeout_seconds }`, a script
     /// run on the server, or `{ op: "ssh", script, host, user, port, … }`, one
     /// run on another machine over SSH — only for an action of a module that
@@ -127,13 +136,15 @@ pub enum AskSurface {
 
 impl AskSurface {
     /// Every surface, in [`Asks`]' slot order.
-    pub const ALL: [AskSurface; 8] = [
+    pub const ALL: [AskSurface; 10] = [
         AskSurface::Service,
         AskSurface::Roles,
         AskSurface::Credits,
         AskSurface::OAuth,
         AskSurface::System,
         AskSurface::Check,
+        AskSurface::Agents,
+        AskSurface::Apps,
         AskSurface::Shell,
         AskSurface::Schema,
     ];
@@ -147,6 +158,8 @@ impl AskSurface {
             AskSurface::OAuth => "oauth",
             AskSurface::System => "system",
             AskSurface::Check => "check",
+            AskSurface::Agents => "agents",
+            AskSurface::Apps => "apps",
             AskSurface::Shell => "shell",
             AskSurface::Schema => "schema",
         }
@@ -181,6 +194,14 @@ impl AskSurface {
             AskSurface::Check => {
                 "only a module's checklist step can ask for this (`ctx.browser`, `ctx.http`, \
                  `ctx.data`, `ctx.runStep`)"
+            }
+            AskSurface::Agents => {
+                "this module call cannot reach agents: `agents` is there in a route \
+                 (`req.feldspar.agents`) and a service (`ctx.agents`)"
+            }
+            AskSurface::Apps => {
+                "this module call cannot reach applications: `apps` is there in a route \
+                 (`req.feldspar.apps`) and a service (`ctx.apps`)"
             }
             AskSurface::Shell => {
                 "this module cannot run scripts: only an action of a module that declares \
@@ -505,11 +526,17 @@ pub struct StreamProviderManifest {
 ///   provideTools() {
 ///     return { type: "function",
 ///              function: { name: "run_bash", description: "…", parameters: { … } },
-///              process: async (args, { shell, user }) => … };
+///              process: async (args, { shell, user, db }) => … };
 ///   }
 /// }
 /// module.exports = { exchange: { agent_skills: [BashSkill] } };
 /// ```
+///
+/// Beyond v1 (TODO-app-constructor AC12.1), a skill may say `static admin_only
+/// = true` (its tools are only an administrator's at the console), a tool may
+/// say `mutates: true` (offered only to a run that acts) or `admin_only: true`
+/// beside its `process`, `process` gets `db`, the tables as the run's caller,
+/// and a `sessionHeader({ db, user })` adds to the start of every session.
 ///
 /// What crosses is the declaration and, for the configuration it was loaded
 /// with (none), its tools and prompt; the class stays in the worker, and a
@@ -537,6 +564,17 @@ pub struct AgentSkillManifest {
     /// What an instance with no settings adds to the system prompt.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Whether only an administrator at the console may have its tools: the
+    /// class's `static admin_only = true`. Withheld from every other run, and
+    /// from one a trigger or an application's page started, because someone
+    /// else wrote that run's prompt.
+    #[serde(default)]
+    pub admin_only: bool,
+    /// Whether it puts something in a run's session header: the class has a
+    /// `sessionHeader()`, asked at the start of every session
+    /// ([`ModuleHost::agent_skill_session_header`]).
+    #[serde(default)]
+    pub session_header: bool,
 }
 
 /// One **application framework** a module supplies (§13.3, §15.1).
@@ -683,6 +721,70 @@ pub struct CheckStepManifest {
     /// The least time, in seconds, a step of it is given.
     #[serde(default)]
     pub timeout: Option<f64>,
+}
+
+/// One field a module adds to an application's settings form
+/// (TODO-app-constructor AC12.9), stored as the application's attribute
+/// `name`.
+///
+/// A module exports `application_settings` beside its `actions`:
+///
+/// ```js
+/// application_settings: [
+///   {
+///     name: "constructor_provider",
+///     label: "LLM provider for Plan & build",
+///     description: "The provider the construction agent talks to.",
+///     kind: "llm_provider",
+///     frameworks: ["react"],
+///   },
+///   { name: "notes_on", label: "Keep notes", kind: "switch" },
+/// ],
+/// ```
+///
+/// The first is a choice of the LLM providers, shown only for React
+/// applications; the second a switch, shown for every application. `agent` is
+/// a choice of the agents, stored by name. What the
+/// admin picks is stored in the application's attributes
+/// (`attributes.constructor_provider`, `attributes.notes_on`), which the module
+/// reads back as `settings` from `apps.get(app)`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AppSettingManifest {
+    /// The attribute it is stored as.
+    pub name: String,
+    /// The form's label.
+    pub label: String,
+    /// The help under it.
+    #[serde(default)]
+    pub description: String,
+    /// `text`, `switch`, `llm_provider` or `agent`.
+    pub kind: String,
+    /// The frameworks whose applications have it; empty for every one.
+    #[serde(default)]
+    pub frameworks: Vec<String>,
+    /// For an `agent` setting, the traits an agent needs to be offered: the
+    /// form lists only agents with every one of them. Empty for any agent.
+    #[serde(default)]
+    pub traits: Vec<String>,
+}
+
+/// One screen a module adds to the admin (TODO-app-constructor AC12.4): the
+/// admin SPA imports `script`, one of the module's GET routes, and calls its
+/// `mount(element, host)`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AdminScreenManifest {
+    /// Its name in the admin's URL.
+    pub name: String,
+    /// The sidebar's label.
+    pub label: String,
+    /// The module route serving its script, as the module declared it.
+    pub script: String,
+    /// `application` (a link in an application's sidebar) or `admin`.
+    pub scope: String,
+    /// For an application's screen, the frameworks whose applications have
+    /// it; empty for every one.
+    #[serde(default)]
+    pub frameworks: Vec<String>,
 }
 
 /// One **service** a module runs in the background (TODO-imap M5).
@@ -857,6 +959,17 @@ pub struct ModuleManifest {
     /// The checklist step types it declares (TODO-checklists C3.5).
     #[serde(default)]
     pub check_steps: Vec<CheckStepManifest>,
+    /// Whether it has an `on_application_deleted` hook (TODO-app-constructor
+    /// AC12.5).
+    #[serde(default)]
+    pub application_deleted: bool,
+    /// The fields it adds to an application's settings form
+    /// (TODO-app-constructor AC12.9).
+    #[serde(default)]
+    pub application_settings: Vec<AppSettingManifest>,
+    /// The screens it adds to the admin (TODO-app-constructor AC12.4).
+    #[serde(default)]
+    pub admin_screens: Vec<AdminScreenManifest>,
     /// The application tables it asks to read (TODO-payments P4.1) — admitted
     /// only where its stored configuration names them ([`crate::reads`]).
     #[serde(default)]
@@ -1167,6 +1280,25 @@ impl ModuleHost {
         #[cfg(not(feature = "deno-host"))]
         {
             let _ = (module, webhook, request, call);
+            Err(no_runtime())
+        }
+    }
+
+    /// Tell one module an application was deleted
+    /// (`on_application_deleted(app, ctx)`, TODO-app-constructor AC12.5).
+    pub async fn application_deleted(
+        &self,
+        module: &str,
+        app: Json,
+        call: CallHosts<'_>,
+    ) -> Result<Json> {
+        #[cfg(feature = "deno-host")]
+        {
+            self.pool.application_deleted(module, app, call).await
+        }
+        #[cfg(not(feature = "deno-host"))]
+        {
+            let _ = (module, app, call);
             Err(no_runtime())
         }
     }
@@ -1608,6 +1740,33 @@ impl ModuleHost {
         }
     }
 
+    /// Ask one of a module's agent skills for its part of a run's session
+    /// header: `request` is `{ configuration, user }`, answered with what the
+    /// skill's `sessionHeader()` returned. A `db` read inside is served from
+    /// `call`.
+    pub async fn agent_skill_session_header(
+        &self,
+        module: &str,
+        skill: &str,
+        request: Json,
+        call: CallHosts<'_>,
+    ) -> Result<Json> {
+        #[cfg(feature = "deno-host")]
+        {
+            let mut message = request;
+            if let Json::Object(map) = &mut message {
+                map.insert("op".to_owned(), Json::from("agent_skill_session_header"));
+                map.insert("skill".to_owned(), Json::from(skill));
+            }
+            self.pool.agent_skill(module, message, call).await
+        }
+        #[cfg(not(feature = "deno-host"))]
+        {
+            let _ = (module, skill, request, call);
+            Err(no_runtime())
+        }
+    }
+
     /// One call into Saltcorn UI's view runtime (TODO "Saltcorn UI" §3): `op` is
     /// the host script's `view_*` operation and `request` its fields.
     ///
@@ -1806,7 +1965,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "service", "roles", "credits", "oauth", "system", "check", "shell", "schema"
+                "service", "roles", "credits", "oauth", "system", "check", "agents", "apps",
+                "shell", "schema"
             ]
         );
         for surface in AskSurface::ALL {

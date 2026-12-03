@@ -175,7 +175,13 @@ async fn the_bundled_bash_module_supplies_the_run_bash_agent_skill() {
     let args = json!({ "command": "echo \"hi $((6 * 7))\"; echo oops >&2; exit 3" });
     // Nobody at the console: refused before the module is called.
     let err = skill
-        .call(&config, "run_bash", &args, &SkillCaller::default())
+        .call(
+            &config,
+            "run_bash",
+            &args,
+            &SkillCaller::default(),
+            CallHosts::default(),
+        )
         .await
         .unwrap_err();
     assert!(err.to_string().contains("admin console"), "{err}");
@@ -183,9 +189,10 @@ async fn the_bundled_bash_module_supplies_the_run_bash_agent_skill() {
     let admin = SkillCaller {
         user: Some(json!({ "id": "u-1", "role": 1 })),
         admin: Some(sc_proc::AdminProof::vouched(Some("u-1".into()), "a test")),
+        run: serde_json::Value::Null,
     };
     let answer = skill
-        .call(&config, "run_bash", &args, &admin)
+        .call(&config, "run_bash", &args, &admin, CallHosts::default())
         .await
         .unwrap();
     assert_eq!(answer, json!("hi 42\noops\n[exit code 3]"));
@@ -196,6 +203,7 @@ async fn the_bundled_bash_module_supplies_the_run_bash_agent_skill() {
             "run_bash",
             &json!({ "command": "true", "ssh_host": "-oProxyCommand=touch /tmp/x" }),
             &admin,
+            CallHosts::default(),
         )
         .await
         .unwrap_err();
@@ -209,7 +217,7 @@ async fn the_bundled_bash_module_supplies_the_run_bash_agent_skill() {
     )
     .with_switch(|| false);
     let err = off
-        .call(&config, "run_bash", &args, &admin)
+        .call(&config, "run_bash", &args, &admin, CallHosts::default())
         .await
         .unwrap_err();
     assert!(

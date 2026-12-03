@@ -100,6 +100,26 @@ pub fn estimate_tokens(req: &LlmRequest, backend: &str) -> u64 {
     tokens + (chars as f64 / CHARS_PER_TOKEN).ceil() as u64
 }
 
+/// The raw estimate for `text` alone: characters, with no message framing and
+/// no calibration.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "an estimate: a non-negative float, saturating at u64::MAX"
+)]
+pub fn text_tokens(text: &str) -> u64 {
+    (text.len() as f64 / CHARS_PER_TOKEN).ceil() as u64
+}
+
+/// The raw estimate for one message, with `backend`'s image rule: what it adds
+/// to any request that carries it. No calibration.
+pub fn message_tokens(message: &LlmMessage, backend: &str) -> u64 {
+    let request = LlmRequest {
+        messages: vec![message.clone()],
+        ..LlmRequest::default()
+    };
+    estimate_tokens(&request, backend)
+}
+
 /// What one image costs on `backend`, by the vendor's published rule.
 ///
 /// - **Anthropic:** the image is scaled to fit 1568 pixels on its long side,

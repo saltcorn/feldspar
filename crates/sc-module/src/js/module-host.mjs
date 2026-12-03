@@ -817,6 +817,9 @@ const supportedKeys = new Set([
   "reads",
   // The content-security sources a module suggests (TODO-payments P1.4).
   "csp",
+  "on_application_deleted",
+  "application_settings",
+  "admin_screens",
   // Saltcorn UI (TODO "Saltcorn UI" §6): view patterns, and the scripts and
   // stylesheets a document rendering them wants.
   "viewtemplates",
@@ -1128,6 +1131,10 @@ async function describeSkill(skill, configuration) {
     name: tool.function.name,
     description: tool.function.description || "",
     parameters: tool.function.parameters || { type: "object", properties: {} },
+    // Beyond v1 (TODO-app-constructor AC12.1): a tool that changes something,
+    // and one only an administrator at the console may have.
+    mutates: tool.mutates === true,
+    admin_only: tool.admin_only === true,
   }));
   let prompt = null;
   if (typeof instance.systemPrompt === "function") {
@@ -1148,7 +1155,8 @@ async function describeSkill(skill, configuration) {
 async function evalAgentSkills(plugin) {
   const issues = [];
   const skills = [];
-  const set = {};
+  // No prototype: a skill may be called `constructor` or `toString`.
+  const set = Object.create(null);
   for (const skill of exportedSkills(plugin)) {
     if (!skill || (typeof skill !== "function" && typeof skill !== "object")) {
       issues.push(`an agent skill it exports is ${JSON.stringify(skill)}, which is not a skill class`);
@@ -1195,16 +1203,28 @@ async function evalAgentSkills(plugin) {
       config_fields: configFields.map(fieldDeclaration),
       tools: described.tools,
       prompt: described.prompt,
+      // Beyond v1 (TODO-app-constructor AC12.1): every tool an administrator's
+      // at the console, and a part of each session's header.
+      admin_only: skill.admin_only === true,
+      session_header: typeof skillMember(skill, "sessionHeader") === "function",
     });
   }
   return { skills, set, issues };
+}
+
+/** What a skill's instances have as `member`: a class's prototype method, or a
+ * plain object's own. */
+function skillMember(skill, member) {
+  const holder = typeof skill === "function" ? skill.prototype : skill;
+  return holder ? holder[member] : undefined;
 }
 
 /** The loaded skill, or a sentence naming what is missing. */
 function requireSkill(name, skillName) {
   const entry = loaded.get(name);
   if (!entry) throw new Error(`the module ${name} is not loaded in this host`);
-  const skill = entry.agentSkills && entry.agentSkills[skillName];
+  const skill =
+    entry.agentSkills && Object.hasOwn(entry.agentSkills, skillName) ? entry.agentSkills[skillName] : undefined;
   if (!skill) throw new Error(`the module ${name} has no agent skill ${skillName}`);
   return skill;
 }
@@ -1216,11 +1236,12 @@ async function agentSkillDescribe({ module: name, skill: skillName, configuratio
 
 /** Call one tool of one configured skill (`agent_skill_call`): v1's
  * `process(args, { req })`, with what this host adds beside `req` — the
- * caller as `user`, and `shell`, which runs a script on the server (or over
+ * caller as `user`, the run as `run` (`{ id, context }`, `context` what this
+ * module started it with as `skill_context`, else `null`), and `shell`, which runs a script on the server (or over
  * SSH from it) for an unsafe module's skill used by an administrator at the
  * console, and refuses saying why anywhere else. A string answer is the tool
  * result as it stands; anything else is its JSON. */
-async function agentSkillCall({ module: name, skill: skillName, configuration, tool: toolName, args, user }) {
+async function agentSkillCall({ module: name, skill: skillName, configuration, tool: toolName, args, user, run }) {
   const instance = skillInstance(requireSkill(name, skillName), configuration);
   const tools = await skillTools(instance);
   const tool = tools.find((t) => t.function.name === toolName);
@@ -1242,8 +1263,28 @@ async function agentSkillCall({ module: name, skill: skillName, configuration, t
           ),
         );
   const caller = user || null;
-  const result = await tool.process(args || {}, { req: { user: caller }, user: caller, shell });
+  // `db`, beyond v1: the tables as the run's caller, as a code body's `db`.
+  const db = globalThis.__scMakeDb(callId);
+  const result = await tool.process(args || {}, {
+    req: { user: caller },
+    user: caller,
+    run: run || null,
+    shell,
+    db,
+  });
   return result === undefined ? null : result;
+}
+
+/** A skill's part of a run's session header (`agent_skill_session_header`),
+ * beyond v1: what its `sessionHeader({ db, user, run })` returns, asked at the
+ * start of every session, so it may say how things stand now. */
+async function agentSkillSessionHeader({ module: name, skill: skillName, configuration, user, run }) {
+  const instance = skillInstance(requireSkill(name, skillName), configuration);
+  if (typeof instance.sessionHeader !== "function") return null;
+  const store = running.getStore();
+  const db = globalThis.__scMakeDb(store && store.call);
+  const header = await instance.sessionHeader({ db, user: user || null, run: run || null });
+  return typeof header === "string" && header.trim() ? header : null;
 }
 
 /** v1 has no `streamproviders`; this is **this** system's key (TODO "Streams" §12).
@@ -1495,6 +1536,10 @@ function serviceContext(record, configuration) {
     roles: moduleRoles((plan) => askFor(callId, "roles", plan)),
     /** LLM credits (TODO-payments P6.4): `grant`, `revoke`, `balance`, `setThreshold`. */
     credits: moduleCredits((plan) => askFor(callId, "credits", plan)),
+    /** Agents and their runs (TODO-app-constructor AC12.2), as this module. */
+    agents: moduleAgents((plan) => askFor(callId, "agents", plan)),
+    /** Applications, their builds and projects (AC12.3), as this module. */
+    apps: moduleApps((plan) => askFor(callId, "apps", plan)),
     /** Run another trigger, as `trigger.run(name, payload)` does in a body. */
     runTrigger: (trigger, payload) =>
       askFor(callId, "trigger", {
@@ -1823,6 +1868,103 @@ async function runCheckStep({ module: name, step: stepName, params, context }) {
   return answer === undefined ? null : answer;
 }
 
+/** `application_settings` (TODO-app-constructor AC12.9): fields the module adds
+ * to an application's settings form, each stored as the application's attribute
+ * of that name. `kind` is `text`, `switch`, `llm_provider` (a choice of the
+ * LLM providers) or `agent` (a choice of the agents); `frameworks` limits a field to applications on those
+ * frameworks. A list, or a function of the module's configuration answering
+ * one. */
+const SETTING_KINDS = ["text", "switch", "llm_provider", "agent"];
+const SETTING_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** `admin_screens` (TODO-app-constructor AC12.4): screens the module adds to the
+ * admin. Each names the route of the module's that serves its script — an ES
+ * module exporting `mount(element, host)` — and is an application's
+ * (`scope: "application"`, a link in its sidebar, for the `frameworks` named)
+ * or the admin's (`scope: "admin"`, opened from the module's card). */
+const SCREEN_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+
+function evalAdminScreens(plugin, routes) {
+  const issues = [];
+  const raw = plugin.admin_screens;
+  if (raw === undefined || raw === null) return { screens: [], issues };
+  if (!Array.isArray(raw)) {
+    return { screens: [], issues: ["its `admin_screens` should be a list of screens"] };
+  }
+  const screens = [];
+  for (const screen of raw) {
+    const name = screen && screen.name;
+    if (typeof name !== "string" || !SCREEN_NAME.test(name)) {
+      issues.push(
+        `an admin screen is named ${JSON.stringify(name)}; a name is lower-case letters, digits and -`,
+      );
+      continue;
+    }
+    const scope = screen.scope || "application";
+    if (scope !== "application" && scope !== "admin") {
+      issues.push(`the admin screen "${name}" is for ${scope}; a screen is an "application"'s or the "admin"'s`);
+      continue;
+    }
+    const script = screen.script;
+    if (typeof script !== "string" || !routes.some((r) => r.method === "GET" && r.url === script)) {
+      issues.push(
+        `the admin screen "${name}" cannot be shown: its script ${JSON.stringify(script)} is not one of the module's GET routes`,
+      );
+      continue;
+    }
+    screens.push({
+      name,
+      label: typeof screen.label === "string" ? screen.label : name,
+      script,
+      scope,
+      frameworks: Array.isArray(screen.frameworks) ? screen.frameworks.filter((f) => typeof f === "string") : [],
+    });
+  }
+  return { screens, issues };
+}
+
+async function evalApplicationSettings(plugin, configuration) {
+  const issues = [];
+  let raw = plugin.application_settings;
+  if (typeof raw === "function") {
+    try {
+      raw = await raw(configuration || {});
+    } catch (e) {
+      return { settings: [], issues: [`its application settings could not be built: ${e.message}`] };
+    }
+  }
+  if (raw === undefined || raw === null) return { settings: [], issues };
+  if (!Array.isArray(raw)) {
+    return { settings: [], issues: ["its `application_settings` should be a list of fields"] };
+  }
+  const settings = [];
+  for (const field of raw) {
+    const name = field && field.name;
+    if (typeof name !== "string" || !SETTING_NAME.test(name)) {
+      issues.push(
+        `an application setting is named ${JSON.stringify(name)}; a name is lower-case letters, digits and _`,
+      );
+      continue;
+    }
+    const kind = field.kind || "text";
+    if (!SETTING_KINDS.includes(kind)) {
+      issues.push(`the application setting "${name}" is a ${kind}; a setting is ${SETTING_KINDS.join(", ")}`);
+      continue;
+    }
+    settings.push({
+      name,
+      label: typeof field.label === "string" ? field.label : name,
+      description: typeof field.description === "string" ? field.description : "",
+      kind,
+      frameworks: Array.isArray(field.frameworks) ? field.frameworks.filter((f) => typeof f === "string") : [],
+      // An `agent` setting offers only agents with all of these traits.
+      traits:
+        kind === "agent" && Array.isArray(field.traits) ? field.traits.filter((t) => typeof t === "string") : [],
+    });
+  }
+  return { settings, issues };
+}
+
 /** This system's `csp` key (TODO-payments P1.4): content-security sources the
  * module suggests an application allow — a provider's embedded form, say.
  * Data: an object of `{ description, sources }` by name, or a function of the
@@ -1875,6 +2017,30 @@ async function evalCsp(plugin, configuration) {
  * `files`, `roles`, `credits`, `runTrigger` and `log`, every ask on this call. The answer is
  * `{ status, body, headers }`: a string or bytes body is sent as it is, and
  * anything else as JSON. */
+/** `on_application_deleted(app, ctx)` (TODO-app-constructor AC12.5): an
+ * application was deleted, and the module deletes what it keeps for it. `app`
+ * is the application as it was (`{ id, name, subdomain, … }`). It runs as the
+ * module over its own tables, as a webhook does, and `ctx` also has `agents`
+ * and `apps`, as a service's. */
+async function runApplicationDeleted({ module: name, app }) {
+  const entry = loaded.get(name);
+  if (!entry) throw new Error(`the module ${name} is not loaded in this host`);
+  const hook = entry.plugin && entry.plugin.on_application_deleted;
+  if (typeof hook !== "function") return null;
+  const store = running.getStore();
+  const callId = store && store.call;
+  const ctx = {
+    module: name,
+    configuration: entry.configuration || {},
+    db: globalThis.__scMakeDb(callId),
+    files: moduleFiles((plan) => askFor(callId, "module_files", plan)),
+    agents: moduleAgents((plan) => askFor(callId, "agents", plan)),
+    apps: moduleApps((plan) => askFor(callId, "apps", plan)),
+  };
+  await hook(app || {}, ctx);
+  return null;
+}
+
 async function runWebhook({ module: name, webhook: hookName, request }) {
   const entry = loaded.get(name);
   if (!entry) throw new Error(`the module ${name} is not loaded in this host`);
@@ -2135,6 +2301,15 @@ async function runRoute({ module: name, route: routeRef, params, request }) {
     isAuthenticated: () => !!user,
     getLocale: () => currentLocale(),
     __: translate,
+    /** What Saltcorn Feldspar adds to v1's request, as the route's caller:
+     * agents and their runs, and applications (TODO-app-constructor AC12.2,
+     * AC12.3). */
+    feldspar: {
+      /** The tables, as a code body's `db`, as the route's caller. */
+      db: globalThis.__scMakeDb(running.getStore() && running.getStore().call),
+      agents: moduleAgents((plan) => ask("agents", plan)),
+      apps: moduleApps((plan) => ask("apps", plan)),
+    },
   };
   const own = {
     req,
@@ -3143,6 +3318,12 @@ async function loadModule({ module: name, dir, configuration }) {
   } = await evalCheckSteps(plugin, configuration);
   issues.push(...checkStepIssues);
 
+  const { settings: applicationSettings, issues: applicationSettingIssues } =
+    await evalApplicationSettings(plugin, configuration);
+  issues.push(...applicationSettingIssues);
+  const { screens: adminScreens, issues: adminScreenIssues } = evalAdminScreens(plugin, routeList);
+  issues.push(...adminScreenIssues);
+
   const {
     frameworks,
     set: frameworkSet,
@@ -3212,6 +3393,9 @@ async function loadModule({ module: name, dir, configuration }) {
     webhooks: webhookList,
     routes: routeList,
     check_steps: checkSteps,
+    application_deleted: typeof plugin.on_application_deleted === "function",
+    application_settings: applicationSettings,
+    admin_screens: adminScreens,
     reads,
     csp,
     frameworks,
@@ -3414,6 +3598,141 @@ function moduleRoles(send) {
     /** The grant `ref` names, or `null`. */
     get(ref) {
       return send({ op: "get", ref });
+    },
+  };
+}
+
+/** `ctx.agents` of a service and `req.feldspar.agents` of a route
+ * (TODO-app-constructor AC12.2): the agents this module makes, and the runs it
+ * starts, follows and stops. A route's call asks as its caller; a service's
+ * continues what a caller started (`on_behalf_of`). Every run answer is
+ * `{ id, agent, state, error, description, conclusion, answer, user,
+ * authority, created_at, updated_at }` (`authority` is `console` or `user`); `state` is `running`, `waiting`, `done`,
+ * `failed` or `aborted`, and `driven` says whether this server is driving it. */
+function moduleAgents(send) {
+  const runId = (run) => (run && typeof run === "object" ? run.id : run);
+  return {
+    /** The agent called `name`, or `null`. */
+    get(name) {
+      return send({ op: "get", name });
+    },
+    /** Every agent, by name, each as `get` answers it. */
+    list() {
+      return send({ op: "list" });
+    },
+    /** Give the agent `name` each of `traits` (`[{ trait, config }]`) it does
+     * not carry yet, whoever made it; answers it as saved. Only for an
+     * administrator's request to a route, never a service. */
+    addTraits(name, traits) {
+      return send({ op: "add_traits", name, traits });
+    },
+    /** Create the agent, or change one this module made: `{ name, provider,
+     * model, description, system_prompt, traits: [{ trait, config }],
+     * attributes }`. Answers it as saved. */
+    save(agent) {
+      return send({ op: "save", agent });
+    },
+    /** Delete the agent `name` if this module made it; answers `{ deleted }`. */
+    remove(name) {
+      return send({ op: "delete", name });
+    },
+    /** Start a run of `agent` with `prompt`, driven by the server; answers the
+     * run at once. `mode` is `act` (the default), `plan` or `explore`.
+     * `on_behalf_of` is the id of an earlier run this module started, whose
+     * caller the new run acts for — what a service starts with.
+     * `skill_context` is what this module's own agent skills are told about the
+     * run (their `run.context`), such as which record it works on. */
+    start({ agent, prompt, description, mode, on_behalf_of, skill_context } = {}) {
+      return send({
+        op: "start",
+        agent,
+        prompt,
+        description,
+        mode,
+        on_behalf_of: runId(on_behalf_of),
+        skill_context,
+      });
+    },
+    /** The run `id` as it stands. */
+    run(id) {
+      return send({ op: "run", id: runId(id) });
+    },
+    /** The run's messages: its transcript, as the run keeps it. */
+    messages(id) {
+      return send({ op: "messages", id: runId(id) });
+    },
+    /** Wait until the run has ended, or `timeout_ms` (at most a minute) has
+     * passed; answers it as it then stands. */
+    wait(id, { timeout_ms } = {}) {
+      return send({ op: "wait", id: runId(id), timeout_ms });
+    },
+    /** Stop the run, and every run it delegated to. */
+    abort(id) {
+      return send({ op: "abort", id: runId(id) });
+    },
+    /** Drive on a run that is live but that nothing drives (one a restart
+     * left behind). */
+    drive(id) {
+      return send({ op: "drive", id: runId(id) });
+    },
+    /** The LLM providers an agent can be given: `[{ name, default, model }]`,
+     * `model` the provider's default chat model, or `null` when it has none. */
+    providers() {
+      return send({ op: "providers" });
+    },
+  };
+}
+
+/** `ctx.apps` of a service and `req.feldspar.apps` of a route
+ * (TODO-app-constructor AC12.3): applications, their builds and the files of
+ * their projects. `app` is an application's id or its subdomain; a `path` is
+ * relative to the project's source directory. */
+function moduleApps(send) {
+  return {
+    /** The application, or `null`: `{ id, name, subdomain, description,
+     * framework, settings, builder_agent }`. */
+    get(app) {
+      return send({ op: "get", app });
+    },
+    /** Every application. */
+    list() {
+      return send({ op: "list" });
+    },
+    /** Start building the application, as its Build button does; answers the
+     * build at once: `{ state: "running" | "succeeded" | "failed", log, error,
+     * started_at, finished_at }`. */
+    build(app) {
+      return send({ op: "build", app });
+    },
+    /** The application's last build on this server, or `null`. */
+    lastBuild(app) {
+      return send({ op: "last_build", app });
+    },
+    /** Wait until the build has finished, or `timeout_ms` (at most a minute);
+     * answers it as it then stands. */
+    waitBuild(app, { timeout_ms } = {}) {
+      return send({ op: "wait_build", app, timeout_ms });
+    },
+    /** The file's text, or `null` when there is none. */
+    read(app, path) {
+      return send({ op: "read", app, path });
+    },
+    /** Write the file, making its directory. */
+    write(app, path, content) {
+      return send({ op: "write", app, path, content: String(content) });
+    },
+    /** The entries of a directory: `[{ name, path, dir }]`, or `[]` for none. */
+    files(app, path = "") {
+      return send({ op: "files", app, path });
+    },
+    /** Delete the file; answers `{ deleted }`. */
+    remove(app, path) {
+      return send({ op: "remove", app, path });
+    },
+    /** Set one of this module's own `application_settings` on the application
+     * to `value`, or clear it with `null`; answers the application. */
+    setSetting(app, name, value) {
+      return send({ op: "set_setting", app, name, value: value === undefined ? null : value });
     },
   };
 }
@@ -5757,6 +6076,11 @@ async function handle(request) {
       if (pending) await pending;
       return await runWebhook(request);
     }
+    case "application_deleted": {
+      const pending = loading.get(request.module);
+      if (pending) await pending;
+      return await runApplicationDeleted(request);
+    }
     case "route_call": {
       const pending = loading.get(request.module);
       if (pending) await pending;
@@ -5771,6 +6095,11 @@ async function handle(request) {
       const pending = loading.get(request.module);
       if (pending) await pending;
       return await agentSkillCall(request);
+    }
+    case "agent_skill_session_header": {
+      const pending = loading.get(request.module);
+      if (pending) await pending;
+      return await agentSkillSessionHeader(request);
     }
     case "check_step_run": {
       const pending = loading.get(request.module);

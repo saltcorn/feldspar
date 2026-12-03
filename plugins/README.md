@@ -26,6 +26,7 @@ runs nothing extra.
 | `react-native/` | `@feldspar/react-native` | JavaScript | an application framework: an Expo (React Native) project served on the web, with Android and iOS apps as build targets |
 | `imap/` | `@feldspar/imap` | JavaScript | mail: IMAP mailboxes kept in four tables of its own, a sync service and mail actions (ingest and mirror mode, and sending: see [tutorial-mail.md](../docs/tutorial-mail.md); the live-server matrix is `test/live-matrix.mjs`; Outlook.com, Microsoft 365 and Gmail connect with OAuth2, tutorial Step 11) |
 | `payments/` | `@feldspar/payments` | JavaScript | payments: provider accounts, a mirror of the provider's objects and a log of payment events in three tables of its own, with an adapter per provider — Stripe, and `fake`, a test provider with its own checkout page; `pay_checkout` for an application's own rows, subscriptions that grant a plan's role and its monthly LLM credits (with a plan binding to the application's plans table, a customer portal and plan changes), credit packs and `pay_charge_saved` for one-click and automatic top-ups on a saved card, refunds, and a sweep for missed webhooks (see [tutorial-payments.md](../docs/tutorial-payments.md), [tutorial-payments-saas.md](../docs/tutorial-payments-saas.md) and [tutorial-payments-credits.md](../docs/tutorial-payments-credits.md)) |
+| `app-constructor/` | `@feldspar/app-constructor` | JavaScript | Plan & build: an application described in a few paragraphs, planned in phases and built task by task by agents, in eight tables of its own (`ac_*`), with its own admin screen (built from `ui/` into `screen/`, which the release builds); needs the `agents: console` and `apps: build` permissions, which installing it grants (TODO-app-constructor AC13) |
 | `bash/` | `@feldspar/bash` | JavaScript | an action, `run_bash_script`: runs a bash script (the trigger's own, or one in a field of the row) on the server with the row as `ROW_*` variables, optionally writing exit code and output back to the row; and an agent trait, `run_bash` (v1's "Run Bash command" skill), whose tool runs the model's command on the server or over SSH, for an administrator's chat at the admin console. **Unsafe** (see below): installed only on a server started with `FELDSPAR_ALLOW_UNSAFE_MODULES=1` |
 | `schema/` | `@feldspar/schema` | JavaScript | schema editing from application code: `schema_apply` (MCP `edit_schema`'s operations, one transaction) and `create_table`, `add_field`, `alter_field`, `rename_table`, `drop_field`, `drop_table` with Saltcorn 1 shaped arguments, for an application whose users define their own tables. Granted `create` and `edit` on tables whose names start with `ut_` (the prefix and the switches are changed on the Modules tab); a created table is connected to the calling application. Run from a trigger only an admin may run (see [tutorial-modules.md](../docs/tutorial-modules.md), "A table builder") |
 | `markdown/` | `feldspar-markdown` | Python | two functions: Markdown to HTML, and a plain-text summary |
@@ -118,8 +119,15 @@ The agent screen offers it beside the built-in traits once the module is
 installed. The tools and the prompt are asked of an instance configured as the
 agent is (when the agent is saved, and when it loads), so they may depend on the
 settings; the prompt is asked without a row or a user. `process` gets the
-model's arguments and `{ req: { user }, user, shell }`; what it returns is the
-tool result.
+model's arguments and `{ req: { user }, user, shell, db }`; what it returns is
+the tool result.
+
+Beyond v1: `db` is the tables as the run's caller; a tool that changes something
+says `mutates: true` (offered only to a run that acts); `static admin_only =
+true` on the skill, or `admin_only: true` on a tool, keeps it for an
+administrator at the admin console; and a `sessionHeader({ db, user })` is asked
+at the start of every session. `plugins/app-constructor/server/agent/skill.js`
+uses all four.
 
 ## Adding one
 

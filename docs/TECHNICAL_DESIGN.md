@@ -2968,6 +2968,83 @@ erDiagram
     text reason
     text author "agent:<run id>"
   }
+  CONSTRUCTIONS["_fd_constructions"] {
+    uuid id PK
+    uuid application UK "-> _fd_applications.id; one construction per application"
+    text specification
+    text status "draft | planned | running | stopped | done | failed"
+    text agent "the construction agent, by name"
+    uuid started_by "-> users.id, by value: who last ran it"
+    uuid until_phase "run up to and including this phase; null runs all"
+  }
+  CONSTRUCTIONPHASES["_fd_construction_phases"] {
+    uuid id PK
+    uuid construction "-> _fd_constructions.id"
+    float position
+    text title
+    text description
+    json requirements "[{text, priority}]; no status: it follows from the tasks"
+  }
+  CONSTRUCTIONTASKS["_fd_construction_tasks"] {
+    uuid id PK
+    uuid phase "-> _fd_construction_phases.id"
+    float position
+    text kind "data_model | feature"
+    text title
+    text brief
+    json depends_on "task ids of the same phase"
+    text status "todo | running | done | failed | skipped"
+    json runs "the run id of each attempt"
+    text summary
+    json created "the tables it made"
+    uuid feedback "-> _fd_construction_feedback.id: a follow-up task; null for the phase's own"
+  }
+  CONSTRUCTIONMOCKUPS["_fd_construction_mockups"] {
+    uuid id PK
+    uuid construction "-> _fd_constructions.id"
+    int round "1 for the first proposal, one more per revision"
+    float position
+    text title
+    text rationale
+    json screens "[{name, html}]"
+    text status "proposed | chosen; one chosen at most"
+    text feedback "the admin's, for the next round"
+  }
+  CONSTRUCTIONQUESTIONS["_fd_construction_questions"] {
+    uuid id PK
+    uuid construction "-> _fd_constructions.id"
+    float position
+    text question
+    text answer "null while open"
+  }
+  CONSTRUCTIONFEEDBACK["_fd_construction_feedback"] {
+    uuid id PK
+    uuid phase "-> _fd_construction_phases.id: the built phase it is on, whose construction it is"
+    float position
+    text title
+    text description
+    json requirements "[{text, priority}]: what the agent made of it"
+  }
+  CONSTRUCTIONERRORS["_fd_construction_errors"] {
+    uuid id PK
+    uuid construction "-> _fd_constructions.id"
+    timestamp at
+    text source "phases | tasks | task | mockups | questions | feedback | runner"
+    uuid phase "nullable: the phase it was on"
+    uuid task "nullable: the task that failed"
+    uuid feedback "nullable: the feedback being planned"
+    uuid run "nullable: the run that failed"
+    text message
+    uuid construction_run "nullable: -> _fd_construction_runs.id, the run it happened in"
+  }
+  CONSTRUCTIONRUNS["_fd_construction_runs"] {
+    uuid id PK
+    uuid construction "-> _fd_constructions.id"
+    text purpose "phases | mockups | questions | feedback | build (a runner session)"
+    uuid run "nullable: -> _fd_runs.id, the agent run it launched"
+    uuid feedback "nullable: the feedback a feedback run plans"
+    timestamp started_at
+  }
   MODELS["_fd_models"] {
     uuid id PK
     text name UK
@@ -3382,6 +3459,16 @@ erDiagram
   CHECKLISTS ||--o{ CHECKLISTSTEPS : "checklist"
   CHECKLISTS ||--o{ CHECKLISTRUNS : "checklist -- by value"
   CHECKLISTS ||--o{ CHECKLISTPROPOSALS : "checklist"
+  APPS ||--o| CONSTRUCTIONS : "application -- deleted with it"
+  CONSTRUCTIONS ||--o{ CONSTRUCTIONPHASES : "construction"
+  CONSTRUCTIONPHASES ||--o{ CONSTRUCTIONTASKS : "phase"
+  CONSTRUCTIONS ||--o{ CONSTRUCTIONMOCKUPS : "construction"
+  CONSTRUCTIONS ||--o{ CONSTRUCTIONQUESTIONS : "construction"
+  CONSTRUCTIONPHASES ||--o{ CONSTRUCTIONFEEDBACK : "phase"
+  CONSTRUCTIONFEEDBACK ||--o{ CONSTRUCTIONTASKS : "feedback -- its follow-up tasks"
+  CONSTRUCTIONS ||--o{ CONSTRUCTIONERRORS : "construction"
+  CONSTRUCTIONS ||--o{ CONSTRUCTIONRUNS : "construction"
+  CONSTRUCTIONRUNS |o--o{ CONSTRUCTIONERRORS : "construction_run"
   USERS |o--o{ CHECKLISTS : "run_as -- by value, nullable"
   USERS |o--o{ AGENTMEMORY : "user_id -- by value, nullable"
   RUNS |o--o{ AGENTMEMORY : "run_id -- by value, nullable"
@@ -6472,6 +6559,81 @@ staged **AppConstructor** (describe → clarify → research → requirements �
 feedback → self-heal). For users who prefer an external coding agent, the copilot can emit a
 `SKILL.md` describing the app.
 
+#### The App Constructor
+
+Plan: [TODO-app-constructor.md](../TODO-app-constructor.md). Plan & build is the bundled module
+`plugins/app-constructor` (`@feldspar/app-constructor`), not part of the server. It is built only
+on the module extension points — agent skills (§15.1h), agents and runs (§15.1i), applications
+(§15.1j), admin screens (§15.1l) and an application's deletion (§15.1k) — plus its own tables,
+routes, service and an application setting. An installation that does not install it has no
+Plan & build; the admin's "Application from a description" and the onboarding offer to install it
+from the bundled catalog first. Its manifest asks for `agents: console` and `apps: build`, which
+installing it from the catalog grants. (An earlier built-in constructor in the server was
+removed before it shipped.)
+
+**An orchestration over the tools that exist, not a second tool set.** v1's constructor had to
+generate builder layouts and untyped view configurations, so most of its code repaired and
+validated what the model wrote. Feldspar already has typed tools for every part: the built-in
+`data_model` trait (the schema, queries and code libraries, an admin's at the console only) for
+the data model, and the builder agent with its plan, check and commit loop for the code. The
+constructor decides **what** to build and in what order, and leaves the **how** to the agents
+that already build. Its own trait, `constructor`, holds the planning tools, so planning is an
+ordinary agent run with a transcript.
+
+**The admin's agent, chosen, never made.** The agent that plans and builds the data model is one
+the admin chooses: the application's setting `constructor_agent`, on its Development tab and in
+Plan & build's Settings, which show and change the same value. It needs both traits,
+`constructor` and `data_model`. The Development tab offers only agents with both (the setting's
+`traits`, §15.1j); Settings lists every agent, says which traits it lacks and adds them when the
+admin asks (`agents.add_traits`). The module never creates, renames or deletes an agent, so nothing appears
+that the admin did not choose, and the agent's provider and its model for each use are set on the
+agent, in one place. Every run is checked when it starts: no agent chosen, one that is gone, or
+one without the tools is refused with the way to fix it. The screen says so above every tab and
+phase page and disables every button that would start the agent. A phase's Run is disabled too
+when the phase and every phase before it are done, since the runner reruns no finished task.
+
+**One agent, any number of applications.** The `constructor` skill has no settings. Plan & build
+starts each run with `skill_context` (§15.1i), the application's id and nothing else, and the skill
+reads it as `run.context` to load the construction by its unique `application` column. A run Plan & build did not start, such as a
+chat with the agent, has no context: its planning tools refuse and it gets no session header.
+
+**One construction per application,** a React application only. It belongs to the application:
+its screen is a link in the application's sidebar section, and it is deleted with the
+application, through the module's deletion hook. The agent stays: it is the admin's.
+
+**Typed tables, not a metadata store.** The construction, its phases, tasks, mockups,
+questions, feedback, the runs it started and the errors it met are each a module table
+(`ac_*`). A phase stores no status of its own: it follows from its tasks, so the two cannot
+drift apart. Children are deleted before the rows they point at, and changes that span rows
+are one transaction.
+
+**Phases first, tasks just in time.** The specification becomes phases with requirements, which
+the admin edits before anything runs. A phase's tasks are planned only when that phase is
+reached, so a feature task is written against the tables the data-model task actually created.
+The first phase is always the data model. A phase's tasks can be planned on their own and
+reviewed (and planned again, with a note) before they run.
+
+**Research before the phases, when the admin wants it.** The construction agent can ask
+clarifying questions, whose answers belong to the specification, and propose mockups — each
+screen a self-contained HTML page shown in a sandboxed frame, proposed in rounds, at most one
+chosen. The chosen mockup shapes the plan and is written into the application's source tree for
+the feature tasks to match. Asking again discards the mockups drawn before the answers.
+
+**Feedback on a built phase** is recorded first and planned only when the admin approves it,
+into requirements and follow-up tasks appended to that phase.
+
+**Two kinds of task, two agents.** A `data_model` task runs the chosen agent, read from the
+application's setting at each step; a `feature` task runs the application's builder agent, and a green build — not the model saying so — decides
+that it is done.
+
+**A runner, as the module's service.** A construction runs far longer than anyone watches it,
+so a service drives it until it is done, failed or stopped: it writes its state after every task,
+resumes a running construction after a restart without starting a task's run twice, and stops on
+a failed task. Its runs act for the administrator who started the construction, and stop when
+that user is no longer an administrator. Every error is logged with the step and run it happened
+in; the current error is the newest of the latest run, derived rather than stored. One worker
+per module holds what is busy and what is being stopped, so one server process is assumed.
+
 ### 11.7 Agents in an application's pages
 
 An application's React pages talk to agents in two ways. A **chat** is a multi-turn conversation
@@ -7100,8 +7262,17 @@ shape:
   provider of the Anthropic type is configured, its key is passed as `ANTHROPIC_API_KEY` and
   nothing is asked: the key's owner pays for its use by the installation's admins, which the
   terms allow. Otherwise each admin's first session shows the CLI's own `/login`, once.
-- **Executable**: `ServerConfig::claude_cli`, defaulting to `claude` on `PATH`, like
-  `language_server`.
+- **Executable** (`terminal::find_claude`), in this order: `--claude-cli`
+  (`ServerConfig::claude_cli`); Settings → Development's "Claude Code executable"
+  (`claude_code_path`, an absolute path to an executable file, checked on save); `claude` on
+  the server's `PATH`; then the usual install locations under the home directory
+  (`~/.local/bin`, `~/.claude/local`, `~/.npm-global/bin`, `~/.bun/bin`, `~/.volta/bin`, and the
+  newest Node under nvm). A path given by the option or the setting is used or refused, never
+  replaced by another `claude`. The lookup matters because a server started by a service
+  manager gets a short `PATH`. The program starts with its own directory first on its `PATH`,
+  so an npm-installed `claude` (`#!/usr/bin/env node`) finds the `node` beside it. The
+  Development tab shows which executable was found, how, and what its `--version` prints
+  (`getClaudeCodeStatus`).
 - **Bound**: a fixed number of concurrent sessions across the installation, for the language
   server's reason, and lower than its bound because each session can run a build.
 - **Lifetime**: one program per socket, ended with everything it started when the socket closes.
@@ -14690,7 +14861,7 @@ has a sandbox:
   gets the closed set. A fifth entry, `roles`, is not the worker's at all: the most privileged
   role the module may grant users (§15.1e), checked by the server when the module asks, and
   left out of the set the pool pins by (`ModulePermissions::sandbox`). A sixth, `schema`, is the
-  schema edits it may make (§15.1h), and is the server's in the same way. A container belongs
+  schema edits it may make (§15.1m), and is the server's in the same way. A container belongs
   to an isolate and there is no fence inside one, so
   the pool pins **by permission set**: two modules share a worker only when they may reach the
   same things, and editing a module's permissions moves it to a worker that grants what it now
@@ -15294,7 +15465,146 @@ numbers and dates) and select options. Any other operator is refused by name.
 bytes for the signature, no session or credentials, the module's own authority over its own
 tables, and one stable URL on every host. A v1 route provides none of these.
 
-### 15.1h The schema module (`plugins/schema`, `sc_module::schema`, TODO ST1)
+### 15.1h What a module's agent skills can do beyond v1 (TODO-app-constructor AC12.1)
+
+A module adds agent traits by exporting Saltcorn v1 agent skills (`exchange.agent_skills` or
+`agent_skills`, TODO UM1.5; `crates/sc-module/src/agent_skills.rs`, the bridge in
+`crates/sc-server/src/module_traits.rs`). v1's shape is kept, and four additions let a skill hold
+what the App Constructor's planning tools need. A v1 skill sets none of them and works as before.
+This is the first of the extension points the App Constructor needs to move out of core.
+
+**A tool reaches the tables as the run's caller.** A tool's `process(args, ctx)` gets `ctx.db`,
+the code bodies' `db`, served by a viewer-only table host for the run's caller, as a route's is.
+So a module's tool is no way around what the person chatting may do.
+
+**A tool that changes something says so.** `mutates: true` beside a tool's `process` offers it
+only to a run that acts, never to one that plans or explores, and a call from such a run is
+refused.
+
+**Some skills are an administrator's.** `static admin_only = true` on a skill, or `admin_only:
+true` on one tool, offers it only to an administrator at the console, and refuses a call from any
+other run. That excludes a run a trigger or an application's page started, whose prompt someone
+else wrote (AC12.7). It is how a module's tools that change an application's plan stay as closely
+held as the built-in constructor's were.
+
+**A session header says how things stand now.** A skill's prompt is described once per
+configuration and cached, so it cannot change from one session to the next. A skill with a
+`sessionHeader({ db, user, run })` is asked at the start of every session instead, and its answer
+starts the session, as a built-in trait's session header does.
+
+**A tool knows its run.** `process` and `sessionHeader` get `run`, `{ id, context }`. `context` is
+what the skill's own module passed as `skill_context` when it started the run (§15.1i), read from
+the run's attributes, and `null` for a run another module or a person started. So a skill finds
+the record a run works on from the run, not from the agent's configuration, and one agent can
+work for many records: the App Constructor's skill has no settings and serves every application.
+
+**Core tools stay core.** A module's skill cannot reach the server's own tool sets, so the twelve
+tools the constructor builds a data model with are a built-in trait of their own, `data_model`,
+held the same way. A module's agent is given that trait beside the module's own skill, rather than
+the module re-implementing schema editing over a weaker surface.
+
+### 15.1i Agents and runs from modules (TODO-app-constructor AC12.2)
+
+A module makes agents and starts, follows and stops their runs: `req.feldspar.agents` in a
+route, `ctx.agents` in a service. It reads and lists agents, saves or deletes one, starts a run
+with a prompt, reads a run and its messages, waits for it to end, aborts it, and drives on a run
+that nothing drives. A run may start with `skill_context`, stored in the run's attributes, which
+the module's own agent skills read as `run.context` (§15.1h).
+
+**A permission an admin grants.** `agents` is a module permission like `roles`: checked by the
+server when the module asks, never by the worker, granted on the install card or the Modules
+tab. `run` makes and runs agents, each run acting for whoever asked. `console` also gives a run
+an administrator starts the admin console's authority, with the tools that act as the server
+(the shell, the project's scripts). An agent that builds an application needs those tools, and
+a module that can hand them to a prompt it wrote is a module the admin has to trust that far,
+so it is a separate grant.
+
+**Whose authority.** A route's run acts for the route's signed-in caller. A service has no
+caller, so it cannot start a run of its own. It starts one on behalf of an earlier run the
+module started, and the new run acts for that run's user, loaded again: a user since deleted
+stops the work, and an administrator since demoted gets their own authority without the
+console's. This is how a module's background work keeps acting for the admin who started it,
+the way the App Constructor's runner does, without a module ever naming a user.
+
+**What a module may touch.** The agents it made and the runs it started, both stamped with its
+name. An agent an admin made may be read and run but not changed or deleted, with one exception:
+`add_traits` adds traits an agent lacks, to any agent, only at an administrator's request to a
+route (never from a service), for a button that says what it adds. Making and changing agents
+takes an administrator at a route, or the module's own service. A route's caller sees their own
+runs; an administrator sees all the module's runs.
+
+**The server drives.** A run is driven in a task of the server's, as any other run, and the
+module waits on it in calls of at most a minute. Driving is per process: a restart leaves a run
+live with nothing driving it, which a module reads as `driven: false` and drives on from its
+service. A module's service is how it picks up its own work after a restart; it needs no
+start-up hook of its own.
+
+### 15.1j Applications from modules (TODO-app-constructor AC12.3)
+
+A module reads applications, reads and writes the files of an application's project, and builds
+it: `req.feldspar.apps` in a route, `ctx.apps` in a service. An application is named by its id or
+its subdomain, and reads as its name, subdomain, description, framework, settings and the name of
+its builder agent.
+
+**A permission, in two steps.** `apps` is granted like `agents`. `read` reads applications and
+their builds. `build` also changes an application's project and builds it; a build runs the
+project's own scripts, so that is the larger grant. At a route only an administrator's call is
+answered, because applications are the admin's.
+
+**A project path stays in its project.** A path is relative to the project's source directory in
+the application's file store, and one that climbs out of it is refused.
+
+**A build is the Build button's**, in a task of the server's: the client brought up to date, the
+bundle built and mounted, and the checklists that follow a build. A module starts it and waits on
+it, a minute at a time, or reads how it ended: succeeded with its log, or failed with the
+bundler's words. The last build of each application is kept in memory: after a restart there is
+none until the next. Starting one while one is running answers the running one.
+
+**Settings a module adds to an application** (AC12.9). A module declares `application_settings`:
+fields stored as the application's attributes, each a text, a switch, a choice of LLM provider or
+a choice of agent (stored by name), optionally only for some frameworks. An agent setting may name
+the `traits` an agent needs, and the form then offers only agents with all of them; a stored agent
+without them stays shown, marked as lacking them, so opening the form changes nothing. The module card carries
+them and the application form shows them beside its own, so a setting a module needs per
+application (which agent plans it) is edited where the application is. The form writes its own
+attributes after the modules', so a module cannot overwrite one of the form's. A module changes
+one of its own settings with `apps.set_setting`, so its own screen can offer the same choice;
+another module's setting, or the form's, is refused. The `agents` surface lists the LLM
+providers, with each one's default chat model and which is the installation's default, and the
+agents, for a module that chooses one.
+
+### 15.1l Admin screens from modules (TODO-app-constructor AC12.4)
+
+A module adds screens to the admin with `admin_screens`. Each names a GET route of the module's
+that serves the screen's script, an ES module exporting `mount(element, host)`. An application's
+screen (`scope: "application"`) is a link in the sidebar of the applications on the frameworks it
+names, at `#/applications/<id>/m/<module>/<screen>`. The admin's (`scope: "admin"`) is at
+`#/m/<module>/<screen>` and is linked from the module's card.
+
+**A script the admin imports, not a page it frames.** The screen renders in the admin's own page,
+under its header and sidebar, and so needs no change to the admin's content-security policy: the
+script is served from the admin's own origin, which `script-src 'self'` allows, while framing
+one of the admin's own pages would need `frame-ancestors` opened. A framed page would not have
+been safer either: on the admin's origin it reaches the same session. What a screen can do is
+what the module's routes, and its `agents` and `apps` permissions, answer for the signed-in admin.
+
+**What the admin lends.** `host` carries the application (for an application's screen), the
+rest of the URL after the screen's name, links and moves within the screen, and a `fetch` to the
+module's routes with the session and the CSRF header a POST needs. A move within the screen calls
+the mounted screen's `update(path)` rather than mounting it again, so it keeps its state. The
+module bundles its own UI code; the admin's components are not an API.
+
+### 15.1k An application's deletion, told to modules (TODO-app-constructor AC12.5)
+
+A module that keeps something per application exports `on_application_deleted(app, ctx)`, and the
+server calls it after an administrator deletes an application, with the application as it was.
+The hook runs as the module over its own tables, as a webhook does: the application is gone and
+nobody's request is waiting on what the module kept for it. Its `ctx` has `agents` and `apps` as
+a service's, so a module can delete an agent it made for the application. Every module with the
+hook is told in turn. One that fails is logged and stops neither the others nor the deletion,
+which has already happened; what it failed to delete stays until it is deleted by hand.
+
+### 15.1m The schema module (`plugins/schema`, `sc_module::schema`, TODO ST1)
 
 An application whose users define their own tables (the Structured Social Wiki design: every
 user table is a real table, made by any signed-in user) has to change the schema from a custom

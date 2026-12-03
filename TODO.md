@@ -8,6 +8,7 @@ served through `static_dirs`. Earlier lists are archived in
 [TODO-analytics.md](./TODO-analytics.md), [docs/TODO-mvp.md](./docs/TODO-mvp.md) and
 `docs/TODO-post-mvp-1.md` … [docs/TODO-post-mvp-31.md](./docs/TODO-post-mvp-31.md).
 Claude Code in the IDE has its own list, [TODO-claude-terminal.md](./TODO-claude-terminal.md).
+The App Constructor has its own list, [TODO-app-constructor.md](./TODO-app-constructor.md).
 Type-level hardening from the November 2026 security review has its own list,
 [TODO-type-hardening.md](./TODO-type-hardening.md).
 
@@ -817,7 +818,8 @@ The design is TECHNICAL_DESIGN §5.3. The registry starts empty: nothing from
   dialog language in the admin UI (`ui/admin/src/onboarding/flow.ts`: `ask`, `say`, `form`,
   `run`, `finish`). The script (`onboarding/script.ts`) asks how to build: **Generative AI**
   uses the provider already there or sets one up in a form here, then makes an `admin_copilot`
-  agent and opens its chat; **Point and click** creates a Saltcorn UI application, selects it
+  agent and opens its chat, or (TODO-app-constructor AC5.3) creates a React application with a
+  construction and opens Plan & build; **Point and click** creates a Saltcorn UI application, selects it
   and points at Tables; **Write code** goes to the MCP settings, or creates a React application
   and opens the IDE. `authStatus.onboarding_pending` / `finishOnboarding` keep it to once.
 - [ ] **O1.2** A way to run it again (a link under Settings, or `#/onboarding`).
@@ -1506,7 +1508,7 @@ Decisions (from the design discussion):
   trigger → action → table exists, history on, connected to the app), `bundled_catalog`'s agreement
   check, and `node --test plugins/schema/test`. Every test that builds a catalog registers
   `catalog.teardown_hook()`.
-- [x] **ST1.6** Docs: TECHNICAL_DESIGN §15.1h "The schema module", the authority inventory, the row
+- [x] **ST1.6** Docs: TECHNICAL_DESIGN §15.1m "The schema module", the authority inventory, the row
   in `plugins/README.md`, and a tutorial step in `docs/tutorial-modules.md`: a table-builder app where
   signed-in users create tables through a custom query that checks a quota and then runs the
   trigger. The tutorial should say what the app must still enforce itself (who may change which

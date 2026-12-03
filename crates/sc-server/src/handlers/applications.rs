@@ -61,6 +61,11 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 {
                     obj.insert("agent".to_owned(), json!(name));
                 }
+                // And what the modules keep for it (TODO-app-constructor AC12.5),
+                // a construction of the App Constructor module among them.
+                if let (Some(app), Some(modules)) = (&existing, apps.modules()) {
+                    modules.application_deleted(app).await;
+                }
                 Ok(HandlerResponse::ok(body))
             }
         }
@@ -1054,7 +1059,7 @@ fn parse_build_host_id(raw: &str) -> Result<uuid::Uuid> {
 /// does, with `log` ahead of the build's own — Build's whole body, and the
 /// second half of Deep clean. `quick` is the dev loop's build, which leaves the
 /// generated client as it is.
-async fn build_now(
+pub(crate) async fn build_now(
     catalog: &Arc<Catalog>,
     apps: &Arc<AppMounts>,
     app: Application,
