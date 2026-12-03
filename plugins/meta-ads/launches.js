@@ -30,6 +30,7 @@
 
 "use strict";
 
+const crypto = require("node:crypto");
 const graph = require("./graph.js");
 const { settingsOf } = require("./settings.js");
 const { fitFor, PLACEMENTS } = require("./checks.js");
@@ -258,18 +259,6 @@ function review(model, now) {
     }
     if (!account.currency) err("account", "The ad account's currency is not known yet: wait for the health service to read it");
   }
-  const currency = account?.currency || null;
-  const limits = client ? ["daily_budget_limit", "monthly_spend_limit"].filter((k) => client[k] !== null && client[k] !== undefined) : [];
-  let applyLimits = limits.length > 0 && !!currency;
-  if (limits.length && currency) {
-    if (!client.currency) {
-      err("client", `${client.name}'s limits have no currency: give the client one`);
-      applyLimits = false;
-    } else if (client.currency.toUpperCase() !== currency.toUpperCase()) {
-      err("account", `${client.name}'s limits are in ${client.currency}, and the ad account spends ${currency}: the limits cannot be applied, so nothing may be launched from it`);
-      applyLimits = false;
-    }
-  }
 
   // The budget.
   const level = launch.budget_level;
@@ -295,7 +284,8 @@ function review(model, now) {
   // The schedule.
   const start = ms(launch.start_time);
   const end = ms(launch.end_time);
-  if (start !== null && start < now) err("start_time", "The launch starts in the past: give a later start, or none to start when it is turned on");
+  // A launch at Meta has started, or starts when it is turned on: its start is Meta's business now.
+  if (!model.running && start !== null && start < now) err("start_time", "The launch starts in the past: give a later start, or none to start when it is turned on");
   if (end !== null && end <= now) err("end_time", "The launch ends in the past");
   else if (end !== null && start !== null && end <= start) err("end_time", "The launch ends before it starts");
 
@@ -338,31 +328,10 @@ function review(model, now) {
     if (!ads.some((a) => a.adset === s.id)) S("error", null, "The ad set needs an ad");
   }
 
-  // The client's limits.
-  if (applyLimits) {
-    const holders = level === "campaign" ? [[launch, L, "The campaign"]] : adsets.map((s) => [s, at("ma_launch_adsets", s), `The ad set ${s.name}`]);
-    if (client.daily_budget_limit !== null && client.daily_budget_limit !== undefined) {
-      const limit = Number(client.daily_budget_limit);
-      for (const [row, add, holderName] of holders) {
-        if (Number(row.daily_budget) > limit) add("error", "daily_budget", `${holderName}'s daily budget of ${money(row.daily_budget, currency)} is over ${client.name}'s limit of ${money(limit, currency)}`);
-        if (Number(row.lifetime_budget) > 0 && start !== null && end !== null && end > start) {
-          const perDay = Number(row.lifetime_budget) / Math.max(1, (end - start) / DAY_MS);
-          if (perDay > limit) add("error", "lifetime_budget", `${holderName}'s lifetime budget comes to ${money(Math.round(perDay), currency)} a day, over ${client.name}'s daily limit of ${money(limit, currency)}`);
-        }
-      }
-    }
-    if (client.monthly_spend_limit !== null && client.monthly_spend_limit !== undefined) {
-      const limit = Number(client.monthly_spend_limit);
-      const thisMonth = monthOf(now);
-      for (const { month, most } of spendByMonth(launch, adsets, now)) {
-        const spent = month === thisMonth ? Number(model.spentThisMonth) || 0 : 0;
-        if (most + spent > limit) {
-          err(level === "campaign" ? "daily_budget" : null,
-            `In ${monthName(month)} the launch could spend up to ${money(most, currency)}${spent ? `, and ${money(spent, currency)} has been spent already` : ""}: over ${client.name}'s monthly limit of ${money(limit, currency)}`);
-        }
-      }
-    }
-  }
+  // The client's limits. Once a launch runs at Meta, only its new ad sets are counted here (with
+  // what has been spent); a change to what runs is checked by itself (`running.js`).
+  if (!["published", "live"].includes(launch.status)) problems.push(...limitsOf(model, now));
+  else if (level !== "campaign") problems.push(...limitsOf({ ...model, adsets: adsets.filter((s) => !s.meta_id) }, now));
 
   // Ads.
   const held = [];
@@ -422,10 +391,145 @@ function review(model, now) {
     out.set(ad.id, { landing_url: landing.url, url_tags: URL_TAGS });
   }
 
-  return { problems, held: held.length ? [...new Set(held)].join("; ") : null, ads: out };
+  // A launch at Meta: what is not there yet waits for an approval (MA7.5).
+  if (model.running) {
+    const pending = pendingOf(model, out);
+    if (pending.count) L("warning", null, `${pending.count === 1 ? "A change is" : `${pending.count} changes are`} not at Meta yet (${pending.what.join(", ")}): approve the launch to publish ${pending.count === 1 ? "it" : "them"}`);
+    for (const s of adsets) {
+      if (s.meta_id && s.published_version && s.published_version !== adsetVersion(s)) {
+        at("ma_launch_adsets", s)("warning", null, "Its targeting or goal changed after it was made at Meta, and is not sent: change its budget and end with the actions, or make a new ad set");
+      }
+    }
+  }
+
+  return { problems, held: held.length ? [...new Set(held)].join("; ") : null, ads: out, version: launchVersion(model, out) };
+}
+
+/**
+ * The client's limits for a launch (MA6.5): the currency, the largest daily budget (and a lifetime
+ * budget a day), and the most it could spend in each month with what is spent this month.
+ */
+function limitsOf(model, now) {
+  const { launch, client, account, adsets } = model;
+  const problems = [];
+  const at = (table, row) => (severity, field, message) =>
+    problems.push({ severity, table, id: row?.id ?? null, name: row?.name ?? null, field, message });
+  const L = at("ma_launches", launch);
+  const err = (f, m) => L("error", f, m);
+  const currency = account?.currency || null;
+  if (!client || !currency) return problems;
+  const limits = ["daily_budget_limit", "monthly_spend_limit"].filter((k) => client[k] !== null && client[k] !== undefined);
+  if (!limits.length) return problems;
+  if (!client.currency) {
+    err("client", `${client.name}'s limits have no currency: give the client one`);
+    return problems;
+  }
+  if (client.currency.toUpperCase() !== currency.toUpperCase()) {
+    err("account", `${client.name}'s limits are in ${client.currency}, and the ad account spends ${currency}: the limits cannot be applied, so nothing may be launched from it`);
+    return problems;
+  }
+  const level = launch.budget_level;
+  // A launch with no start starts when it is turned on: now, at the soonest.
+  const from = Math.max(ms(launch.start_time) ?? now, now);
+  const end = ms(launch.end_time);
+  const holders = level === "campaign" ? [[launch, L, "The campaign"]] : adsets.map((s) => [s, at("ma_launch_adsets", s), `The ad set ${s.name}`]);
+  if (client.daily_budget_limit !== null && client.daily_budget_limit !== undefined) {
+    const limit = Number(client.daily_budget_limit);
+    for (const [row, add, holderName] of holders) {
+      if (Number(row.daily_budget) > limit) add("error", "daily_budget", `${holderName}'s daily budget of ${money(row.daily_budget, currency)} is over ${client.name}'s limit of ${money(limit, currency)}`);
+      if (Number(row.lifetime_budget) > 0 && end !== null && end > from) {
+        const perDay = Number(row.lifetime_budget) / Math.max(1, (end - from) / DAY_MS);
+        if (perDay > limit) add("error", "lifetime_budget", `${holderName}'s lifetime budget comes to ${money(Math.round(perDay), currency)} a day, over ${client.name}'s daily limit of ${money(limit, currency)}`);
+      }
+    }
+  }
+  if (client.monthly_spend_limit !== null && client.monthly_spend_limit !== undefined) {
+    const limit = Number(client.monthly_spend_limit);
+    const thisMonth = monthOf(now);
+    for (const { month, most } of spendByMonth(launch, adsets, now)) {
+      const spent = month === thisMonth ? Number(model.spentThisMonth) || 0 : 0;
+      if (most + spent > limit) {
+        err(level === "campaign" ? "daily_budget" : null,
+          `In ${monthName(month)} the launch could spend up to ${money(most, currency)}${spent ? `, and ${money(spent, currency)} has been spent already` : ""}: over ${client.name}'s monthly limit of ${money(limit, currency)}`);
+      }
+    }
+  }
+return problems;
 }
 
 const errorsIn = (problems) => problems.filter((p) => p.severity === "error");
+
+//
+// Fingerprints (MA7.2, MA7.5): what was approved, and what each part was made at Meta as
+//
+
+const digest = (v) => crypto.createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 32);
+const num = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
+
+/** An ad set's targeting and goal: what cannot be changed once it is at Meta (its budget, bid and
+ * end can, with the actions). */
+const adsetVersion = (s) =>
+  digest({
+    locations: json(s.locations) ?? null,
+    age_min: num(s.age_min),
+    age_max: num(s.age_max),
+    genders: list(s.genders).map(Number),
+    interests: list(s.interests),
+    advantage_audience: s.advantage_audience !== false,
+    placements: list(s.placements),
+    optimization_goal: s.optimization_goal || null,
+    dataset: num(s.dataset),
+    conversion_event: s.conversion_event || null,
+  });
+
+/** What an ad shows and where it sends people: a change to it, once the ad is at Meta, makes a new
+ * ad (Meta does not change a creative). Its name is not part of it. */
+const adVersion = (ad, landing_url) =>
+  digest({
+    adset: num(ad.adset),
+    media: list(ad.media).map(Number),
+    primary_texts: texts(ad.primary_texts),
+    headlines: texts(ad.headlines),
+    descriptions: texts(ad.descriptions),
+    call_to_action: ad.call_to_action || "LEARN_MORE",
+    page: num(ad.page),
+    instagram: num(ad.instagram),
+    landing_url: landing_url || null,
+  });
+
+/** Everything a person approves of a launch. `landing` is each ad's landing address, as reviewed. */
+function launchVersion(model, landing) {
+  const { launch, adsets, ads } = model;
+  return digest({
+    launch: {
+      name: launch.name,
+      client: num(launch.client),
+      account: num(launch.account),
+      objective: launch.objective,
+      special_ad_categories: list(launch.special_ad_categories),
+      budget_level: launch.budget_level,
+      daily_budget: num(launch.daily_budget),
+      lifetime_budget: num(launch.lifetime_budget),
+      bid_strategy: launch.bid_strategy || null,
+      start_time: ms(launch.start_time),
+      end_time: ms(launch.end_time),
+    },
+    adsets: adsets.map((s) => ({ id: s.id, name: s.name, v: adsetVersion(s), daily_budget: num(s.daily_budget), lifetime_budget: num(s.lifetime_budget), bid_strategy: s.bid_strategy || null, bid_amount: num(s.bid_amount) })),
+    ads: ads.map((a) => ({ id: a.id, name: a.name, v: adVersion(a, landing.get(a.id)?.landing_url ?? a.landing_url) })),
+  });
+}
+
+/** What of a launch at Meta is not there yet: new ad sets, new ads, and ads whose text or media changed. */
+function pendingOf(model, landing) {
+  const what = [];
+  const newSets = model.adsets.filter((s) => !s.meta_id).length;
+  const newAds = model.ads.filter((a) => !a.meta_id).length;
+  const changed = model.ads.filter((a) => a.meta_id && a.published_version !== adVersion(a, landing.get(a.id)?.landing_url ?? a.landing_url)).length;
+  if (newSets) what.push(newSets === 1 ? "a new ad set" : `${newSets} new ad sets`);
+  if (newAds) what.push(newAds === 1 ? "a new ad" : `${newAds} new ads`);
+  if (changed) what.push(changed === 1 ? "a changed ad" : `${changed} changed ads`);
+  return { count: newSets + newAds + changed, what };
+}
 
 //
 // What is sent to Meta (MA6.4, and MA7.3 publishes the same)
@@ -614,7 +718,20 @@ async function load(db, settings, launch, now) {
       briefs.set(id, Number.isInteger(n) ? await briefTable.where({ id: n }).first() : null);
     }
   }
-  return { launch, client, account, adsets, ads, media, assets, briefs, briefsReadable: !!briefTable || !named.length, spentThisMonth: await spentThisMonth(db, client, account, now) };
+  return {
+    launch,
+    client,
+    account,
+    adsets,
+    ads,
+    media,
+    assets,
+    briefs,
+    briefsReadable: !!briefTable || !named.length,
+    spentThisMonth: await spentThisMonth(db, client, account, now),
+    // Its campaign is at Meta (MA7.3): the schedule and limits were checked when it was made.
+    running: !!launch.meta_id,
+  };
 }
 
 /**
@@ -654,9 +771,19 @@ async function reviewLaunch(db, settings, launch, now) {
   const change = {};
   if (!same(launch.problems, problems)) change.problems = problems;
   if ((launch.held_because || null) !== result.held) change.held_because = result.held;
+  // A change after the approval (MA7.2): back to draft, to be approved again. A launch at Meta
+  // keeps its status, and loses the approval of what was not published yet.
+  const pendingApproval = launch.approved_version && launch.approved_version !== launch.published_version;
+  if (pendingApproval && launch.approved_version !== result.version && ["approved", "published", "live", "failed"].includes(launch.status)) {
+    Object.assign(change, UNAPPROVED, { publish_result: "Changed after it was approved: approve it again" });
+    if (launch.status === "approved") change.status = "draft";
+  }
   if (Object.keys(change).length) await db.ma_launches.where({ id: launch.id }).update(change);
   return { ...result, problems, model };
 }
+
+/** A launch's approval, taken back. */
+const UNAPPROVED = { approved_by: null, approved_at: null, approved_by_email: null, approved_version: null };
 
 //
 // Check with Meta (MA6.4)
@@ -702,13 +829,15 @@ async function checkLaunch(db, settings, launch, cfg, now) {
   const opts = { validate_only: true, account: model.account.meta_id };
   let objections = 0;
 
-  // The campaign.
+  // The campaign, unless it is at Meta already (MA7.3).
   let campaignProblems = [];
-  try {
-    await graph.post(`/${act}/campaigns`, campaignParams(launch), cfg, opts);
-  } catch (e) {
-    if (passing(e)) throw e;
-    campaignProblems = [objection(e)];
+  if (!model.running) {
+    try {
+      await graph.post(`/${act}/campaigns`, campaignParams(launch), cfg, opts);
+    } catch (e) {
+      if (passing(e)) throw e;
+      campaignProblems = [objection(e)];
+    }
   }
   objections += campaignProblems.length;
 
@@ -826,15 +955,19 @@ function heard(context, table, change) {
   return true;
 }
 
-/** The statuses a launch is reviewed in: before it is sent to Meta. */
-const REVIEWED = ["draft", "approved"];
+/** The statuses a launch is reviewed in: before it is sent to Meta, and while it may get new ads. */
+const REVIEWED = ["draft", "approved", "failed", "published", "live"];
+/** The statuses of a launch at Meta whose ads' review is watched (MA7.6). */
+const AT_META = ["published", "live"];
 
 /** One pass: reviews, checks with Meta, targeting searches. Answers `{ more }`: whether it stopped part way. */
 async function pass(db, context, now = Date.now()) {
   const settings = settingsOf(context.configuration);
+  const publish = require("./publish.js");
   // Reviews: the launches that changed, and every one every `INTERVAL_MS`.
   let ids;
-  if (context.reviewedAt === null || now - context.reviewedAt >= INTERVAL_MS) {
+  const full = context.reviewedAt === null || now - context.reviewedAt >= INTERVAL_MS;
+  if (full) {
     ids = (await db.ma_launches.where({ status: { in: REVIEWED } }).limit(ROWS).rows()).map((l) => l.id);
     context.reviewedAt = now;
   } else ids = [...context.dirty];
@@ -848,6 +981,40 @@ async function pass(db, context, now = Date.now()) {
       await reviewLaunch(db, settings, launch, now);
     } catch (e) {
       context.log.error(`meta-ads: could not review the launch ${launch.name}: ${said(e)}`);
+    }
+  }
+  // Launches at Meta: their ads' review (MA7.6), from the mirror, and their end.
+  if (full) {
+    for (const launch of await db.ma_launches.where({ status: { in: AT_META } }).limit(ROWS).rows()) {
+      if (context.stopped()) return { more: true };
+      try {
+        const end = ms(launch.end_time);
+        if (launch.status === "live" && end !== null && end <= now) await db.ma_launches.where({ id: launch.id }).update({ status: "ended" });
+        await publish.watchReview(db, launch, now);
+      } catch (e) {
+        context.log.error(`meta-ads: could not read Meta's review of the launch ${launch.name}: ${said(e)}`);
+      }
+    }
+  }
+  // Publishing (MA7.3) and turning on (MA7.4).
+  const acting = [
+    ...(await db.ma_launches.where({ status: { in: ["approved", "publishing", ...AT_META] } }).orderBy("id").limit(ROWS).rows()).filter(publish.toPublish).map((l) => ["publish", l]),
+    ...(await db.ma_launches.where({ status: "published", turn_on_at: { lte: iso(now) } }).orderBy("id").limit(ROWS).rows()).map((l) => ["turn on", l]),
+  ];
+  for (const [what, launch] of acting) {
+    if (context.stopped()) return { more: true };
+    const key = `${what}:${launch.id}`;
+    if ((context.waits.get(key) || 0) > now) continue;
+    const account = launch.account !== null ? await db.ma_accounts.where({ id: launch.account }).first() : null;
+    try {
+      const { done } = what === "publish" ? await publish.publishLaunch(db, settings, launch, reach.cfg(account), now) : await publish.turnOn(db, settings, launch, reach.cfg(account), now);
+      if (done) context.waits.delete(key);
+    } catch (e) {
+      // Meta asked to wait, gave no answer, or something here failed: tried again later, going on
+      // from what is made.
+      if (!passing(e)) context.log.error(`meta-ads: could not ${what} the launch ${launch.name}: ${said(e)}`);
+      context.waits.set(key, Math.max(Number(e.retry_at) || 0, now + RETRY_MS));
+      await db.ma_launches.where({ id: launch.id }).update({ publish_result: `Waiting to go on: ${said(e)}` });
     }
   }
   // Checks with Meta.
@@ -923,6 +1090,19 @@ async function start(ctx, extra) {
 
 module.exports = {
   URL_TAGS,
+  json,
+  list,
+  passing,
+  objection,
+  errorsIn,
+  limitsOf,
+  adsetVersion,
+  adVersion,
+  launchVersion,
+  pendingOf,
+  spentThisMonth,
+  mediaAtAccount,
+  reachOf,
   GOALS,
   CONVERSION_EVENTS,
   CALLS_TO_ACTION,
@@ -933,6 +1113,7 @@ module.exports = {
   landingOf,
   landingProblem,
   spendByMonth,
+  monthName,
   review,
   campaignParams,
   targetingOf,

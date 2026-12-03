@@ -2,6 +2,64 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: approval, publishing and changes (TODO-meta-ads MA7)
+
+On the `meta-ads` branch only, and moved with the module (MA13). No core change: new nullable
+columns on the module's own declared tables and an index on `ma_changes.object`, which
+`sc-module::tables` adds on the next load, and the module's first actions.
+
+- **The change log (MA7.1).** `before` and `after` are filled for a change to an object that exists
+  (a status, a budget, an end), and `who` names the admin who approved or turned a launch on, the
+  user who ran an action, or the trigger. A write's `object` is the part of a launch it makes
+  (`launch 3 ad set 5`) or the Meta id it changes; `changes.js` `lastChange` reads the newest, and
+  `graph.js` `write` passes `before` and `after` through.
+- **Approving (MA7.2).** The action `meta_ads_approve` (`actions.js`, `publish.js` `approve`): an
+  admin's only, as themselves (a trigger with no signed-in admin is refused). The module's checks
+  run again; an error, or a brief not published yet, refuses it. The approver and a fingerprint of
+  what was approved are kept (`approved_by`, `approved_by_email`, `approved_version`); a change to
+  the launch, its ad sets or ads afterwards sends it back to draft. The client approving in the
+  portal is left to MA11, which brings the client's users.
+- **Publishing (MA7.3).** The service `launches` publishes an approved launch: media at the ad
+  account first, then the campaign, ad sets, creatives and ads, all `PAUSED`. Each Meta id is
+  written on its row (`meta_id`, `creative_meta_id`) as soon as Meta answers. A rate limit or a lost
+  answer makes it go on later from there; before making again an object whose answer never came
+  (`unknown` in the change log), its parent is asked for one of that name made since, so nothing is
+  made twice. A refusal fails the launch, with Meta's objection on the row and an alert
+  (`launch_failed`); approved again, it goes on from what is at Meta.
+- **Turning on (MA7.4).** The action `meta_ads_turn_on`, an admin's, now or at a time
+  (`turn_on_at`): the client's limits are checked again, then the ads, ad sets and campaign are set
+  `ACTIVE`, each a logged change; the launch is `live`, and `ended` once its end has passed.
+- **Changes to what runs (MA7.5).** `running.js` and the actions `meta_ads_pause`,
+  `meta_ads_resume`, `meta_ads_set_budget` and `meta_ads_set_end`, by Meta id (found in the mirror,
+  or in a launch). Resuming, a new budget and a new end are refused when they would pass the client's
+  daily limit or, with this month's spend, the monthly limit; a budget change of more than 20%
+  answers a warning that Meta's learning starts again. A launch at Meta can get new ad sets and ads,
+  approved like the first time and made paused; an ad whose text, media, page or landing address
+  changed becomes a new ad, and the old one is paused (in a live launch the new one runs in its
+  place). A changed ad set's targeting is not sent, with a warning.
+- **Ads Meta refuses (MA7.6).** Every five minutes the service reads the mirror's review of each
+  published launch's ads: a refused ad's reason goes on its row (`review_status`,
+  `refused_because`) and the launch's `refused`, with an alert (`ad_refused`) that ends when the ad
+  is no longer refused.
+- **Actions for triggers (MA7.7).** Pause, resume, set budget and set end run for a trigger of an
+  application's own rules as for a person, checked against the limits and logged as the trigger.
+- **The client's limits** for a launch are `limitsOf` in `launches.js`, used when it is reviewed
+  and again when it is turned on; a lifetime budget a day now counts from now when the launch has
+  no start. Once a launch runs, only its new ad sets are counted in its review.
+- **Tests (MA7.8).** `test/publish.test.mjs`: a launch published in full, paused, with its ids and
+  change log; approval refused to others and to a launch with errors, and taken back by a change; a
+  publish whose ad got no answer going on without making anything twice (the ad found at Meta by
+  name and time); a refusal on the ad set, then approved again without a second campaign; turning on
+  at a time, refused first by the month's spend; budget changes over a limit refused, one within
+  logged with before and after; pause and resume as a trigger; an end; a refused ad's reason and
+  alert; a live launch's changed ad replaced and its new ad set made paused. Every campaign, ad set
+  and ad sent is checked to be `PAUSED`. The launches tests' setup moved to
+  `test/launch-fixture.mjs`, shared by both.
+- Hand checks against a real ad account: that Meta lists a campaign it just made under
+  `filtering` by name with `CONTAIN`, and gives `created_time` as the tests record it; that a
+  status change by `POST /<id>` answers `{ success: true }`; and whether v27.0's product showcase
+  appears on the ads the module makes.
+
 ## Meta ads: launches, campaigns and ads as drafts (TODO-meta-ads MA6)
 
 On the `meta-ads` branch only, and moved with the module (MA13). No core change: the new tables are

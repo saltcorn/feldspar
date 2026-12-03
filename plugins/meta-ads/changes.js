@@ -18,6 +18,12 @@ const slim = (params) =>
     Object.entries(params || {}).map(([k, v]) => [k, typeof v === "string" && v.length > KEEP_CHARS ? `[${v.length} characters, not kept]` : v]),
   );
 
+/** The latest change about `object` (`launch 3 campaign`, …): how a publish that stopped part way
+ * learns what it may already have made. */
+async function lastChange(db, object) {
+  return await db.ma_changes.where({ object }).orderBy("id", "desc").first();
+}
+
 /** The object a change made or touched, from Meta's answer: its `id`, or a video's `video_id`. */
 const madeId = (response) => (response && (response.id || response.video_id)) || null;
 
@@ -35,6 +41,8 @@ function changeLog(db, { who = null, now = () => Date.now() } = {}) {
         object: change.object ?? null,
         who: change.who ?? who,
         request: slim(change.params),
+        before: change.before ?? null,
+        after: change.after ?? null,
         status: "sending",
         sent_at: iso(now()),
       });
@@ -55,4 +63,4 @@ function changeLog(db, { who = null, now = () => Date.now() } = {}) {
   };
 }
 
-module.exports = { changeLog, KEEP_CHARS };
+module.exports = { changeLog, lastChange, KEEP_CHARS };

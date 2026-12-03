@@ -27,6 +27,10 @@
 // - `launches.js`: the service `launches` (MA6): new campaigns, ad sets and ads as drafts, checked
 //   against the client's limits and the brief's landing page, and with Meta (`validate_only`, with
 //   previews); `targeting.js` searches Meta's interests and locations and estimates an audience.
+// - `publish.js` (MA7): approving a launch, publishing it paused (resuming a publish that stopped
+//   part way without making anything twice), turning it on, and Meta's review of its ads.
+// - `running.js` (MA7.5): pausing, resuming, budgets and ends of what runs, checked against the
+//   client's limits; `actions.js` holds the actions that call it and `publish.js`.
 
 "use strict";
 
@@ -40,6 +44,8 @@ module.exports = {
   // The Marketing module's tables (decision 5), read-only, admitted by the server only because
   // the saved settings name them.
   reads,
+  // Approving, turning on, and changes to what runs (MA7), for an admin and for triggers.
+  actions: (configuration) => require("./actions.js").actionsFor(configuration),
   services: {
     health: {
       description: "Checks each Meta connection's token daily, renews a person's, and lists the ad accounts, pages and datasets it reaches",
@@ -54,7 +60,7 @@ module.exports = {
       start: (ctx) => require("./media.js").start(ctx),
     },
     launches: {
-      description: "Checks each draft launch against its client's limits and its brief's landing page as it changes, checks it with Meta when asked (creating nothing), and answers targeting searches",
+      description: "Checks each draft launch against its client's limits and its brief's landing page as it changes, checks it with Meta when asked (creating nothing), publishes an approved launch paused, turns one on when an admin asks, watches Meta's review of its ads, and answers targeting searches",
       start: (ctx) => require("./launches.js").start(ctx),
     },
   },

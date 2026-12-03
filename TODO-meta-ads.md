@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA6 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts); MA7 next.**
+**Status: MA0–MA7 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes); MA8 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -285,25 +285,45 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA7 — Approval, publishing and changes
 
-- [ ] MA7.1 `ma_changes`: every write to Meta — who, which object, the request (without the token),
+- [x] MA7.1 `ma_changes`: every write to Meta — who, which object, the request (without the token),
   before and after, Meta's answer, and when. Written before the call, completed after.
   The table and its writer (`changes.js`) exist since MA5, whose uploads are the first writes; the
   `before` and `after` columns are there for MA7 to fill.
-- [ ] MA7.2 Approving a launch: an admin, or the client in the portal when the client's setting asks
+  Filled for a change to an object that exists (status, budget, end); `who` is the approver, the
+  admin who turned it on, the user or the trigger; `object` is the part of a launch it makes or the
+  Meta id it changes, indexed, which is how a publish that stopped learns what it made.
+- [x] MA7.2 Approving a launch: an admin, or the client in the portal when the client's setting asks
   for it (MA11). A change to an approved launch sends it back to draft.
-- [ ] MA7.3 Publishing: campaign, ad sets, creatives and ads created in that order, **all paused**,
+  The action `meta_ads_approve`, an admin's as themselves (the event's user, `role_id` 1); what was
+  approved is a fingerprint (`approved_version`). The client's approval and its setting come with
+  the client's users, in MA11.
+- [x] MA7.3 Publishing: campaign, ad sets, creatives and ads created in that order, **all paused**,
   each Meta id stored as soon as it is known, so a failure halfway resumes without making twice what
   exists. Media uploaded first (MA5).
-- [ ] MA7.4 Turning on: a separate step by a person, now or at a set time; the launch becomes live.
-- [ ] MA7.5 Changes to what runs: pause and resume, budget changes (with the warning that a change of
+  By the service `launches` (`publish.js`), following the approval: no separate person's step,
+  since nothing made paused spends. A write whose answer never came is looked for at Meta by name
+  and time before it is made again; a creative is made again (it runs nothing).
+- [x] MA7.4 Turning on: a separate step by a person, now or at a set time; the launch becomes live.
+  The action `meta_ads_turn_on`, an admin's; the client's limits are checked again first. A live
+  launch whose end has passed becomes `ended`.
+- [x] MA7.5 Changes to what runs: pause and resume, budget changes (with the warning that a change of
   more than 20% restarts Meta's learning), a new ad in an ad set, an end date. Each is a logged change,
   checked against the client's limits. Changing a running ad's text or media makes a new ad and
   pauses the old one, as Meta requires.
-- [ ] MA7.6 Ads Meta refuses: the reason shown on the launch, and an alert.
-- [ ] MA7.7 Actions for triggers: pause, resume and set budget, by Meta id, checked against the
+  `running.js` and four actions by Meta id. A new ad (or ad set) is added to the launch and approved,
+  and made paused; a changed ad's new ad runs in the old one's place in a live launch. A changed ad
+  set's targeting is not sent (a warning). The monthly limit counts the object's budgets and this
+  month's spend, not other campaigns' (MA9.2), as for launches.
+- [x] MA7.6 Ads Meta refuses: the reason shown on the launch, and an alert.
+  From the mirror's `ma_ads`, every five minutes: `refused_because` on the launch's ad and in the
+  launch's `refused`, and an `ad_refused` alert that ends by itself.
+- [x] MA7.7 Actions for triggers: pause, resume and set budget, by Meta id, checked against the
   limits and logged, so an application can react to its own rules.
-- [ ] MA7.8 Tests: a launch published in full, a failure after the ad sets resumed without
+  And set end. Logged as the trigger when no user ran it.
+- [x] MA7.8 Tests: a launch published in full, a failure after the ad sets resumed without
   duplicates, a budget change above a limit refused, a refused ad, nothing ever created active.
+  `test/publish.test.mjs`. That Meta finds a campaign it just made by name (`CONTAIN`) and gives
+  `created_time` as recorded is a hand check against a real ad account.
 
 # MA8 — Results next to spend
 

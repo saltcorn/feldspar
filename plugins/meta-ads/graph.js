@@ -544,7 +544,8 @@ const errorSummary = (e) => ({
  * or `{ ok: false, outcome: "refused" | "unknown", error }`, where "unknown" means no answer came
  * and the write may have been done. With no change log, a write is refused before Meta is called.
  *
- * opts: { validate_only, account, object (what it is about, for the log), who, host }
+ * opts: { validate_only, account, object (what it is about, for the log), who, before and after (what
+ * the object was and becomes, for a change to one that exists), host }
  */
 const write = async (method, path, params, cfg, opts = {}) => {
   const form = { ...(params || {}) };
@@ -565,6 +566,8 @@ const write = async (method, path, params, cfg, opts = {}) => {
     account: account ? actId(account) : null,
     object: opts.object ?? null,
     who: opts.who ?? null,
+    before: opts.before ?? null,
+    after: opts.after ?? null,
   });
   let response;
   try {

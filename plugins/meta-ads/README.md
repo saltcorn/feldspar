@@ -4,16 +4,16 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA6 of `TODO-meta-ads.md`) has its settings, the Marketing
+**Status: being built.** This version (MA7 of `TODO-meta-ads.md`) has its settings, the Marketing
 tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
 accounts, pages, Instagram accounts and datasets they reach, checked daily, a mirror of the
 campaigns, ad sets, ads and creatives of each client's ad accounts, the history of what each ad
 cost and did, by day, a library of pictures and films, which it uploads to an ad account when
 asked, and new campaigns built as drafts (launches), checked against the client's limits and, when
-asked, by Meta. Uploading media is the only thing it writes to Meta, and every write is in a change
-log; it creates no campaign or ad and spends nothing. What it will do next, in order: approve and
-publish launches (paused, turned on by a person), raise more alerts, put spend beside results, and
-give each client a portal of their own.
+asked, by Meta. An admin approves a launch, which is then made at Meta paused, and turns it on;
+what runs can be paused, resumed, given a new budget or end, within the client's limits, by a
+person or by a trigger. Every write to Meta is in a change log. What it will do next, in order:
+put spend beside results, raise more alerts, and give each client a portal of their own.
 
 This version needs Feldspar 0.1.8 or later, whose module file reads take `{ offset, length }`, so a
 film is read a part at a time.
@@ -285,8 +285,8 @@ and is never uploaded. When a file is chosen for an ad (the launch builder, MA6)
 none of the ad's placements is refused there, and one that fits some is a warning naming the others
 (Advantage+ placements are all of them).
 
-**Uploading.** Add a row to `ma_media_uploads` with the file and the ad account (publishing a launch
-will do this itself, MA7). The file must have passed its checks and be the account's client's, or
+**Uploading.** Add a row to `ma_media_uploads` with the file and the ad account (checking or publishing a
+launch does this itself). The file must have passed its checks and be the account's client's, or
 the agency's own. A **picture** goes to `/act_<id>/adimages` and is ready at once with its hash. A
 **film** goes by Meta's chunked upload to `/act_<id>/advideos` on `graph-video.facebook.com`: a
 session is started, the parts Meta asks for are sent (sixteen a pass, so other uploads go on), and
@@ -326,8 +326,8 @@ when the mirror reads the creative, when an upload becomes ready, and when an im
 ## Launches
 
 A **launch** is a new campaign with its ad sets and ads, made as a draft in the module's tables
-(Data → Tables until the agency's screens, MA11). Nothing of it is sent to Meta to run until a person
-approves it and it is published, paused, and then turned on (MA7, next).
+(Data → Tables until the agency's screens, MA11). Nothing of it is sent to Meta to run until an admin
+approves it and it is published, paused, and then turned on (see Approving, publishing and changes).
 
 | table | what a row is |
 |---|---|
@@ -408,6 +408,68 @@ What publishing will send is built by the same functions the check uses (`campai
 One picture or film with one text of each kind is a plain link ad; more is an asset feed for Meta to
 combine (`optimization_type: DEGREES_OF_FREEDOM`).
 
+## Approving, publishing and changes
+
+Three steps take a launch from draft to running, and the first and last are an admin's, as
+themselves. Until the agency's screens (MA11), they are **actions**: run them from a trigger an admin
+runs (a button on Launches, say), with `{ "launch": <id> }` or on the launch's row.
+
+| action | what it does |
+|---|---|
+| `meta_ads_approve` (Approve launch) | Approves a launch as the signed-in admin. The module's checks run again: an error, or a brief whose landing page is not published, refuses it. The launch becomes `approved`, and the admin and a fingerprint of what they approved are kept (`approved_by`, `approved_by_email`, `approved_version`). **A change to the launch, its ad sets or ads afterwards sends it back to draft**, to be approved again. |
+| `meta_ads_turn_on` (Turn on launch) | Turns a published launch on, as the signed-in admin, now or at a time (`{ "launch", "at" }`). |
+| `meta_ads_pause`, `meta_ads_resume` | Pause or resume a campaign, ad set or ad, by its Meta id (`{ "meta_id" }`). |
+| `meta_ads_set_budget` | A campaign's or ad set's daily or lifetime budget, in cents (`{ "meta_id", "daily_budget" }`). A change of more than 20% answers a warning: Meta's learning starts again. A daily budget does not become a lifetime one, or the other way. |
+| `meta_ads_set_end` | When an ad set stops, or each ad set of a campaign (`{ "meta_id", "end_time" }`). |
+
+Approving and turning on refuse anyone who is not an admin, and a trigger with no signed-in user
+(a schedule). The other four are also for triggers of an application's own rules: they run as the
+trigger runs, and the change log names the user, or the trigger.
+
+**Publishing**, by the service **launches**, follows the approval within seconds: the launch's
+pictures and films at the ad account first (the media service uploads them), then the campaign, the
+ad sets, and each ad's creative and ad, in that order, **all `PAUSED`**. The launch is `publishing`,
+then `published`. Each Meta id is written on its row (`meta_id`, and an ad's `creative_meta_id`) as
+soon as Meta answers, so a publish that stops part way goes on from there:
+
+- Meta asks to wait (its rate limit), or no answer comes: the service tries again five minutes later.
+  A write whose answer never came may have been made: the change log says `unknown`, and before
+  making that campaign, ad set or ad again, the service asks its parent for one of that name made
+  since. A creative is made again (a creative alone runs nothing).
+- Meta refuses something: the launch has `failed`, Meta's objection is on the row it concerns
+  (`meta_problems`), the approval is taken back, and an alert is raised. Fix it and approve again;
+  what is at Meta already is not made again.
+
+**Turning on** checks the client's limits again (what has been spent may have grown since the
+approval), then sets the ads, the ad sets and last the campaign `ACTIVE`, each a change in the log.
+The launch is `live`, and `ended` once its end has passed.
+
+**A launch at Meta** can still change. New ad sets and ads, and an ad whose text, media, page or
+landing address changed, are listed as a warning on the launch until an admin approves them; they are
+then made paused. A changed ad becomes a new ad (Meta does not change a creative), and the old one
+is paused; in a live launch the new ad is turned on in the old one's place. New ad sets and ads of a
+live launch wait to be resumed. A change to an ad set's targeting or goal once it is at Meta is not
+sent (a warning says so): change its budget and end with the actions, or make a new ad set.
+A new ad set is checked against the client's daily limit, and against the monthly limit with what
+has been spent.
+
+**What runs** is checked against the client's limits before anything that could spend more: resuming
+(the budget it spends from: its ad set's or campaign's), a new budget, and a new end (a lifetime
+budget then has fewer days). The limits are the same as a launch's: the daily budget limit for one
+campaign or ad set, and the most these budgets could spend in each month with what the client's
+accounts have spent this month. An object is found by its Meta id in the mirror, or in a launch for
+one the mirror has not read yet; the mirror's row and the launch's are changed with it.
+
+**Ads Meta refuses.** Every five minutes the service reads Meta's review of each published launch's
+ads from the mirror (`ma_ads`, read by the sync service): a refused ad's reason is written on its row
+(`review_status`, `refused_because`) and the launch's `refused`, and raised as an alert
+(`ad_refused`), which ends by itself when the ad is no longer refused.
+
+**The change log** (`ma_changes`) has every write: what it is about (`launch 3 ad set 5`, or a Meta
+id), who it was for (the admin who approved or turned on, a user, a trigger), the request without
+the token, what the object was before and is after for a change to one that exists, Meta's answer,
+and when.
+
 ## The Graph API version
 
 One version, pinned in `settings.js` (`API_VERSION`): **`v27.0`**, introduced by Meta on 4 November
@@ -416,9 +478,10 @@ years, so it ends no earlier than **November 2028**; move to a newer one before 
 section. The Visits module's Conversions API calls are pinned to the same version.
 
 A setting can name another version, but leave it at the default unless this README says a newer one is
-supported. Two v27.0 changes matter for ads made later by this module (MA7): new ads made through
-`/act_<id>/ads` and `/adcreatives` get Meta's *product showcase* on by default, and new sales ad sets
-that target devices get *device expansion* on unless told otherwise.
+supported. Two v27.0 changes matter for the ads this module publishes: new ads made through
+`/act_<id>/ads` and `/adcreatives` get Meta's *product showcase* on by default (the module does not
+turn it off; whether it shows on a launch's ads is a hand check), and new sales ad sets that target
+devices get *device expansion* on unless told otherwise (a launch's ad sets target no devices).
 
 ## The Graph API client
 
@@ -473,7 +536,7 @@ from recorded routes and fails a test that sends what Meta would refuse (a path 
 version, a token in an address, a call signed wrongly, a token sent to a preview page). v1's `api`,
 `common` and `media` tests are `test/api.test.mjs`, `test/common.test.mjs` and `test/media.test.mjs`.
 The services' tests (`test/connections.test.mjs`, `test/sync.test.mjs`, `test/insights.test.mjs`,
-`test/library.test.mjs`, `test/launches.test.mjs`) run against the fake Graph server and an in-memory copy of the module's
+`test/library.test.mjs`, `test/launches.test.mjs`, `test/publish.test.mjs`) run against the fake Graph server and an in-memory copy of the module's
 tables (`test/fake-db.mjs`); the media library's also against an in-memory file store
 (`test/fake-files.mjs`), with pictures and films made byte by byte (`test/media-files.mjs`).
 `test/checks.test.mjs` tests what a file is and Meta's specifications.
