@@ -34,6 +34,7 @@ const { settingsOf } = require("./settings.js");
 const { BREAKDOWNS, EVENTS } = require("./tables.js");
 const { STATUSES } = require("./sync.js");
 const { stable, byMetaId } = require("./common.js");
+const { markDays } = require("./daily.js");
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -291,11 +292,14 @@ async function writePage(db, acct, read, rows, job, now) {
   }
 
   const unchanged = [];
+  // The days whose figures changed, for the results next to spend (MA8) to build again.
+  const changedDays = new Set();
   for (const v of values) {
     const row = have.get(`${v[period]}|${key(v)}`);
     if (!row) {
       await db[table].insert({ ...v, read_at });
       job.counts.new += 1;
+      changedDays.add(v[period]);
       continue;
     }
     const same = Object.keys(v).every((k) => k === period || (typeof v[k] === "object" && v[k] !== null ? stable(parsed(row[k])) === stable(v[k]) : (row[k] ?? null) === v[k]));
@@ -303,8 +307,10 @@ async function writePage(db, acct, read, rows, job, now) {
     else {
       await db[table].where({ id: row.id }).update({ ...v, read_at });
       job.counts.changed += 1;
+      changedDays.add(v[period]);
     }
   }
+  if (!read.breakdown && changedDays.size) await markDays(db, changedDays);
   for (let i = 0; i < unchanged.length; i += ROWS) await db[table].where({ id: { in: unchanged.slice(i, i + ROWS) } }).update({ read_at });
   job.counts.read += values.length;
 }
@@ -319,6 +325,7 @@ async function forget(db, acct, read, job) {
     if (!rows.length) return;
     await db[table].where({ id: { in: rows.map((r) => r.id) } }).delete();
     job.counts.removed += rows.length;
+    if (!read.breakdown) await markDays(db, rows.map((r) => asDay(r.day)));
     if (rows.length < ROWS) return;
   }
 }

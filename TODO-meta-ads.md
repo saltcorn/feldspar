@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA7 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes); MA8 next.**
+**Status: MA0–MA8 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend); MA9 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -327,15 +327,25 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA8 — Results next to spend
 
-- [ ] MA8.1 `ma_daily`: per client, campaign, ad set and ad and day, spend from `ma_insights` and
+- [x] MA8.1 `ma_daily`: per client, campaign, ad set and ad and day, spend from `ma_insights` and
   visits, conversions and revenue from `mk_results` (read through `reads`), written by the sync
   service. Plain columns, so the Analytics UI's datasets and the portal read it without joins.
-- [ ] MA8.2 Cost per conversion and return on ad spend by week and month, by Visits' count and by
+  One row per ad and day, its client, account, campaign and ad set as columns (`daily.js`). Only
+  Visits' `meta` rows with an ad id; revenue in another currency in `revenue_other`; an ad the
+  mirror lacks gets a row with no spend (`in_mirror` off). A day is built again when the history
+  changes it or Visits' results for it are fetched again or deleted (`ma_daily_days`).
+- [x] MA8.2 Cost per conversion and return on ad spend by week and month, by Visits' count and by
   Meta's own, side by side, with the docs explaining why they differ (consent, attribution windows,
   view-through).
-- [ ] MA8.3 Landing pages: which brief and page each ad sends to, and its status on the property.
-- [ ] MA8.4 Tests: a join on ad and day, an ad with no visits, visits from an ad the mirror does not
+  `ma_periods`, at client, campaign, ad set and ad level, a row per currency. Meta's count is
+  purchases, leads and registrations. The README also names several ads and what a conversion is.
+- [x] MA8.3 Landing pages: which brief and page each ad sends to, and its status on the property.
+  `ma_landing_pages`, hourly, for ads not archived or deleted; the brief through the launch, the
+  brief's ad ids, or its live address; a `problem` for a running ad whose page is not live. The
+  alert for it is MA9.2's.
+- [x] MA8.4 Tests: a join on ad and day, an ad with no visits, visits from an ad the mirror does not
   have, two currencies.
+  `test/daily.test.mjs`, with the periods, each way a day is built again, and the landing pages.
 
 # MA9 — Guidance: rules and alerts
 

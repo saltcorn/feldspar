@@ -2,6 +2,38 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: results next to spend (TODO-meta-ads MA8)
+
+On the `meta-ads` branch only, and moved with the module (MA13). No core change: four new tables
+declared by the module, which `sc-module::tables` creates on the next load.
+
+- **By day (MA8.1).** `ma_daily`: one row per ad and day, with its client, ad account, campaign and
+  ad set as ids and names, Meta's spend, impressions, clicks and own count of conversions
+  (purchases, leads, registrations) with their value, beside Visits' visits, visitors, conversions
+  and revenue from the Marketing module's `mk_results` (read through `reads`). Joined on the ad id
+  and the day as each gives it (the ad account's day for Meta, UTC for Visits); only Visits' rows of
+  the platform `meta` with an ad id count, so merged "other" groups are left out. Revenue in
+  another currency than the ad's is kept in `revenue_other`, never added. An ad Visits names that the
+  mirror does not have gets a row with no spend (`in_mirror` off), filled in once the mirror has it.
+  Written by the service `sync` after each pass of the history (`daily.js`).
+- **Which days are built.** A day is built again only when its figures change, newest first, 20 a
+  pass: the history marks the days whose rows it inserts, changes or deletes; Visits' results are
+  read by row id (the Marketing module replaces a day by deleting and inserting), and a day whose
+  results were only deleted is found by a daily count; hourly, the days of an ad the mirror learnt
+  of and of an account given another client; the first time, every day of the history.
+  `ma_daily_days` is that record.
+- **By week and month (MA8.2).** `ma_periods`: each client, campaign, ad set and ad, by week (from
+  Monday) and calendar month, one row per currency, with the cost per conversion and the return on
+  ad spend by Visits' count and by Meta's side by side. The README explains why they differ
+  (consent, attribution windows, view-through, several ads, what a conversion is).
+- **Landing pages (MA8.3).** `ma_landing_pages`: for each ad Meta still has, the address it sends
+  people to, its brief (through the launch that made it, the brief's ad ids, or its live address),
+  property, application and status there, with a problem when an ad runs to a page that is not
+  published, retired, refused or past its last day. Alerts for it are MA9's.
+- **Tests (MA8.4).** `test/daily.test.mjs`: the join on ad and day, an ad with no visits, visits
+  from an ad the mirror does not have, two currencies, the periods' costs and returns, each way a day
+  is built again, no results table, and the landing pages.
+
 ## Meta ads: approval, publishing and changes (TODO-meta-ads MA7)
 
 On the `meta-ads` branch only, and moved with the module (MA13). No core change: new nullable

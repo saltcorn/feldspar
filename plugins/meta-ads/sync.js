@@ -25,7 +25,8 @@
 // (while the service runs; after a restart, from the start). Writing a page twice changes nothing.
 //
 // After each pass of the mirror, the same service reads the performance history of the accounts it
-// has mirrored (`insights.js`, MA4).
+// has mirrored (`insights.js`, MA4), and then puts spend beside the Marketing module's results, by
+// day, week and month, and follows the ads' landing pages (`daily.js`, MA8).
 
 "use strict";
 
@@ -500,6 +501,7 @@ async function sweep(db, context, now = Date.now()) {
 async function start(ctx, extra) {
   // Not at the top: the history reads the mirror's statuses from this file.
   const insights = require("./insights.js");
+  const daily = require("./daily.js");
   let timer = null;
   let stopped = false;
   let running = false;
@@ -525,6 +527,12 @@ async function start(ctx, extra) {
       if (!stopped) more = (await insights.sweep(ctx.db, context)).more || more;
     } catch (e) {
       ctx.log.error(`meta-ads: results: ${(e && e.message) || e}`);
+    }
+    // Spend beside Visits' results, by day, week and month, and the ads' landing pages (MA8).
+    try {
+      if (!stopped) more = (await daily.sweep(ctx.db, context, context.extra.now ? context.extra.now() : Date.now())).more || more;
+    } catch (e) {
+      ctx.log.error(`meta-ads: results next to spend: ${(e && e.message) || e}`);
     }
     running = false;
     schedule(more || again ? SOON_MS : INTERVAL_MS);

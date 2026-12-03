@@ -20,6 +20,9 @@
 //   account with a client, mirrored in tables, with what Meta no longer has marked so.
 // - `insights.js`: the performance history (MA4), read by the same service: what each ad cost and
 //   did by day, and by week split by audience, placement and device.
+// - `daily.js`: results next to spend (MA8), written by the same service: each ad's spend beside
+//   the visits, conversions and revenue the Marketing module's results count from it, by day, week
+//   and month, and the brief and landing page each ad sends people to.
 // - `media.js`: the service `media` (MA5): the media library's pictures and films checked
 //   (`probe.js` says what a file is, `checks.js` holds Meta's specifications), uploaded to ad
 //   accounts, followed through Meta's processing, and brought in from accounts and briefs.
@@ -52,7 +55,7 @@ module.exports = {
       start: (ctx) => require("./connections.js").start(ctx),
     },
     sync: {
-      description: "Keeps the campaigns, ad sets, ads and creatives of each ad account with a client in tables (changes every quarter of an hour, everything daily), and what each ad cost and did by day",
+      description: "Keeps the campaigns, ad sets, ads and creatives of each ad account with a client in tables (changes every quarter of an hour, everything daily), what each ad cost and did by day, that beside the visits and sales the Marketing module counted from each ad, by day, week and month, and the landing page each ad sends people to",
       start: (ctx) => require("./sync.js").start(ctx),
     },
     media: {

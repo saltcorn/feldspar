@@ -2,7 +2,7 @@
   "name": "@feldspar/meta-ads",
   "language": "javascript",
   "title": "Meta ads",
-  "description": "For an agency running Facebook and Instagram ads for its clients, from the instance it runs its ads from. Being built: so far it connects to the agency's Meta business, lists the ad accounts, pages and datasets it reaches, watches over the tokens and accounts, keeps the campaigns and ads of each client's accounts in tables, keeps what each ad cost and did, by day, and keeps a library of pictures and films for ads, which it uploads to an ad account when asked. It builds new campaigns and ads as drafts, checked against each client's limits and with Meta; an admin approves one, which is made at Meta paused, and turns it on. What runs can be paused, resumed, and given a new budget or end, within the client's limits.",
+  "description": "For an agency running Facebook and Instagram ads for its clients, from the instance it runs its ads from. Being built: so far it connects to the agency's Meta business, lists the ad accounts, pages and datasets it reaches, watches over the tokens and accounts, keeps the campaigns and ads of each client's accounts in tables, keeps what each ad cost and did, by day, and keeps a library of pictures and films for ads, which it uploads to an ad account when asked. It builds new campaigns and ads as drafts, checked against each client's limits and with Meta; an admin approves one, which is made at Meta paused, and turns it on. What runs can be paused, resumed, and given a new budget or end, within the client's limits. Each ad's spend is put beside the visits, conversions and revenue Visits counted from it, by day, week and month, with the brief and landing page it sends people to.",
   "supplies": [
     "Settings for the agency's own Meta app (its app id and app secret, kept secret) and the Graph API version every call uses (v27.0).",
     "Five tables, readable by admins only: ma_clients (the agency's clients, with their spending limits), ma_connections (Meta access tokens, kept secret), ma_accounts (the ad accounts they reach), ma_assets (the Facebook pages, Instagram accounts and datasets they reach) and ma_alerts (what needs a person's attention).",
@@ -18,7 +18,8 @@
     "A service, launches, that checks each draft as it changes: the client's daily and monthly limits, the ad account's currency, the schedule, a sales or leads ad set without its dataset, each picture or film against its placements, and a brief whose landing page is not published yet, which holds the launch at draft. Ticking Check with Meta sends the campaign and creatives to Meta with validate_only, which creates nothing, estimates each ad set's audience, writes Meta's objections on the rows they concern and makes previews of each ad in each placement. The launch's pictures and films are uploaded to the ad account for it.",
     "Approving and publishing: the action meta_ads_approve (an admin's, as themselves; a launch with an error, or whose brief is not published, is refused) approves a launch, and the service launches makes it at Meta, paused: the campaign, its ad sets, and each ad's creative and ad, each Meta id kept as soon as Meta answers, so a publish that stops part way goes on without making anything twice. A change after approval sends it back to draft. Meta's refusal is written on the row it concerns and raised as an alert. The action meta_ads_turn_on (an admin's) turns a published launch on, now or at a time, after checking the client's limits again. Ads Meta's review refuses are written on the launch and raised as alerts.",
     "Actions for people and triggers, by Meta id: meta_ads_pause, meta_ads_resume, meta_ads_set_budget (warning when a change of more than 20% restarts Meta's learning) and meta_ads_set_end. Resuming, a new budget and a new end are refused when they would pass the client's daily or monthly limits. A launch at Meta can get new ad sets and ads, approved and made paused; an ad whose text or media changed becomes a new ad, and the old one is paused.",
-    "Read-only access to three tables of the Marketing module, named in its settings (mk_results, mk_briefs and mk_properties), so that an ad's cost can later be put beside the visits and sales it brought. Install Marketing first, and save this module's settings once so it may read them."
+    "Results next to spend, written by the service sync: ma_daily (each ad's spend and Meta's count of its conversions beside the visits, conversions and revenue Visits counted from it, one row per ad and day, joined on the ad id and the day, with the client, campaign and ad set as plain columns), ma_periods (the same by week and month for each client, campaign, ad set and ad, with the cost per conversion and the return on ad spend by Visits' count and by Meta's, side by side, a row per currency), ma_landing_pages (the brief and page each ad sends people to and its status on the property, with a problem when an ad runs to a page that is not published, retired, refused or past its last day) and ma_daily_days (which days are to be built again).",
+    "Read-only access to three tables of the Marketing module, named in its settings (mk_results, mk_briefs and mk_properties): the visits and sales its properties counted from each ad, and the briefs whose landing pages the ads send people to. Install Marketing first, and save this module's settings once so it may read them."
   ],
   "installs": [],
   "permissions": {
@@ -44,6 +45,10 @@
     "ma_ads",
     "ma_insights",
     "ma_insights_breakdowns",
+    "ma_daily",
+    "ma_daily_days",
+    "ma_periods",
+    "ma_landing_pages",
     "ma_launches",
     "ma_launch_adsets",
     "ma_launch_ads",

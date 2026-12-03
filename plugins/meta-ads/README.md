@@ -4,7 +4,7 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA7 of `TODO-meta-ads.md`) has its settings, the Marketing
+**Status: being built.** This version (MA8 of `TODO-meta-ads.md`) has its settings, the Marketing
 tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
 accounts, pages, Instagram accounts and datasets they reach, checked daily, a mirror of the
 campaigns, ad sets, ads and creatives of each client's ad accounts, the history of what each ad
@@ -12,8 +12,10 @@ cost and did, by day, a library of pictures and films, which it uploads to an ad
 asked, and new campaigns built as drafts (launches), checked against the client's limits and, when
 asked, by Meta. An admin approves a launch, which is then made at Meta paused, and turns it on;
 what runs can be paused, resumed, given a new budget or end, within the client's limits, by a
-person or by a trigger. Every write to Meta is in a change log. What it will do next, in order:
-put spend beside results, raise more alerts, and give each client a portal of their own.
+person or by a trigger. Every write to Meta is in a change log. Each ad's spend is put beside the
+visits, conversions and revenue the clients' sites counted from it, by day, week and month, with
+the landing page it sends people to. What it will do next, in order: raise more alerts, and give
+each client a portal of their own.
 
 This version needs Feldspar 0.1.8 or later, whose module file reads take `{ offset, length }`, so a
 film is read a part at a time.
@@ -470,6 +472,72 @@ id), who it was for (the admin who approved or turned on, a user, a trigger), th
 the token, what the object was before and is after for a change to one that exists, Meta's answer,
 and when.
 
+## Results next to spend
+
+The service **sync** also puts what each ad cost beside what its visitors did on the landing pages,
+as the clients' sites counted them (Visits, through the Marketing module's `mk_results`), in tables
+with plain columns, so a dataset of the Analytics UI, and later the client portal, reads them without
+a join:
+
+| table | what a row is |
+|---|---|
+| `ma_daily` | one ad on one day: its client, ad account, campaign and ad set (ids and names); spend, impressions and clicks; Meta's own count of conversions (purchases, leads and registrations) and their value; and Visits' visits, visitors, conversions and revenue |
+| `ma_periods` | one client, campaign, ad set or ad (`level`) in one week (from Monday) or calendar month (`period`), in one currency: the same added up, with the **cost per conversion** and the **return on ad spend** by Visits' count (`cost_per_conversion`, `roas`) and by Meta's (`meta_cost_per_conversion`, `meta_roas`), side by side |
+| `ma_landing_pages` | one ad Meta still has (not archived or deleted): the address it sends people to, the brief that page is of, the property and application, and the brief's status there |
+
+**The join** is on the ad id and the day. Visits knows the ad from the URL tags every creative the
+module makes has (`utm_content={{ad.id}}`), so only its rows of the platform `meta` with an ad id are
+used. Visits merges a group of fewer visitors than the link's smallest group into "other", which
+names no ad: those visits are in neither count here. An ad Visits names that the mirror does not
+have (made outside the connected accounts, or before the mirror) gets a row of its own, with no
+spend and `in_mirror` off; once the mirror has it, its days are built again within the hour.
+
+**Days.** Meta's day is the ad account's; Visits' is UTC. A day's row puts the two side by side as
+each counts it, so a single day can be off by the hours between them: compare over weeks and months
+(`ma_periods`), where it does not matter.
+
+**Currencies.** A row is in its ad account's currency. Revenue in another currency (a shop selling
+in two) is in `revenue_other`, by currency, and never added to `revenue`; the return on ad spend is
+of revenue in the spend's currency only. `ma_periods` has a row per currency, so a client with ad
+accounts in two currencies has two.
+
+**Why Visits' count and Meta's differ.** They count different things, and neither is wrong:
+
+- **Consent.** Visits counts every visit, but a conversion by a visitor who has not allowed
+  advertising is not linked to an ad, and is not sent to Meta either (`docs/tutorial-visits.md` §3).
+  Meta adds conversions it models for what it cannot see; Visits does not. A visitor counted
+  without a cookie is someone new each day, so their conversion on a later day is not linked to the
+  ad's visit.
+- **Attribution windows.** Meta counts a conversion for an ad if it came within the ad set's
+  attribution window (by default 7 days after a click and 1 day after a view), on the day of the
+  click or view. Visits counts a conversion on the day of the visit it came from, for the ad of that
+  visit (the last ad click).
+- **View-through.** Meta counts conversions of people who saw an ad and did not click it; Visits
+  only sees people who came to the page.
+- **Several ads.** A person who clicked two ads is counted by Meta for each that it attributes the
+  conversion to; Visits counts the conversion once, for the last one.
+- **What a conversion is.** Meta's count here is purchases, leads and registrations; Visits' is each
+  goal the site counts as a conversion.
+
+Expect Meta's count to be the higher. The cost per conversion that matters for the client's target
+(`target_cost_per_result`) is the one the agency and client agree on; both are kept.
+
+**Landing pages.** Each ad's brief is found through the launch that made it, else the ad ids on the
+brief (`mk_briefs.ads`), else the brief's live address being the ad's. An ad that runs to a page that
+is not published, is retired or refused, or is past its last day has a `problem`; an alert for it is
+MA9's.
+
+**When it is built.** A day is built again when its figures change, newest first, a few at a time:
+when the history writes a changed day (hourly for yesterday and today, daily for the last 28 days),
+when the Marketing module fetches a day's results again (it replaces them, every six hours), and,
+daily, a day whose results were only deleted. The first time, every day of the history is built.
+Weeks and months are added up again after their days. `ma_daily_days` is the module's own record of
+which days are to be built. Without the Marketing module's results table (not installed, or the
+setting not saved), the tables have spend alone, and Visits' columns are empty.
+
+Rows are written by the service: change nothing in these tables by hand, since the next build
+replaces it.
+
 ## The Graph API version
 
 One version, pinned in `settings.js` (`API_VERSION`): **`v27.0`**, introduced by Meta on 4 November
@@ -536,7 +604,8 @@ from recorded routes and fails a test that sends what Meta would refuse (a path 
 version, a token in an address, a call signed wrongly, a token sent to a preview page). v1's `api`,
 `common` and `media` tests are `test/api.test.mjs`, `test/common.test.mjs` and `test/media.test.mjs`.
 The services' tests (`test/connections.test.mjs`, `test/sync.test.mjs`, `test/insights.test.mjs`,
-`test/library.test.mjs`, `test/launches.test.mjs`, `test/publish.test.mjs`) run against the fake Graph server and an in-memory copy of the module's
-tables (`test/fake-db.mjs`); the media library's also against an in-memory file store
+`test/library.test.mjs`, `test/launches.test.mjs`, `test/publish.test.mjs`) run against the fake
+Graph server and an in-memory copy of the module's tables (`test/fake-db.mjs`);
+`test/daily.test.mjs` (results next to spend) against the in-memory tables alone; the media library's also against an in-memory file store
 (`test/fake-files.mjs`), with pictures and films made byte by byte (`test/media-files.mjs`).
 `test/checks.test.mjs` tests what a file is and Meta's specifications.
