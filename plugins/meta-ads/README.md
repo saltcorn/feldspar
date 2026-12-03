@@ -4,11 +4,12 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA1 of `TODO-meta-ads.md`) has its settings, the Marketing
-tables it reads, and the Graph API client the later parts will use. It has no tables and no services,
-and makes no calls to Meta of its own. What it will do, in order: connect the clients' ad accounts,
-keep a history of their campaigns and spend, hold pictures and films, build campaigns as drafts a
-person approves before anything is spent, raise alerts, put spend beside results, and give each
+**Status: being built.** This version (MA2 of `TODO-meta-ads.md`) has its settings, the Marketing
+tables it reads, the Graph API client, and its first tables and service: the agency's clients, its
+connections to Meta, and the ad accounts, pages, Instagram accounts and datasets they reach, checked
+daily. It only reads from Meta; it creates and changes nothing there. What it will do next, in order:
+keep a history of the campaigns and spend, hold pictures and films, build campaigns as drafts a
+person approves before anything is spent, raise more alerts, put spend beside results, and give each
 client a portal of their own.
 
 It is developed as a bundled module and will move to its own repository; it imports nothing from
@@ -43,8 +44,92 @@ the Feldspar repository.
 The two addresses take `https://` hosts, or `http://` to this machine (a test's fake Graph server);
 anything else is refused.
 
-The agency brings its own Meta app; its access tokens (system user tokens of the agency's business)
-are added per client in a later version.
+The agency brings its own Meta app; its access tokens are connections (below).
+
+## Setting up Meta
+
+The module works through the agency's own Meta business and app. Once, before the first connection:
+
+1. **A business.** The agency's Business portfolio (business.facebook.com), with **business
+   verification** done (Business settings → Security centre).
+2. **Partner access to each client.** In the *client's* business, the client adds the agency's
+   business as a partner (Business settings → Partners → Add → "Give a partner access to your
+   assets") and shares its ad accounts, Facebook pages, Instagram accounts and datasets with it.
+   The ad account role must be one that may manage campaigns (not only view performance) for the
+   module to publish later. Assets the agency's business owns itself need no partner step.
+3. **An app.** A *Business* type app in developers.facebook.com, owned by the agency's business,
+   with the *Marketing API* product. Its app id and secret go in this module's settings. Turn on
+   *Require App Secret* in its advanced settings.
+4. **A system user.** Business settings → Users → System users → Add, an *admin* system user. Assign
+   it the ad accounts (with *Manage campaigns*), pages and datasets, including the clients' shared
+   ones, and the app. Generate its token for the app with the permissions `ads_management`,
+   `ads_read`, `business_management`, `pages_read_engagement` and `pages_show_list`, and choose
+   "never" for when it ends.
+5. **Advanced Access.** An app has Standard Access to start with, which is enough for the
+   business's own accounts at low volume. Managing accounts the app's business does not own, at an
+   agency's volume, needs **Advanced Access** for the five permissions above, asked for in App Review
+   (developers.facebook.com → the app → App Review → Permissions and features). Meta asks what the
+   app does with each and wants business verification first.
+
+### Which token
+
+- **A system user token** (step 4) is the one to use. It belongs to the business, not to a person; it
+  does not end; and it keeps working when a member of staff leaves. The module still watches when
+  its *data access* ends, as Meta reports it.
+- **A person's token** (a user token, from the Graph API Explorer or a login) also works, for trying
+  things out. A short-lived one is exchanged for a long-lived one (60 days) as soon as it is added, and
+  again in its last ten days. Meta may refuse to extend it further, and its data access ends after 90
+  days unless the person signs in to the app again; the module raises an alert a week (data access:
+  two weeks) before either ends.
+
+A page token or an app token is refused.
+
+## Clients and connections
+
+Five tables, readable and writable by admins only (Data → Tables) until the agency's own screens
+arrive (MA11):
+
+| table | what a row is |
+|---|---|
+| `ma_clients` | a client of the agency: name, contact, the currency of its limits, a monthly spend limit, a daily budget limit and a target cost per result (all in cents), notes |
+| `ma_connections` | one Meta access token (kept secret), and what Meta says about it: whose it is (*system user* or *user*), its permissions, when it and its data access end, when it was last checked and listed, and its problem |
+| `ma_accounts` | an ad account a connection reaches: its id, name, client, connection, currency, time zone, status and why it is disabled, its spend cap and amount spent (cents), its business |
+| `ma_assets` | a Facebook page, Instagram account or dataset a connection reaches: kind, id, name, client, connection, and for a page whether the token may read its posts (boosting one needs that) |
+| `ma_alerts` | what needs a person's attention: its kind, what it is about, what was seen, when; it ends by itself when the problem goes, and can be dismissed |
+
+**Adding a connection.** Add a row to `ma_connections` with a name and the token. Within seconds the
+service **health** checks the token and lists what it reaches:
+
+- the ad accounts of the token's user (`/me/adaccounts`) and of each business it is in, owned and
+  client (`owned_ad_accounts`, `client_ad_accounts`);
+- the pages the token's user may act for (`/me/accounts`) and the business's owned and client pages,
+  with the Instagram account linked to each page;
+- for each ad account, its datasets (`adspixels`, the ones its ad sets may optimise for) and its
+  Instagram accounts.
+
+Each becomes a row **without a client**. Give each one its client; the module leaves an account with
+no client alone. Discovery never changes a client once given. A page reads its posts when the
+token's user acts for it and the token has `pages_read_engagement`.
+
+**Every day after that**, and at once when its token is changed or *Look again* is ticked, the
+service checks each enabled connection again and writes what it finds on the row it concerns, as
+`problem`, with an alert:
+
+| alert kind | when |
+|---|---|
+| `token_invalid` | Meta no longer accepts the token (it ended, was revoked, or is for another app); nothing more is asked of Meta with it |
+| `token_scopes` | the token lacks one of the five permissions; without `ads_management` it can read but not publish |
+| `token_ending`, `data_access_ending` | the token ends within a week, or its data access within two weeks |
+| `lists_refused` | Meta would not give one of the lists (a missing permission, a business that removed access) |
+| `account_status` | an ad account is not active: disabled (with Meta's reason), or unsettled or in its grace period, which means a payment failed |
+| `unreachable` | an account, page, Instagram account or dataset the connection reached before and no longer does |
+
+Something counts as no longer reached only when every list it could have been in was read: a list
+Meta refused leaves its rows as they were. A row another connection still reaches keeps that
+connection. An alert is raised once while it is open, ends by itself (`resolved_at`) when the
+problem goes, and is raised again if it comes back after being dismissed. Meta being unreachable or
+asking to wait is not a problem of the token: the connection says *could not check it* and is tried
+again after a quarter of an hour.
 
 ## The Graph API version
 
@@ -106,3 +191,5 @@ No test calls Meta: the tests run against a fake Graph server (`test/fake-graph.
 from recorded routes and fails a test that sends what Meta would refuse (a path outside the pinned
 version, a token in an address, a call signed wrongly, a token sent to a preview page). v1's `api`,
 `common` and `media` tests are `test/api.test.mjs`, `test/common.test.mjs` and `test/media.test.mjs`.
+The service's tests (`test/connections.test.mjs`) run against the fake Graph server and an in-memory
+copy of the module's tables (`test/fake-db.mjs`).

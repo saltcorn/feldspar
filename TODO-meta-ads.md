@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0 and MA1 done (the empty module, the Graph client); MA2 next.**
+**Status: MA0, MA1 and MA2 done (the empty module, the Graph client, clients and connections); MA3 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -152,22 +152,26 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA2 — Clients, connections and accounts
 
-- [ ] MA2.1 Tables: `ma_clients` (name, contact, monthly spend limit, daily budget limit, target cost
+- [x] MA2.1 Tables: `ma_clients` (name, contact, monthly spend limit, daily budget limit, target cost
   per result, currency, notes), `ma_connections` (name, token as a secret, the system user it belongs
   to, scopes, expires at, data access expires at, last checked, problem), `ma_accounts` (Meta id,
   name, client, connection, currency, time zone, status, disable reason, spend cap, amount spent,
   business), `ma_assets` (pages, Instagram accounts and datasets: kind, Meta id, name, client,
-  connection, and for a page whether the token can read its posts).
-- [ ] MA2.2 Discovery: adding a connection lists the ad accounts, pages, Instagram accounts and
+  connection, and for a page whether the token can read its posts). Also `ma_alerts` (MA9.1's
+  table), so MA2.3 has somewhere to raise alerts.
+- [x] MA2.2 Discovery: adding a connection lists the ad accounts, pages, Instagram accounts and
   datasets the token reaches (owned and client assets of the business), as rows without a client.
-  An admin gives each a client.
-- [ ] MA2.3 A `health` service: `debug_token` daily per connection, account status and disable
+  An admin gives each a client. Done by the `health` service when a connection is added or its
+  token changed, or *Look again* ticked: `/me/adaccounts`, `/me/accounts`, the businesses'
+  owned and client ad accounts and pages, and per ad account `adspixels` and `instagram_accounts`.
+  The admin screen to do it from is MA11.1; until then, Data → Tables.
+- [x] MA2.3 A `health` service: `debug_token` daily per connection, account status and disable
   reason, assets no longer reachable. Each problem is written to the row it concerns and raised as an
   alert (MA9).
-- [ ] MA2.4 A user token is exchanged for a long-lived one and renewed before it ends; a system user
+- [x] MA2.4 A user token is exchanged for a long-lived one and renewed before it ends; a system user
   token needs neither, and the card says which kind is better.
-- [ ] MA2.5 Tests: discovery, a token without `ads_management`, an expired token, a disabled account.
-- [ ] MA2.6 The card and README explain the agency's Meta setup: a business, partner access to each
+- [x] MA2.5 Tests: discovery, a token without `ads_management`, an expired token, a disabled account.
+- [x] MA2.6 The card and README explain the agency's Meta setup: a business, partner access to each
   client's business, a system user with assets assigned, and Advanced Access through App Review.
 
 # MA3 — The mirror
@@ -273,7 +277,8 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 # MA9 — Guidance: rules and alerts
 
 - [ ] MA9.1 `ma_rules` (built-in kinds with their thresholds, per client or for all) and `ma_alerts`
-  (client, object, kind, what was seen, when, seen by, dismissed).
+  (client, object, kind, what was seen, when, seen by, dismissed). `ma_alerts` and `alerts.js`
+  exist since MA2.3 (with `connection`, `account`, `details` and `resolved_at` as well).
 - [ ] MA9.2 Built-in rules: tired creative (frequency rising and CTR falling over 7 days); pacing (the
   month's spend against the client's limit, and campaigns spending nothing); cost per result above the
   client's target for 3 days; ad sets stuck in limited learning; refused ads; a disabled account or a

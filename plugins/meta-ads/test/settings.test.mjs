@@ -22,8 +22,10 @@ test("the manifest names the package, and asks only for Meta's hosts", () => {
   for (const host of manifest.permissions.net) assert.ok(host.endsWith(".facebook.com") || host === "*.fbcdn.net", host);
 });
 
-test("the plugin declares its settings and its reads, and nothing else yet", () => {
-  assert.deepEqual(Object.keys(plugin).sort(), ["configuration_workflow", "reads", "sc_plugin_api_version"]);
+test("the plugin declares its settings, its reads, its tables and its service", () => {
+  assert.deepEqual(Object.keys(plugin).sort(), ["configuration_workflow", "reads", "sc_plugin_api_version", "services", "tables"]);
+  assert.deepEqual(Object.keys(plugin.services), ["health"]);
+  assert.equal(typeof plugin.services.health.start, "function");
   const [step] = plugin.configuration_workflow().steps;
   const fields = Object.fromEntries(step.form.fields.map((f) => [f.name, f]));
   assert.deepEqual(Object.keys(fields).sort(), [
@@ -36,6 +38,20 @@ test("the plugin declares its settings and its reads, and nothing else yet", () 
     if (name !== "app_secret") assert.notEqual(field.fieldview, "password", name);
     if (name in DEFAULTS && DEFAULTS[name] !== "") assert.equal(field.default, DEFAULTS[name], name);
   }
+});
+
+test("the card lists the tables and the service the plugin declares", () => {
+  const manifest = json("../feldspar-module.json");
+  assert.deepEqual(manifest.tables, plugin.tables.map((t) => t.name));
+  assert.deepEqual(manifest.services, Object.keys(plugin.services));
+  for (const table of plugin.tables) {
+    assert.ok(table.name.startsWith("ma_"), table.name);
+    // Admins only, until the client portal gives a client's people read rules (MA11).
+    assert.deepEqual([table.min_role_read, table.min_role_write], [1, 1], table.name);
+  }
+  // The token is a secret field, and the only one.
+  const secrets = plugin.tables.flatMap((t) => t.fields.filter((f) => f.secret).map((f) => `${t.name}.${f.name}`));
+  assert.deepEqual(secrets, ["ma_connections.token"]);
 });
 
 test("empty settings are the defaults: Meta's hosts, the pinned version, proof on", () => {

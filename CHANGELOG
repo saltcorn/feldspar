@@ -2,6 +2,51 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: clients, connections and accounts (TODO-meta-ads MA2)
+
+On the `meta-ads` branch only, and moved with the module (MA13). No core change: the module's new tables
+are its own declared tables, created by `sc-module::tables`, and it only reads from Meta.
+
+- **Tables (MA2.1).** Five `ma_*` tables, admins only: `ma_clients` (contact, currency, monthly spend
+  limit, daily budget limit and target cost per result, in cents), `ma_connections` (the token as a secret
+  field, its kind, Meta user, permissions, when it and its data access end, when last checked and listed, a
+  problem, and *Look again*), `ma_accounts` (Meta id without `act_`, client, connection, currency, time
+  zone, status and disable reason in words, spend cap and amount spent in cents, business, reachable),
+  `ma_assets` (pages, Instagram accounts and datasets, unique by kind and id, with whether a page's posts
+  can be read and an Instagram account's page) and `ma_alerts`. `ma_alerts` is MA9.1's table, made now so
+  that the health service has somewhere to raise alerts: one open alert per kind and object, ended by
+  itself (`resolved_at`) when the problem goes, raised again after a dismissal (`alerts.js`).
+- **Discovery (MA2.2).** A new connection is listed within seconds by the service: the ad accounts of
+  `/me/adaccounts` and of each business's `owned_ad_accounts` and `client_ad_accounts`, the pages of
+  `/me/accounts` and the businesses' `owned_pages` and `client_pages` with each page's Instagram account,
+  and per ad account its datasets (`adspixels`) and Instagram accounts, those in batches. New rows have no
+  client; an admin gives each. A client once given is never changed. A list Meta refuses (a missing
+  permission) is written on the connection and raised (`lists_refused`), and does not make the rows it
+  would have held look gone.
+- **The service `health` (MA2.3).** Daily per enabled connection, and at once on a new token or *Look
+  again*: `debug_token`, then discovery. Problems are written to the row they concern and raised:
+  `token_invalid` (nothing more is asked of Meta), `token_scopes` (a missing permission; without
+  `ads_management` it can read but not publish), `token_ending` and `data_access_ending` (a week, two
+  weeks ahead), `account_status` (disabled, with Meta's reason; unsettled or in its grace period, a failed
+  payment) and `unreachable` (reached before, not now, only judged where every list was read). Meta
+  unreachable or rate limited is not the token's problem: the connection says *could not check it* once,
+  and is tried again after 15 minutes or Meta's `retry_at`.
+- **Tokens (MA2.4).** A person's token is exchanged for a long-lived one when it is short-lived or in its
+  last ten days, and written back; discovery then uses the new one. A system user token is never
+  exchanged. A page or app token, or a token of another app, is refused. The card and README say a system
+  user token is the one to use.
+- **Tests (MA2.5).** `test/connections.test.mjs`, against the fake Graph server and an in-memory copy of
+  the tables (`test/fake-db.mjs`): discovery, a second pass that keeps clients and marks what is gone, a
+  refused list, a token without `ads_management`, an expired token (no further calls, and the token in
+  Meta's message not in the problem), a token about to end, a disabled account and a failed payment, the
+  exchange of a short-lived token, the service's schedule, Meta unreachable, and the service started and
+  reacting to a new row. The settings test checks that the card lists the declared tables and service and
+  that the token is the only secret field. The declarations were also checked once with
+  `sc_module::tables::parse_declarations` (not kept as a Rust test, since the module moves out).
+- **The agency's Meta setup (MA2.6).** The README explains the business, partner access to each client's
+  assets, the app, a system user with the assets assigned, and Advanced Access through App Review; the
+  card says it in short.
+
 ## Meta ads: the Graph API client (TODO-meta-ads MA1)
 
 On the `meta-ads` branch only, and moved with the module (MA13). No core change: nothing stored changes,

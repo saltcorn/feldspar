@@ -10,18 +10,27 @@
 // - `ratelimit.js`: Meta's usage headers, per ad account, shared by every call on the worker.
 // - `creatives.js`: what an ad says and what it is made of, as v1 worked it out.
 // - `common.js`: Meta's values as rows (the query for a kind of object, flattening, numbers).
-//
-// So far it declares its settings and what it reads; the client is for the parts to come, and
-// nothing calls it yet.
+// - `tables.js`: the module's tables — clients, connections, ad accounts, pages and the like, alerts.
+// - `connections.js`: the service `health` (MA2): each connection's token checked and renewed, and
+//   the ad accounts, pages, Instagram accounts and datasets it reaches listed, daily.
+// - `alerts.js`: raising and ending alerts.
 
 "use strict";
 
 const { configuration_workflow, reads } = require("./settings.js");
+const { tables } = require("./tables.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
+  tables,
   configuration_workflow,
   // The Marketing module's tables (decision 5), read-only, admitted by the server only because
   // the saved settings name them.
   reads,
+  services: {
+    health: {
+      description: "Checks each Meta connection's token daily, renews a person's, and lists the ad accounts, pages and datasets it reaches",
+      start: (ctx) => require("./connections.js").start(ctx),
+    },
+  },
 };
