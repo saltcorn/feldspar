@@ -183,6 +183,7 @@ impl Ask for AgentsAsk {
             "list" => self.list().await,
             "save" => self.save(&plan).await,
             "add_traits" => self.add_traits(&plan).await,
+            "create_for_application" => self.create_for_application(&plan).await,
             "delete" => self.delete(&plan).await,
             "start" => self.start(grant, &plan).await,
             // The run, as it stands now.
@@ -198,7 +199,8 @@ impl Ask for AgentsAsk {
             "providers" => self.providers().await,
             other => Err(Error::invalid(format!(
                 "`{other}` is not something `agents` does; it does get, list, save, \
-                 add_traits, delete, start, run, messages, wait, abort, drive and providers"
+                 add_traits, create_for_application, delete, start, run, messages, wait, \
+                 abort, drive and providers"
             ))),
         }
     }
@@ -280,6 +282,39 @@ impl AgentsAsk {
             sc_agent::save_agent(self.catalog(), &self.shared.agents.registry(), &agent).await?;
         }
         let saved = sc_agent::load_agent_by_name(self.catalog(), name)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("the agent `{name}` was not saved")))?;
+        Ok(agent_json(&saved))
+    }
+
+    /// `create_for_application` creates one more agent that builds the application named by id in
+    /// `application`, as the Development tab's "Create an agent" does, and answers it. The agent
+    /// is the admin's, not this module's: the module only chose to create it. Like `add_traits`,
+    /// only an administrator may call it, at a route, after pressing a button that says so.
+    async fn create_for_application(&self, plan: &Json) -> Result<Json> {
+        match &self.caller {
+            Some(caller) if caller.role().is_admin() => {}
+            _ => {
+                return Err(Error::auth(format!(
+                    "only an administrator, at a route, may create an agent for an application \
+                     through module `{}`",
+                    self.module
+                )));
+            }
+        }
+        let raw = text(plan, "application")?;
+        let id = Uuid::parse_str(raw)
+            .map_err(|_| Error::invalid(format!("`{raw}` is not an application's id")))?;
+        let app = sc_app::load_application(self.catalog(), sc_app::AppId(id))
+            .await?
+            .ok_or_else(|| Error::not_found(format!("no application with id {raw}")))?;
+        let name = crate::handlers::applications::create_application_agent(
+            self.catalog(),
+            &self.shared.agents,
+            &app,
+        )
+        .await?;
+        let saved = sc_agent::load_agent_by_name(self.catalog(), &name)
             .await?
             .ok_or_else(|| Error::not_found(format!("the agent `{name}` was not saved")))?;
         Ok(agent_json(&saved))

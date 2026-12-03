@@ -356,7 +356,7 @@ then it is removed. Existing constructions are dropped, not migrated.
 - [x] AC13.3 The admin API as module routes: create, specification, plan, questions, mockups,
   feedback, phases, run, stop, retry, skip, plan a phase's tasks, delete.
 - [x] AC13.4 The runner as the module's service: plans each phase's tasks when it reaches
-  it, runs them one by one with the construction agent or the application's builder agent,
+  it, runs them one by one with the Plan & build agent or the Task agent (AC13.8),
   and picks up a running construction after a restart.
 - [x] AC13.5 The Plan & build screen served by the module, in the admin and in each React
   application's sidebar.
@@ -380,6 +380,21 @@ then it is removed. Existing constructions are dropped, not migrated.
   …"), `server/test/agent/skill.test.mjs`, `ui/src/construction.test.ts`,
   `ui/src/Construct.test.tsx`, `ui/src/Screen.test.tsx`, `crates/sc-server/tests/module_agent_skills.rs`,
   `module_agent_runs.rs`, `module_apps.rs`, `ui/admin/src/screens/ModuleSettingField.test.tsx`.
+- [x] AC13.8 Two agents, both chosen: the Plan & build agent (`constructor_agent`, needs
+  `constructor` and `data_model`, shareable across applications) and the Task agent
+  (`constructor_task_agent`, required, needs a `coding` trait that edits this application). Both
+  settings are on the Development tab and in Plan & build's Settings. The module compares the
+  Task agent's `coding` with `app.coding`, which replaces `app.builder_agent` in what a module
+  reads about an application; adding the tools gives the `coding` trait from `app.coding`. A
+  Task agent can be set up by hand or created: "Create a Task agent" in Settings
+  (`agents.createForApplication`) and "Create an agent" on the Development tab (an `agent`
+  setting's `create`, `createApplicationAgent`) make the agent the application's framework
+  declares under a free name, and choose it. The application's `build-<subdomain>` agent is no
+  longer looked up by Plan & build.
+  Tests: `plugins/app-constructor/server/test/http/routes.test.mjs` ("the Task agent is chosen,
+  created …"), `ui/src/construction.test.ts`, `ui/src/Construct.test.tsx`, `ui/src/Screen.test.tsx`,
+  `crates/sc-server/tests/app_constructor_module.rs`, `module_apps.rs`,
+  `ui/admin/src/screens/ModuleSettingField.test.tsx`.
 
 ## Later (not planned yet)
 

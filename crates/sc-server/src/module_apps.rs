@@ -176,17 +176,20 @@ impl Ask for AppsAsk {
         match op {
             // One application, or `null`.
             "get" => Ok(match self.find(&plan).await? {
-                Some(app) => app_json(&app),
+                Some(app) => app_json(&app, self.has_browser()),
                 None => Json::Null,
             }),
             // Every application.
-            "list" => Ok(Json::Array(
-                sc_app::list_applications(&self.shared.catalog)
-                    .await?
-                    .iter()
-                    .map(app_json)
-                    .collect(),
-            )),
+            "list" => {
+                let has_browser = self.has_browser();
+                Ok(Json::Array(
+                    sc_app::list_applications(&self.shared.catalog)
+                        .await?
+                        .iter()
+                        .map(|app| app_json(app, has_browser))
+                        .collect(),
+                ))
+            }
             // This process's last build of the application, or `null`.
             "last_build" => {
                 let app = self.require(&plan).await?;
@@ -272,7 +275,17 @@ impl AppsAsk {
             }
         }
         let saved = sc_app::save_application(&self.shared.catalog, &app).await?;
-        Ok(app_json(&saved))
+        Ok(app_json(&saved, self.has_browser()))
+    }
+
+    /// Whether this server has a headless browser, which `coding`'s `may_view_app` needs.
+    fn has_browser(&self) -> bool {
+        let Some(mounts) = self.shared.mounts.read().ok().and_then(|m| m.upgrade()) else {
+            return false;
+        };
+        mounts
+            .agents()
+            .is_some_and(|agents| agents.registry().host().browser.is_ok())
     }
 
     /// Whether the asking module declares the application setting `name`.
@@ -504,7 +517,27 @@ impl SharedAppState {
 }
 
 /// An application as a module reads it.
-fn app_json(app: &Application) -> Json {
+///
+/// `coding` is the `coding` trait set up to edit this application's project, as
+/// its framework declares it for the application's own builder agent
+/// (`{ trait, config }`), or `null` for a framework with no project to edit. A
+/// module gives it to an agent that should build the application, and compares
+/// an agent's own `coding` config with it to tell which application that agent
+/// edits. On a server without a headless browser `may_view_app` is off, as
+/// `create_builder_agent` saves it, since `coding` refuses that grant there.
+fn app_json(app: &Application, has_browser: bool) -> Json {
+    let coding = sc_app::framework_builder_agent(&app.framework, app).and_then(|spec| {
+        spec.traits
+            .into_iter()
+            .find(|t| t.trait_ == sc_app::TRAIT_CODING)
+            .map(|mut t| {
+                if !has_browser && t.config.contains_key(sc_app::TRAIT_CFG_MAY_VIEW_APP) {
+                    t.config
+                        .insert(sc_app::TRAIT_CFG_MAY_VIEW_APP.to_owned(), Json::Bool(false));
+                }
+                json!({ "trait": t.trait_, "config": t.config })
+            })
+    });
     json!({
         "id": app.id.0.to_string(),
         "name": app.name,
@@ -512,7 +545,7 @@ fn app_json(app: &Application) -> Json {
         "description": app.description,
         "framework": app.framework.name,
         "settings": app.attributes,
-        "builder_agent": sc_app::builder_agent_name(app),
+        "coding": coding,
     })
 }
 

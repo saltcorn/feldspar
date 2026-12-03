@@ -3,15 +3,16 @@
 //! builds. Needs `npm`, which installs the module.
 //!
 //! - Only an administrator reaches its routes.
-//! - A construction is created without making an agent. The application's setting chooses the
-//!   admin's agent, which is refused until Settings adds the module's `constructor` skill and the
-//!   built-in `data_model` to it.
+//! - A construction is created without making an agent. The application's settings choose the
+//!   admin's Plan & build agent, which is refused until Settings adds the module's `constructor`
+//!   skill and the built-in `data_model` to it. Settings' "Create a Task agent" makes the agent
+//!   the application's framework declares, with the `coding` trait that edits it, and chooses it.
 //! - Planning is a run the route starts and the module's service follows: the model calls
 //!   `save_phases`, and the phases arrive.
 //! - Running: the service plans each phase's tasks when it reaches it (the model calls
 //!   `save_tasks`), runs the data-model task with the chosen agent, told the application as its
-//!   skill context, and the feature task with the builder agent, builds the application after
-//!   the feature, and ends `done`.
+//!   skill context, and the feature task with the Task agent, builds the application after the
+//!   feature, and ends `done`.
 //! - Deleting the application deletes the construction's rows, and leaves the agent.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -223,7 +224,7 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     );
     modules.set_app_mounts(&mounts);
 
-    // A React application whose project builds with `sh build.sh`, and its builder agent.
+    // A React application whose project builds with `sh build.sh`.
     let mut framework = FrameworkRef::new("react");
     framework.config.insert("store".to_owned(), json!("apps"));
     framework.config.insert("project".to_owned(), json!("crm"));
@@ -242,12 +243,6 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
             .to_string(),
     )?;
     green_build(&project);
-    sc_agent::save_agent(
-        &catalog,
-        &agents.registry(),
-        &Agent::new(sc_app::builder_agent_name(&app), "house"),
-    )
-    .await?;
     sc_agent::save_agent(&catalog, &agents.registry(), &Agent::new("planner", "house")).await?;
 
     let admin =
@@ -339,7 +334,7 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
         lacking["error"]
             .as_str()
             .unwrap()
-            .contains("agent `planner` lacks the Plan & build tools"),
+            .contains("Plan & build agent `planner` lacks the tools it needs"),
         "{lacking}"
     );
     let (status, settings) =
@@ -356,6 +351,22 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
         agent.traits.iter().map(|t| t.trait_.as_str()).collect::<Vec<_>>(),
         ["constructor", "data_model"]
     );
+    // The Task agent is created for this application, with the `coding` trait that edits it, and
+    // chosen.
+    let (status, settings) =
+        call(&modules, &as_admin, "POST", &format!("{path}/agent/task"), json!({})).await;
+    assert_eq!(status, 200, "{settings}");
+    assert_eq!(settings["task_agent"], json!("build-crm"));
+    let coder = sc_agent::load_agent_by_name(&catalog, "build-crm")
+        .await?
+        .expect("the created Task agent");
+    let coding = coder
+        .traits
+        .iter()
+        .find(|t| t.trait_ == "coding")
+        .expect("its `coding` trait");
+    assert_eq!(coding.config["application"], json!("crm"));
+    assert!(coder.attributes.get("module").is_none(), "the admin's, not the module's");
 
     // Planned by a run the service follows.
     let (status, planning) =
@@ -409,7 +420,7 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
         ]
     );
     assert!(project.join("dist/index.html").is_file(), "the feature was built");
-    // The feature task was the builder agent's, the rest the chosen agent's, every
+    // The feature task was the Task agent's, the rest the Plan & build agent's, every
     // one for the admin at the console.
     let feature_run = done["phases"][1]["tasks"][0]["runs"][0].as_str().unwrap();
     let run = sc_agent::load_run(

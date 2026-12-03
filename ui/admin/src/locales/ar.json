@@ -2005,6 +2005,8 @@
   "Its tasks are planned when the phase is reached.": "تُخطَّط مهامها عند الوصول إلى المرحلة.",
   "Agent for Plan & build": "الوكيل لـ «التخطيط والبناء»",
   "{agent} (lacks the traits this needs)": "{agent} (تنقصه السمات المطلوبة)",
+  "{agent} (edits another application)": "{agent} (يحرّر تطبيقًا آخر)",
+  "{agent} (edits no application)": "{agent} (لا يحرّر أي تطبيق)",
   "The agents could not be loaded.": "تعذّر تحميل الوكلاء.",
   "Choose later, in Plan & build's Settings": "اختر لاحقًا، في إعدادات «التخطيط والبناء»",
   "The agent that plans the application and builds its data model. Plan & build's Settings can add the tools it needs.": "الوكيل الذي يخطط للتطبيق ويبني نموذج بياناته. يمكن لإعدادات «التخطيط والبناء» إضافة الأدوات التي يحتاجها.",
@@ -2290,5 +2292,8 @@
   "Page scripts": "نصوص الصفحات البرمجية",
   "Supplies scripts for an application's pages, which run only where an admin switches them on": "يوفّر نصوصًا برمجية لصفحات التطبيق، لا تعمل إلا حيث يفعّلها المسؤول",
   "Added to every page of an application whose Security tab switches it on, and nowhere else.": "يُضاف إلى كل صفحة من صفحات التطبيق الذي يفعّله في تبويب الأمان، ولا يُضاف إلى أي مكان آخر.",
-  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "تشغيل نص برمجي لوحدة على كل صفحة من صفحات هذا التطبيق (مثل عدّ الزيارات أو شريط الموافقة). يُقدَّم من هذا الخادم، لذا لا تحتاج سياسة المحتوى إلى تغيير."
+  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "تشغيل نص برمجي لوحدة على كل صفحة من صفحات هذا التطبيق (مثل عدّ الزيارات أو شريط الموافقة). يُقدَّم من هذا الخادم، لذا لا تحتاج سياسة المحتوى إلى تغيير.",
+  "Create an agent": "إنشاء وكيل",
+  "Could not create the agent.": "تعذّر إنشاء الوكيل.",
+  "Created {agent}, which builds this application. Save to keep it chosen.": "تم إنشاء {agent} الذي يبني هذا التطبيق. احفظ لإبقائه مختارًا."
 }

@@ -828,6 +828,11 @@ have yet. It is for a button an administrator presses, saying what it adds; a se
 call it. That is how a module lets the admin pick their own agent and then equips it, instead of
 making one behind their back.
 
+`createForApplication(appId)` creates an agent that builds the application: the one its framework
+declares, with the `coding` trait that edits its project and a prompt about it, on the
+installation's default provider and model, under a free name. The agent is the admin's, not your
+module's, and like `addTraits` it is only for a button an administrator presses.
+
 A service reaches the same thing as `ctx.agents`, but it has no caller of its own, so it starts
 a run **on behalf of** an earlier one the module started: `ctx.agents.start({ agent, prompt,
 on_behalf_of: earlier.id })` acts for the person that run acted for. That is how a module keeps
@@ -855,8 +860,9 @@ const build = await apps.waitBuild("crm", { timeout_ms: 60000 });
 // build.state is "running", "succeeded" or "failed"; build.error says why a build failed
 ```
 
-`app` carries `id`, `name`, `subdomain`, `description`, `framework`, `settings` and
-`builder_agent`, the name of the agent that builds its code. A path is relative to the project's
+`app` carries `id`, `name`, `subdomain`, `description`, `framework`, `settings` and `coding`,
+the `coding` trait set up to edit its project (`{ trait, config }`, or `null`). A module can give
+it to an agent with `agents.addTraits`, so that agent can build the application. A path is relative to the project's
 source directory and may not leave it. A build is the one the Build button starts. `lastBuild`
 reads the last one, which the server keeps until it restarts.
 
@@ -873,7 +879,8 @@ application_settings: [
 
 `kind` is `text`, `switch`, `llm_provider` (a choice of the LLM providers; `agents.providers()`
 lists them with their default chat model) or `agent` (a choice of the agents, stored by name; `traits` offers only the agents that have
-all of them).
+all of them, and `create: true` adds a button that creates an agent that builds the application
+and chooses it).
 `frameworks` limits a field to applications on those frameworks. The fields appear on the
 application's Development settings. A module changes one of its own settings with
 `apps.setSetting(app, name, value)` (`null` clears it), so its own screen can offer the same

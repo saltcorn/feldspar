@@ -2013,6 +2013,9 @@ async function evalApplicationSettings(plugin, configuration) {
       // An `agent` setting offers only agents with all of these traits.
       traits:
         kind === "agent" && Array.isArray(field.traits) ? field.traits.filter((t) => typeof t === "string") : [],
+      // An `agent` setting beside which the form offers to create an agent that builds the
+      // application, and choose it.
+      create: kind === "agent" && field.create === true,
     });
   }
   return { settings, issues };
@@ -3839,6 +3842,13 @@ function moduleAgents(send) {
     addTraits(name, traits) {
       return send({ op: "add_traits", name, traits });
     },
+    /** Create one more agent that builds the application `application` (its
+     * id): the traits and prompt its framework declares, on the installation's
+     * default provider and model. The agent is the admin's, not the module's.
+     * Answers it as saved. Only for an administrator's request to a route. */
+    createForApplication(application) {
+      return send({ op: "create_for_application", application });
+    },
     /** Create the agent, or change one this module made: `{ name, provider,
      * model, description, system_prompt, traits: [{ trait, config }],
      * attributes }`. Answers it as saved. */
@@ -3903,7 +3913,8 @@ function moduleAgents(send) {
 function moduleApps(send) {
   return {
     /** The application, or `null`: `{ id, name, subdomain, description,
-     * framework, settings, builder_agent }`. */
+     * framework, settings, coding }`. `coding` is the `coding` trait set up to
+     * edit its project (`{ trait, config }`), or `null`. */
     get(app) {
       return send({ op: "get", app });
     },

@@ -295,7 +295,9 @@ fn module_schema() -> TypeSchema {
         // attribute `name`. `kind` is `text`, `switch`, `llm_provider` or
         // `agent`; `frameworks` limits it to applications on those (none: every
         // one), and an `agent` setting's `traits` to the agents with all of
-        // them (none: every agent).
+        // them (none: every agent). An `agent` setting with `create` gets a
+        // button that creates an agent for the application
+        // (`createApplicationAgent`) and chooses it.
         StructField::new(
             "application_settings",
             TypeSchema::array(TypeSchema::struct_of([
@@ -305,6 +307,7 @@ fn module_schema() -> TypeSchema {
                 StructField::new("kind", TypeSchema::text()),
                 StructField::new("frameworks", TypeSchema::array(TypeSchema::text())),
                 StructField::new("traits", TypeSchema::array(TypeSchema::text())),
+                StructField::new("create", TypeSchema::bool()),
             ])),
         ),
         // The screens it adds to the admin (TODO-app-constructor AC12.4): the

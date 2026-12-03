@@ -11,7 +11,9 @@ const {
   requireConstructible,
   agentSettings,
   chooseAgent,
+  chooseTaskAgent,
   addTools,
+  createTaskAgent,
 } = require("./agents.js");
 const {
   requireAgentFree,
@@ -283,28 +285,43 @@ async function deleteConstruction(env, req) {
   return ok({ deleted: deleted !== null });
 }
 
-/** Plan & build's Settings: the agent the application's settings choose, and every agent with
- * the Plan & build tools it lacks. Needs no construction: the agent is chosen before one starts. */
+/** Plan & build's Settings: the two agents the application's settings choose, and every agent
+ * with the tools it lacks. Needs no construction: the agents are chosen before one starts. */
 async function getAgentSettings(env, req) {
   const app = await requireApp(env, req.params.app);
   return ok(await agentSettings(env, app));
 }
 
-/** Choose the agent (`{ agent }`, a name or `null`), as the application's Development tab does. */
+/** Choose the Plan & build agent (`{ agent }`) or the Task agent (`{ task_agent }`), each a name or
+ * `null`, as the application's Development tab does. A key left out keeps its choice. */
 async function saveAgentChoice(env, req) {
   let app = await requireApp(env, req.params.app);
   const body = bodyOf(req);
-  const name = body.agent === undefined ? null : body.agent;
-  if (name !== null && typeof name !== "string")
-    throw invalid("`agent` must be an agent's name, or null");
-  app = await chooseAgent(env, app, name);
+  for (const key of ["agent", "task_agent"]) {
+    const name = body[key];
+    if (name !== undefined && name !== null && typeof name !== "string")
+      throw invalid(`\`${key}\` must be an agent's name, or null`);
+  }
+  if (body.agent !== undefined) app = await chooseAgent(env, app, body.agent);
+  if (body.task_agent !== undefined)
+    app = await chooseTaskAgent(env, app, body.task_agent);
   return ok(await agentSettings(env, app));
 }
 
-/** Give the chosen agent the Plan & build tools it lacks. */
+/** Give the Plan & build agent (`{ which: "agent" }`, the default) or the Task agent
+ * (`{ which: "task_agent" }`) the tools it lacks. */
 async function addAgentTools(env, req) {
   const app = await requireApp(env, req.params.app);
-  await addTools(env, app);
+  const which = bodyOf(req).which || "agent";
+  if (which !== "agent" && which !== "task_agent")
+    throw invalid("`which` must be `agent` or `task_agent`");
+  await addTools(env, app, which);
+  return ok(await agentSettings(env, app));
+}
+
+/** Create a Task agent for the application and choose it. */
+async function addTaskAgent(env, req) {
+  const app = await createTaskAgent(env, await requireApp(env, req.params.app));
   return ok(await agentSettings(env, app));
 }
 
@@ -525,6 +542,7 @@ const HANDLERS = [
   ["get", `${BASE}/agent`, getAgentSettings],
   ["post", `${BASE}/agent`, saveAgentChoice],
   ["post", `${BASE}/agent/tools`, addAgentTools],
+  ["post", `${BASE}/agent/task`, addTaskAgent],
   ["post", `${BASE}/questions`, askQuestions],
   ["post", `${BASE}/questions/answer`, answerQuestions],
   ["post", `${BASE}/feedback`, giveFeedback],

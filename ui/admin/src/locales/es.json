@@ -1927,6 +1927,8 @@
   "Its tasks are planned when the phase is reached.": "Sus tareas se planifican cuando se alcanza la fase.",
   "Agent for Plan & build": "Agente para Planificar y construir",
   "{agent} (lacks the traits this needs)": "{agent} (le faltan los traits necesarios)",
+  "{agent} (edits another application)": "{agent} (edita otra aplicación)",
+  "{agent} (edits no application)": "{agent} (no edita ninguna aplicación)",
   "The agents could not be loaded.": "No se pudieron cargar los agentes.",
   "Choose later, in Plan & build's Settings": "Elegir más tarde, en los Ajustes de Planificar y construir",
   "The agent that plans the application and builds its data model. Plan & build's Settings can add the tools it needs.": "El agente que planifica la aplicación y construye su modelo de datos. Los Ajustes de Planificar y construir pueden añadirle las herramientas que necesita.",
@@ -2212,5 +2214,8 @@
   "Page scripts": "Scripts de página",
   "Supplies scripts for an application's pages, which run only where an admin switches them on": "Proporciona scripts para las páginas de una aplicación, que solo se ejecutan donde un administrador los activa",
   "Added to every page of an application whose Security tab switches it on, and nowhere else.": "Se añade a cada página de una aplicación cuya pestaña Seguridad lo activa, y en ningún otro sitio.",
-  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "Ejecuta el script de un módulo en cada página de esta aplicación (p. ej., contar visitas o un aviso de consentimiento). Lo sirve este servidor, así que la política de contenido no necesita cambios."
+  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "Ejecuta el script de un módulo en cada página de esta aplicación (p. ej., contar visitas o un aviso de consentimiento). Lo sirve este servidor, así que la política de contenido no necesita cambios.",
+  "Create an agent": "Crear un agente",
+  "Could not create the agent.": "No se pudo crear el agente.",
+  "Created {agent}, which builds this application. Save to keep it chosen.": "Se creó {agent}, que construye esta aplicación. Guarda para mantenerlo elegido."
 }

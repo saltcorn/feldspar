@@ -178,7 +178,7 @@ const tables = [
         required: true,
         label: "Kind",
         description:
-          "data_model (the construction agent) or feature (the builder agent)",
+          "data_model (the Plan & build agent) or feature (the Task agent)",
       },
       { name: "title", type: "text", required: true, label: "Title" },
       {
