@@ -497,6 +497,39 @@ phase's tasks. Saltcorn keeps this state in three new tables and creates them at
 
 Tests: `crates/sc-construct/tests/store.rs`, `crates/sc-server/tests/constructions_api.rs`.
 
+## Tables page: tabs for the tables and the database connections
+
+The Tables page now has two tabs under its header, **All** and **Connections**, in place of the
+Connections button. The connections list keeps the page's "Tables" header and shows the same
+tabs, so the way back to the tables is always in view. The tabs are links
+(`ui/admin/src/screens/TablesTabs.tsx`), so each list keeps its own address.
+
+Tests: `ui/admin/src/screens/TablesTabs.test.tsx`.
+
+## Browsers can cache a built application's files
+
+A `react` or `code` application's built files were sent with no `Cache-Control` and no `ETag`, so
+browsers downloaded the whole bundle again on every page load (user feedback).
+
+- **Files with a content hash in their name** (`assets/index-Z092cT04.js`) are sent with
+  `public, max-age=31536000, immutable`: the browser keeps them for a year without asking.
+- **Every other file**, above all `index.html`, is sent with `private, no-cache` and an `ETag`.
+  The browser asks on each load and gets an empty `304` if nothing changed, so a new build shows
+  up at once.
+- **The file name decides**, not the `assets/` folder alone. Files from `public/assets/`, or from
+  a bundler that adds no hash, keep their names when they change. A name is hashed if it ends in
+  Vite's eight characters and they look random; a real hash that does not look random enough is
+  only checked on each load.
+- A hashed file that no longer exists is answered by `index.html`, as before, and that answer is
+  never marked immutable.
+- `Asset` carries its ETag, and server-rendered sites use it too. Both accept a list of tags, and
+  a weak (`W/`) tag, in `If-None-Match`.
+- Files in static directories and upload slots already had an ETag, and are unchanged.
+- **Compatibility.** Only response headers change; no migration.
+- Tests: `sc-app` `framework::tests::hashed_assets_are_immutable_and_the_rest_revalidates` and
+  `only_a_name_with_a_content_hash_is_a_hashed_asset`; `sc-server`
+  `app_serving::a_built_apps_assets_are_cacheable`.
+
 ## Admin UI branding: a name and icon for the sidebar and sign-in page
 
 An admin can now replace "Saltcorn Feldspar" and its mark at the top of the admin UI's sidebar and
