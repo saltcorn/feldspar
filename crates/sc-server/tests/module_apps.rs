@@ -68,6 +68,7 @@ async fn call(
             query: Vec::new(),
             rest: path.trim_start_matches('/').to_owned(),
             body: body.to_string().into_bytes(),
+            ..Default::default()
         },
         ip: None,
         protocol: "http".to_owned(),

@@ -86,6 +86,7 @@ async fn call(
             query: Vec::new(),
             rest: path.trim_start_matches('/').to_owned(),
             body: body.to_string().into_bytes(),
+            ..Default::default()
         },
         ip: None,
         protocol: "http".to_owned(),
@@ -285,6 +286,7 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
                     query: Vec::new(),
                     rest: "ui.js".to_owned(),
                     body: Vec::new(),
+                    ..Default::default()
                 },
                 ip: None,
                 protocol: "http".to_owned(),
