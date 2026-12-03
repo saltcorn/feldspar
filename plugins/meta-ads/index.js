@@ -5,8 +5,14 @@
 // The parts:
 // - `settings.js`: the module's settings — the Graph API's address and version, the agency's Meta
 //   app, and the Marketing module's tables it reads.
+// - `graph.js`: the Graph API client (MA1), carried over from Saltcorn 1's module: a connection per
+//   access token, signed calls, Meta's errors, retries, batches, and writes through the change log.
+// - `ratelimit.js`: Meta's usage headers, per ad account, shared by every call on the worker.
+// - `creatives.js`: what an ad says and what it is made of, as v1 worked it out.
+// - `common.js`: Meta's values as rows (the query for a kind of object, flattening, numbers).
 //
-// MA0: the module, empty. It declares its settings and what it reads, and does nothing else yet.
+// So far it declares its settings and what it reads; the client is for the parts to come, and
+// nothing calls it yet.
 
 "use strict";
 

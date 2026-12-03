@@ -15,8 +15,11 @@ test("the manifest names the package, and asks only for Meta's hosts", () => {
   const manifest = json("../feldspar-module.json");
   assert.equal(manifest.name, json("../package.json").name);
   assert.equal(manifest.name, "@feldspar/meta-ads");
-  assert.deepEqual(manifest.permissions, { net: ["graph.facebook.com", "graph-video.facebook.com"] });
-  for (const host of manifest.permissions.net) assert.ok(host.endsWith(".facebook.com"), host);
+  // The Graph API and its film uploads; the frames ad previews are drawn in (www.facebook.com);
+  // and Meta's CDN, whose hosts differ by edge server (scontent.xx.fbcdn.net,
+  // video.fcph1-1.fna.fbcdn.net), so it is named by a subdomain wildcard, which Deno allows.
+  assert.deepEqual(manifest.permissions, { net: ["graph.facebook.com", "graph-video.facebook.com", "www.facebook.com", "*.fbcdn.net"] });
+  for (const host of manifest.permissions.net) assert.ok(host.endsWith(".facebook.com") || host === "*.fbcdn.net", host);
 });
 
 test("the plugin declares its settings and its reads, and nothing else yet", () => {

@@ -2,17 +2,19 @@
   "name": "@feldspar/meta-ads",
   "language": "javascript",
   "title": "Meta ads",
-  "description": "For an agency running Facebook and Instagram ads for its clients, from the instance it runs its ads from. Being built: it does nothing yet.",
+  "description": "For an agency running Facebook and Instagram ads for its clients, from the instance it runs its ads from. Being built: so far it has its settings and its Graph API client, and makes no calls of its own yet.",
   "supplies": [
-    "Settings for the agency's own Meta app (its app id and app secret, kept secret) and the Graph API version every call uses.",
+    "Settings for the agency's own Meta app (its app id and app secret, kept secret) and the Graph API version every call uses (v27.0).",
     "Read-only access to three tables of the Marketing module, named in its settings (mk_results, mk_briefs and mk_properties), so that an ad's cost can later be put beside the visits and sales it brought. Install Marketing first, and save this module's settings once so it may read them.",
-    "Nothing else yet: no tables, no services and no calls to Meta. They come in later versions."
+    "A Graph API client for the parts to come: calls signed with the app secret, Meta's rate limits obeyed per ad account, and every write to Meta logged before it is sent. Nothing calls it yet: no tables, no services and no calls to Meta of its own."
   ],
   "installs": [],
   "permissions": {
     "net": [
       "graph.facebook.com",
-      "graph-video.facebook.com"
+      "graph-video.facebook.com",
+      "www.facebook.com",
+      "*.fbcdn.net"
     ]
   }
 }

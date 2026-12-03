@@ -7,9 +7,11 @@
 
 "use strict";
 
-// The one place the Graph API version is pinned (decision 11). v1's default; MA1.7 checks the
-// newest version and records its end date here and in the README.
-const API_VERSION = "v26.0";
+// The one place the Graph API version is pinned (decision 11). v27.0 was introduced on 4 November
+// 2026 and is the newest (checked for MA1.7, 3 December 2026). Meta keeps a version for at least
+// two years, so it ends no earlier than November 2028: move to a newer one before then, and say so
+// in the README. The Visits module's Conversions API calls are pinned to the same version.
+const API_VERSION = "v27.0";
 
 const DEFAULTS = Object.freeze({
   graph_base_url: "https://graph.facebook.com",

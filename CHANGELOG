@@ -2,6 +2,51 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: the Graph API client (TODO-meta-ads MA1)
+
+On the `meta-ads` branch only, and moved with the module (MA13). No core change: nothing stored changes,
+and no API changes. The client is for the parts to come; nothing calls it yet.
+
+- **The client (MA1.1).** Saltcorn 1's `@saltcorn/meta-marketing-api` `api.js` is now `graph.js`, on the
+  worker's `fetch`. Every function takes a connection, `connection(settingsOf(config), token)`, with the
+  Graph address, the version, the app and the token, instead of a global configuration. It covers paging,
+  `appsecret_proof`, the long-lived token exchange and `debug_token` (asked with the app's own token in the
+  header). The token goes in the `Authorization` header, never in an address. Meta's `paging.next` links,
+  which carry the token, are followed without it and only on the Graph host.
+- **Errors (MA1.2).** A `MetaError` keeps `code`, `error_subcode`, `error_user_title`, `error_user_msg`,
+  `fbtrace_id` and `error_data`, and puts the message meant for a person first. Every message is scrubbed of
+  the token and the app secret, even when Meta's own text repeats them. Reads are retried with backoff on
+  codes 1, 2, 4, 17, 32, 341, 613 and 80000–80014, on a 5xx answer that is not JSON, and on a dropped
+  connection. 341 is not on the TODO's list; v1 retried it, and Meta documents it as temporary. Writes are
+  retried only on the rate codes, which mean Meta did nothing.
+- **Rate limits (MA1.3).** `ratelimit.js` reads `X-App-Usage`, `X-Business-Use-Case-Usage`,
+  `X-Ad-Account-Usage` and `X-FB-Ads-Insights-Throttle`, per ad account and for the app, in one limiter
+  shared by the worker. From 75% it spaces calls out, up to 10 s apart. At 95%, or for Meta's
+  `estimated_time_to_regain_access`, or after a refusal for rate, it stops calling (at least 60 s). A call
+  that would wait more than a minute throws `RateLimited` with `retry_at` instead of waiting.
+- **Batches (MA1.4).** `batch` and `getObjects` read up to 50 objects per call. Each answer's error is kept
+  apart, and answers Meta gave no reply to are asked for again. A batch holds reads only.
+- **Writes (MA1.5).** `post` and `del` go through the connection's change log: `begin` before the call,
+  `end` after, with the outcome `refused` or `unknown`. Without a log, a write is refused before Meta is
+  called. The `ma_changes` table itself comes in MA7. With `validate_only`, a write sends
+  `execution_options=["validate_only"]` and is not logged. An empty list is sent as `[]`, which a new
+  campaign's `special_ad_categories` needs.
+- **What an ad says and shows (MA1.6).** v1's text and media code is in `creatives.js`, with its behaviour
+  unchanged: placements, boosted posts read with a page token, image hashes, and films taken from the
+  preview. A preview frame is fetched only from `www.facebook.com`, never with a token. Page tokens are
+  cached under a hash of the user's token. The parts of v1's `common.js` that the mirror needs are in
+  `common.js`; its table-provider half is not carried over. v1's `api`, `common` and `media` tests run under
+  `node --test` against a new fake Graph server, `test/fake-graph.mjs`. That server fails a test whose
+  requests Meta would refuse: a path outside the pinned version, a token in an address, a wrong
+  `appsecret_proof`, or a token sent to a preview page. New tests cover the client and the limiter
+  (`graph.test.mjs`, `ratelimit.test.mjs`): 111 tests in all.
+- **The version (MA1.7).** `v27.0` (introduced 4 November 2026, the newest; the version Visits uses) is
+  pinned in `settings.js`, replacing v1's `v26.0`. It lasts until at least November 2028. The README
+  notes v27's new defaults for ads (product showcase, device expansion).
+- **Network permission.** It now also names `www.facebook.com` (preview frames) and `*.fbcdn.net` (Meta's
+  CDN, whose host names differ by edge server). Deno's runtime parser reads a `*.` entry in an allow-list
+  as a subdomain wildcard, and `sc-module`'s check of manifest hosts accepts it (`bundled_catalog` passes).
+
 ## Meta ads, the empty module (TODO-meta-ads MA0)
 
 On the `meta-ads` branch only. The module is moved to its own repository before anything is merged, so this

@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0 done (the empty module); MA1 next.**
+**Status: MA0 and MA1 done (the empty module, the Graph client); MA2 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -120,21 +120,35 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA1 — The Graph client, carried over from v1
 
-- [ ] MA1.1 v1's `api.js` becomes `graph.js`: `node-fetch` replaced by the worker's `fetch`; the
+- [x] MA1.1 v1's `api.js` becomes `graph.js`: `node-fetch` replaced by the worker's `fetch`; the
   version, base URL and token passed in rather than read from a global configuration; paging,
-  `appsecret_proof`, long-lived token exchange, `debug_token`.
-- [ ] MA1.2 Errors: Meta's `error.code`, `error_subcode`, `error_user_title`, `error_user_msg` and
+  `appsecret_proof`, long-lived token exchange, `debug_token`. A connection is
+  `connection(settingsOf(config), token)`. The token goes in the `Authorization` header, and Meta's
+  `paging.next` links are followed without the token Meta puts in them, and only on the Graph host.
+  v1's ad text and media code is in `creatives.js`, and the parts of its `common.js` the mirror needs
+  are in `common.js`.
+- [x] MA1.2 Errors: Meta's `error.code`, `error_subcode`, `error_user_title`, `error_user_msg` and
   `fbtrace_id` kept on the thrown error, with the user message first; the token never in the message.
   Transient codes (1, 2, 4, 17, 32, 613, 80000–80014) retried with backoff; the rest are not.
-- [ ] MA1.3 Rate limits from the usage headers (decision above), per ad account, shared by every
-  call on the worker.
-- [ ] MA1.4 Batch requests (Graph's batch endpoint, up to 50 calls) for reading many objects, with
+  Also 341 (v1 retried it, and Meta documents it as temporary). Writes are retried only for the rate
+  codes, which mean nothing was done; codes 1 and 2 and a dropped connection may not.
+- [x] MA1.3 Rate limits from the usage headers (decision above), per ad account, shared by every
+  call on the worker. `ratelimit.js`: spaced from 75%, closed at 95% or for Meta's
+  `estimated_time_to_regain_access`; a wait of more than a minute throws `RateLimited` with
+  `retry_at`, so a service moves on (MA3.5).
+- [x] MA1.4 Batch requests (Graph's batch endpoint, up to 50 calls) for reading many objects, with
   each answer's error kept apart.
-- [ ] MA1.5 Writes: `post` and `delete`, with `validate_only`, logged through `ma_changes` (MA7).
-- [ ] MA1.6 v1's ad text and media resolution (placements, boosted posts with a page token, image
+- [x] MA1.5 Writes: `post` and `delete`, with `validate_only`, logged through `ma_changes` (MA7).
+  The client takes the change log as `cfg.changes` (`begin` before, `end` after, with the outcome
+  `refused` or `unknown`) and refuses a write without one; the table and its writer are MA7.1.
+- [x] MA1.6 v1's ad text and media resolution (placements, boosted posts with a page token, image
   hashes, films from the preview) carried over unchanged, with v1's `api`, `common` and `media` tests
-  moved to `node --test` against the fake Graph server.
-- [ ] MA1.7 The newest Graph API version checked and pinned, with its end date.
+  moved to `node --test` against the fake Graph server. The `common` tests of v1's table provider
+  half (column types guessed from a sample, filtering in memory, push-down) went with it.
+- [x] MA1.7 The newest Graph API version checked and pinned, with its end date. `v27.0` (4 November
+  2026), the version Visits uses; ends no earlier than November 2028. The module's network permission
+  also names `www.facebook.com` (preview frames) and `*.fbcdn.net` (the CDN, whose hosts differ by
+  edge server; Deno takes a subdomain wildcard).
 
 # MA2 — Clients, connections and accounts
 
