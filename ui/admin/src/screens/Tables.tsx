@@ -51,6 +51,7 @@ import {
 import { roleLabel, roleName, useRoles } from "../roles";
 import { SettingsFields, buildConfig, initialValues } from "../settings";
 import { T, useT } from "../i18n";
+import { TablesTabs } from "./TablesTabs";
 
 export function Tables() {
   const { t } = useT();
@@ -187,9 +188,6 @@ export function Tables() {
         title={t("Tables")}
         actions={
           <>
-            <Button variant="outline-secondary" onClick={() => navigate("/db-connections")}>
-              <T text="Connections" />
-            </Button>
             {tables?.some((table) => table.history_enabled) && (
               <Button variant="outline-secondary" onClick={() => navigate("/changesets")}>
                 <T text="Changesets" />
@@ -200,6 +198,7 @@ export function Tables() {
         }
       />
       <PageBody>
+        <TablesTabs active="tables" />
         {error && <Alert variant="danger">{error}</Alert>}
         {notice && (
           <Alert variant="success" dismissible onClose={() => setNotice(null)}>

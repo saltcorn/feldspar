@@ -299,7 +299,7 @@ export const NAV: NavItem[] = [
     icon: <IconTable />,
     // The database connections list is part of this section rather than one of
     // its own, the way LLM providers hang off Agents: a connection exists to put
-    // tables in the tables list, and the way to it is a button on that screen.
+    // tables in the tables list, and the way to it is a tab on that screen.
     // And so is the changeset browser: row history is a property of tables,
     // reached from the tables list and a table's data.
     matches: ["/tables", "/db-connections", "/changesets"],

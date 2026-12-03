@@ -43,9 +43,9 @@ import {
   type DbConnectionForm,
 } from "../dbConnection";
 import { IconPlus } from "../icons";
-import { tablesCrumbs } from "../breadcrumbs";
 import { PageBody, PageHeader, StatusBadge } from "../layout";
 import { T, useT } from "../i18n";
+import { TablesTabs } from "./TablesTabs";
 
 type ConnectionItem = ListDatabaseConnectionsResponse[number];
 
@@ -112,8 +112,8 @@ export function DbConnections() {
   return (
     <>
       <PageHeader
-        crumbs={tablesCrumbs(t)}
-        title={t("Database connections")}
+        pretitle={t("Data")}
+        title={t("Tables")}
         actions={
           <Button onClick={() => setEditing({ ...EMPTY_DB_CONNECTION_FORM })}>
             <IconPlus className="icon-2" />
@@ -122,6 +122,7 @@ export function DbConnections() {
         }
       />
       <PageBody>
+        <TablesTabs active="connections" />
         {error && <Alert variant="danger">{error}</Alert>}
 
         <div className="card">

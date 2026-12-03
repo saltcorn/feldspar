@@ -2,6 +2,15 @@
 
 Changes in reverse chronological order.
 
+## Tables page: tabs for the tables and the database connections
+
+The Tables page now has two tabs under its header, **All** and **Connections**, in place of the
+Connections button. The connections list keeps the page's "Tables" header and shows the same
+tabs, so the way back to the tables is always in view. The tabs are links
+(`ui/admin/src/screens/TablesTabs.tsx`), so each list keeps its own address.
+
+Tests: `ui/admin/src/screens/TablesTabs.test.tsx`.
+
 ## Admin UI branding: a name and icon for the sidebar and sign-in page
 
 An admin can now replace "Saltcorn Feldspar" and its mark at the top of the admin UI's sidebar and
