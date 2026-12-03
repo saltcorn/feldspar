@@ -3594,7 +3594,7 @@ impl SessionClient {
 /// The base domain — or extra base domain — that `host` is, or is under:
 /// where a shared session cookie for a request to `host` is scoped. `None` for
 /// a host under none of them (an IP address, a server with no base domain).
-fn base_domain_of(state: &AppState, host: Option<&str>) -> Option<String> {
+pub(crate) fn base_domain_of(state: &AppState, host: Option<&str>) -> Option<String> {
     let name = crate::admin_host::hostname(host?);
     let base = state.base_domain.as_deref()?;
     std::iter::once(base.as_str())
@@ -3620,7 +3620,11 @@ fn session_cookie_domain(state: &AppState, host: Option<&str>) -> Option<String>
 }
 
 /// The session cookie naming `token`, scoped to `domain` (host-only for `None`).
-fn session_cookie(state: &AppState, token: String, domain: Option<&str>) -> Cookie<'static> {
+pub(crate) fn session_cookie(
+    state: &AppState,
+    token: String,
+    domain: Option<&str>,
+) -> Cookie<'static> {
     let mut cookie = build_cookie(SESSION_COOKIE, token, true, state.secure_cookies);
     if let Some(domain) = domain {
         cookie.set_domain(domain.to_owned());
@@ -3639,7 +3643,7 @@ fn persist(cookie: &mut Cookie<'static>, ttl: chrono::Duration) {
 }
 
 /// The cookie that expires the session cookie scoped to `domain`.
-fn session_cookie_removal(domain: Option<&str>) -> Cookie<'static> {
+pub(crate) fn session_cookie_removal(domain: Option<&str>) -> Cookie<'static> {
     let mut cookie = Cookie::build((SESSION_COOKIE, "")).path("/").build();
     if let Some(domain) = domain {
         cookie.set_domain(domain.to_owned());

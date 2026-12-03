@@ -44,6 +44,7 @@ pub(crate) const ADMIN_TASKS: sc_catalog::Unchecked<'static> = sc_catalog::Unche
          translation catalogues and its chosen mockup's screens)",
 );
 
+mod account_links;
 mod admin_host;
 mod admin_session;
 mod agents;

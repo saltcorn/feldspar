@@ -39,6 +39,9 @@ pub const SECOND_FACTOR_FOR_IDENTITY_PROVIDERS: &str = "second_factor_for_identi
 /// The name an authenticator app lists this installation's accounts under.
 /// Blank: the base domain, or the host the setup was on.
 pub const SECOND_FACTOR_ISSUER: &str = "second_factor_issuer";
+/// Whether administrators may make links that sign a browser in to an
+/// application as another user. Off unless stored as `true`.
+pub const IMPERSONATION_LINKS: &str = "impersonation_links";
 /// The external identity providers: a list of provider records (see
 /// [`oauth_provider_spec`]). Internal: the Authentication tab edits it a
 /// provider at a time, not as a form field.
@@ -112,6 +115,14 @@ pub fn authentication_section() -> ConfigSection {
                     .default_value(""),
                 "Defaults to this server's domain.",
             ),
+            // Live: read when a link is made and again when it is used.
+            ConfigDef::help(
+                FormField::new(IMPERSONATION_LINKS, BasicType::Bool)
+                    .label("Allow impersonation links")
+                    .default_value(false),
+                "Let administrators create a link, on the Users screen, that signs in to an \
+                 application as another user. A link works once, within 5 minutes.",
+            ),
         ],
     }
 }
@@ -177,6 +188,16 @@ pub fn session_ttl_hours_from(config: &Attrs) -> Result<i64> {
 /// Read the session lifetime, in hours, out of `_fd_config`.
 pub async fn session_ttl_hours(catalog: &Catalog) -> Result<i64> {
     session_ttl_hours_from(&crate::store::all_config(catalog).await?)
+}
+
+/// Whether impersonation links are on. Anything but a stored `true` is off.
+pub async fn impersonation_links(catalog: &Catalog) -> Result<bool> {
+    Ok(matches!(
+        crate::store::all_config(catalog)
+            .await?
+            .get(IMPERSONATION_LINKS),
+        Some(Json::Bool(true))
+    ))
 }
 
 /// The issuer an authenticator app lists accounts under, when one is set.
@@ -770,6 +791,7 @@ mod tests {
                 SESSION_TTL_HOURS,
                 PERSISTENT_SESSION_COOKIE,
                 SECOND_FACTOR_ISSUER,
+                IMPERSONATION_LINKS,
             ]
         );
     }

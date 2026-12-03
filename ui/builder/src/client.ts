@@ -56,6 +56,10 @@ export type ResetUserSecondFactorResponse = { reset: boolean };
 export type SetRandomPasswordResponse = { email: string; password: string };
 export type SendCredentialsEmailRequest = { password: string; url: string };
 export type SendCredentialsEmailResponse = { sent_to: string };
+export type SendPasswordEmailRequest = { app: string; kind: string };
+export type SendPasswordEmailResponse = { sent_to: string };
+export type CreateImpersonationLinkRequest = { app: string };
+export type CreateImpersonationLinkResponse = { url: string; expires_in_minutes: number };
 export type ListUserRoleGrantsResponse = { base_role: number; effective_role: number; grants: Array<{ id: string; role: number; source: string; source_ref: string; starts_at: string; expires_at?: string | null; revoked_at?: string | null; note?: string | null; in_force: boolean }> };
 export type GrantUserRoleRequest = { role: number; expires_in_days?: number | null; note?: string | null };
 export type GrantUserRoleResponse = { id: string; role: number; source: string; source_ref: string; starts_at: string; expires_at?: string | null; revoked_at?: string | null; note?: string | null; in_force: boolean };
@@ -668,6 +672,8 @@ export interface ApiClient {
   resetUserSecondFactor(id: string): Promise<ResetUserSecondFactorResponse>;
   setRandomPassword(id: string): Promise<SetRandomPasswordResponse>;
   sendCredentialsEmail(id: string, body: SendCredentialsEmailRequest): Promise<SendCredentialsEmailResponse>;
+  sendPasswordEmail(id: string, body: SendPasswordEmailRequest): Promise<SendPasswordEmailResponse>;
+  createImpersonationLink(id: string, body: CreateImpersonationLinkRequest): Promise<CreateImpersonationLinkResponse>;
   listUserRoleGrants(id: string): Promise<ListUserRoleGrantsResponse>;
   grantUserRole(id: string, body: GrantUserRoleRequest): Promise<GrantUserRoleResponse>;
   revokeUserRoleGrant(id: string, grant: string): Promise<RevokeUserRoleGrantResponse>;
@@ -1386,6 +1392,24 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("sendCredentialsEmail", res);
       return (await res.json()) as SendCredentialsEmailResponse;
+    },
+    async sendPasswordEmail(id, body) {
+      const res = await doFetch(`${baseUrl}/api/users/${encodeURIComponent(id)}/password-email`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("sendPasswordEmail", res);
+      return (await res.json()) as SendPasswordEmailResponse;
+    },
+    async createImpersonationLink(id, body) {
+      const res = await doFetch(`${baseUrl}/api/users/${encodeURIComponent(id)}/impersonation-link`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("createImpersonationLink", res);
+      return (await res.json()) as CreateImpersonationLinkResponse;
     },
     async listUserRoleGrants(id) {
       const res = await doFetch(`${baseUrl}/api/users/${encodeURIComponent(id)}/role-grants`, {

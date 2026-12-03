@@ -88,6 +88,7 @@ mod epoch;
 mod first_user;
 mod grants;
 mod guest;
+mod impersonation;
 mod login;
 mod lookup;
 mod manage;
@@ -131,6 +132,10 @@ pub use grants::{
 pub use guest::{
     DEFAULT_GUEST_SESSION_DAYS, GUEST_SESSIONS_TABLE, GuestSession, StartedGuestSession,
     end_guest_session, guest_session, start_guest_session,
+};
+pub use impersonation::{
+    IMPERSONATION_LINK_MINUTES, IMPERSONATION_LINKS_TABLE, IMPERSONATION_SESSION_MINUTES,
+    ImpersonationLink, impersonation_link, issue_impersonation_link, redeem_impersonation_link,
 };
 pub use login::{authenticate, authenticate_admin};
 pub use lookup::{

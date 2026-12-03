@@ -200,19 +200,28 @@ impl AppSession {
         let Some((user, issued)) = resolve(sessions, &token).await? else {
             return Ok(None);
         };
+        // Somebody acting as the user on one application: nobody on any other,
+        // and on that one a visiting session, so nothing that changes the
+        // account (its API tokens, its second factor) takes it.
+        if let SessionScope::Impersonated(only) = issued
+            && only != app
+        {
+            return Ok(None);
+        }
         Ok(Some(match issued {
             SessionScope::App(issuer) if issuer == app => AppSession::Own(Session {
                 token,
                 user,
                 scope: AppScope { app },
             }),
-            SessionScope::Admin | SessionScope::App(_) | SessionScope::AnyApp => {
-                AppSession::Visiting(Session {
-                    token,
-                    user,
-                    scope: Visiting,
-                })
-            }
+            SessionScope::Admin
+            | SessionScope::App(_)
+            | SessionScope::Impersonated(_)
+            | SessionScope::AnyApp => AppSession::Visiting(Session {
+                token,
+                user,
+                scope: Visiting,
+            }),
         }))
     }
 
@@ -238,6 +247,15 @@ impl AppSession {
             AppSession::Own(s) => s.token(),
             AppSession::Visiting(s) => s.token(),
         }
+    }
+
+    /// Whether an administrator is acting as the user, from an impersonation
+    /// link.
+    pub(crate) fn is_impersonated(&self) -> bool {
+        matches!(
+            SessionScope::of_token(self.token()),
+            SessionScope::Impersonated(_)
+        )
     }
 
     /// Only a session this application issued.
@@ -325,6 +343,11 @@ impl HostSession {
                 .map(HostSession::App)),
             Resolved::HiddenPreview => Ok(None),
         }
+    }
+
+    /// [`AppSession::is_impersonated`]; never the admin host's.
+    pub(crate) fn is_impersonated(&self) -> bool {
+        matches!(self, HostSession::App(s) if s.is_impersonated())
     }
 
     /// The signed-in user.

@@ -551,6 +551,56 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
         }
     });
 
+    reg.handle(sc_api::handler_ids::SEND_PASSWORD_EMAIL, {
+        let catalog = catalog.clone();
+        let apps = state.apps.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            let apps = apps.clone();
+            async move {
+                let id = parse_user_id(ctx.path_param("id")?)?;
+                let obj = require_object(&ctx.body)?;
+                let app = app_field(obj)?;
+                let kind =
+                    crate::account_links::PasswordEmail::parse(obj.non_empty_str_field("kind")?)?;
+                let user = load_user(&catalog, id)
+                    .await?
+                    .ok_or_else(|| Error::not_found(format!("no user with id {id}")))?;
+                let to =
+                    crate::account_links::send_password_email(&catalog, &apps, &user, app, kind)
+                        .await?;
+                Ok(HandlerResponse::ok(json!({ "sent_to": to })))
+            }
+        }
+    });
+
+    reg.handle(sc_api::handler_ids::CREATE_IMPERSONATION_LINK, {
+        let catalog = catalog.clone();
+        let apps = state.apps.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            let apps = apps.clone();
+            async move {
+                let id = parse_user_id(ctx.path_param("id")?)?;
+                let app = app_field(require_object(&ctx.body)?)?;
+                let admin = ctx
+                    .user()
+                    .map(User::id)
+                    .ok_or_else(|| Error::auth("an impersonation link needs a signed-in admin"))?;
+                let user = load_user(&catalog, id)
+                    .await?
+                    .ok_or_else(|| Error::not_found(format!("no user with id {id}")))?;
+                let url =
+                    crate::account_links::impersonation_url(&catalog, &apps, admin, &user, app)
+                        .await?;
+                Ok(HandlerResponse::ok(json!({
+                    "url": url,
+                    "expires_in_minutes": sc_auth::IMPERSONATION_LINK_MINUTES,
+                })))
+            }
+        }
+    });
+
     //
     // The credential the administration MCP server authenticates with. Three
     // handlers, and every decision in them is `sc_auth::tokens`'s already: the
@@ -806,4 +856,10 @@ fn credentials_email_text(url: &str, email: &str, password: &str) -> String {
         "A password has been set for your account. Sign in with these details:\n\n\
          Site:     {url}\nEmail:    {email}\nPassword: {password}\n"
     )
+}
+
+/// The application an action on a user is about: `app`, its id.
+fn app_field(obj: &serde_json::Map<String, Json>) -> Result<uuid::Uuid> {
+    uuid::Uuid::parse_str(obj.non_empty_str_field("app")?)
+        .map_err(|_| Error::invalid("`app` must be an application's id"))
 }

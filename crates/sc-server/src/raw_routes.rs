@@ -43,6 +43,12 @@ pub enum RouteAuth {
     BuildHostToken,
     /// A single-use token minted on the admin UI's old host.
     HandoffToken,
+    /// A single-use password token, in the form posted
+    /// (`crate::account_links`).
+    PasswordToken,
+    /// A single-use impersonation link's token, in the form posted
+    /// (`crate::account_links`).
+    ImpersonationToken,
     /// An identity provider's answer: the flow's `state`, its binding cookie
     /// and (for completion) its single-use token.
     OAuthFlow,
@@ -456,6 +462,30 @@ pub const RAW_ROUTES: &[RawRoute] = &[
         methods: POST,
         auth: RouteAuth::OwnSession,
         route: || post(crate::api_tokens::revoke),
+    },
+    // The links an administrator makes for a user, on an application's host
+    // (`crate::account_links`).
+    RawRoute {
+        path: crate::account_links::SCRIPT_ROUTE,
+        methods: GET,
+        auth: RouteAuth::Public,
+        route: || get(crate::account_links::script),
+    },
+    RawRoute {
+        path: crate::account_links::SET_PASSWORD_ROUTE,
+        methods: GET_POST,
+        auth: RouteAuth::PasswordToken,
+        route: || {
+            get(crate::account_links::set_password_page).post(crate::account_links::set_password)
+        },
+    },
+    RawRoute {
+        path: crate::account_links::IMPERSONATE_ROUTE,
+        methods: GET_POST,
+        auth: RouteAuth::ImpersonationToken,
+        route: || {
+            get(crate::account_links::impersonate_page).post(crate::account_links::impersonate)
+        },
     },
     // Module webhooks (TODO-payments P1.1): a provider's events, on every
     // host as the OAuth routes are. A route of their own because the

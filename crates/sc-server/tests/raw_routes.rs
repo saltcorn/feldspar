@@ -87,6 +87,13 @@ const EXPECTED: &[(&str, &[&str], RouteAuth)] = &[
     ("/_feldspar/api-tokens", &["GET", "POST"], OwnSession),
     ("/_feldspar/api-tokens/page", &["GET"], OwnSession),
     ("/_feldspar/api-tokens/{id}/revoke", &["POST"], OwnSession),
+    ("/_feldspar/account-link.js", &["GET"], Public),
+    ("/_feldspar/set-password", &["GET", "POST"], PasswordToken),
+    (
+        "/_feldspar/impersonate",
+        &["GET", "POST"],
+        ImpersonationToken,
+    ),
     (
         "/_feldspar/hooks/{module}/{name}",
         &["GET", "POST"],

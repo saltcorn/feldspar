@@ -1681,3 +1681,8 @@ Decisions (from the design discussion):
 - [x] **LU1.7** Docs: the `_fd_llm_usage` row in TECHNICAL_DESIGN §9 and a short usage section
   beside the LLM calls; `code_api_js.md` says code-body calls are logged; an example SQL query
   for a dashboard (cost per day per app and model) that replaces reading the run JSON.
+
+## AL1 — Password emails and impersonation links (user request)
+
+- [x] **AL1.1** Send password email: pick an application; initial or forgotten; built-in page.
+- [x] **AL1.2** Create impersonation link: pick an application; 5 minutes, once; off by default.

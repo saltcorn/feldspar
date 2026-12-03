@@ -14,6 +14,8 @@
 #[path = "support.rs"]
 mod support;
 
+#[path = "account_links.rs"]
+mod account_links;
 #[path = "admin_api.rs"]
 mod admin_api;
 #[path = "admin_applications_api.rs"]

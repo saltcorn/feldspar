@@ -1276,7 +1276,7 @@ pub struct User {
   `NoSecondFactorNeeded`, made only by `second_factor_needed`. `SessionAction::Start` carries a
   `PasswordVerified`, so `apply_session`'s second-factor decision is the only way it becomes a
   session. The sessions started for somebody who did not sign in are named
-  `SecondFactorWaiver`s — `BecomeUser`, `FirstUser`, `AdminHandoff`, `CallApi`, `BrowserDriver`,
+  `SecondFactorWaiver`s — `BecomeUser`, `ImpersonationLink`, `FirstUser`, `AdminHandoff`, `CallApi`, `BrowserDriver`,
   `Cli` — and a workspace test lists the files that use one.
 - **Credential changes raise an auth epoch** (H2.3). `_fd_auth_epochs` (`user_id` PK, `epoch`;
   no row is epoch 0) goes up on a new password (set by an admin, through `update_user`, or a
@@ -2642,6 +2642,7 @@ a sparse value goes into `attributes`.**
 | `_fd_roles` | roles | **not an overlay** — a role is a row carrying a name and role-specific settings; `users.role` is a foreign key onto it (§7.4). Two built-ins (admin, public) seeded at bootstrap |
 | `_fd_sessions` | live sessions | **`UNLOGGED`** where the backend allows it (§7.2): the SHA-256 of the token, the user it names, and when it lapses. Shared by every node, cached per node behind an LRU + freshness TTL. `user_id` is deliberately **not** a foreign key — the schema layer renders no `ON DELETE` action, so one would block deleting a signed-in user; a session resolves by reading the user, so a deleted one's session resolves to nobody |
 | `_fd_password_tokens` | invitation and password-reset links | the SHA-256 of the emailed token (never the token), the user it sets a password for, its purpose (`invite` or `reset`) and when it lapses. Redeemed with `DELETE … RETURNING`, so a link works once. `user_id` is not a foreign key, for the reason `_fd_sessions` gives |
+| `_fd_impersonation_links` | administrators' impersonation links (§7.2) | the SHA-256 of the token, the user, the application, the administrator, when it was made, lapses and was used. Kept once used, as the record of who impersonated whom |
 | `users` | users | UUID PK (not `_fd_`-prefixed; it is user-facing and extensible) |
 
 **Files have no per-file database row.** Per-file metadata is stored in **xattrs** on disk;
@@ -9390,6 +9391,30 @@ it works exactly once, and spending it ends the user's other tokens and sessions
 have accounts; it sends at most one link a minute per account, sends it off the request, and
 uses the system's sender and wording. The scaffold's `src/SetPassword.tsx` is the page at that
 path.
+
+**Links an administrator makes** (`sc-server/src/account_links.rs`). The Users screen's menu
+makes two, each for one application. The server builds the link's address from its own
+configuration, never from a request, and the application must be running and admit the user.
+Neither action is offered as an MCP tool.
+
+- *Send password email* (`sendPasswordEmail`): `kind` is `initial` (an `invite` token, 7 days) or
+  `forgot` (a `reset` token, 1 hour). An application may have no `/set-password` page, so the
+  link opens a built-in, unbranded one, `/_feldspar/set-password`, on the application's host. It
+  signs in through `apply_session`, so the second factor and the access settings apply. The links
+  the REST API sends still open the application's own page.
+- *Create impersonation link* (`createImpersonationLink`): off unless `impersonation_links`
+  (Settings → Authentication) is on. The link opens `/_feldspar/impersonate`, works once, for 5
+  minutes, on one application, and is spent by a click on the confirmation page, not by opening
+  it. The setting, the administrator's role, the user and the access settings are checked again
+  then. An administrator cannot be impersonated, and a browser that is already signed in is told
+  to use a private window. `_fd_impersonation_links` stores the token's SHA-256 and who made it,
+  for whom, on what and when it was used; its rows are kept as the record.
+
+An impersonated session (`SessionScope::Impersonated`, said by its token) lasts 1 hour in a
+host-only cookie and fires no `login` event. It is nobody on any other application or the admin
+host. On its own application it is a visiting session, so it cannot make API tokens or change the
+second factor. It cannot sign in to another site through the identity provider or connect an
+outside account.
 
 **Email verification** (TODO A2) is the third use of these links. `users.email_verified` is
 `false` for an account made by self-service sign-up (security review #41), and set to `true` by

@@ -2,6 +2,27 @@
 
 Changes in reverse chronological order.
 
+## Password emails and impersonation links from the Users screen
+
+The menu of each user on the Users screen has two new actions. Both ask which application they
+are for.
+
+- **Send password email** sends a link to set a first password (7 days) or to replace a forgotten
+  one (1 hour). The link opens a page built in to Feldspar, so it works whatever framework the
+  application uses. The page does not have the application's branding.
+- **Create impersonation link** makes a link to paste into a private window, which signs in to the
+  application as that user. It works once, within 5 minutes, after a confirmation, and the session
+  lasts an hour. It is off until **Allow impersonation links** is turned on in Settings →
+  Authentication. Administrators cannot be impersonated. An impersonated session works on that
+  application alone, and cannot make API tokens, change two-factor authentication, connect outside
+  accounts or sign in to other sites. Each link is recorded in `_fd_impersonation_links`.
+
+Existing invitation and forgotten-password links are unchanged. The new table is made by the
+bootstrap.
+
+Tests: `crates/sc-server/tests/account_links.rs`, `crates/sc-server/tests/raw_routes.rs`,
+`crates/sc-auth/src/session.rs` (unit).
+
 ## Runs: each tool call's time, and a token profile
 
 A run's page now shows how long its tool calls took. In "What it did", each tool badge shows the
