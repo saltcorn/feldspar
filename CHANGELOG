@@ -2,6 +2,24 @@
 
 Changes in reverse chronological order.
 
+## Meta ads, the empty module (TODO-meta-ads MA0)
+
+On the `meta-ads` branch only. The module is moved to its own repository before anything is merged, so this
+entry goes with it. No core change: nothing stored changes, and no API changes.
+
+- **The module (MA0.1).** `plugins/meta-ads`, `@feldspar/meta-ads`, card title "Meta ads". It asks to reach
+  `graph.facebook.com` and `graph-video.facebook.com` and nothing else. It has a README, a row in
+  `plugins/README.md`, and its own tests (`node --test test/*.test.mjs`). The hosts Meta's media is
+  downloaded from are checked in MA1.
+- **Settings (MA0.2).** `settings.js`: the agency's Meta app id and app secret (a password field, so it is
+  kept secret and shown redacted), whether calls send `appsecret_proof` (on by default), the Graph API version
+  (pinned once, as `API_VERSION`, at v1's `v26.0` until MA1.7), the Graph and film-upload addresses (for tests;
+  `https://`, or `http://` to this machine only), and the names of the Marketing tables it reads. `reads`
+  asks only for the table names saved in the settings, because the server admits nothing else.
+- **On a scratch instance (MA0.3).** Installed beside `@feldspar/marketing`, it loads with no issues. Its card
+  lists `mk_results`, `mk_briefs` and `mk_properties` under Reads once the settings are saved, and none before.
+  The saved secret comes back as `••••••••`.
+
 ## Failing tests fixed
 
 Nothing stored changes, and no API changes.

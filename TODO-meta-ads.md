@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: planned. Nothing is implemented yet.**
+**Status: MA0 done (the empty module); MA1 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -108,13 +108,15 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA0 — The module, empty
 
-- [ ] MA0.1 `plugins/meta-ads` with `package.json`, `feldspar-module.json` (title, description,
+- [x] MA0.1 `plugins/meta-ads` with `package.json`, `feldspar-module.json` (title, description,
   supplies, permissions `net` for Meta's hosts), `index.js`, `README.md`, `test/`. A line in
   `plugins/README.md`. `bundled_catalog.rs` passes with the new manifest.
-- [ ] MA0.2 Module settings: the Graph base URL and video host (for tests), API version, the app id and
+- [x] MA0.2 Module settings: the Graph base URL and video host (for tests), API version, the app id and
   app secret, whether to send `appsecret_proof`, and the names of the marketing module's tables it
   reads (`mk_results`, `mk_briefs`, `mk_properties`) as `reads`.
-- [ ] MA0.3 Installs on a scratch instance next to `@feldspar/marketing`; the card shows what it reads.
+- [x] MA0.3 Installs on a scratch instance next to `@feldspar/marketing`; the card shows what it reads.
+  Done by hand: the card lists the three tables under Reads once the settings are saved, and none
+  before (the server admits only tables the saved settings name, so `reads` asks for no defaults).
 
 # MA1 — The Graph client, carried over from v1
 
