@@ -454,12 +454,26 @@ export class PageRequest {
     this._vary = vary;
     this._form = input.form || null;
     this._json = input.json === undefined ? undefined : input.json;
+    this._country = input.country || null;
+    this._region = input.region || null;
   }
   /** The request's headers. Reading them makes the page this visitor's, so
    * the render cache does not keep it. */
   get headers() {
     visitorSpecific(this._vary);
     return new Headers(this._headers);
+  }
+  /** The visitor's country (ISO 3166-1, `"DE"`), when Settings → Visitors
+   * says where the server learns it; `null` otherwise. Reading it makes the
+   * page this visitor's. */
+  get country() {
+    visitorSpecific(this._vary);
+    return this._country;
+  }
+  /** The visitor's region (ISO 3166-2, `"US-CA"`), or `null`. */
+  get region() {
+    visitorSpecific(this._vary);
+    return this._region;
   }
   async formData() {
     if (!this._form) {
@@ -999,6 +1013,37 @@ export async function handle(site, input, who) {
 // `feldspar:components` — what Saltcorn adds to Astro
 // ---------------------------------------------------------------------------
 
+// The framework-neutral browser events (TODO-web-analytics WA1.6), the same as
+// every code framework's generated `events.ts`: each dispatches a `feldspar:*`
+// event on `window` for whatever page script listens, keeping the last 50 in
+// `window.__feldsparEvents` for one that starts later. For a page's
+// `<script>`; on the server, where there is no `window`, they do nothing.
+function emitFeldsparEvent(type, detail) {
+  if (typeof window === "undefined" || typeof CustomEvent === "undefined") return;
+  const recorded = (window.__feldsparEvents ??= []);
+  recorded.push({ type, detail, at: Date.now() });
+  if (recorded.length > 50) recorded.splice(0, recorded.length - 50);
+  window.dispatchEvent(new CustomEvent(type, { detail }));
+}
+
+/** Count an event: `track("signup")`, `track("purchase", { value: 30, currency: "EUR" })`. */
+export function track(name, props) {
+  emitFeldsparEvent("feldspar:track", { name, props: props ?? {} });
+}
+
+/** Tell the page scripts the visitor's choice, from a consent manager of the site's own. */
+export function consent(choice) {
+  const detail = {};
+  if (typeof choice?.analytics === "boolean") detail.analytics = choice.analytics;
+  if (typeof choice?.advertising === "boolean") detail.advertising = choice.advertising;
+  emitFeldsparEvent("feldspar:consent", detail);
+}
+
+/** Open the consent choices again: what a "Privacy choices" link calls. */
+export function openConsent() {
+  emitFeldsparEvent("feldspar:open-consent", {});
+}
+
 /** `<Image src={imported} alt="…" width={400} />`: an image resized on the
  * server. `src` is an imported image (`import hero from "../hero.jpg"`, which
  * carries its `width` and `height`) or a URL string, used as it is. Give a
@@ -1096,12 +1141,20 @@ export const Csrf = createComponent(async (result) => {
 // - **Allocation**: an even split by default, `weights={[…]}` for another
 //   fixed one, or `allocate="thompson"`: Thompson sampling over the exposure
 //   and conversion counts, so the better arm is shown more as evidence builds.
+//   Its `goal` may be a conversion the server records (`goal="purchase"`): the
+//   server counts those, so this file reads no other module's tables.
 // - **Conversions**: `<Goal name>` around a link sends it through
 //   `/_goal/<name>?to=…`, which records a conversion (`astro_conversions`)
 //   for every experiment the visitor was exposed to and redirects. A form that
 //   posts back to its page calls `goal("signup")` from its frontmatter.
 // - **Crawlers** always get the first variant and are never counted, so a
-//   test does not show search engines alternating content.
+//   test does not show search engines alternating content. The server says
+//   who is one (`request.crawler`).
+// - **Consent**: a module with a say over the site's visitors (Visits, when its
+//   page script is on) is asked whether this one may be counted and identified
+//   (`standingOf`). Where not, they see a variant, chosen afresh each time, and
+//   nothing of them is read, kept or set. With no such module nothing is asked.
+// - **Goals are announced** to the server too, so such a module records them.
 // - A page with an `<Optimise>` is per visitor: the render cache never keeps
 //   it, and it cannot be prerendered.
 
@@ -1112,18 +1165,41 @@ const CONVERSIONS = "astro_conversions";
 /** Where a `<Goal>` link goes first. */
 const GOAL_PREFIX = "/_goal/";
 
-/** User agents that are search engines, link previews and other robots. */
-const CRAWLER =
-  /bot\b|crawl|spider|slurp|bingpreview|facebookexternalhit|embedly|quora link preview|outbrain|pinterest|vkshare|w3c_validator|whatsapp|lighthouse|headlesschrome|preview/i;
-
 /** This request's site and input, for `goal()`; set by `handle`. */
 let active = null;
 
-/** Whether the request is a crawler's. Reading the user agent makes the page
- * this visitor's. */
+/** Whether the request is a crawler's, as the server says (it has the one
+ * list). Asking makes the page this visitor's. */
 function isCrawler(page) {
   visitorSpecific(page.vary);
-  return CRAWLER.test(String((page.input.headers || {})["user-agent"] || ""));
+  return page.input.crawler === true;
+}
+
+/** Ask the server something about this request's visitor, over the `db`
+ * handle. `null` where there is nothing to ask: no `db`, or a test's. */
+async function askServer(request) {
+  if (typeof db === "undefined" || typeof db.__scSend !== "function") return null;
+  return db.__scSend({ op: "visitor", ...request });
+}
+
+/** The answers of `mayIdentify`, one per request: several tests on one page, or
+ * a goal, are one question. */
+const standings = new WeakMap();
+
+/** Whether this visitor may be counted and identified, which an A/B test needs:
+ * an exposure is kept under their visitor id. Yes when no module has a say;
+ * no when one says so, or cannot answer. */
+function mayIdentify(input, path) {
+  if (!standings.has(input)) {
+    standings.set(
+      input,
+      askServer({ what: "check", path }).then(
+        (said) => said === null || said === undefined || (said.count === true && said.identify === true),
+        () => false
+      )
+    );
+  }
+  return standings.get(input);
 }
 
 /** The visitor id, which makes the answer depend on it: the render cache does
@@ -1266,10 +1342,90 @@ async function armCounts(site, experiment, variants, goal) {
   return variants.map((v) => ({ exposures: seen.get(v.name) || 0, conversions: won.get(v.name) || 0 }));
 }
 
+/** How long after seeing a variant a conversion counts, when the test does not
+ * say: 7 days. */
+const DEFAULT_WINDOW_MS = 7 * 86400000;
+
+/** The longest `window` or `settle`: 90 days. */
+const MAX_PERIOD_MS = 90 * 86400000;
+
+/** How many settled visitors each variant needs before a test on a conversion
+ * favours one. Until then the split is even. */
+const ENOUGH_SETTLED = 30;
+
+/** `window` or `settle` of an `<Optimise>` in milliseconds: a number of days, or
+ * a text such as `"7d"` or `"12h"`. */
+export function periodMs(experiment, prop, given, fallback) {
+  if (given === undefined || given === null) return fallback;
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(d|h)?\s*$/.exec(String(given));
+  const ms = m ? Math.round(Number(m[1]) * (m[2] === "h" ? 3600000 : 86400000)) : NaN;
+  // Nothing could convert within no time at all.
+  if (!(ms >= 0 && ms <= MAX_PERIOD_MS) || (prop === "window" && ms === 0)) {
+    throw new Error(
+      `<Optimise name="${experiment}"> ${prop}: a number of days up to 90, or e.g. "7d" or "12h"`
+    );
+  }
+  return ms;
+}
+
+/** What `<Optimise goal>` names: `conversion:purchase` is a conversion the
+ * server records; any other name may be one, unless the site has such a goal. */
+function goalOf(experiment, given) {
+  const text = given === undefined || given === null ? "" : String(given).trim();
+  const explicit = text.startsWith("conversion:");
+  const name = explicit ? text.slice("conversion:".length).trim() : text;
+  if (explicit && !name) {
+    throw new Error(`<Optimise name="${experiment}"> goal: name the conversion, e.g. goal="conversion:purchase"`);
+  }
+  return { name, explicit };
+}
+
+/** The arm of a Thompson-sampled test. When its goal is a conversion the server
+ * counts (TODO-web-analytics WA9.5), only visitors who had time to convert are
+ * counted, and the split is even until every variant has enough of them
+ * (WA9.6): a variant added later is not judged on nothing either. */
+async function thompsonArm(site, group, random) {
+  const { name, variants, props } = group;
+  const window_ms = periodMs(name, "window", props.window, DEFAULT_WINDOW_MS);
+  const settle_ms = periodMs(name, "settle", props.settle, window_ms);
+  const goal = goalOf(name, props.goal);
+  if (goal.name) {
+    const counts = await askServer({
+      what: "conversions",
+      experiment: name,
+      goal: goal.name,
+      explicit: goal.explicit,
+      window_ms,
+      settle_ms,
+    }).catch(() => null);
+    if (counts || goal.explicit) {
+      const arms = variants.map((v) => (counts || {})[v.name] || { exposures: 0, conversions: 0 });
+      if (arms.every((arm) => Number(arm.exposures) >= ENOUGH_SETTLED)) return thompsonChoice(arms, random);
+      return fixedChoice(variants.map(() => 1), random());
+    }
+  }
+  return thompsonChoice(await armCounts(site, name, variants, goal.name), random);
+}
+
+/** The arm of `group` its allocation draws with `random`. */
+async function allocate(site, group, random) {
+  const { name, variants, props } = group;
+  if (props.allocate === "thompson") {
+    if (props.weights !== undefined) {
+      throw new Error(`<Optimise name="${name}"> has weights and allocate="thompson"; give one of them`);
+    }
+    return thompsonArm(site, group, random);
+  }
+  if (props.allocate === undefined || props.allocate === "fixed") {
+    return fixedChoice(weightsOf(name, variants, props.weights), random());
+  }
+  throw new Error(`<Optimise name="${name}"> allocate is "fixed" (the default) or "thompson"`);
+}
+
 /** Choose `group`'s variant for this request, recording the exposure: the
  * visitor's earlier arm if they have one, else a new one by the allocation. */
 async function chooseVariant(page, group) {
-  const { name, variants, props } = group;
+  const { name, variants } = group;
   if (page.input.mode === "prerender") {
     const file = page.route ? `src/pages/${page.route.file}` : "this page";
     throw new Error(
@@ -1279,6 +1435,11 @@ async function chooseVariant(page, group) {
     );
   }
   if (isCrawler(page)) return 0;
+  // Nobody who may be counted: a variant by the same allocation, drawn afresh
+  // each time, with nothing of theirs read or written and no cookie kept.
+  if (!(await mayIdentify(page.input, page.url.pathname))) {
+    return allocate(String(page.input.site || ""), group, Math.random);
+  }
   const visitor = visitorOf(page);
   // No visitor id — a request from a test, or a server too old to mint one —
   // is shown the first variant and not counted.
@@ -1291,19 +1452,7 @@ async function chooseVariant(page, group) {
     // A variant that has since been removed: the visitor sees the first one.
     return index < 0 ? 0 : index;
   }
-  const seed = await assignmentSeed(visitor, name);
-  const random = seededRandom(seed);
-  let chosen;
-  if (props.allocate === "thompson") {
-    if (props.weights !== undefined) {
-      throw new Error(`<Optimise name="${name}"> has weights and allocate="thompson"; give one of them`);
-    }
-    chosen = thompsonChoice(await armCounts(site, name, variants, props.goal), random);
-  } else if (props.allocate === undefined || props.allocate === "fixed") {
-    chosen = fixedChoice(weightsOf(name, variants, props.weights), random());
-  } else {
-    throw new Error(`<Optimise name="${name}"> allocate is "fixed" (the default) or "thompson"`);
-  }
+  const chosen = await allocate(site, group, seededRandom(await assignmentSeed(visitor, name)));
   try {
     await d[EXPOSURES].insert({
       site,
@@ -1330,7 +1479,10 @@ async function chooseVariant(page, group) {
  * (required, unique on the site), `allocate` (`"fixed"`, the default, or
  * `"thompson"`), `weights` (a fixed split's weights, in variant order or by
  * name) and `goal` (the goal Thompson sampling optimises; any goal when not
- * given). */
+ * given). A goal may be a conversion the visits module records (`"purchase"`, or
+ * `"conversion:purchase"` when the site has a goal of that name too); `window`
+ * is then how long after seeing the variant one counts (7 days), and `settle`
+ * how long a visitor is given before they are counted (as long). */
 export const Optimise = createComponent(async (result, props = {}, slots = {}) => {
   const name = typeof props.name === "string" ? props.name.trim() : "";
   if (!name) throw new Error('<Optimise> needs a `name`: the experiment\'s, e.g. <Optimise name="hero-headline">');
@@ -1425,11 +1577,25 @@ export const Goal = createComponent(async (result, props = {}, slots = {}) => {
   return markHTMLString(out + inner.slice(last));
 }, "feldspar:components/Goal");
 
+/** The path of the page a `<Goal>` link was followed from. */
+function refererPath(input, path) {
+  const referer = String((input.headers || {}).referer || "");
+  const origin = String(input.origin || "");
+  if (!origin || !referer.startsWith(origin + "/")) return path;
+  return referer.slice(origin.length).replace(/[?#].*$/s, "");
+}
+
 /** Record that this visitor reached the goal `name`: one conversion for each
  * experiment they were exposed to (once per experiment and goal), or one with
- * no experiment when they saw none. Crawlers are not counted. */
-async function recordGoal(input, name, path) {
-  if (CRAWLER.test(String((input.headers || {})["user-agent"] || ""))) return 0;
+ * no experiment when they saw none. Crawlers are not counted, nor a visitor
+ * who may not be identified. `told` is what the server is told of it:
+ * `{ path, props, browser }`. */
+async function recordGoal(input, name, path, told) {
+  if (input.crawler === true) return 0;
+  // Whoever listens applies its own rules (it may count a visitor it may not
+  // identify); a failure to tell it does not fail the page.
+  await askServer({ what: "event", name, ...told }).catch(() => null);
+  if (!(await mayIdentify(input, told.path))) return 0;
   const visitor = String(input.visitor || "");
   if (!visitor) return 0;
   const site = String(input.site || "");
@@ -1471,16 +1637,21 @@ async function recordGoal(input, name, path) {
 }
 
 /** `goal("signup")` in a page's frontmatter: count the goal for this visitor,
+ * and announce it with what `props` says of it (`{ value, currency, order }`),
  * after a form posted to the page succeeded. Answers how many conversions
- * were recorded (0 for a crawler, a repeat or a visitor with no id). */
-export async function goal(name) {
+ * were recorded (0 for a crawler, a repeat, or a visitor with no id or who may
+ * not be counted). */
+export async function goal(name, props) {
   if (!active) throw new Error("goal() is called from a page's frontmatter, while it renders");
   const text = typeof name === "string" ? name.trim() : "";
   if (!text) throw new Error('goal() needs the goal\'s name, e.g. await goal("signup")');
   if (active.input.mode === "prerender") {
     throw new Error("goal() records a visitor's conversion, which a prerendered page has none of");
   }
-  return recordGoal(active.input, text, active.input.path || "/");
+  const path = active.input.path || "/";
+  // A fragment's or a form's own path is not the page the visitor is on.
+  const on = path.startsWith("/_") ? refererPath(active.input, path) : path;
+  return recordGoal(active.input, text, path, { path: on, props: props ?? {}, browser: false });
 }
 
 /** `/_goal/<name>?to=…&s=…`: count the goal, then redirect to `to` — when the
@@ -1510,7 +1681,8 @@ async function goalRedirect(site, input, path) {
     };
   }
   if ((input.method || "GET") === "GET" || input.method === "HEAD") {
-    await recordGoal(input, name, String((input.headers || {}).referer || path));
+    const told = { path: refererPath(input, path), props: {}, browser: true };
+    await recordGoal(input, name, String((input.headers || {}).referer || path), told);
   }
   return {
     status: 302,

@@ -19,7 +19,7 @@
 // A condition is `{ id, dataset, column?, values? | range? }`, the shape the
 // server reads (`sc_analytics::crossfilter::Condition`). Which panels it
 // reaches — the same dataset, or another through a column that refers to the
-// same table — is the server's to work out, and it says so for each panel.
+// same table or that the dashboard links to it (`links`) — is the server's to work out, and it says so for each panel.
 
 import type { Translate } from "../datasets/ops";
 import type { Panel } from "../panels/panel";
@@ -37,7 +37,18 @@ export type Condition = {
   column?: string;
   values?: unknown[];
   range?: Range;
+  /** The columns of other datasets that hold the same thing (`links`). */
+  also?: Linked[];
 };
+
+/** A column of a dataset, as a dashboard links it to others. */
+export type Linked = { dataset: string; column: string };
+
+/** What a dashboard draws again when an element arrives on a stream. */
+export type Live = { stream: string; tiles: string[] };
+
+/** The `source` of the selections a link to the dashboard came with. */
+export const LINK_SOURCE = "link";
 
 /** A selection: a condition made on a tile, by a click or a brush. */
 export type Selected = Condition & { source: string; by: "click" | "brush" };
@@ -112,12 +123,48 @@ export function readRefresh(raw: unknown): number {
   return typeof raw === "number" && Number.isFinite(raw) && raw >= 10 && raw <= 86400 ? Math.round(raw) : 0;
 }
 
+/** A dashboard's links: groups of columns that hold the same thing. */
+export function readLinks(raw: unknown): Linked[][] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((group) => {
+    if (!Array.isArray(group)) return [];
+    const columns = group.filter((l): l is Linked => isObject(l) && typeof l.dataset === "string" && typeof l.column === "string");
+    return columns.length > 1 ? [columns] : [];
+  });
+}
+
+/** What a dashboard follows live, or `null`. */
+export function readLive(raw: unknown): Live | null {
+  if (!isObject(raw) || typeof raw.stream !== "string" || !Array.isArray(raw.tiles)) return null;
+  return { stream: raw.stream, tiles: raw.tiles.filter((id): id is string => typeof id === "string") };
+}
+
+/** A condition with the columns the dashboard links to its own. */
+export function withLinks(c: Condition, links: Linked[][]): Condition {
+  const also = links
+    .filter((g) => g.some((l) => l.dataset === c.dataset && l.column === c.column))
+    .flatMap((g) => g.filter((l) => l.dataset !== c.dataset));
+  return also.length > 0 ? { ...c, also } : c;
+}
+
+/** The selections in a dashboard's address (`?filter=`), which the link that
+ * opened it came with. */
+export function selectionsOfLink(raw: string | undefined): Selected[] {
+  if (!raw) return [];
+  try {
+    return readFilters(JSON.parse(raw)).map((c) => ({ ...c, source: LINK_SOURCE, by: "click" as const }));
+  } catch {
+    return [];
+  }
+}
+
 /** A condition as the server reads it: nothing a screen keeps beside it. */
 export function wire(c: Condition): Condition {
   const out: Condition = { id: c.id, dataset: c.dataset };
   if (c.column !== undefined) out.column = c.column;
   if (c.values !== undefined) out.values = c.values;
   if (c.range !== undefined) out.range = c.range;
+  if (c.also !== undefined) out.also = c.also;
   return out;
 }
 
@@ -175,9 +222,17 @@ export function select(current: Selected[], source: string, made: Selected[], ad
  * other tile's selections, and its own drill-down. */
 export function conditionsFor(
   tile: string,
-  { filters, selections, drill = [] }: { filters: Condition[]; selections: Selected[]; drill?: Condition[] },
+  {
+    filters,
+    selections,
+    drill = [],
+    links = [],
+  }: { filters: Condition[]; selections: Selected[]; drill?: Condition[]; links?: Linked[][] },
 ): Condition[] {
-  return [...filters, ...selections.filter((s) => s.source !== tile), ...drill].map(wire);
+  return [...filters, ...selections.filter((s) => s.source !== tile)]
+    .map((c) => withLinks(c, links))
+    .concat(drill)
+    .map(wire);
 }
 
 /** The datasets a panel reads: what a filter on it may be made on. */

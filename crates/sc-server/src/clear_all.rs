@@ -188,6 +188,8 @@ pub async fn clear_all(
     // Its row is gone, so sign-in is no longer shared. Every session is about to
     // end, and the response clears this admin's cookie in both scopes.
     apps.set_shared_session_cookie(false);
+    apps.set_shared_visitor_cookie(false);
+    apps.visitor_location().set(sc_config::LocationSource::None);
     apps.set_session_ttl_hours(sc_config::DEFAULT_SESSION_TTL_HOURS);
     apps.set_persistent_session_cookie(true);
 

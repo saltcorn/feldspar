@@ -86,6 +86,7 @@ pub mod lifecycle;
 pub mod model_providers;
 pub mod module;
 pub mod modules;
+pub mod page_scripts;
 pub mod paths;
 pub mod permissions;
 pub mod reads;
@@ -132,6 +133,10 @@ pub use module::{
     MODULE_LANGUAGES, MODULE_SOURCES, Module, ModuleId, ModuleLanguage, ModuleSource,
 };
 pub use modules::{LoadedModule, ModuleIssue, ModuleSet, redacted_configuration, unsupported_json};
+pub use page_scripts::{
+    InstanceSetup, PAGE_SCRIPT_MAX_BYTES, PAGE_SCRIPT_NEEDS, PAGE_SCRIPTS_PREFIX, PageScript,
+    is_page_script_key, read_page_scripts, setup_warnings,
+};
 pub use paths::default_modules_root;
 pub use permissions::{
     ANY_HOST, AgentGrant, AppsGrant, MAX_SCHEMA_PREFIX, ModulePermissions, PERM_AGENTS, PERM_APPS,
@@ -159,6 +164,7 @@ pub use unsafe_modules::{
 };
 pub use view_runtime::{BUILTIN_VIEW_RUNTIME, ModuleViewRuntime};
 pub use webhooks::{
-    HOOKS_PREFIX, WEBHOOK_MAX_BODY, WebhookRequest, WebhookResponse, hook_path, hook_segment,
-    run_webhook, webhook_module,
+    CookieAnswer, HOOKS_PREFIX, VisitorAnswer, WEBHOOK_MAX_BODY, WebhookApp, WebhookRequest,
+    WebhookResponse, check_webhook_cookies, hook_path, hook_segment, run_visitors_check,
+    run_visitors_event, run_webhook, webhook_module,
 };

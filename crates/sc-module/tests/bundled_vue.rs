@@ -317,6 +317,16 @@ async fn the_scaffold_is_a_vue_project_whose_every_import_resolves() {
 
     assert_imports_resolve(&files);
 
+    // A conversion is recorded from its row (TODO-web-analytics WA7.2).
+    let agents = files.iter().find(|f| f.path == "AGENTS.md").unwrap();
+    let declared = frameworks.frameworks();
+    let vue = declared.iter().find(|f| f.name == "vue").expect("vue");
+    let prompt = format!("{:?}", vue.builder_prompt);
+    for said in ["`track(", "`visitor()`", "`record_conversion`"] {
+        assert!(agents.contents.contains(said), "{said}");
+        assert!(prompt.contains(said), "{said}: {prompt}");
+    }
+
     let file = |path: &str| {
         files
             .iter()

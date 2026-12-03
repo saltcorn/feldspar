@@ -395,6 +395,24 @@ fn number_literal(n: f64) -> String {
 /// is the scope rule's one rule.
 pub const PREDICT: &str = "predict";
 
+/// `visitor()` (TODO-web-analytics WA1.10): the browser **visitor id** of the
+/// request a write came from — the router's visitor cookie — or `null` when
+/// there was none (a webhook, a schedule, a service, a request that carried no
+/// cookie). Meant for a field default: an `orders.visitor` field defaulted to
+/// `visitor()` keeps whose visit an order came from, for a conversion recorded
+/// later.
+///
+/// A language built-in, called with no argument, and hoisted like `predict`:
+/// the caller binds its value under [`VISITOR_CALL`] before the formula runs,
+/// and a caller that binds nothing gets `null`. Being a *call*, it is never
+/// mistaken for a column called `visitor` — `visitor` alone is that column,
+/// which is what lets the field it fills be named after it.
+pub const VISITOR: &str = "visitor";
+
+/// The key `visitor()`'s value is bound under: [`hoisted_call_key`]'s text for
+/// the call.
+pub const VISITOR_CALL: &str = "visitor()";
+
 /// One `predict("…")` a formula makes, hoisted out of it exactly as a
 /// [`ModuleCall`] is: collected here at validation, resolved by
 /// `sc_catalog::prefetch_bindings` before the formula runs, and bound into the
@@ -454,6 +472,8 @@ pub struct Analysis {
     /// Only the database computes them, so a caller whose database has no
     /// PostGIS refuses a formula that calls any.
     pub geo_calls: BTreeSet<String>,
+    /// Whether the formula calls `visitor()` (TODO-web-analytics WA1.10).
+    pub visitor: bool,
 }
 
 /// What a formula reads from one ambient object.
@@ -573,6 +593,10 @@ impl Formula {
                 called.insert(PREDICT.to_owned());
             }
         }
+        walk_visitor_calls(self.ast(), table, &mut Vec::new(), &mut analysis)?;
+        if analysis.visitor {
+            called.insert(VISITOR.to_owned());
+        }
         walk_module_calls(
             self.ast(),
             shape,
@@ -610,6 +634,8 @@ impl Formula {
                 // Every use checked by `walk_geo_calls` above.
             } else if GLOBALS.contains(&ident.as_str()) {
                 // Fine reified, untranslatable symbolically; nothing to record.
+            } else if ident == VISITOR && called.contains(ident) {
+                // `visitor()`, checked by `walk_visitor_calls` above.
             } else if ident == PREDICT {
                 // Named but not called with a model's name: `xs.map(predict)`.
                 // Every malformed *call* was refused by `walk_model_calls`.
@@ -688,8 +714,9 @@ fn walk_module_calls(
         && let Ast::Ident(function) = &**callee
         && !locals.iter().any(|l| l == function)
         // `predict` is the language's own, and wins over a module function of
-        // that name; `walk_model_calls` has it.
+        // that name; `walk_model_calls` has it. So is `visitor()`.
         && function != PREDICT
+        && function != VISITOR
         // A column of this table wins, exactly as it wins over a global: the
         // scope rule is one rule.
         && !shape
@@ -843,6 +870,45 @@ fn walk_model_calls(
     }
     for child in child_nodes(ast) {
         walk_model_calls(child, table, locals, analysis)?;
+    }
+    Ok(())
+}
+
+/// Walk `ast` for `visitor()` calls (TODO-web-analytics WA1.10), noting that
+/// the formula makes one. A `visitor` that is a `=>` parameter is that
+/// parameter; a call with an argument is refused, naming what it is.
+fn walk_visitor_calls(
+    ast: &Ast,
+    table: &str,
+    locals: &mut Vec<String>,
+    analysis: &mut Analysis,
+) -> Result<()> {
+    if let Ast::Call { callee, args, .. } = ast
+        && let Ast::Ident(function) = &**callee
+        && function == VISITOR
+        && !locals.iter().any(|l| l == function)
+    {
+        if !args.is_empty() {
+            return Err(invalid(
+                table,
+                format_args!(
+                    "`visitor()` takes no argument: it is the visitor id of the request the \
+                     write came from"
+                ),
+            ));
+        }
+        analysis.visitor = true;
+        return Ok(());
+    }
+    if let Ast::Arrow { params, body } = ast {
+        let depth = locals.len();
+        locals.extend(params.iter().cloned());
+        walk_visitor_calls(body, table, locals, analysis)?;
+        locals.truncate(depth);
+        return Ok(());
+    }
+    for child in child_nodes(ast) {
+        walk_visitor_calls(child, table, locals, analysis)?;
     }
     Ok(())
 }
@@ -1371,6 +1437,37 @@ mod tests {
                 .first_module_call()
                 .is_none()
         );
+    }
+
+    // ---------------------------------------------------------------------
+    // `visitor()` in a formula (TODO-web-analytics WA1.10)
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn visitor_is_called_with_nothing_and_a_column_of_that_name_is_still_the_column() {
+        let a = validate("visitor()").unwrap();
+        assert!(a.visitor);
+        assert!(a.module_calls.is_empty());
+        let ast = Formula::parse("visitor()").unwrap();
+        assert_eq!(hoisted_call_key(ast.ast()).as_deref(), Some(VISITOR_CALL));
+        // Not called, on a table with no such column: unknown.
+        assert!(validate("visitor").is_err());
+        let err = validate("visitor(title)").unwrap_err().to_string();
+        assert!(err.contains("takes no argument"), "{err}");
+        // A `=>` parameter named `visitor` is that parameter.
+        let a = validate("[1].map(visitor => visitor)").unwrap();
+        assert!(!a.visitor);
+        // On a table with a `visitor` column, `visitor()` is still the call
+        // and `visitor` the column.
+        let shape = SchemaShape::new()
+            .table("orders", TableShape::new().field("id").field("visitor"))
+            .user_fields(["id"]);
+        let a = Formula::parse("visitor ?? visitor()")
+            .unwrap()
+            .validate(&shape, "orders")
+            .unwrap();
+        assert!(a.visitor);
+        assert!(a.fields.contains("visitor"));
     }
 
     // ---------------------------------------------------------------------

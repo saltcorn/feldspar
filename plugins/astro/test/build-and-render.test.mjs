@@ -239,11 +239,23 @@ import { Optimise, Variant } from "feldspar:components";
 ---
 <Optimise name="cta" allocate="thompson"><Variant name="a">A</Variant><Variant name="b">B</Variant></Optimise>`,
     },
+    ...[
+      ["sale", 'goal="purchase"'],
+      ["said", 'goal="conversion:purchase" window="12h" settle={0}'],
+      ["endless", 'goal="purchase" window={91}'],
+      ["instant", 'goal="purchase" window={0}'],
+    ].map(([name, props]) => ({
+      path: `src/pages/${name}.astro`,
+      contents: `---
+import { Optimise, Variant } from "feldspar:components";
+---
+<Optimise name="cta" allocate="thompson" ${props}><Variant name="a">A</Variant><Variant name="b">B</Variant></Optimise>`,
+    })),
     {
       path: "src/pages/signup.astro",
       contents: `---
 import { goal } from "feldspar:components";
-const counted = Astro.request.method === "POST" ? await goal("signup") : -1;
+const counted = Astro.request.method === "POST" ? await goal("signup", { order: 7 }) : -1;
 ---
 <p class="counted">{counted}</p>`,
     },
@@ -523,7 +535,7 @@ test("A/B: one variant per visitor, kept for them, recorded once; crawlers get t
   assert.deepEqual([...arms].sort(), ["control", "speed"]);
   const counted = tables.astro_exposures.length;
 
-  const bot = await visit("v-bot", { headers: { "user-agent": "Mozilla/5.0 (compatible; Googlebot/2.1)" } });
+  const bot = await visit("v-bot", { crawler: true });
   assert.equal(shown(bot), "control", "a crawler always gets the first variant");
   const anonymous = await visit("");
   assert.equal(shown(anonymous), "control");
@@ -563,6 +575,174 @@ test("A/B: <Goal> links go through /_goal/, which counts once per experiment and
   await run({ path: "/landing", visitor: "v-3", site: "Acme" }, { db });
   const posted = await run({ path: "/signup", method: "POST", form: [], visitor: "v-3", site: "Acme" }, { db });
   assert.match(posted.body, /<p class="counted[^"]*">1<\/p>/);
+});
+
+/** `db` with the server's answers to what a page asks of its visitor. */
+function governed(tables, check) {
+  const { db, asked } = fakeDb(tables);
+  const sent = [];
+  const answering = new Proxy(db, {
+    get: (t, k) =>
+      k === "__scSend"
+        ? async (request) => {
+            sent.push(request);
+            return request.what === "check" ? check(request) : true;
+          }
+        : t[k],
+  });
+  return { db: answering, sent, asked };
+}
+
+test("WA9.2: a visitor who may not be identified sees a variant and leaves nothing", async () => {
+  const refusals = {
+    "counted only": async () => ({ count: true, identify: false }),
+    "not counted": async () => ({ count: false, identify: true }),
+    "no answer to be had": async () => {
+      throw new Error("no such request");
+    },
+  };
+  for (const [what, check] of Object.entries(refusals)) {
+    const tables = { astro_exposures: [{ site: "Acme", experiment: "hero", variant: "speed", visitor: "v-1", converted: 0 }] };
+    const { db, sent, asked } = governed(tables, check);
+    const shown = new Set();
+    for (let i = 0; i < 40; i++) {
+      const out = await run({ path: "/landing", visitor: "v-1", site: "Acme" }, { db });
+      assert.equal(out.status, 200, out.body);
+      assert.equal(out.visitor, false, `${what}: no cookie is kept`);
+      assert.equal(out.cache, false, `${what}: the page is not for the next visitor`);
+      assert.equal((out.body.match(/best tool|no time/g) || []).length, 1);
+      const arm = /no time/.test(out.body);
+      assert.match(out.body, arm ? />B</ : />A</, "one page shows one arm");
+      shown.add(arm);
+    }
+    assert.equal(shown.size, 2, `${what}: an earlier arm is not looked up`);
+    assert.deepEqual(asked, [], `${what}: no exposure is read`);
+    assert.equal(tables.astro_exposures.length, 1, `${what}: and none written`);
+    assert.equal(sent.filter((r) => r.what === "check").length, 40, "asked once a page, whatever is on it");
+    assert.deepEqual(sent[0], { op: "visitor", what: "check", path: "/landing" });
+
+    const posted = await run({ path: "/signup", method: "POST", form: [], visitor: "v-1", site: "Acme" }, { db });
+    assert.match(posted.body, />0<\/p>/, `${what}: a goal is not counted`);
+    assert.equal(tables.astro_conversions, undefined);
+    assert.equal(sent.at(-2).name, "signup", `${what}: the goal is announced all the same`);
+  }
+
+  // Thompson sampling still shows the better arm, from everybody else's counts.
+  const tables = { astro_exposures: [] };
+  for (let i = 0; i < 100; i++) {
+    tables.astro_exposures.push({ site: "Acme", experiment: "cta", variant: "a", visitor: `a${i}`, converted: 0 });
+    tables.astro_exposures.push({ site: "Acme", experiment: "cta", variant: "b", visitor: `b${i}`, converted: i < 50 ? 1 : 0 });
+  }
+  const { db } = governed(tables, refusals["counted only"]);
+  const out = await run({ path: "/bandit", visitor: "v-1", site: "Acme" }, { db });
+  assert.ok(out.body.trim().endsWith("B"), out.body);
+  assert.equal(tables.astro_exposures.length, 200);
+});
+
+test("WA9.2, WA9.4: a visitor who may be identified is counted as before, and goals are announced", async () => {
+  for (const said of [{ count: true, identify: true }, null]) {
+    const tables = {};
+    const { db, sent } = governed(tables, async () => said);
+    const page = await run({ path: "/landing", visitor: "v-1", site: "Acme" }, { db });
+    assert.equal(page.visitor, true);
+    assert.equal(tables.astro_exposures.length, 1);
+    const href = page.body.match(/<a rel="nofollow" class="button[^"]*" href="([^"]+)"/)[1].replace(/&amp;/g, "&");
+    const [path, qs] = href.split("?");
+    const query = Object.fromEntries(qs.split("&").map((kv) => kv.split("=").map(decodeURIComponent)));
+    const headers = { referer: "http://acme.localhost/landing?utm_source=x" };
+    const followed = await run({ path, query, headers, visitor: "v-1", site: "Acme" }, { db });
+    assert.equal(followed.status, 302);
+    assert.deepEqual(
+      sent.filter((r) => r.what === "event"),
+      [{ op: "visitor", what: "event", name: "signup", path: "/landing", props: {}, browser: true }],
+    );
+    await run({ path: "/signup", method: "POST", form: [], visitor: "v-1", site: "Acme" }, { db });
+    assert.deepEqual(sent.filter((r) => r.what === "event")[1], {
+      op: "visitor", what: "event", name: "signup", path: "/signup", props: { order: 7 }, browser: false,
+    });
+    assert.equal(tables.astro_conversions.length, 1, "Astro's own rows are as before");
+
+    const before = sent.length;
+    await run({ path, query, crawler: true, visitor: "v-1", site: "Acme" }, { db });
+    assert.equal(sent.length, before, "a crawler's goal is not announced");
+  }
+});
+
+test("WA9.5, WA9.6: a conversion as a test's goal, counted by the server, once enough have settled", async () => {
+  const DAY = 86400000;
+  /** How often B is shown to 60 new visitors of `path`, and what was asked of the server. */
+  const shown = async (path, answer, tables = {}) => {
+    const { db } = fakeDb(tables);
+    const sent = [];
+    const answering = new Proxy(db, {
+      get: (t, k) =>
+        k === "__scSend"
+          ? async (request) => {
+              sent.push(request);
+              return request.what === "conversions" ? answer() : null;
+            }
+          : t[k],
+    });
+    let b = 0;
+    for (let i = 0; i < 60; i++) {
+      const out = await run({ path, visitor: `s-${i}`, site: "Acme" }, { db: answering });
+      assert.equal(out.status, 200, out.body);
+      if (out.body.trim().endsWith("B")) b++;
+    }
+    return { b, asked: sent.find((r) => r.what === "conversions") };
+  };
+  const counts = (a, b) => () => ({
+    a: { exposures: a[0], conversions: a[1] },
+    b: { exposures: b[0], conversions: b[1] },
+  });
+  const even = (b) => b > 15 && b < 45;
+
+  const won = await shown("/sale", counts([200, 5], [200, 60]));
+  assert.ok(won.b >= 54, `the variant that sells was shown ${won.b} times in 60`);
+  assert.deepEqual(won.asked, {
+    op: "visitor", what: "conversions", experiment: "cta", goal: "purchase", explicit: false,
+    window_ms: 7 * DAY, settle_ms: 7 * DAY,
+  });
+  const said = await shown("/said", counts([200, 60], [200, 5]));
+  assert.ok(said.b <= 6, `shown ${said.b} times in 60`);
+  assert.deepEqual(
+    [said.asked.goal, said.asked.explicit, said.asked.window_ms, said.asked.settle_ms],
+    ["purchase", true, DAY / 2, 0],
+  );
+
+  // Not enough settled in one of them, or none at all: an even split.
+  assert.ok(even((await shown("/sale", counts([200, 5], [29, 29]))).b));
+  assert.ok(even((await shown("/said", () => ({}))).b));
+  // No visits module here, and the goal was said to be a conversion: the same.
+  assert.ok(even((await shown("/said", () => null)).b));
+
+  // Not a conversion: the site's own goal, as ever.
+  const goals = { astro_exposures: [], astro_conversions: [] };
+  for (let i = 0; i < 200; i++) {
+    for (const variant of ["a", "b"]) {
+      const seen = { site: "Acme", experiment: "cta", variant, visitor: `${variant}${i}`, converted: 0 };
+      goals.astro_exposures.push(seen);
+      if (variant === "b" && i < 60) goals.astro_conversions.push({ ...seen, goal: "purchase" });
+    }
+  }
+  const own = await shown("/sale", () => null, goals);
+  assert.ok(own.b >= 54, `shown ${own.b} times in 60`);
+  const broken = await shown(
+    "/sale",
+    () => {
+      throw new Error("an older server");
+    },
+    { astro_exposures: [], astro_conversions: [] },
+  );
+  assert.ok(broken.b > 0);
+
+  for (const path of ["/endless", "/instant"]) {
+    const { db } = fakeDb({});
+    await assert.rejects(
+      () => run({ path, visitor: "v-1", site: "Acme" }, { db }),
+      /window: a number of days up to 90/,
+    );
+  }
 });
 
 test("A/B: Thompson sampling favours the arm that converts", async () => {

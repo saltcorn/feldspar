@@ -595,5 +595,20 @@
   "Groups claim": "مطالبة المجموعات",
   "The claim listing the person's groups.": "المطالبة التي تسرد مجموعات الشخص.",
   "Roles from groups": "الأدوار من المجموعات",
-  "One group=role per line, e.g. apps-plus=30. Set at every sign-in: the most privileged matching group wins. A role not listed here is never lowered, and no group can give the admin role.": "مجموعة=دور واحد في كل سطر، مثل apps-plus=30. يُعيَّن عند كل تسجيل دخول: تفوز المجموعة ذات الصلاحيات الأعلى. لا يُخفَّض أبدًا دور غير مدرج هنا، ولا يمكن لأي مجموعة منح دور المسؤول."
+  "One group=role per line, e.g. apps-plus=30. Set at every sign-in: the most privileged matching group wins. A role not listed here is never lowered, and no group can give the admin role.": "مجموعة=دور واحد في كل سطر، مثل apps-plus=30. يُعيَّن عند كل تسجيل دخول: تفوز المجموعة ذات الصلاحيات الأعلى. لا يُخفَّض أبدًا دور غير مدرج هنا، ولا يمكن لأي مجموعة منح دور المسؤول.",
+  "Share visitor ids between applications": "مشاركة معرّفات الزوار بين التطبيقات",
+  "A visitor is one visitor on every application under the base domain: A/B tests and visit counts follow them from one to another.": "الزائر هو الزائر نفسه في كل تطبيق ضمن النطاق الأساسي: تتبعه اختبارات A/B وأعداد الزيارات من تطبيق إلى آخر.",
+  "Visitors": "الزوار",
+  "Where the server learns which country and region a visitor is in": "من أين يعرف الخادم البلد والمنطقة اللذين يوجد فيهما الزائر",
+  "Visitor location": "موقع الزائر",
+  "Not known": "غير معروف",
+  "From a proxy or CDN header": "من ترويسة الوكيل أو شبكة CDN",
+  "From a GeoIP database file": "من ملف قاعدة بيانات GeoIP",
+  "Used by modules that decide per visitor, such as a consent banner. Headers are believed only from the trusted proxies.": "تستخدمه الوحدات التي تقرر لكل زائر، مثل شريط الموافقة. لا تُصدَّق الترويسات إلا من الوكلاء الموثوقين.",
+  "Country header": "ترويسة البلد",
+  "Cloudflare: cf-ipcountry. CloudFront: cloudfront-viewer-country.": "Cloudflare: cf-ipcountry. CloudFront: cloudfront-viewer-country.",
+  "Region header": "ترويسة المنطقة",
+  "Cloudflare: cf-region-code. CloudFront: cloudfront-viewer-country-region. Empty: no region.": "Cloudflare: cf-region-code. CloudFront: cloudfront-viewer-country-region. فارغ: بلا منطقة.",
+  "GeoIP database file": "ملف قاعدة بيانات GeoIP",
+  "Path of a .mmdb file on the server (GeoLite2 or DB-IP Lite, Country or City). Read again when it changes.": "مسار ملف ‎.mmdb على الخادم (GeoLite2 أو DB-IP Lite، Country أو City). يُعاد قراءته عند تغيّره."
 }

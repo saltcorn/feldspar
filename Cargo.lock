@@ -5715,6 +5715,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d98f6fed1fde3f8c21bc40a1abb88dd75e67924f9cffc3ef95607bad8017f8e2"
 
 [[package]]
+name = "ipnetwork"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf370abdafd54d13e54a620e8c3e1145f28e46cc9d704bc6d94414559df41763"
+
+[[package]]
 name = "is-macro"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6261,6 +6267,18 @@ checksum = "3f607c237553f086e7043417a51df26b2eb899d3caff94e6a67592ff992fedc7"
 dependencies = [
  "autocfg",
  "rawpointer",
+]
+
+[[package]]
+name = "maxminddb"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "317d6b918ba3893345af072f52cb56bcfcb532a9d0ebcf861ab3c25b37a316ac"
+dependencies = [
+ "ipnetwork",
+ "memchr",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -9316,6 +9334,7 @@ name = "sc-app"
 version = "0.1.7-dev"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "image",
@@ -9932,6 +9951,7 @@ dependencies = [
  "sc-catalog",
  "sc-db",
  "sc-db-postgres",
+ "sc-db-sqlite",
  "sc-error",
  "sc-expr",
  "sc-files",
@@ -9947,6 +9967,7 @@ dependencies = [
  "sc-viewpattern",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sys_traits",
  "tokio",
  "uuid",
@@ -10049,6 +10070,7 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "matchit",
+ "maxminddb",
  "notify",
  "openidconnect",
  "pty-process",
@@ -10109,6 +10131,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "similar",
  "time",
  "tokio",
  "tokio-tungstenite 0.29.0",

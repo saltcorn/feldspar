@@ -104,6 +104,11 @@ pub struct ModuleServices {
     surfaces: Arc<CodeSurfaces>,
     /// The loaded set, replaced whole by [`reload`](ModuleServices::reload).
     loaded: RwLock<Arc<ModuleSet>>,
+    /// The loaded set's page scripts (TODO-web-analytics WA1.1), read and
+    /// hashed once per reload rather than per page: every HTML page of an
+    /// application that switched one on asks for them, and the script itself
+    /// is served from here without a worker call.
+    page_scripts: RwLock<Arc<Vec<sc_module::PageScript>>>,
     /// The modules' background services (TODO-imap M5): stopped before every
     /// reload, and started again over the set it loads — once
     /// [`start_services`](ModuleServices::start_services) has said this process
@@ -114,6 +119,8 @@ pub struct ModuleServices {
     /// to know the actions, and must not open a second IMAP connection beside
     /// the server's and write the same rows.
     run_services: std::sync::atomic::AtomicBool,
+    /// The counts of A/B tests on conversions (TODO-web-analytics WA9.5).
+    experiment_counts: crate::experiment_counts::ExperimentCounts,
 }
 
 impl ModuleServices {
@@ -202,8 +209,10 @@ impl ModuleServices {
             host,
             server_asks,
             loaded: RwLock::new(Arc::new(ModuleSet::empty())),
+            page_scripts: RwLock::new(Arc::new(Vec::new())),
             supervisor,
             run_services: std::sync::atomic::AtomicBool::new(false),
+            experiment_counts: crate::experiment_counts::ExperimentCounts::default(),
         });
         services.reload().await?;
         // The view runtime is the bundle's and not a stored module's, so it is
@@ -469,9 +478,15 @@ impl ModuleServices {
         }
         // One set from here up: the Modules tab, the endpoints and `module_json`
         // are written once and serve both languages (§8).
+        let merged = set.merged(python.into_modules());
+        let page_scripts = Arc::new(merged.page_scripts());
         match self.loaded.write() {
-            Ok(mut guard) => *guard = Arc::new(set.merged(python.into_modules())),
+            Ok(mut guard) => *guard = Arc::new(merged),
             Err(_) => return Err(Error::msg("module set lock poisoned")),
+        }
+        match self.page_scripts.write() {
+            Ok(mut guard) => *guard = page_scripts,
+            Err(_) => return Err(Error::msg("page script lock poisoned")),
         }
         Ok(())
     }
@@ -613,6 +628,8 @@ impl ModuleServices {
                     ),
                 ],
                 body: format!("this webhook answers {allow}").into_bytes(),
+                visitor: None,
+                cookies: Vec::new(),
             }));
         }
         sc_module::run_webhook(
@@ -625,6 +642,43 @@ impl ModuleServices {
         )
         .await
         .map(Some)
+    }
+
+    /// Ask `loaded` what may be done with the visitor of `request`
+    /// (TODO-web-analytics WA9.1).
+    pub(crate) async fn visitors_check(
+        &self,
+        loaded: &sc_module::LoadedModule,
+        request: sc_module::WebhookRequest,
+    ) -> Result<Option<sc_catalog::visitor_host::VisitorStanding>> {
+        sc_module::run_visitors_check(&self.catalog, &self.host, loaded, request).await
+    }
+
+    /// The counts of an A/B test on a conversion (TODO-web-analytics WA9.5).
+    pub(crate) async fn experiment_counts(
+        &self,
+        goal: sc_analytics::experiments::ConversionGoal,
+    ) -> crate::experiment_counts::Counts {
+        self.experiment_counts.get(&self.catalog, goal).await
+    }
+
+    /// Tell `loaded` what the visitor of `request` did (TODO-web-analytics
+    /// WA9.4).
+    pub(crate) async fn visitors_event(
+        &self,
+        loaded: &sc_module::LoadedModule,
+        request: sc_module::WebhookRequest,
+        event: &sc_catalog::visitor_host::VisitorEvent,
+    ) -> Result<()> {
+        sc_module::run_visitors_event(
+            &self.catalog,
+            &self.host,
+            Some(&self.dispatcher),
+            loaded,
+            request,
+            event,
+        )
+        .await
     }
 
     /// What a request to `/_feldspar/routes/<segment><path>` reaches: the
@@ -690,6 +744,41 @@ impl ModuleServices {
         .map(Some)
     }
 
+    /// The warnings a module's card shows about its page scripts
+    /// (TODO-web-analytics WA2.11): a script that `needs` the shared visitor
+    /// cookie or a location source, switched on where the instance has neither
+    /// ([`sc_module::setup_warnings`]). Reading the settings or the
+    /// applications failing is no warning: the card is still served.
+    pub async fn page_script_warnings(&self, loaded: &sc_module::LoadedModule) -> Vec<String> {
+        let scripts = loaded.page_scripts();
+        if scripts.iter().all(|s| s.needs.is_empty()) {
+            return Vec::new();
+        }
+        let Ok(apps) = sc_app::list_applications(&self.catalog).await else {
+            return Vec::new();
+        };
+        let setup = sc_module::InstanceSetup {
+            shared_visitor_cookie: sc_config::authentication::shared_visitor_cookie(&self.catalog)
+                .await
+                .unwrap_or(false),
+            visitor_location: !matches!(
+                sc_config::visitors::location_source(&self.catalog).await,
+                Ok(sc_config::visitors::LocationSource::None) | Err(_)
+            ),
+        };
+        let mut out = Vec::new();
+        for script in &scripts {
+            let key = script.key();
+            let on: Vec<String> = apps
+                .iter()
+                .filter(|app| app.page_scripts().contains(&key))
+                .map(|app| app.name.clone())
+                .collect();
+            out.extend(sc_module::setup_warnings(script, &on, &setup));
+        }
+        out
+    }
+
     /// Sets the JavaScript evaluator for agent runs that modules start.
     pub fn set_agent_evaluator(&self, evaluator: Arc<dyn sc_expr::JsEvaluator>) {
         self.server_asks.agents.set_evaluator(evaluator);
@@ -745,6 +834,15 @@ impl ModuleServices {
     /// The loaded set as it stands — what the Modules tab renders.
     pub fn modules(&self) -> Arc<ModuleSet> {
         match self.loaded.read() {
+            Ok(guard) => Arc::clone(&guard),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
+        }
+    }
+
+    /// Every page script the loaded modules supply (TODO-web-analytics
+    /// WA1.1), as the last reload read them.
+    pub fn page_scripts(&self) -> Arc<Vec<sc_module::PageScript>> {
+        match self.page_scripts.read() {
             Ok(guard) => Arc::clone(&guard),
             Err(poisoned) => Arc::clone(&poisoned.into_inner()),
         }

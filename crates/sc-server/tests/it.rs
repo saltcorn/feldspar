@@ -108,6 +108,8 @@ mod app_trigger_api;
 mod app_uploads;
 #[path = "backup_api.rs"]
 mod backup_api;
+#[path = "marketing_link.rs"]
+mod marketing_link;
 #[path = "build_agent.rs"]
 mod build_agent;
 #[path = "builder_route.rs"]
@@ -340,5 +342,9 @@ mod tutorial_payments_saas;
 mod tutorial_workflows;
 #[path = "view_app.rs"]
 mod view_app;
+#[path = "visits_module.rs"]
+mod visits_module;
+#[path = "visits_reports.rs"]
+mod visits_reports;
 #[path = "workflow_admin_api.rs"]
 mod workflow_admin_api;

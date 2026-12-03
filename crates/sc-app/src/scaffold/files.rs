@@ -89,6 +89,10 @@ const RUNTIME_SCHEMA_FILE: &str = "schema.sql";
 /// fetch (§16.1, D10 — the runtime is generated rather than depended on).
 const RUNTIME_MESSAGES_FILE: &str = "messages.ts";
 
+/// The framework-neutral browser events (TODO-web-analytics WA1.6): `track`,
+/// `consent` and `openConsent`, for whatever page script listens.
+pub const RUNTIME_EVENTS_FILE: &str = "events.ts";
+
 /// React's i18n layer over it: the provider, the hook and `<T>`.
 const RUNTIME_I18N_FILE: &str = "i18n.tsx";
 
@@ -396,6 +400,10 @@ pub fn common_runtime_files(
             format!("{GENERATED_SQL_HEADER}{}", ctx.schema_sql),
         ),
         GeneratedFile::new(at(RUNTIME_MESSAGES_FILE), messages_ts(ctx)),
+        GeneratedFile::new(
+            at(RUNTIME_EVENTS_FILE),
+            format!("{GENERATED_HEADER}{EVENTS_TS}"),
+        ),
         GeneratedFile::new(at(RUNTIME_SKILL_FILE), ctx.skill.to_owned()),
     ]);
     if let Some(graphql) = ctx.graphql {
@@ -789,6 +797,8 @@ fn base_domain_line(ctx: &ProjectContext<'_>) -> String {
 /// Generated like everything else here — it names this app's tables and this
 /// app's subdomain, so it is about the project it is in rather than about
 /// Saltcorn in general.
+// One document, written as one string: its length is its prose.
+#[allow(clippy::too_many_lines)]
 fn runtime_readme(ctx: &ProjectContext<'_>) -> String {
     let mut files = format!(
         "- `{REACT_CLIENT_FILE}` — the typed client. **One object per table** \
@@ -837,6 +847,13 @@ fn runtime_readme(ctx: &ProjectContext<'_>) -> String {
          `publish`; `usePublish(live.<stream>, rowKey)` publishes without \
          joining. `live` is the client's \
          accessors, present once the application exposes a stream.\n\
+         - `{RUNTIME_EVENTS_FILE}` — `track(name, props?)` for an event worth \
+         counting (a sign-up, an add to cart), `consent({{ analytics, advertising }})` \
+         for a site with its own consent manager, and `openConsent()` for a \
+         \"privacy choices\" link. Each dispatches a `feldspar:*` event on \
+         `window` and does nothing unless a module's page script, switched on \
+         for this application by an admin, listens. Never add a third-party \
+         analytics or ad tag instead.\n\
          - `{RUNTIME_SKILL_FILE}` — for a coding agent: the half of this \
          application that is **not** in this repository, and the administration \
          MCP tools that reach it. Read it before adding a field or a trigger.\n"
@@ -1113,6 +1130,40 @@ fn agents_md(ctx: &ProjectContext<'_>) -> String {
          written `<T text=\"Read the {{guide}} first.\" values={{{{ guide: <a … /> }}}} />` \
          rather than cut into three fragments no translator can reorder. \
          Outside a component, import `t` itself rather than the hook.\n\
+         \n\
+         ## Counting events and asking for consent\n\
+         \n\
+         Analytics and ad conversions are the server's business, not this \
+         project's: an admin switches a module's page script on for the \
+         application, and the server adds it to every page. **Never add a \
+         third-party analytics or ad tag** (Google tag, Meta pixel) to this \
+         project. What a page does is say what happened:\n\
+         \n\
+         ```ts\n\
+         import {{ track, consent, openConsent }} from \"./{REACT_RUNTIME_SUBDIR}/events\";\n\
+         \n\
+         track(\"add_to_cart\", {{ product: row.id, value: 12.5, currency: \"EUR\" }});\n\
+         openConsent();                                  // a \"Privacy choices\" link\n\
+         consent({{ analytics: true, advertising: false }}); // only with a consent manager of your own\n\
+         ```\n\
+         \n\
+         Each does nothing unless a page script listens.\n\
+         \n\
+         **A conversion that writes a row** (an order, a lead, a sign-up, a \
+         booking) is recorded by the server, from the row. A browser's `track()` \
+         can be blocked or forged; the row cannot. The wiring is in the server, \
+         not here:\n\
+         \n\
+         1. The table has a text field `visitor` with the default expression \
+         `visitor()`. The server fills it in when a page inserts a row. Never \
+         send it from the page.\n\
+         2. A trigger on the table runs the action `record_conversion`, on \
+         insert or on the update that makes the row a conversion. The action \
+         comes with the Visits & conversions module.\n\
+         \n\
+         If the tools let you, do both (see `{REACT_RUNTIME_SUBDIR}/{RUNTIME_SKILL_FILE}`). Otherwise \
+         name them in your report. Use `track()` for what writes no row, and do \
+         not also `track()` a conversion the server records.\n\
          \n\
          ## Translating this application\n\
          \n\
@@ -2169,6 +2220,57 @@ export async function loadCatalogue(locale: string): Promise<Catalogue> {
 "#;
 
 /// React's half: the provider, the hook, the module-level `t`, and `<T>`.
+/// `events.ts` (TODO-web-analytics WA1.6): the same in every code framework,
+/// and naming no module. A page script started after the page's own code (it
+/// is `defer`red, and comes after the bundle) reads what it missed from
+/// `window.__feldsparEvents`.
+const EVENTS_TS: &str = r#"/**
+ * Events a page sends to whatever listens: a module's page script — counting
+ * page views, recording a conversion, showing a consent banner — switched on for
+ * this application by an admin. Each call dispatches a `feldspar:*`
+ * `CustomEvent` on `window`, and does nothing when nothing listens (or when
+ * there is no `window`, on a server).
+ */
+
+/** What `track()` carries beside its name: plain JSON values. */
+export type TrackProps = Record<string, unknown>;
+
+/** A visitor's consent choice, by category. A category not given is unchanged. */
+export type ConsentChoice = { analytics?: boolean; advertising?: boolean };
+
+/** The events sent before a page script started, for it to read on start. */
+type Recorded = { type: string; detail: unknown; at: number };
+
+const KEEP = 50;
+
+function emit(type: string, detail: unknown): void {
+  if (typeof window === "undefined" || typeof CustomEvent === "undefined") return;
+  const w = window as unknown as { __feldsparEvents?: Recorded[] };
+  const recorded = (w.__feldsparEvents ??= []);
+  recorded.push({ type, detail, at: Date.now() });
+  if (recorded.length > KEEP) recorded.splice(0, recorded.length - KEEP);
+  window.dispatchEvent(new CustomEvent(type, { detail }));
+}
+
+/** Count an event: `track("signup")`, `track("purchase", { value: 30, currency: "EUR" })`. */
+export function track(name: string, props?: TrackProps): void {
+  emit("feldspar:track", { name, props: props ?? {} });
+}
+
+/** Tell the page scripts the visitor's choice, from a consent manager of the site's own. */
+export function consent(choice: ConsentChoice): void {
+  const detail: ConsentChoice = {};
+  if (typeof choice?.analytics === "boolean") detail.analytics = choice.analytics;
+  if (typeof choice?.advertising === "boolean") detail.advertising = choice.advertising;
+  emit("feldspar:consent", detail);
+}
+
+/** Open the consent choices again: what a "Privacy choices" link calls. */
+export function openConsent(): void {
+  emit("feldspar:open-consent", {});
+}
+"#;
+
 const I18N_TSX: &str = r#"import {
   createContext,
   Fragment,
@@ -5882,6 +5984,60 @@ export function Board({ id }: { id: number }) {
         );
     }
 
+    /// TODO-web-analytics WA1.6: every code framework's runtime has the
+    /// browser events, which dispatch `feldspar:*` events and name no module;
+    /// the README, AGENTS.md and SKILL.md say what they are for.
+    #[test]
+    fn the_runtime_has_the_framework_neutral_browser_events() {
+        let tables = [tasks()];
+        let app = todo();
+        let files = project_files(&ctx(&app, &tables, &endpoints(&tables), None));
+        let events = file(&files, "src/feldspar/events.ts");
+        assert!(events.contains("DO NOT EDIT"), "{events}");
+        for export in [
+            "export function track(name: string, props?: TrackProps): void",
+            "export function consent(choice: ConsentChoice): void",
+            "export function openConsent(): void",
+        ] {
+            assert!(events.contains(export), "{export}: {events}");
+        }
+        for event in [
+            "feldspar:track",
+            "feldspar:consent",
+            "feldspar:open-consent",
+        ] {
+            assert!(events.contains(event), "{event}");
+        }
+        assert!(events.contains(r#"typeof window === "undefined""#));
+        assert!(
+            !events.contains("@feldspar/"),
+            "the runtime names no module"
+        );
+        // The half a module-declared framework gets has it too.
+        let common =
+            common_runtime_files(&ctx(&app, &tables, &endpoints(&tables), None), "rt", "c.ts");
+        assert!(common.iter().any(|f| f.path == "rt/events.ts"));
+        assert!(file(&files, "src/feldspar/README.md").contains("`events.ts`"));
+        let agents = file(&files, "AGENTS.md");
+        assert!(
+            agents.contains("## Counting events and asking for consent"),
+            "{agents}"
+        );
+        assert!(
+            agents.contains(r#"from "./src/feldspar/events""#),
+            "{agents}"
+        );
+        // A conversion is recorded from its row (WA7.2).
+        for said in [
+            "`visitor()`",
+            "`record_conversion`",
+            "(see `src/feldspar/SKILL.md`)",
+            "Never send it from the page",
+        ] {
+            assert!(agents.contains(said), "{said}: {agents}");
+        }
+    }
+
     #[test]
     fn a_project_has_everything_needed_to_build_without_a_shell() {
         let tables = [tasks()];
@@ -5908,6 +6064,7 @@ export function Board({ id }: { id: number }) {
             "src/feldspar/live-react.ts",
             "src/feldspar/store.ts",
             "src/feldspar/schema.sql",
+            "src/feldspar/events.ts",
             "src/feldspar/README.md",
         ] {
             assert!(paths.contains(&expected), "missing {expected}: {paths:?}");
@@ -5954,7 +6111,7 @@ export function Board({ id }: { id: number }) {
         let tables = [tasks()];
         let app = todo();
         let files = runtime_files(&ctx(&app, &tables, &endpoints(&tables), None));
-        assert_eq!(files.len(), 10);
+        assert_eq!(files.len(), 11);
         // Every regenerated file says so, each in a syntax its own reader can
         // parse; nothing outside the directory does, because nothing outside it
         // is overwritten.
@@ -5967,6 +6124,7 @@ export function Board({ id }: { id: number }) {
         assert!(file(&files, "src/feldspar/messages.ts").contains("DO NOT EDIT"));
         assert!(file(&files, "src/feldspar/i18n.tsx").contains("DO NOT EDIT"));
         assert!(file(&files, "src/feldspar/live-react.ts").contains("DO NOT EDIT"));
+        assert!(file(&files, "src/feldspar/events.ts").contains("DO NOT EDIT"));
         assert!(file(&files, "src/feldspar/schema.sql").starts_with("-- Schema generated"));
         assert!(
             file(&files, "src/feldspar/README.md").contains("overwritten without warning"),

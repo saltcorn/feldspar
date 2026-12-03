@@ -1,0 +1,8 @@
+{
+  "name": "@saltcorn-test/pagescript",
+  "version": "0.1.0",
+  "description": "A module that supplies page scripts and a webhook that echoes what the server knows about a request, for the page script tests (TODO-web-analytics WA1).",
+  "main": "index.js",
+  "private": true,
+  "license": "MIT"
+}

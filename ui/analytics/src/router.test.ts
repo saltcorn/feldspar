@@ -7,6 +7,7 @@ describe("the Analytics UI's routes", () => {
     const routes: Route[] = [
       { name: "home" },
       { name: "workspace", id: "w 1" },
+      { name: "workspace", id: "w1", filter: '[{"values":["Blog & shop?"]}]' },
       { name: "dataset", id: "d1" },
       { name: "newDataset", table: "houses" },
       { name: "newDataset", table: null },

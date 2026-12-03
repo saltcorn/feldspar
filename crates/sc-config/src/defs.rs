@@ -161,6 +161,7 @@ pub fn config_sections() -> &'static [ConfigSection] {
             crate::development::development_section(),
             crate::authentication::authentication_section(),
             crate::localisation::localisation_section(),
+            crate::visitors::visitors_section(),
         ]
     })
 }
@@ -340,7 +341,10 @@ mod tests {
             .filter(|s| !s.portable)
             .map(|s| s.name)
             .collect();
-        assert_eq!(instance, ["ssl", "email", "development", "authentication"]);
+        assert_eq!(
+            instance,
+            ["ssl", "email", "development", "authentication", "visitors"]
+        );
         // The maps section carries exactly the Maps settings' keys, which stay
         // off the settings form.
         let maps = portable_sections().last().unwrap();

@@ -648,3 +648,66 @@ async fn a_column_added_to_the_table_reaches_the_generated_element_type() -> Res
     );
     Ok(())
 }
+
+/// The admin's Observe socket counts as somebody watching the table: with no page subscribed, a
+/// write still reaches it (the visits dashboard's live tile, TODO-web-analytics WA6.2).
+#[tokio::test]
+async fn the_admins_observe_socket_is_handed_a_change() -> Result<()> {
+    use futures::StreamExt;
+    let server = setup().await?;
+    let stream = sc_stream::list_streams(&server.catalog)
+        .await?
+        .into_iter()
+        .find(|s| {
+            s.provider == "table_changes"
+                && s.configuration.get("table").and_then(Value::as_str) == Some("cards")
+        })
+        .expect("the setup makes a stream of cards");
+    let admin = server.admin().await;
+    let session = admin.cookies[sc_server::SESSION_COOKIE].clone();
+    let url = format!("ws://{}/api/streams/{}/observe", server.addr, stream.id.0);
+    let mut request = url.into_client_request().unwrap();
+    let headers = request.headers_mut();
+    headers.insert(header::HOST, HeaderValue::from_static(BASE_DOMAIN));
+    headers.insert(
+        header::ORIGIN,
+        HeaderValue::from_str(&format!("http://{BASE_DOMAIN}")).unwrap(),
+    );
+    headers.insert(
+        header::COOKIE,
+        HeaderValue::from_str(&format!("{}={session}", sc_server::SESSION_COOKIE)).unwrap(),
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("the observe socket opens");
+    // The watch is taken before `ready` is sent.
+    let mut written = false;
+    let element = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let message = socket.next().await.expect("open").expect("a frame");
+            let Ok(text) = message.into_text() else {
+                continue;
+            };
+            let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                continue;
+            };
+            if frame["type"] == "ready" && !written {
+                written = true;
+                server
+                    .cards(
+                        "POST",
+                        "/api/cards",
+                        Some(json!({ "board": 1, "title": "Seen" })),
+                    )
+                    .await;
+            }
+            if frame["type"] == "element" {
+                break frame;
+            }
+        }
+    })
+    .await
+    .expect("the write arrives");
+    assert_eq!(element["envelope"]["value"]["op"], "insert", "{element}");
+    Ok(())
+}

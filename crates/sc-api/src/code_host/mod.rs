@@ -135,6 +135,7 @@ mod oauth;
 mod plan;
 pub mod schema;
 mod triggers;
+mod visitor;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -1227,6 +1228,11 @@ impl CodeHost for TableHost<'_> {
         // an access token handed out and renewed when it is due.
         if request.get("op").and_then(Json::as_str) == Some("oauth") {
             return oauth::answer(self, request).await;
+        }
+        // Whoever is looking at the page this body renders (TODO-web-analytics
+        // WA9): not a row, so no authority decides it.
+        if request.get("op").and_then(Json::as_str) == Some("visitor") {
+            return visitor::answer(&request).await;
         }
         // Row history (§14.12): a row's versions read, a deleted row restored,
         // a row put back — through the same reader and reverser as the admin

@@ -43,6 +43,8 @@ pub const UPDATE_APPLICATION: HandlerId<AdminOnly> = HandlerId::new("updateAppli
 pub const DELETE_APPLICATION: HandlerId<AdminOnly> = HandlerId::new("deleteApplication");
 pub const BUILD_APPLICATION: HandlerId<AdminOnly> = HandlerId::new("buildApplication");
 pub const DEEP_CLEAN_APPLICATION: HandlerId<AdminOnly> = HandlerId::new("deepCleanApplication");
+/// `visitsDashboards`: an application's links to the visits dashboards (WA6.5).
+pub const VISITS_DASHBOARDS: HandlerId<AdminOnly> = HandlerId::new("visitsDashboards");
 pub const BUILD_APPLICATION_TARGET: HandlerId<AdminOnly> = HandlerId::new("buildApplicationTarget");
 pub const RUN_APPLICATION_TARGET_OPERATION: HandlerId<AdminOnly> =
     HandlerId::new("runApplicationTargetOperation");
@@ -58,6 +60,14 @@ pub const LIST_BUILD_HOSTS: HandlerId<AdminOnly> = HandlerId::new("listBuildHost
 pub const CREATE_BUILD_HOST: HandlerId<AdminOnly> = HandlerId::new("createBuildHost");
 pub const UPDATE_BUILD_HOST: HandlerId<AdminOnly> = HandlerId::new("updateBuildHost");
 pub const DELETE_BUILD_HOST: HandlerId<AdminOnly> = HandlerId::new("deleteBuildHost");
+pub const LIST_MARKETING_LINKS: HandlerId<AdminOnly> = HandlerId::new("listMarketingLinks");
+pub const CREATE_MARKETING_LINK: HandlerId<AdminOnly> = HandlerId::new("createMarketingLink");
+pub const UPDATE_MARKETING_LINK: HandlerId<AdminOnly> = HandlerId::new("updateMarketingLink");
+pub const REVOKE_MARKETING_LINK: HandlerId<AdminOnly> = HandlerId::new("revokeMarketingLink");
+pub const LIST_MARKETING_CALLS: HandlerId<AdminOnly> = HandlerId::new("listMarketingCalls");
+pub const LIST_MARKETING_BRIEFS: HandlerId<AdminOnly> = HandlerId::new("listMarketingBriefs");
+pub const GET_MARKETING_BRIEF: HandlerId<AdminOnly> = HandlerId::new("getMarketingBrief");
+pub const ACT_ON_MARKETING_BRIEF: HandlerId<AdminOnly> = HandlerId::new("actOnMarketingBrief");
 pub const GET_IDENTITY_PROVIDER: HandlerId<AdminOnly> = HandlerId::new("getIdentityProvider");
 pub const CREATE_OAUTH_CLIENT: HandlerId<AdminOnly> = HandlerId::new("createOAuthClient");
 pub const UPDATE_OAUTH_CLIENT: HandlerId<AdminOnly> = HandlerId::new("updateOAuthClient");

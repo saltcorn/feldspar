@@ -67,6 +67,16 @@ if (request.mode === "error") {
 const html = (body, status = 200, cache = true) =>
   ({ status, headers: [["content-type", "text/html; charset=utf-8"]], body, cache });
 if (request.path === "/cookies") return html(JSON.stringify(request.cookies), 200, false);
+if (request.path === "/where") {
+  return html(JSON.stringify({ country: request.country, region: request.region }), 200, false);
+}
+if (request.path === "/forge") {
+  // A page may set its own cookies, and not the server's.
+  return { status: 200, cache: false, body: "<p>forged</p>",
+           headers: [["content-type", "text/html; charset=utf-8"],
+                     ["set-cookie", "sc_session=forged; Path=/"],
+                     ["set-cookie", "theme=dark; Path=/"]] };
+}
 if (request.path === "/ab") {
   // What the runtime's <Optimise> asks of the host, in its own words.
   const site = request.site, visitor = request.visitor;
@@ -87,6 +97,10 @@ if (request.path === "/boom") throw new Error("the page fell over");
 if (request.path === "/visit") {
   await db.visits.insert({ id: String(Math.random()) });
   return html("<p>" + (await db.visits.count()) + " visits</p>");
+}
+if (request.path === "/order") {
+  await db.orders.insert({ id: 1 });
+  return html("<p>ordered</p>", 200, false);
 }
 if (request.path === "/posts") {
   const posts = await db.posts.orderBy("id").rows();
@@ -161,6 +175,7 @@ fn bundle() -> AssetBundle {
 
 struct Server {
     catalog: Arc<Catalog>,
+    apps: Arc<AppMounts>,
     router: Router,
     dispatcher: Arc<TriggerDispatcher>,
     app: Application,
@@ -240,8 +255,10 @@ async fn setup(tmp: &TempDir) -> sc_error::Result<Server> {
         apps.evaluator(),
         apps.triggers(),
     )?)?;
+    // A trusted proxy on the loopback address (TODO-web-analytics WA1.9).
     let config = ServerConfig {
         base_domain: Some(BASE_DOMAIN.to_owned()),
+        trusted_proxies: sc_ratelimit::TrustedProxies::parse("127.0.0.1").unwrap(),
         ..ServerConfig::default()
     };
     let router = build_router_with_apps(
@@ -253,6 +270,7 @@ async fn setup(tmp: &TempDir) -> sc_error::Result<Server> {
     )?;
     Ok(Server {
         catalog,
+        apps,
         router,
         dispatcher,
         app,
@@ -1077,5 +1095,172 @@ async fn the_ab_workspace_reports_on_the_two_tables_for_its_site() -> sc_error::
     assert!(rows[0].ends_with(",0.25]"), "{rows:?}");
     assert!(rows[1].starts_with(r#"["hero","speed",4,"#), "{rows:?}");
     assert!(rows[1].ends_with(",0.75]"), "{rows:?}");
+    Ok(())
+}
+
+/// TODO-web-analytics WA1.8, WA1.9: a server-rendered page sees where the
+/// visitor is (`request.country`, `request.region`) when a trusted proxy says,
+/// and nothing when anybody else does; with visitor ids shared, an A/B page
+/// keeps the visitor in the base domain's cookie and adopts the host-only id a
+/// browser already has; and a page cannot set one of the server's cookies.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_page_knows_where_the_visitor_is_and_shares_their_id() -> sc_error::Result<()> {
+    let tmp = TempDir::new("location");
+    let server = setup(&tmp).await?;
+    let from = |path: &str, peer: Option<&str>, cookie: Option<&str>| {
+        let mut builder = Request::builder()
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header("cf-ipcountry", "GB")
+            .header("cf-region-code", "SCT");
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie.to_owned());
+        }
+        let mut request = builder.body(Body::empty()).unwrap();
+        if let Some(peer) = peer {
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                    format!("{peer}:1").parse().unwrap(),
+                ));
+        }
+        request
+    };
+
+    // Nothing configured: unknown, whoever says otherwise.
+    let unknown = send(&server.router, from("/where", Some("127.0.0.1"), None)).await;
+    assert_eq!(unknown.body, r#"{"country":null,"region":null}"#);
+    server
+        .apps
+        .visitor_location()
+        .set(sc_config::LocationSource::Header {
+            country: "cf-ipcountry".into(),
+            region: Some("cf-region-code".into()),
+        });
+    let proxied = send(&server.router, from("/where", Some("127.0.0.1"), None)).await;
+    assert_eq!(proxied.body, r#"{"country":"GB","region":"GB-SCT"}"#);
+    for peer in [Some("192.0.2.1"), None] {
+        let stranger = send(&server.router, from("/where", peer, None)).await;
+        assert_eq!(
+            stranger.body, r#"{"country":null,"region":null}"#,
+            "{peer:?}"
+        );
+    }
+
+    // A page's own cookie is set; the server's is not.
+    let forged = get(&server.router, "/forge").await;
+    let lines: Vec<&str> = forged
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.starts_with("theme=dark")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("sc_session")),
+        "{lines:?}"
+    );
+
+    if !astro_tables(&server.catalog).await {
+        return Ok(());
+    }
+    // Shared: a new visitor's id goes in the base domain's cookie.
+    server.apps.set_shared_visitor_cookie(true);
+    let shared_cookie = |answer: &Answer| {
+        answer
+            .headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|c| c.starts_with(&format!("{}=", sc_server::SHARED_VISITOR_COOKIE)))
+            .map(str::to_owned)
+    };
+    let first = get(&server.router, "/ab").await;
+    let line = shared_cookie(&first).expect("the shared cookie");
+    assert!(line.contains("Domain=example.com"), "{line}");
+    assert_eq!(visitor_set(&first), None, "not the host-only one");
+    // A browser with a host-only id keeps it: the page is shown that id, and
+    // it is set as the shared cookie.
+    let id = "00112233445566778899aabbccddeeff";
+    let adopted = send(
+        &server.router,
+        from("/ab", None, Some(&format!("{VISITOR_COOKIE}={id}"))),
+    )
+    .await;
+    let body: serde_json::Value = serde_json::from_str(&adopted.body).unwrap();
+    assert_eq!(body["visitor"], id);
+    let line = shared_cookie(&adopted).expect("adopted");
+    assert!(
+        line.starts_with(&format!("sc_visitor_shared={id};")),
+        "{line}"
+    );
+    // Afterwards the shared cookie is read, and nothing is set again.
+    let back = send(
+        &server.router,
+        from(
+            "/ab",
+            None,
+            Some(&format!(
+                "sc_visitor_shared={id}; {VISITOR_COOKIE}=ffeeddccbbaa99887766554433221100"
+            )),
+        ),
+    )
+    .await;
+    let body: serde_json::Value = serde_json::from_str(&back.body).unwrap();
+    assert_eq!(body["visitor"], id);
+    assert_eq!(shared_cookie(&back), None);
+    assert_eq!(visitor_set(&back), None);
+    Ok(())
+}
+
+/// TODO-web-analytics WA7.2: what Astro's AGENTS.md says of a page that inserts
+/// a row itself: a `visitor()` default holds the visitor of the page's request.
+#[tokio::test]
+async fn a_row_a_page_inserts_keeps_its_visitor() -> sc_error::Result<()> {
+    use sc_api::schema_edit::{ApplyOptions, FieldSpec, Operation, TableSettings};
+    let tmp = TempDir::new("order-visitor");
+    let server = setup(&tmp).await?;
+    let field = |name: &str, type_name: &str| FieldSpec {
+        name: name.into(),
+        type_name: type_name.into(),
+        ..FieldSpec::default()
+    };
+    sc_api::schema_edit::apply(
+        &server.catalog,
+        &[Operation::CreateTable {
+            name: "orders".into(),
+            database: String::new(),
+            settings: TableSettings::default(),
+            fields: vec![
+                FieldSpec {
+                    primary_key: true,
+                    ..field("id", "int")
+                },
+                FieldSpec {
+                    default_expression: Some("visitor()".into()),
+                    ..field("visitor", "text")
+                },
+            ],
+        }],
+        &ApplyOptions::default(),
+    )
+    .await?;
+    let id = "0123456789abcdef0123456789abcdef";
+    let order = Request::builder()
+        .uri("/order")
+        .header(header::HOST, HOST)
+        .header(header::COOKIE, format!("{VISITOR_COOKIE}={id}"))
+        .body(Body::empty())
+        .unwrap();
+    let answer = send(&server.router, order).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let stored = server
+        .code("return (await db.orders.first()).visitor")
+        .await?;
+    assert_eq!(stored, serde_json::json!(id));
     Ok(())
 }

@@ -55,9 +55,11 @@ export type WorkspaceProps = {
   /** Whether the person may not change it (A9.4): a kind that can, hides
    * what would change it. Nothing is saved either way. */
   readOnly?: boolean;
+  /** What the address that opened it filters by: a dashboard's. */
+  link?: string;
 };
 
-export function WorkspaceFrame({ id }: { id: string }) {
+export function WorkspaceFrame({ id, link }: { id: string; link?: string }) {
   const { t } = useT();
   const pane = usePane();
   const { application } = useShell();
@@ -155,6 +157,7 @@ export function WorkspaceFrame({ id }: { id: string }) {
       </div>
       <div className="flex-grow-1" style={{ minHeight: 0 }}>
         <KindScreen
+          link={link}
           kind={workspace.kind}
           name={workspace.name}
           state={state}

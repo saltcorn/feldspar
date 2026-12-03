@@ -5,7 +5,8 @@
 // comes back to the same screen without the server knowing any of them.
 //
 //   #/                        the front page: the datasets and the workspaces
-//   #/w/<id>                  a workspace, opened on the state it was left in
+//   #/w/<id>                  a workspace, opened on the state it was left in;
+//                             `?filter=<conditions>` opens a dashboard filtered
 //   #/datasets/<id>           a dataset in the Dataset editor — where the front
 //                             page's datasets and the model editor lead;
 //                             `?back=<hash>` makes its Back return there
@@ -27,7 +28,7 @@
 /** Where the Analytics UI is. */
 export type Route =
   | { name: "home" }
-  | { name: "workspace"; id: string }
+  | { name: "workspace"; id: string; filter?: string }
   | { name: "dataset"; id: string; back?: string }
   | { name: "newDataset"; table: string | null }
   | { name: "model"; id: string; fit?: string }
@@ -44,7 +45,10 @@ export function parseRoute(hash: string): Route {
   const params = new URLSearchParams(query);
   const parts = path.split("/").filter((p) => p !== "").map(decodeURIComponent);
   if (parts.length === 0) return { name: "home" };
-  if (parts[0] === "w" && parts.length === 2) return { name: "workspace", id: parts[1] };
+  if (parts[0] === "w" && parts.length === 2) {
+    const filter = params.get("filter");
+    return filter ? { name: "workspace", id: parts[1], filter } : { name: "workspace", id: parts[1] };
+  }
   if (parts[0] === "datasets" && parts.length === 2) {
     if (parts[1] === "new") return { name: "newDataset", table: params.get("table") };
     const back = params.get("back");
@@ -70,7 +74,7 @@ export function routeHash(route: Route): string {
     case "home":
       return "#/";
     case "workspace":
-      return `#/w/${encodeURIComponent(route.id)}`;
+      return `#/w/${encodeURIComponent(route.id)}${query({ filter: route.filter })}`;
     case "dataset":
       return `#/datasets/${encodeURIComponent(route.id)}${query({ back: route.back })}`;
     case "newDataset":

@@ -190,6 +190,8 @@ pub async fn bootstrap(catalog: &Catalog) -> Result<Table> {
     // …and the machines that build its native apps (`TODO-build-hosts.md`).
     crate::build_hosts::bootstrap_build_hosts(catalog).await?;
     crate::build_jobs::bootstrap_build_jobs(catalog).await?;
+    // …and the marketing link: who may send briefs, and the briefs.
+    crate::marketing::bootstrap(catalog).await?;
     Ok(table)
 }
 

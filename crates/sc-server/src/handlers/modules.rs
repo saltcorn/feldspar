@@ -95,9 +95,11 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     .get(&module.name)
                     .ok_or_else(|| Error::msg("the saved module is not in the loaded set"))?;
                 let statuses = services.service_statuses(&module.name);
+                let warnings = services.page_script_warnings(loaded).await;
                 Ok(HandlerResponse::ok(module_json(
                     loaded,
                     &statuses,
+                    &warnings,
                     &ctx.locale,
                 )))
             }

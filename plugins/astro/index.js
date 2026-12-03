@@ -131,7 +131,15 @@ Saltcorn server, so a page's frontmatter is a JavaScript code body — read data
 runtime, no integrations, no \`client:*\` islands and no Markdown pages. Put \
 \`export const prerender = true\` on a page that shows no live data, so it is served as a \
 static file. Read AGENTS.md and src/feldspar/README.md before you start; \`src/feldspar/\` \
-is generated and must not be edited.`;
+is generated and must not be edited.
+
+Never add a third-party analytics or ad tag. In a page's \`<script>\`, \`feldspar:components\` has \
+\`track(name, props?)\` for an event worth counting that writes no row, and \`openConsent()\` for a \
+"Privacy choices" link; \`consent()\` is only for a consent manager the site already has. A \
+conversion that writes a row (an order, a lead, a sign-up) is recorded by the server from that \
+row, not by \`track()\`: the table needs a text field \`visitor\` with default \`visitor()\`, which \
+the page never sets, and a trigger running \`record_conversion\`. If you cannot add them, name \
+them in your report.`;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -569,6 +577,10 @@ Everything a visitor sees is rendered on the server.
   \`Astro.response.headers.set("cache-control", "no-store")\`.
 - **Cookies**: \`Astro.cookies.get("name")\` reads the visitor's cookies — all
   but the server's own session and CSRF cookies.
+- **Where the visitor is**: \`Astro.request.country\` (\`"DE"\`) and
+  \`Astro.request.region\` (\`"US-CA"\`), when Settings → Visitors says where
+  the server learns them; \`null\` otherwise. Reading either makes the page the
+  visitor's own, so it is not cached for anybody else.
 - **Errors**: a page that throws is answered by \`src/pages/500.astro\`, if
   there is one, with the error as \`Astro.props.error\` (show its \`message\`
   at most). The failure is still raised as an \`error\` event.
@@ -581,11 +593,31 @@ Everything a visitor sees is rendered on the server.
   \`feldspar:components\`. Each visitor is shown one version, always the same
   one; search engines always get the first. Mark what counts as success with
   \`<Goal name="signup">\` around a link, or \`await goal("signup")\` in the
-  frontmatter of a page a form posts to. \`allocate="thompson"\` shows the
+  frontmatter of a page a form posts to. For an order the server also records,
+  say which: \`await goal("purchase", { order: order.id, value, currency })\`.
+  \`allocate="thompson"\` shows the
   better version more as results come in (the default is an even split, or
-  \`weights={[80, 20]}\`). A page with an \`<Optimise>\` cannot be prerendered.
+  \`weights={[80, 20]}\`). Its \`goal\` may be a conversion Visits & conversions
+  records on any application: \`goal="conversion:purchase"\`. A page with an \`<Optimise>\` cannot be prerendered.
   The results are in the tables \`astro_exposures\` and \`astro_conversions\`,
   and in the Analytics UI's *A/B tests* workspace.
+- **Analytics and consent** are the server's business: an admin switches a
+  module's page script on for the application. **Never add a third-party
+  analytics or ad tag** (Google tag, Meta pixel). In a page's \`<script>\`,
+  \`import { track, openConsent } from "feldspar:components"\` and call
+  \`track("add_to_cart", { value: 12.5, currency: "EUR" })\` when something
+  worth counting happens, and \`openConsent()\` from a "Privacy choices" link.
+  \`consent({ analytics, advertising })\` is only for a consent manager the site
+  already has. They do nothing unless a page script listens.
+- **A conversion that writes a row** (an order, a lead, a sign-up, a booking) is
+  recorded by the server, from the row. A browser's \`track()\` can be blocked or
+  forged; the row cannot. The wiring is in the server, not here: the table has a
+  text field \`visitor\` with the default expression \`visitor()\`, which the
+  server fills in when a page (or its frontmatter) inserts a row, and a trigger
+  on the table runs the action \`record_conversion\` of the Visits & conversions
+  module. Never set \`visitor\` yourself. If the tools let you, do both (see
+  \`${ctx.runtime}/SKILL.md\`). Otherwise name them in your report. Do not also
+  \`track()\` a conversion the server records.
 - **Forms** post back to their page as \`application/x-www-form-urlencoded\` and
   must include \`<Csrf />\` from \`feldspar:components\`. See
   \`src/pages/contact.astro\`.
@@ -674,7 +706,7 @@ declare const Astro: {
   params: Record<string, string | undefined>;
   url: { origin: string; pathname: string; search: string; href: string; searchParams: { get(name: string): string | null; getAll(name: string): string[]; has(name: string): boolean } };
   site?: { origin: string; href: string };
-  request: { method: string; url: string; headers: Headers; formData(): Promise<{ get(name: string): string | null; getAll(name: string): string[] }>; json(): Promise<any>; text(): Promise<string> };
+  request: { method: string; url: string; headers: Headers; formData(): Promise<{ get(name: string): string | null; getAll(name: string): string[] }>; json(): Promise<any>; text(): Promise<string>; country: string | null; region: string | null };
   response: { status: number; headers: Headers };
   cookies: { get(name: string): { value: string; json(): any } | undefined; has(name: string): boolean; set(name: string, value: unknown, options?: { path?: string; maxAge?: number; httpOnly?: boolean; secure?: boolean; sameSite?: string }): void; delete(name: string): void };
   locals: { user: Record<string, any> | null; locale: string; csrfToken: string };
@@ -701,13 +733,27 @@ declare module "feldspar:components" {
     weights?: number[] | Record<string, number>;
     /** The goal \`thompson\` optimises; any goal when not given. */
     goal?: string;
+    /** For a goal that is a conversion (\`purchase\`, \`conversion:purchase\`): how long after
+     * seeing the variant it counts. Days, or "7d" or "12h". 7 days when not given. */
+    window?: number | string;
+    /** For the same: how long a visitor is given before they count. \`window\` when not given. */
+    settle?: number | string;
   }) => any;
   /** One version inside an \`<Optimise>\`. Name it: the name is what is recorded. */
   export const Variant: (props: { name?: string }) => any;
   /** A conversion goal: each link inside it is counted when followed. */
   export const Goal: (props: { name: string }) => any;
   /** Count the goal \`name\` for this visitor (after a form posted successfully). */
-  export function goal(name: string): Promise<number>;
+  export function goal(
+    name: string,
+    props?: { value?: number; currency?: string; order?: string | number; [key: string]: unknown }
+  ): Promise<number>;
+  /** In a \`<script>\`: count an event for whatever page script listens (nothing on the server). */
+  export function track(name: string, props?: Record<string, unknown>): void;
+  /** In a \`<script>\`: the visitor's choice, from a consent manager of the site's own. */
+  export function consent(choice: { analytics?: boolean; advertising?: boolean }): void;
+  /** In a \`<script>\`: open the consent choices again (a "Privacy choices" link). */
+  export function openConsent(): void;
   /** An image resized on the server: \`<Image src={imported} alt="…" width={400} />\`. */
   export const Image: (props: {
     src: ImageMetadata | string;
@@ -832,8 +878,11 @@ function runtime(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// The A/B test tables (TODO-astro W3.3)
+// The A/B test tables (TODO-astro W3.3), and how long their rows are kept
+// (TODO-web-analytics WA9.7, `retention.js`)
 // ---------------------------------------------------------------------------
+
+const { RETENTION_FIELDS, start: retention } = require("./retention.js");
 
 /** What `<Optimise>`, `<Goal>` and `goal()` record (`files/server.mjs`), kept
  * per site — the application's name — so several sites share the two tables.
@@ -892,6 +941,15 @@ const tables = [
 module.exports = {
   sc_plugin_api_version: 1,
   plugin_name: "astro",
+  configuration_workflow: () => ({
+    steps: [{ name: "A/B tests", form: { fields: RETENTION_FIELDS } }],
+  }),
+  services: {
+    retention: {
+      description: "Deletes A/B test exposures and conversions past the time limit, when one is set",
+      start: (ctx) => retention(ctx),
+    },
+  },
   tables,
   frameworks: {
     astro: {

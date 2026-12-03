@@ -1,0 +1,126 @@
+// The service against a fake property: sending, refusals, an offline property, results replaced.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fakeDb } from "./fake-db.mjs";
+
+const require = createRequire(import.meta.url);
+const { sweep } = require("../sync.js");
+const { originOf } = require("../link.js");
+
+const NOW = Date.parse("2027-03-10T12:00:00Z");
+const APP = "6f0c9a52-0000-4000-8000-000000000001";
+const log = Object.assign(() => {}, { error: () => {} });
+
+/** A property: what it was asked, and what it answers. */
+function property(answers = {}) {
+  const asked = [];
+  const fetch = async (url, init) => {
+    const path = url.replace("https://admin.example.com/_feldspar/marketing/v1", "");
+    asked.push({ call: `${init.method} ${path}`, body: init.body ? JSON.parse(init.body) : null, init });
+    const key = `${init.method} ${path.split("?")[0]}`;
+    const answer = answers[key] || { "GET /status": [200, { permissions: ["briefs", "status", "results"], applications: [{ id: APP, name: "Shop" }] }], "GET /briefs": [200, { briefs: [] }], "GET /results": [200, { covered: null }] }[key] || [200, { status: "received" }];
+    if (answer instanceof Error) throw answer;
+    const [status, body] = typeof answer === "function" ? answer(path) : answer;
+    return new Response(JSON.stringify(body), { status });
+  };
+  return { asked, fetch, answers };
+}
+
+async function setup(fake) {
+  const db = fakeDb();
+  const row = await db.mk_properties.insert({ name: "Shop", address: "https://admin.example.com/", token: "fsmk_secret" });
+  const context = { configuration: {}, log, options: { fetch: fake.fetch }, seen: new Map() };
+  return { db, id: row.id, context };
+}
+
+const brief = (id, more = {}) => ({ property: id, application: "Shop", title: "Spring", text: "A page.", path: "/spring", ads: ["120210000000000001"], send: true, ...more });
+
+test("a ticked brief is sent once, and its status read", async () => {
+  const fake = property();
+  const { db, id, context } = await setup(fake);
+  const row = await db.mk_briefs.insert(brief(id));
+  fake.answers["GET /briefs"] = [200, { briefs: [{ id: `brief-${row.id}`, status: "published", live_url: "https://shop.example.com/spring", preview_url: "javascript:alert(1)" }] }];
+  await sweep(db, context, NOW);
+  const put = fake.asked.find((a) => a.call === `PUT /briefs/brief-${row.id}`);
+  assert.equal(put.body.application, APP);
+  assert.deepEqual(put.body.ads, ["120210000000000001"]);
+  assert.equal(put.init.headers.authorization, "Bearer fsmk_secret");
+  assert.equal(put.init.redirect, "error");
+  const now = db.data.mk_briefs[0];
+  assert.deepEqual([now.send, now.status, now.live_url, now.preview_url], [false, "published", "https://shop.example.com/spring", null]);
+  // Nothing is due: nothing is asked.
+  const asked = fake.asked.length;
+  await sweep(db, context, NOW + 1000);
+  assert.equal(fake.asked.length, asked);
+});
+
+test("a brief the property refuses says why and is not sent again", async () => {
+  const fake = property();
+  const { db, id, context } = await setup(fake);
+  const a = await db.mk_briefs.insert(brief(id));
+  await db.mk_briefs.insert(brief(id, { application: "Unknown" }));
+  fake.answers[`PUT /briefs/brief-${a.id}`] = [400, { error: "`path` is a path" }];
+  await sweep(db, context, NOW);
+  assert.deepEqual(db.data.mk_briefs.map((b) => b.send), [false, false]);
+  assert.match(db.data.mk_briefs[0].problem, /`path`/);
+  assert.match(db.data.mk_briefs[1].problem, /Unknown.*Shop/);
+});
+
+test("an offline property keeps its briefs waiting and is tried again", async () => {
+  const fake = property({ "GET /status": new TypeError("fetch failed") });
+  const { db, id, context } = await setup(fake);
+  await db.mk_briefs.insert(brief(id));
+  await sweep(db, context, NOW);
+  assert.match(db.data.mk_properties[0].problem, /could not be reached/);
+  assert.equal(db.data.mk_briefs[0].send, true);
+  await sweep(db, context, NOW + 60000);
+  assert.equal(fake.asked.length, 1, "left alone for five minutes");
+  delete fake.answers["GET /status"];
+  await sweep(db, context, NOW + 6 * 60000);
+  assert.equal(db.data.mk_properties[0].problem, null);
+  assert.equal(db.data.mk_briefs[0].send, false);
+});
+
+test("a revoked token is the property's problem, and a permission that is not there is not used", async () => {
+  const fake = property({ "GET /status": [401, { error: "this marketing link was revoked" }] });
+  const { db, id, context } = await setup(fake);
+  await db.mk_briefs.insert(brief(id));
+  await sweep(db, context, NOW);
+  assert.match(db.data.mk_properties[0].problem, /revoked/);
+  fake.answers["GET /status"] = [200, { permissions: ["status"], applications: [] }];
+  await sweep(db, context, NOW + 6 * 60000);
+  assert.ok(!fake.asked.some((a) => a.call.startsWith("PUT") || a.call.startsWith("GET /results")));
+});
+
+test("results replace those of the same days, and only those", async () => {
+  const fake = property();
+  const { db, id, context } = await setup(fake);
+  const kept = { property: id, day: "2026-12-01", visits: 1 };
+  await db.mk_results.insert(kept);
+  const day = { day: "2027-03-01", application: "Shop", landing_page: "/spring", platform: "meta", ad: "1", merged: false, visitors: 12, visits: 14, conversions: 3 };
+  let revenue = { GBP: 20.5, USD: 5 };
+  fake.answers["GET /results"] = (path) => {
+    const { from, to } = Object.fromEntries(new URL(`https://x${path}`).searchParams);
+    return [200, { covered: { from, to }, tests_from: from, traffic: day.day >= from && day.day <= to ? [{ ...day, revenue }] : [], tests: [] }];
+  };
+  await sweep(db, context, NOW);
+  const rows = () => db.data.mk_results.filter((r) => r.day === day.day).map((r) => [r.currency, r.revenue, r.visits]);
+  assert.deepEqual(rows(), [["GBP", 20.5, 14], ["USD", 5, 0]]);
+  assert.deepEqual(fake.asked.filter((a) => a.call.startsWith("GET /results")).map((a) => a.call), [
+    "GET /results?from=2027-02-07&to=2027-03-09",
+    "GET /results?from=2027-02-03&to=2027-02-06",
+  ]);
+  // A refund.
+  revenue = { GBP: 0 };
+  await sweep(db, context, NOW + 7 * 3600 * 1000);
+  assert.deepEqual(rows(), [["GBP", 0, 14]]);
+  assert.ok(db.data.mk_results.some((r) => r.day === kept.day), "days out of range stay");
+});
+
+test("the token is never sent in the open", () => {
+  assert.equal(originOf("https://a.example/x?y"), "https://a.example");
+  assert.equal(originOf("http://127.0.0.1:3000"), "http://127.0.0.1:3000");
+  for (const bad of ["http://a.example", "ftp://a.example", "a.example", ""]) assert.throws(() => originOf(bad));
+});

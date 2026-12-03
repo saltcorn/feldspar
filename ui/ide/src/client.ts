@@ -198,11 +198,11 @@ export type CreateChecklistStarterResponse = { id: string; name: string; descrip
 export type SetCheckUserRequest = { check_user: boolean };
 export type SetCheckUserResponse = { id: string; check_user: boolean };
 export type ListChecklistUsersResponse = Array<{ id: string; email: string; role: number; check_user: boolean }>;
-export type ListModulesResponse = { modules: Array<{ id: string; name: string; language: string; source: string; location: string; version?: string | null; configuration: unknown; permissions: unknown; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }>; actions: Array<{ name: string; description: string; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }> }>; functions: Array<{ name: string; description: string; is_async: boolean; arguments: Array<{ name: string; type?: string | null }> }>; table_providers: Array<string>; tables: Array<string>; reads: Array<string>; services: Array<{ name: string; description: string; state: string; restarts: number; last_error?: string | null }>; webhooks: Array<{ name: string; description: string; path: string }>; routes: Array<{ method: string; url: string; path: string }>; model_providers: Array<string>; stream_providers: Array<string>; view_patterns: Array<string>; agent_traits: Array<string>; application_settings: Array<{ name: string; label: string; description: string; kind: string; frameworks: Array<string>; traits: Array<string> }>; admin_screens: Array<{ name: string; label: string; scope: string; frameworks: Array<string>; segment: string; script_url: string }>; csp_sources: Array<{ key: string; name: string; description: string; sources: unknown }>; unsupported: Array<{ key: string; count?: number | null }>; issues: Array<string>; loaded: boolean; api_version?: number | null }>; root: string; npm: boolean; npm_too_old?: { version: string; minimum: string } | null; node: boolean; python: boolean; pip: boolean; python_dir?: string | null; bundled: Array<{ id: string; name: string; language: string; title: string; description: string; supplies: Array<string>; installs: Array<string>; tables: Array<string>; services: Array<string>; webhooks: Array<{ name: string; path: string }>; permissions: unknown; unsafe?: string | null; installed: boolean }>; unsafe_allowed: boolean };
+export type ListModulesResponse = { modules: Array<{ id: string; name: string; language: string; source: string; location: string; version?: string | null; configuration: unknown; permissions: unknown; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }>; actions: Array<{ name: string; description: string; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }> }>; functions: Array<{ name: string; description: string; is_async: boolean; arguments: Array<{ name: string; type?: string | null }> }>; table_providers: Array<string>; tables: Array<string>; reads: Array<string>; services: Array<{ name: string; description: string; state: string; restarts: number; last_error?: string | null }>; webhooks: Array<{ name: string; description: string; path: string }>; routes: Array<{ method: string; url: string; path: string }>; model_providers: Array<string>; stream_providers: Array<string>; view_patterns: Array<string>; agent_traits: Array<string>; application_settings: Array<{ name: string; label: string; description: string; kind: string; frameworks: Array<string>; traits: Array<string> }>; admin_screens: Array<{ name: string; label: string; scope: string; frameworks: Array<string>; segment: string; script_url: string }>; csp_sources: Array<{ key: string; name: string; description: string; sources: unknown }>; page_scripts: Array<{ key: string; name: string; description: string; path: string; size: number; cookies: Array<string>; needs: Array<string> }>; unsupported: Array<{ key: string; count?: number | null }>; issues: Array<string>; loaded: boolean; api_version?: number | null }>; root: string; npm: boolean; npm_too_old?: { version: string; minimum: string } | null; node: boolean; python: boolean; pip: boolean; python_dir?: string | null; bundled: Array<{ id: string; name: string; language: string; title: string; description: string; supplies: Array<string>; installs: Array<string>; tables: Array<string>; services: Array<string>; webhooks: Array<{ name: string; path: string }>; page_scripts: Array<string>; permissions: unknown; unsafe?: string | null; installed: boolean }>; unsafe_allowed: boolean };
 export type InstallModuleRequest = { source: string; location: string; language?: string | null };
-export type InstallModuleResponse = { id: string; name: string; language: string; source: string; location: string; version?: string | null; configuration: unknown; permissions: unknown; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }>; actions: Array<{ name: string; description: string; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }> }>; functions: Array<{ name: string; description: string; is_async: boolean; arguments: Array<{ name: string; type?: string | null }> }>; table_providers: Array<string>; tables: Array<string>; reads: Array<string>; services: Array<{ name: string; description: string; state: string; restarts: number; last_error?: string | null }>; webhooks: Array<{ name: string; description: string; path: string }>; routes: Array<{ method: string; url: string; path: string }>; model_providers: Array<string>; stream_providers: Array<string>; view_patterns: Array<string>; agent_traits: Array<string>; application_settings: Array<{ name: string; label: string; description: string; kind: string; frameworks: Array<string>; traits: Array<string> }>; admin_screens: Array<{ name: string; label: string; scope: string; frameworks: Array<string>; segment: string; script_url: string }>; csp_sources: Array<{ key: string; name: string; description: string; sources: unknown }>; unsupported: Array<{ key: string; count?: number | null }>; issues: Array<string>; loaded: boolean; api_version?: number | null };
+export type InstallModuleResponse = { id: string; name: string; language: string; source: string; location: string; version?: string | null; configuration: unknown; permissions: unknown; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }>; actions: Array<{ name: string; description: string; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }> }>; functions: Array<{ name: string; description: string; is_async: boolean; arguments: Array<{ name: string; type?: string | null }> }>; table_providers: Array<string>; tables: Array<string>; reads: Array<string>; services: Array<{ name: string; description: string; state: string; restarts: number; last_error?: string | null }>; webhooks: Array<{ name: string; description: string; path: string }>; routes: Array<{ method: string; url: string; path: string }>; model_providers: Array<string>; stream_providers: Array<string>; view_patterns: Array<string>; agent_traits: Array<string>; application_settings: Array<{ name: string; label: string; description: string; kind: string; frameworks: Array<string>; traits: Array<string> }>; admin_screens: Array<{ name: string; label: string; scope: string; frameworks: Array<string>; segment: string; script_url: string }>; csp_sources: Array<{ key: string; name: string; description: string; sources: unknown }>; page_scripts: Array<{ key: string; name: string; description: string; path: string; size: number; cookies: Array<string>; needs: Array<string> }>; unsupported: Array<{ key: string; count?: number | null }>; issues: Array<string>; loaded: boolean; api_version?: number | null };
 export type UpdateModuleRequest = { configuration?: unknown | null; permissions?: unknown | null };
-export type UpdateModuleResponse = { id: string; name: string; language: string; source: string; location: string; version?: string | null; configuration: unknown; permissions: unknown; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }>; actions: Array<{ name: string; description: string; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }> }>; functions: Array<{ name: string; description: string; is_async: boolean; arguments: Array<{ name: string; type?: string | null }> }>; table_providers: Array<string>; tables: Array<string>; reads: Array<string>; services: Array<{ name: string; description: string; state: string; restarts: number; last_error?: string | null }>; webhooks: Array<{ name: string; description: string; path: string }>; routes: Array<{ method: string; url: string; path: string }>; model_providers: Array<string>; stream_providers: Array<string>; view_patterns: Array<string>; agent_traits: Array<string>; application_settings: Array<{ name: string; label: string; description: string; kind: string; frameworks: Array<string>; traits: Array<string> }>; admin_screens: Array<{ name: string; label: string; scope: string; frameworks: Array<string>; segment: string; script_url: string }>; csp_sources: Array<{ key: string; name: string; description: string; sources: unknown }>; unsupported: Array<{ key: string; count?: number | null }>; issues: Array<string>; loaded: boolean; api_version?: number | null };
+export type UpdateModuleResponse = { id: string; name: string; language: string; source: string; location: string; version?: string | null; configuration: unknown; permissions: unknown; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }>; actions: Array<{ name: string; description: string; config_spec: Array<{ name: string; label: string; type: string; required: boolean; default?: unknown | null; options: Array<unknown>; option_labels?: Array<string> | null; multiline: boolean; secret: boolean; create_only: boolean; code_language?: string | null; section?: string | null; tab?: string | null; sublabel?: string | null; help_topic?: string | null; pattern?: string | null; pattern_error?: string | null; env_fallback?: { name: string; value?: string | null } | null; show_if: Array<{ name: string; values: Array<unknown> }> }> }>; functions: Array<{ name: string; description: string; is_async: boolean; arguments: Array<{ name: string; type?: string | null }> }>; table_providers: Array<string>; tables: Array<string>; reads: Array<string>; services: Array<{ name: string; description: string; state: string; restarts: number; last_error?: string | null }>; webhooks: Array<{ name: string; description: string; path: string }>; routes: Array<{ method: string; url: string; path: string }>; model_providers: Array<string>; stream_providers: Array<string>; view_patterns: Array<string>; agent_traits: Array<string>; application_settings: Array<{ name: string; label: string; description: string; kind: string; frameworks: Array<string>; traits: Array<string> }>; admin_screens: Array<{ name: string; label: string; scope: string; frameworks: Array<string>; segment: string; script_url: string }>; csp_sources: Array<{ key: string; name: string; description: string; sources: unknown }>; page_scripts: Array<{ key: string; name: string; description: string; path: string; size: number; cookies: Array<string>; needs: Array<string> }>; unsupported: Array<{ key: string; count?: number | null }>; issues: Array<string>; loaded: boolean; api_version?: number | null };
 export type DeleteModuleResponse = { deleted: boolean };
 export type ReloadModulesResponse = { modules: number };
 export type ListCodeLibrariesResponse = Array<{ id: string; name: string; description: string; code: string; application_id?: string | null; application?: string | null; used_by?: Array<{ kind: string; name: string; application?: string | null }> | null }>;
@@ -280,6 +280,7 @@ export type DeleteApplicationResponse = { deleted: boolean; agent?: string | nul
 export type BuildApplicationQuery = { quick?: boolean };
 export type BuildApplicationResponse = { built: boolean; git_repo: boolean; log: string; checks?: Array<{ id: string; checklist: string; checklist_name: string; status: string }> | null };
 export type DeepCleanApplicationResponse = { built: boolean; git_repo: boolean; log: string; checks?: Array<{ id: string; checklist: string; checklist_name: string; status: string }> | null };
+export type VisitsDashboardsResponse = { dashboards: Array<{ kind: string; name: string; workspace: string; filter: unknown }> };
 export type BuildApplicationTargetResponse = { target: string; label: string; status: string; build_host?: string | null; store: string; log_path: string; started_at: string; finished_at?: string | null; artifact?: string | null; size?: number | null; log?: string | null; error?: string | null };
 export type RunApplicationTargetOperationRequest = { config: unknown };
 export type RunApplicationTargetOperationResponse = { message: string; store: string; files: Array<string>; git_repo: boolean; settings: unknown };
@@ -308,6 +309,17 @@ export type CreateBuildHostResponse = { host: { id: string; name: string; target
 export type UpdateBuildHostRequest = { name: string; targets: Array<string> };
 export type UpdateBuildHostResponse = { id: string; name: string; targets: Array<string>; created_at: string; last_seen_at?: string | null; online: boolean; report?: unknown | null };
 export type DeleteBuildHostResponse = { deleted: boolean };
+export type ListMarketingLinksResponse = Array<{ id: string; name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; state: string; created_at: string; expires_at: string; last_used_at?: string | null }>;
+export type CreateMarketingLinkRequest = { name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; days: number };
+export type CreateMarketingLinkResponse = { link: { id: string; name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; state: string; created_at: string; expires_at: string; last_used_at?: string | null }; token: string };
+export type UpdateMarketingLinkRequest = { name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number };
+export type UpdateMarketingLinkResponse = { id: string; name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; state: string; created_at: string; expires_at: string; last_used_at?: string | null };
+export type RevokeMarketingLinkResponse = { revoked: boolean };
+export type ListMarketingCallsResponse = Array<{ link: string; at: string; call: string; status: number; ip?: string | null }>;
+export type ListMarketingBriefsResponse = Array<{ id: string; link: string; external_id: string; application: string; title: string; path: string; goal: string; ads: Array<string>; starts_on?: string | null; ends_on?: string | null; after_end?: string | null; revision: number; status: string; ended: boolean; has_draft: boolean; reason?: string | null; live_path?: string | null; published_at?: string | null; preview_until?: string | null; updated_at: string }>;
+export type GetMarketingBriefResponse = { id: string; link: string; external_id: string; application: string; title: string; path: string; goal: string; ads: Array<string>; starts_on?: string | null; ends_on?: string | null; after_end?: string | null; revision: number; status: string; ended: boolean; has_draft: boolean; reason?: string | null; live_path?: string | null; published_at?: string | null; preview_until?: string | null; updated_at: string; text: string; images: Array<string>; notes?: string | null; changes: Array<{ path: string; kind: string; diff?: string | null }> };
+export type ActOnMarketingBriefRequest = { action: string; revision: number; reason?: string | null; days?: number | null };
+export type ActOnMarketingBriefResponse = { done: boolean; preview_path?: string | null; preview_until?: string | null };
 export type ListViewsResponse = Array<{ id: string; name: string; description: string; viewpattern: string; table_name?: string | null; configuration: unknown; min_role: number; slug?: unknown | null; attributes: unknown }>;
 export type GetViewResponse = { id: string; name: string; description: string; viewpattern: string; table_name?: string | null; configuration: unknown; min_role: number; slug?: unknown | null; attributes: unknown };
 export type SaveViewRequest = { name: string; description: string; viewpattern: string; table_name?: string | null; configuration: unknown; min_role: number; slug?: unknown | null; attributes: unknown };
@@ -819,6 +831,7 @@ export interface ApiClient {
   deleteApplication(id: string): Promise<DeleteApplicationResponse>;
   buildApplication(id: string, query?: BuildApplicationQuery): Promise<BuildApplicationResponse>;
   deepCleanApplication(id: string): Promise<DeepCleanApplicationResponse>;
+  visitsDashboards(id: string): Promise<VisitsDashboardsResponse>;
   buildApplicationTarget(id: string, target: string): Promise<BuildApplicationTargetResponse>;
   runApplicationTargetOperation(id: string, target: string, operation: string, body: RunApplicationTargetOperationRequest): Promise<RunApplicationTargetOperationResponse>;
   getApplicationTargetBuild(id: string, target: string): Promise<GetApplicationTargetBuildResponse>;
@@ -840,6 +853,14 @@ export interface ApiClient {
   createBuildHost(body: CreateBuildHostRequest): Promise<CreateBuildHostResponse>;
   updateBuildHost(id: string, body: UpdateBuildHostRequest): Promise<UpdateBuildHostResponse>;
   deleteBuildHost(id: string): Promise<DeleteBuildHostResponse>;
+  listMarketingLinks(): Promise<ListMarketingLinksResponse>;
+  createMarketingLink(body: CreateMarketingLinkRequest): Promise<CreateMarketingLinkResponse>;
+  updateMarketingLink(id: string, body: UpdateMarketingLinkRequest): Promise<UpdateMarketingLinkResponse>;
+  revokeMarketingLink(id: string): Promise<RevokeMarketingLinkResponse>;
+  listMarketingCalls(): Promise<ListMarketingCallsResponse>;
+  listMarketingBriefs(): Promise<ListMarketingBriefsResponse>;
+  getMarketingBrief(id: string): Promise<GetMarketingBriefResponse>;
+  actOnMarketingBrief(id: string, body: ActOnMarketingBriefRequest): Promise<ActOnMarketingBriefResponse>;
   listViews(id: string): Promise<ListViewsResponse>;
   getView(id: string, name: string): Promise<GetViewResponse>;
   saveView(id: string, name: string, body: SaveViewRequest): Promise<SaveViewResponse>;
@@ -2704,6 +2725,14 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       if (!res.ok) throw await clientError("deepCleanApplication", res);
       return (await res.json()) as DeepCleanApplicationResponse;
     },
+    async visitsDashboards(id) {
+      const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/visits-dashboards`, {
+        method: "POST",
+        headers: requestHeaders("POST", false),
+      });
+      if (!res.ok) throw await clientError("visitsDashboards", res);
+      return (await res.json()) as VisitsDashboardsResponse;
+    },
     async buildApplicationTarget(id, target) {
       const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/targets/${encodeURIComponent(target)}/build`, {
         method: "POST",
@@ -2878,6 +2907,73 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("deleteBuildHost", res);
       return (await res.json()) as DeleteBuildHostResponse;
+    },
+    async listMarketingLinks() {
+      const res = await doFetch(`${baseUrl}/api/marketing/links`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listMarketingLinks", res);
+      return (await res.json()) as ListMarketingLinksResponse;
+    },
+    async createMarketingLink(body) {
+      const res = await doFetch(`${baseUrl}/api/marketing/links`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("createMarketingLink", res);
+      return (await res.json()) as CreateMarketingLinkResponse;
+    },
+    async updateMarketingLink(id, body) {
+      const res = await doFetch(`${baseUrl}/api/marketing/links/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        headers: requestHeaders("PUT", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("updateMarketingLink", res);
+      return (await res.json()) as UpdateMarketingLinkResponse;
+    },
+    async revokeMarketingLink(id) {
+      const res = await doFetch(`${baseUrl}/api/marketing/links/${encodeURIComponent(id)}/revoke`, {
+        method: "POST",
+        headers: requestHeaders("POST", false),
+      });
+      if (!res.ok) throw await clientError("revokeMarketingLink", res);
+      return (await res.json()) as RevokeMarketingLinkResponse;
+    },
+    async listMarketingCalls() {
+      const res = await doFetch(`${baseUrl}/api/marketing/calls`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listMarketingCalls", res);
+      return (await res.json()) as ListMarketingCallsResponse;
+    },
+    async listMarketingBriefs() {
+      const res = await doFetch(`${baseUrl}/api/marketing/briefs`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listMarketingBriefs", res);
+      return (await res.json()) as ListMarketingBriefsResponse;
+    },
+    async getMarketingBrief(id) {
+      const res = await doFetch(`${baseUrl}/api/marketing/briefs/${encodeURIComponent(id)}`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("getMarketingBrief", res);
+      return (await res.json()) as GetMarketingBriefResponse;
+    },
+    async actOnMarketingBrief(id, body) {
+      const res = await doFetch(`${baseUrl}/api/marketing/briefs/${encodeURIComponent(id)}/act`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("actOnMarketingBrief", res);
+      return (await res.json()) as ActOnMarketingBriefResponse;
     },
     async listViews(id) {
       const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/views`, {

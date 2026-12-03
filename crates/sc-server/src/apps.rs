@@ -319,6 +319,12 @@ pub struct AppMounts {
     /// Whether the session cookie is scoped to the base domain rather than to
     /// the host that set it (Settings → Authentication): live for the same reason.
     shared_session_cookie: AtomicBool,
+    /// Whether the visitor id is kept in a cookie scoped to the base domain
+    /// (Settings → Authentication; TODO-web-analytics WA1.8): live.
+    shared_visitor_cookie: AtomicBool,
+    /// Where a visitor's country and region come from (Settings → Visitors;
+    /// TODO-web-analytics WA1.9): live.
+    visitor_location: crate::location::VisitorLocator,
     /// How long a session started from the next response on lasts, in hours
     /// (Settings → Authentication → Session lifetime).
     session_ttl_hours: SessionTtlHours,
@@ -395,6 +401,8 @@ impl AppMounts {
             target_builds: crate::target_builds::TargetBuilds::default(),
             admin: crate::admin_host::AdminHost::default(),
             shared_session_cookie: AtomicBool::new(false),
+            shared_visitor_cookie: AtomicBool::new(false),
+            visitor_location: crate::location::VisitorLocator::default(),
             session_ttl_hours: SessionTtlHours::default(),
             persistent_session_cookie: PersistentSessionCookie::default(),
             oauth: crate::oauth::OAuthFlows::default(),
@@ -431,6 +439,24 @@ impl AppMounts {
     /// caller ends every session when this changes.
     pub fn set_shared_session_cookie(&self, shared: bool) {
         self.shared_session_cookie.store(shared, Ordering::Relaxed);
+    }
+
+    /// Whether a visitor cookie set from the next response on is the shared
+    /// one, scoped to the base domain (TODO-web-analytics WA1.8).
+    pub fn shared_visitor_cookie(&self) -> bool {
+        self.shared_visitor_cookie.load(Ordering::Relaxed)
+    }
+
+    /// Keep visitor ids in the base domain's cookie (`true`) or in each
+    /// host's own (`false`). Nobody is signed out: a request still carrying
+    /// the other scope's id adopts it or ignores it ([`crate::visitor`]).
+    pub fn set_shared_visitor_cookie(&self, shared: bool) {
+        self.shared_visitor_cookie.store(shared, Ordering::Relaxed);
+    }
+
+    /// Where a visitor's country and region come from (Settings → Visitors).
+    pub fn visitor_location(&self) -> &crate::location::VisitorLocator {
+        &self.visitor_location
     }
 
     /// How long a session started now lasts: a password sign-in's and an

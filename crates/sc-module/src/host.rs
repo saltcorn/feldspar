@@ -838,6 +838,42 @@ pub struct WebhookManifest {
     /// test provider's checkout page answers `GET` too (TODO-payments P2.2).
     #[serde(default = "post_only")]
     pub methods: Vec<String>,
+    /// Whether it is told the browser's visitor id (`req.visitor`) and may
+    /// answer `visitor: "keep"` or `"forget"` (TODO-web-analytics WA1.7).
+    #[serde(default)]
+    pub visitor: bool,
+    /// The module's own cookies it reads (`req.cookies`) and may set
+    /// (`cookies` in its answer): names with the module's prefix
+    /// (TODO-web-analytics WA1.7a, [`crate::webhooks::check_webhook_cookies`]).
+    #[serde(default)]
+    pub cookies: Vec<String>,
+}
+
+/// What a module has to say about **an application's visitors** while a page
+/// is rendered for one (TODO-web-analytics WA9.1, WA9.4).
+///
+/// ```js
+/// visitors: {
+///   cookies: ["vc_consent"],
+///   check: async (req, ctx) => ({ count: true, identify: false }), // or null
+///   event: async (req, ctx) => { /* req.event: { name, props, browser } */ },
+/// }
+/// ```
+///
+/// It is asked only for an application that has one of the module's page
+/// scripts switched on. The functions stay in the worker, and take the request
+/// and the `ctx` a webhook does.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct VisitorsManifest {
+    /// Whether it exports `check`: may this visitor be counted and identified?
+    #[serde(default)]
+    pub check: bool,
+    /// Whether it exports `event`: it is told what a page announces.
+    #[serde(default)]
+    pub event: bool,
+    /// The module's own cookies it reads, as a webhook's.
+    #[serde(default)]
+    pub cookies: Vec<String>,
 }
 
 /// One of v1's `routes` a module serves: a URL on the admin host under
@@ -952,6 +988,9 @@ pub struct ModuleManifest {
     /// `POST /_feldspar/hooks/<module>/<name>`.
     #[serde(default)]
     pub webhooks: Vec<WebhookManifest>,
+    /// What it answers about an application's visitors, if it does (WA9.1).
+    #[serde(default)]
+    pub visitors: Option<VisitorsManifest>,
     /// v1's `routes`: URLs it serves on the admin host, under
     /// `/_feldspar/routes/<module>` ([`crate::routes`]).
     #[serde(default)]
@@ -979,6 +1018,12 @@ pub struct ModuleManifest {
     /// and checked by [`crate::csp::read_suggestions`].
     #[serde(default)]
     pub csp: Vec<Json>,
+    /// The scripts it supplies for an application's pages
+    /// (TODO-web-analytics WA1.1) — data, `{ name, description, source,
+    /// cookies }` each, read and checked by
+    /// [`crate::page_scripts::read_page_scripts`].
+    #[serde(default)]
+    pub page_scripts: Vec<Json>,
     /// The fields of its `configuration_workflow`'s forms, flattened (§5).
     #[serde(default)]
     pub config_fields: Vec<Json>,
@@ -1280,6 +1325,29 @@ impl ModuleHost {
         #[cfg(not(feature = "deno-host"))]
         {
             let _ = (module, webhook, request, call);
+            Err(no_runtime())
+        }
+    }
+
+    /// Run one of a module's **visitors** functions (TODO-web-analytics WA9.1,
+    /// WA9.4), `check` or `event`, for `request` — a webhook's, with `event` —
+    /// and answer what it answered. Bounded as a webhook is.
+    pub async fn run_visitors(
+        &self,
+        module: &str,
+        function: &str,
+        request: Json,
+        call: CallHosts<'_>,
+    ) -> Result<Json> {
+        #[cfg(feature = "deno-host")]
+        {
+            self.pool
+                .run_visitors(module, function, request, call)
+                .await
+        }
+        #[cfg(not(feature = "deno-host"))]
+        {
+            let _ = (module, function, request, call);
             Err(no_runtime())
         }
     }

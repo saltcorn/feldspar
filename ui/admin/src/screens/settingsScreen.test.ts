@@ -305,6 +305,13 @@ describe("the settings screen's tabs", () => {
     expect(settingsTabs([...sections]).map((t) => t.label)).not.toContain("Build hosts");
   });
 
+  it("has no Marketing tab: the marketing link is under Visitors", () => {
+    const visitors = { ...emailSection, name: "visitors", label: "Visitors" };
+    const labels = settingsTabs([...sections, visitors]).map((t) => t.label);
+    expect(labels).toContain("Visitors");
+    expect(labels).not.toContain("Marketing");
+  });
+
   /** A payload may span sections — the autosaved settings of every tab go in
    * one save — because the server merges whatever it is sent over what it has
    * stored, whichever tab is showing. */

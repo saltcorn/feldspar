@@ -138,6 +138,30 @@ pub(super) fn register(set: &mut EndpointSet) {
     // running answers that one rather than starting another in the same project.
     // Not a mount: the result is a file left in the application's store. Not
     // offered over MCP: nothing an agent changing a schema needs to do.
+    // The visits dashboards, made if they are not there, and the conditions that
+    // filter each to the application (TODO-web-analytics WA6.5). A 404 when the
+    // Visits & conversions module is not installed.
+    set.register(
+        Endpoint::new(
+            ids::VISITS_DASHBOARDS,
+            Method::Post,
+            api()
+                .lit("applications")
+                .param("id", ValueType::Uuid)
+                .lit("visits-dashboards"),
+        )
+        .output(TypeSchema::struct_of([StructField::new(
+            "dashboards",
+            TypeSchema::array(TypeSchema::struct_of([
+                // `traffic`, `conversions` or `experiments`.
+                StructField::new("kind", TypeSchema::text()),
+                StructField::new("name", TypeSchema::text()),
+                StructField::new("workspace", TypeSchema::uuid()),
+                StructField::new("filter", TypeSchema::json()),
+            ])),
+        )])),
+    );
+
     set.register(
         Endpoint::new(
             ids::BUILD_APPLICATION_TARGET,

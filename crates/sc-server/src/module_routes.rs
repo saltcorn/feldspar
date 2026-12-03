@@ -135,6 +135,9 @@ pub(crate) async fn route(
             query: parse_query(&uri),
             rest: path,
             body: body.to_vec(),
+            // A route has its own `ip` beside the request; the rest of what a
+            // webhook is told is for webhooks.
+            ..WebhookRequest::default()
         },
         ip: ip.map(|ip| ip.to_string()),
         protocol: if state.secure_cookies {

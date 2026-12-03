@@ -63,6 +63,7 @@ mod files;
 mod llm;
 mod mcp_servers;
 mod models;
+mod marketing;
 mod modules;
 mod registry;
 mod rows;
@@ -103,6 +104,7 @@ pub fn admin_endpoints() -> EndpointSet {
     files::register(&mut set);
     settings::register(&mut set);
     applications::register(&mut set);
+    marketing::register(&mut set);
     views::register(&mut set);
     translations::register(&mut set);
     triggers::register(&mut set);

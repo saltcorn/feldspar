@@ -244,6 +244,7 @@ impl CallerCell {
         sc_catalog::Origin {
             app: None,
             session: self.guest_session(),
+            visitor: None,
             request: self.request(),
         }
     }

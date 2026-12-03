@@ -367,11 +367,20 @@ fn react_prompt(app: &Application, store: &str, root: &str) -> String {
          that path. `api.forgotPassword` sends a reset link; `api.invite` — when \
          the settings allow invitations — makes an account for somebody less \
          powerful than the caller and emails them a link. The README has the details.\n\n\
+         {CONVERSIONS}\n\n\
          {BUILDING}",
         name = app.name,
         served = served_at(app),
     )
 }
+
+/// What a builder is told about counting events and conversions
+/// (TODO-web-analytics WA7.2). The Vue and Astro modules' own prompts say the same.
+const CONVERSIONS: &str = "Never add a third-party analytics or ad tag: `src/feldspar/events.ts` \
+has `track()` for events that write no row, `openConsent()`, and `consent()` for a site's own \
+consent manager. A conversion that writes a row (an order, a lead, a sign-up) is recorded by the \
+server: its table needs a text field `visitor` with default `visitor()`, never sent by a page, \
+and a trigger running `record_conversion`. Report what you cannot add.";
 
 /// What a builder is told about being handed a whole application, which is how
 /// the `admin_copilot` agent uses it (§13.6): the tables already exist and are
@@ -521,6 +530,16 @@ mod tests {
 
         assert_eq!(spec.name, "build-todo");
         assert!(spec.description.contains("Todo"), "{}", spec.description);
+
+        // Conversions are recorded from their rows (TODO-web-analytics WA7.2).
+        for said in [
+            "`track(",
+            "`consent()`",
+            "`visitor()`",
+            "`record_conversion`",
+        ] {
+            assert!(spec.system_prompt.contains(said), "{said}");
+        }
 
         // `coding` builds it, `http` reads the documentation, and
         // `preview_pane` shows it: building is one of `coding`'s checks, not a

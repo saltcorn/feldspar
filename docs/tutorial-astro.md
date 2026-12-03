@@ -314,5 +314,31 @@ import { Optimise, Variant, Goal } from "feldspar:components";
   *A/B tests: <site>*, with the visitors and conversion rate of each variant and the
   conversions by goal. It is an ordinary dashboard; add a plot or a test to it like to any
   other. A difference over a few dozen visitors is usually chance.
+- **With Visits & conversions switched on for the site**, a test follows the visitor's privacy choice:
+  - A visitor who may not be identified still sees a variant, but it may change from page to page.
+    They get no cookie and are not in the results.
+  - Paths and addresses that Visits does not count are left out too.
+  - Each goal is also an event in Visits. [Visits & conversions](tutorial-visits.md), section 5, says
+    when it is a conversion.
+  - A site built before this version needs building once more.
+- **A sale as the goal.** With Visits & conversions on, `allocate="thompson"` can optimise for real sales:
+
+  ```astro
+  <Optimise name="hero" allocate="thompson" goal="conversion:purchase" window="7d">
+  ```
+
+  - `conversion:purchase` is any conversion Visits records under that name, on any of your applications.
+    A refunded one does not count.
+  - You can write just `purchase`. But if the site has its own goal called `purchase`, that one is used.
+  - `window` is how long after seeing the variant a sale still counts: up to 90 days, 7 when not given.
+  - `settle` is how long a visitor is given before they are counted. It is the same as `window` when not given.
+  - The split is even until every variant has 30 visitors who have had that long. So with a `window` of
+    7 days, nothing changes in the first week.
+  - The counts are up to a minute old. Revenue is shown in the reports but not optimised.
+- **A sale in another application** joins a test only if the visitor has the same id there. Switch on
+  Settings → Authentication → Shared visitor cookie, or put both on one host.
+- **Deleting old test data** is off. To switch it on, open the module's settings and set *Delete A/B test
+  data after (days)*, at least 30. Deleted visitors leave the results, and one who comes back is new to the
+  test and may see another variant.
 - A page with an `<Optimise>` cannot be prerendered: the build stops and says so. It is never
   kept by the render cache either, so keep the experiment on the pages it is about.

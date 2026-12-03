@@ -57,16 +57,17 @@ describe("branding", () => {
   });
 
   it("refuses an icon the server would, before sending it", () => {
-    expect(iconFileProblem({ size: 1000, type: "image/png" })).toBeNull();
-    expect(iconFileProblem({ size: 1000, type: "image/svg+xml" })).toBeNull();
+    const t = (text: string, args: Record<string, string | number> = {}) =>
+      text.replace(/\{(\w+)\}/g, (_, name) => String(args[name]));
+    expect(iconFileProblem({ size: 1000, type: "image/png" }, t)).toBeNull();
+    expect(iconFileProblem({ size: 1000, type: "image/svg+xml" }, t)).toBeNull();
     // A browser that does not know the type leaves it to the server.
-    expect(iconFileProblem({ size: 1000, type: "" })).toBeNull();
-    expect(iconFileProblem({ size: 0, type: "image/png" })?.message).toMatch(/empty/);
-    expect(iconFileProblem({ size: MAX_ICON_BYTES + 1, type: "image/png" })?.args).toEqual({
-      size: 257,
-      max: 256,
-    });
-    expect(iconFileProblem({ size: 1000, type: "application/pdf" })).not.toBeNull();
+    expect(iconFileProblem({ size: 1000, type: "" }, t)).toBeNull();
+    expect(iconFileProblem({ size: 0, type: "image/png" }, t)).toMatch(/empty/);
+    expect(iconFileProblem({ size: MAX_ICON_BYTES + 1, type: "image/png" }, t)).toBe(
+      "The icon is 257 KiB; the most an icon may be is 256 KiB.",
+    );
+    expect(iconFileProblem({ size: 1000, type: "application/pdf" }, t)).not.toBeNull();
   });
 
   it("reads a file as base64", async () => {

@@ -108,6 +108,7 @@ pub(crate) mod file_stores;
 mod files;
 mod identity_provider;
 mod llm;
+mod marketing;
 mod models;
 mod modules;
 mod registry;
@@ -215,6 +216,7 @@ pub fn admin_handlers_with(
     source_control::register(&mut reg, &state);
     applications::register(&mut reg, &state);
     identity_provider::register(&mut reg, &state);
+    marketing::register(&mut reg, &state);
     views::register(&mut reg, &state);
     translations::register(&mut reg, &state);
     users::register(&mut reg, &state);
@@ -327,11 +329,16 @@ fn redacted_provider_config(backend: &str, config: &sc_types::Attrs) -> sc_types
 /// (and so the MCP tool, which is the handler), so the three read one answer.
 pub(crate) async fn list_modules_json(services: &crate::ModuleServices, locale: &Locale) -> Json {
     let set = services.modules();
-    let modules: Vec<Json> = set
-        .modules()
-        .iter()
-        .map(|m| module_json(m, &services.service_statuses(&m.module.name), locale))
-        .collect();
+    let mut modules: Vec<Json> = Vec::new();
+    for m in set.modules().iter() {
+        let warnings = services.page_script_warnings(m).await;
+        modules.push(module_json(
+            m,
+            &services.service_statuses(&m.module.name),
+            &warnings,
+            locale,
+        ));
+    }
     // Installed is by **package name**, which is what the row is
     // keyed by: a bundled module installed from a checkout, from a
     // tarball, or from the registry it was also published to is one
@@ -424,6 +431,7 @@ pub(crate) async fn install_module_json(
     Ok(module_json(
         loaded,
         &services.service_statuses(&module.name),
+        &services.page_script_warnings(loaded).await,
         locale,
     ))
 }
@@ -476,6 +484,7 @@ fn admin_screens_json(loaded: &sc_module::LoadedModule) -> Json {
 fn module_json(
     loaded: &sc_module::LoadedModule,
     statuses: &[sc_module::ServiceStatus],
+    warnings: &[String],
     locale: &Locale,
 ) -> Json {
     let module = &loaded.module;
@@ -641,8 +650,18 @@ fn module_json(
             .iter()
             .map(sc_module::CspSuggestion::to_json)
             .collect::<Vec<_>>(),
+        // The scripts it supplies for an application's pages
+        // (TODO-web-analytics WA1.1), each switched on per application by its
+        // `key`, with the path it is served at.
+        "page_scripts": loaded
+            .page_scripts()
+            .iter()
+            .map(sc_module::PageScript::to_json)
+            .collect::<Vec<_>>(),
         "unsupported": sc_module::unsupported_json(loaded),
-        "issues": loaded.issues,
+        // Its own issues, then what the instance lacks for the page scripts
+        // it supplies (TODO-web-analytics WA2.11), said where the admin looks.
+        "issues": loaded.issues.iter().chain(warnings).collect::<Vec<_>>(),
         "loaded": loaded.is_loaded(),
         "api_version": loaded.manifest.as_ref().and_then(|m| m.api_version),
     })
@@ -673,6 +692,10 @@ fn bundled_json(entry: &sc_module::BundledModule, installed: bool) -> Json {
             .iter()
             .map(|name| json!({ "name": name, "path": sc_module::hook_path(&entry.name, name) }))
             .collect::<Vec<_>>(),
+        // And the scripts it supplies for an application's pages
+        // (TODO-web-analytics WA1.1), by name: none runs until an admin
+        // switches it on for an application.
+        "page_scripts": entry.page_scripts,
         "supplies": entry.supplies,
         "installs": entry.installs,
         // What installing it grants, in the same shape a module's own

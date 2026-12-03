@@ -69,6 +69,7 @@ mod checklists;
 mod clear_all;
 mod config;
 mod entities;
+mod experiment_counts;
 mod file_response;
 mod fit_progress;
 mod handler;
@@ -77,6 +78,7 @@ mod html_page;
 mod i18n;
 mod live;
 mod llm_usage_cleanup;
+mod marketing;
 // An application's own strings: the Translations screen's server half
 // (§16.1, 4.4).
 mod agent_memory;
@@ -93,6 +95,15 @@ mod notices;
 mod oauth;
 mod observe;
 mod oidc;
+// Module page scripts: served, and added to an application's HTML pages
+// (TODO-web-analytics WA1.2, WA1.4).
+mod page_scripts;
+// A visitor's country and region (TODO-web-analytics WA1.9).
+mod location;
+// The visitor cookie, host-only or shared (TODO-web-analytics WA1.7, WA1.8).
+mod visitor;
+mod visitor_host;
+mod visits;
 mod posterior;
 mod raw_routes;
 mod reload;
@@ -254,7 +265,9 @@ pub use security::{BUILDER_CONTENT_SECURITY_POLICY, builder_content_security_pol
 pub use security::{
     CONTENT_SECURITY_POLICY, GUEST_COOKIE, PREVIEW_COOKIE, SESSION_COOKIE, VISITOR_COOKIE,
 };
+pub use location::VisitorLocator;
 pub use serve::{serve, serve_browser};
+pub use visitor::SHARED_VISITOR_COOKIE;
 pub use streams::{StreamServices, TriggerBridge, install_streams, install_streams_with};
 pub use system::version_line;
 pub use systemd::ServiceManager;

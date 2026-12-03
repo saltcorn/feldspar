@@ -33,6 +33,7 @@ mod admin_host;
 mod calc;
 mod caller;
 pub mod cascade;
+pub mod visitor_host;
 mod catalog;
 mod change_log;
 pub mod change_log_sqlite;

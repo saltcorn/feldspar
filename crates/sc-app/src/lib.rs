@@ -70,6 +70,7 @@ mod build_hosts;
 mod build_jobs;
 mod builder_agent;
 mod code_libraries;
+pub mod crawlers;
 // The frameworks a module declares (§13.3, §15.1): the same registry answers,
 // written down as data instead of compiled.
 mod declared;
@@ -87,6 +88,7 @@ pub mod i18n;
 // The application third of the administrative tool surface (§13.6), and the one
 // constructor of the whole nine-tool set.
 mod location;
+pub mod marketing;
 pub mod mcp;
 // The framework with no UI and no build: APIs, static directories and streams.
 mod none;
@@ -115,8 +117,8 @@ pub use app_tables::{
 pub use application::{
     API_TOKEN_MIN_ROLE_ATTRIBUTE, API_TOKENS_ATTRIBUTE, ApiConfig, AppFileUrls, AppId, Application,
     CSP_SOURCES_ATTRIBUTE, CspPolicy, FRAME_ANCESTORS, FrameworkRef, GUEST_SESSION_DAYS_ATTRIBUTE,
-    GUEST_SESSIONS_ATTRIBUTE, StaticDir, StreamRef, TriggerRef, allow_admin_framing,
-    follow_admin_host,
+    GUEST_SESSIONS_ATTRIBUTE, PAGE_SCRIPTS_ATTRIBUTE, StaticDir, StreamRef, TriggerRef,
+    allow_admin_framing, follow_admin_host,
 };
 pub use applications::{
     APPLICATIONS_TABLE, COL_AGENTS, COL_APIS, COL_ATTRIBUTES, COL_CSP, COL_DESCRIPTION,

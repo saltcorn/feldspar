@@ -29,6 +29,8 @@ mod bundled_catalog;
 mod bundled_react_native;
 #[path = "bundled_rss.rs"]
 mod bundled_rss;
+#[path = "bundled_visits.rs"]
+mod bundled_visits;
 #[path = "bundled_vue.rs"]
 mod bundled_vue;
 #[path = "deno_host.rs"]

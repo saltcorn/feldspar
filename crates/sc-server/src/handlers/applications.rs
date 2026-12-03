@@ -72,6 +72,11 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
     });
 
     reg.handle(
+        sc_api::handler_ids::VISITS_DASHBOARDS,
+        typed(state, visits_dashboards),
+    );
+
+    reg.handle(
         sc_api::handler_ids::BUILD_APPLICATION,
         typed(state, build_application),
     );
@@ -925,6 +930,40 @@ fn check_app_subdomain(apps: &AppMounts, subdomain: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuse a page script the application switches on that this server does not
+/// have (TODO-web-analytics WA1.3): a key that is not `<module>:<name>`, or one
+/// no loaded module supplies. A key the application **already had** is kept
+/// whatever it names, so uninstalling a module does not make every later save
+/// of the application fail — such a key adds nothing until the module is back.
+fn check_page_scripts(
+    apps: &AppMounts,
+    app: &Application,
+    stored: Option<&Application>,
+) -> Result<()> {
+    let kept = stored.map(Application::page_scripts).unwrap_or_default();
+    let loaded = apps
+        .modules()
+        .map(|modules| modules.page_scripts())
+        .unwrap_or_default();
+    for key in app.page_scripts() {
+        if kept.contains(&key) {
+            continue;
+        }
+        if !sc_module::is_page_script_key(&key) {
+            return Err(Error::invalid(format!(
+                "`{key}` is not a page script: one is named `<module>:<name>`"
+            )));
+        }
+        if !loaded.iter().any(|script| script.key() == key) {
+            return Err(Error::invalid(format!(
+                "no installed module supplies the page script `{key}`: install its module \
+                 first (Settings → Modules)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn framable_by_the_admin(app: &mut Application, body: &Json, apps: &AppMounts) {
     let stated = body
         .get("csp")
@@ -970,7 +1009,12 @@ async fn create_requested_file_stores(
     let mut created: Vec<FileStoreDef> = Vec::new();
     for setting in requested {
         let name = unique_file_store_name(app.subdomain.trim(), &taken);
-        match create_local_file_store(catalog, &name, &app.name).await {
+        // Made for the application's code, so the whole store is the application's
+        // and travels with the installation's structure (APP_SYNC_PROPOSAL §3.5):
+        // this is the one place that intent is known for certain.
+        let description = format!("Created for the application {}", app.name);
+        let contents = sc_files::SyncContents::Include;
+        match create_local_file_store(catalog, &name, description, contents).await {
             Ok(def) => {
                 taken.push(def.name.clone());
                 app.framework
@@ -990,17 +1034,15 @@ async fn create_requested_file_stores(
 }
 
 /// One local store named `name`, in its suggested directory, saved and connected.
-async fn create_local_file_store(
+pub(crate) async fn create_local_file_store(
     catalog: &Catalog,
     name: &str,
-    app_name: &str,
+    description: String,
+    contents: sc_files::SyncContents,
 ) -> Result<FileStoreDef> {
-    // Made for the application's code, so the whole store is the application's
-    // and travels with the installation's structure (APP_SYNC_PROPOSAL §3.5):
-    // this is the one place that intent is known for certain.
-    let mut def = FileStoreDef::new(name, sc_files::LOCAL_BACKEND)
-        .with_sync_contents(sc_files::SyncContents::Include);
-    def.description = format!("Created for the application {app_name}");
+    let mut def =
+        FileStoreDef::new(name, sc_files::LOCAL_BACKEND).with_sync_contents(contents);
+    def.description = description;
     run_backend_operation(&mut def, sc_files::OP_SUGGEST_DIR, &sc_types::Attrs::new()).await?;
     check_file_store_saveable(catalog, &def).await?;
     create_backend_resources(&mut def).await?;
@@ -1381,6 +1423,7 @@ pub(crate) async fn create_application(
         sc_app::fill_read_roles(&mut created.uploads, sent, &[]);
     }
     check_app_subdomain(&apps, &created.subdomain)?;
+    check_page_scripts(&apps, &created, None)?;
     framable_by_the_admin(&mut created, &body, &apps);
     // A store setting that asked for a new local store gets one
     // before the application is validated, since validation checks
@@ -1444,6 +1487,7 @@ pub(crate) async fn create_application(
         }
     }
     serve_new_application(&apps, &app, &mut body).await;
+    crate::visits::ensure_for_saved(&catalog, &apps, &app).await;
     Ok(HandlerResponse::ok(body).with_status(201))
 }
 
@@ -1472,6 +1516,7 @@ pub(crate) async fn update_application(
         sc_app::fill_read_roles(&mut updated.uploads, sent, &stored.uploads);
     }
     check_app_subdomain(&apps, &updated.subdomain)?;
+    check_page_scripts(&apps, &updated, Some(&stored))?;
     merge_framework_secrets(&stored, &mut updated);
     framable_by_the_admin(&mut updated, &body, &apps);
     sc_app::check_exposed_agents(&catalog, &updated).await?;
@@ -1506,7 +1551,24 @@ pub(crate) async fn update_application(
         }
     }
     refresh_mounted_app(&apps, &app, &mut body).await;
+    crate::visits::ensure_for_saved(&catalog, &apps, &app).await;
     Ok(HandlerResponse::ok(body))
+}
+
+/// The `visitsDashboards` endpoint.
+pub(crate) async fn visits_dashboards(
+    state: HandlerState,
+    ctx: HandlerCtx<Admin>,
+    _body: Json,
+) -> Result<HandlerResponse> {
+    let HandlerState { catalog, apps } = state;
+    let id = parse_app_id(ctx.path_param("id")?)?;
+    let app = load_application(&catalog, id)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("no application with id {id}")))?;
+    Ok(HandlerResponse::ok(
+        crate::visits::links(&catalog, &apps, &app).await?,
+    ))
 }
 
 /// The `buildApplication` endpoint.

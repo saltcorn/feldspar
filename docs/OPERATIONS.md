@@ -1709,6 +1709,77 @@ runs `ssh -o BatchMode=yes …` as the server's user. It uses that user's keys a
 `~/.ssh/known_hosts` (`/var/lib/feldspar/.ssh` under the unit) and the `SSH_AUTH_SOCK` the server
 was started with, and never prompts for a password.
 
+#### Marketing links
+
+Settings → Visitors lets another instance ask for pages and read totals (tutorial-visits.md, section 13).
+
+- A link's token is like a password with few rights. If it leaks, revoke the link there. It stops at once.
+- Drafts are copies of a project, in the file store `page-drafts`, which is made the first time. Leave room on the disk: each has two
+  copies of the project's own files. A project of more than 500 MB or 20,000 files is not copied.
+- Allowing a link to publish without approval lets its holder run code on this server.
+
+#### Visitor addresses and locations
+
+The visits module needs to know each visitor's address and, if possible, country and region. Nothing
+here needs a restart except `--trusted-proxies`.
+
+**Behind a proxy or CDN**, every request seems to come from the proxy. Tell the server which addresses
+to believe, when you start it:
+
+```
+feldspar serve --trusted-proxies "127.0.0.1, 10.0.0.0/8"
+```
+
+- List addresses and CIDR blocks (ranges), separated by commas. The client's address is then read from
+  `X-Forwarded-For`.
+- It is a `serve` flag only; `feldspar.toml` has no key for it. Under systemd, add it to the `ExecStart`
+  line with `sudo systemctl edit feldspar`. Write an empty `ExecStart=` line first, and the whole new one
+  after it.
+- Behind a CDN that connects to you directly, list the CDN's own published ranges, and update them when
+  they change.
+- **List only proxies you control or trust.** Anyone at a listed address can claim to be any visitor,
+  in any country.
+- Without it, all visitors share the proxy's address. Cookieless counting then merges people who use the
+  same browser version, and excluded addresses do not work.
+
+**The location** is chosen in **Settings → Visitors**:
+
+| Source | What to set |
+|---|---|
+| Cloudflare | *From a proxy or CDN header*. The defaults fit. Turn on Cloudflare's *Add visitor location headers* for the region |
+| CloudFront | *From a proxy or CDN header*, with `cloudfront-viewer-country` and `cloudfront-viewer-country-region`. The distribution must forward both |
+| GeoIP file | *From a GeoIP database file*, and the path of a `.mmdb` file (GeoLite2 or DB-IP Lite) that the server's user can read. A City file is needed for US states; a Country file has only countries |
+| Nothing | the module guesses the country from the browser's time zone, and never knows the region |
+
+- Headers are believed only from a trusted proxy. From any other address they are ignored.
+- A GeoIP file is read again when it changes, so a scheduled download is enough. Replace it by renaming
+  a finished download over it. The server downloads nothing itself.
+- A file that cannot be read when you save is refused. If it breaks later, the last good one stays in
+  use and the log says so once.
+
+#### Ad platform API versions
+
+The visits module sends conversions to ad platforms. The platforms retire old versions of their
+APIs, and then refuse what is sent. The version is set in one place for each platform:
+
+| Platform | Version | Set in | Move to a newer one by |
+|---|---|---|---|
+| Meta (Conversions API) | `v27.0`, introduced 4 November 2026 | `API_VERSION` in `plugins/visits/meta.js` | about November 2028; check Meta's changelog |
+| Google (Data Manager API) | `v1` | `API_VERSION` in `plugins/visits/google.js` | no end date published as of December 2026; check Google's release notes |
+
+Updating Feldspar updates the version.
+To move to a newer one when developing Feldspar:
+
+1. Read the platform's changelog between the two versions.
+2. Change `API_VERSION` in the adapter, the date in the comment beside it, and the table above. A test
+   checks that the table has the version.
+3. Run the adapter's tests (`plugins/visits/test/`). They use a fake platform, so they cannot see what
+   the real one changed.
+4. On a real account, tick *Send a test conversion* on a destination.
+
+The destinations page (linked from the module's card) shows what a
+platform says when it refuses.
+
 #### A token for module routes only
 
 An ordinary API token is an administrator's credential: the MCP server accepts it

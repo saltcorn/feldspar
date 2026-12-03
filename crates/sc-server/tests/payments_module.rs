@@ -162,6 +162,9 @@ fn signature(secret: &str, body: &[u8]) -> String {
 struct Server {
     router: Router,
     catalog: Arc<Catalog>,
+    /// The admin's cookies.
+    admin: HashMap<String, String>,
+    dispatcher: Arc<sc_action::TriggerDispatcher>,
     /// The module as its card shows it once its settings were saved: the plan binding.
     configured: Value,
     root: PathBuf,
@@ -629,6 +632,8 @@ async fn setup(tag: &str) -> sc_error::Result<(Server, Value)> {
         Server {
             router,
             catalog,
+            admin,
+            dispatcher,
             configured,
             root,
             _modules: modules,
@@ -1208,6 +1213,201 @@ async fn a_guest_pays_for_their_own_order_and_the_apps_trigger_marks_it_paid()
         error_of(&again).contains("there is no payment for orders"),
         "{}",
         again.text
+    );
+    Ok(())
+}
+
+/// TODO-web-analytics WA3.6, the payments recipe: a guest who landed from a Google ad checks her
+/// order out with the visitor cookie, so the checkout's mirror row keeps her visitor id, and the
+/// payment the provider's webhook reports later inherits it. A trigger on `pay_objects` when a
+/// payment succeeds runs Record conversion — the amount in cents, the provider's reference as the
+/// order — attributing it to her click; the refund's trigger runs Retract conversion.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_paid_checkout_is_a_conversion_of_the_visitor_who_started_it() -> sc_error::Result<()> {
+    if !have_npm() {
+        eprintln!("skipping: npm is not on the PATH");
+        return Ok(());
+    }
+    let (server, _) = setup("conversion").await?;
+    let installed = send(
+        &server.router,
+        "POST",
+        None,
+        "/api/modules",
+        &server.admin,
+        &[("content-type", "application/json")],
+        serde_json::to_vec(&json!({ "source": "bundled", "location": "visits" })).unwrap(),
+    )
+    .await;
+    assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
+
+    // She landed from a Google ad, as the visits module's beacons leave it; a Google
+    // destination takes purchases.
+    let visitor = "0123456789abcdef0123456789abcdef";
+    let landed = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    let body = format!(
+        r#"await db.vc_visitors.insert({{ visitor: "{visitor}", first_seen: "{landed}", last_seen: "{landed}" }});
+           await db.vc_pageviews.insert({{ page_id: "pv-1", visitor: "{visitor}", session: "s-1", site: "shop",
+             regime: "none", entry: true, created_at: "{landed}" }});
+           await db.vc_clicks.insert({{ visitor: "{visitor}", platform: "google", kind: "gclid",
+             click_id: "Cj0KCQpay", created_at: "{landed}" }});
+           const google = await db.vc_destinations.insert({{ name: "google", platform: "google", enabled: true }});
+           await db.vc_mappings.insert({{ event: "purchase", destination: google.id, platform_event: "123" }});
+           return null;"#
+    );
+    server
+        .dispatcher
+        .run_code(
+            &server.catalog,
+            "run_js_code",
+            "test",
+            &body,
+            sc_types::Attrs::new(),
+            sc_catalog::Authority::system("test"),
+            None,
+            None,
+        )
+        .await?;
+
+    // The recipe: a payment that succeeds is a conversion, and its refund retracts it.
+    let paid = r#"row.kind === "payment" && row.status === "succeeded""#;
+    let record = |name: &str, event: EventKind| {
+        Trigger::new(name, event, "record_conversion")
+            .on("pay_objects")
+            .only_if(paid)
+            .config("name", "purchase")
+            .config("value", "amount")
+            .config("minor_units", true)
+            .config("currency", "currency")
+            .config("order_ref", "provider_ref")
+            .config("email", "email")
+    };
+    for trigger in [
+        record("payment_conversion", EventKind::Insert),
+        record("payment_conversion_later", EventKind::Update),
+        Trigger::new("payment_retracted", EventKind::Update, "retract_conversion")
+            .on("pay_objects")
+            .only_if(r#"row.kind === "payment" && row.status === "refunded""#)
+            .config("order_ref", "provider_ref"),
+    ] {
+        save_trigger(&server.catalog, &server.dispatcher.registry(), &trigger).await?;
+    }
+    server.dispatcher.reload(&server.catalog).await?;
+
+    let products = server.catalog.require("products")?;
+    let orders = server.catalog.require("orders")?;
+    let lines = server.catalog.require("order_lines")?;
+    sc_access::rows::create_row(
+        &server.catalog,
+        &products,
+        &json!({ "id": 1, "name": "Tea", "price": 450 }),
+        sc_catalog::Unchecked::system("test"),
+    )
+    .await?;
+    let mut ann = Browser::new(&server);
+    let ann_session = ann.guest().await;
+    ann.cookies
+        .insert("sc_visitor".to_owned(), visitor.to_owned());
+    let order = sc_access::rows::create_row(
+        &server.catalog,
+        &orders,
+        &json!({ "session_id": ann_session, "status": "open", "email": "ann@example.com" }),
+        sc_catalog::Unchecked::system("test"),
+    )
+    .await?;
+    let order_id = order["id"].as_i64().unwrap();
+    sc_access::rows::create_row(
+        &server.catalog,
+        &lines,
+        &json!({ "order": order_id, "product": 1, "quantity": 2 }),
+        sc_catalog::Unchecked::system("test"),
+    )
+    .await?;
+    let started = ann
+        .send(
+            "POST",
+            "/api/actions/checkout_order",
+            Some(json!({ "order": order_id })),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.text);
+    let checkout = server
+        .rows("SELECT visitor FROM pay_objects WHERE kind = 'checkout'")
+        .await;
+    assert_eq!(
+        checkout[0]["visitor"],
+        json!(visitor),
+        "kept from the request"
+    );
+    ann.press(started.json()["url"].as_str().unwrap(), "pay")
+        .await;
+
+    let payment = server
+        .rows("SELECT provider_ref, visitor, status FROM pay_objects WHERE kind = 'payment'")
+        .await;
+    assert_eq!(
+        payment[0]["visitor"],
+        json!(visitor),
+        "inherited by the payment"
+    );
+    assert_eq!(payment[0]["status"], json!("succeeded"));
+    let provider_ref = payment[0]["provider_ref"].clone();
+    let sql = "SELECT name, value, currency, order_ref, visitor, email_hashed, source, retracted_at \
+               FROM (SELECT *, hashed IS NOT NULL AS email_hashed FROM vc_conversions) c";
+    let mut conversions = Vec::new();
+    for _ in 0..200 {
+        conversions = server.rows(sql).await;
+        if !conversions.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(conversions.len(), 1, "once, however often the row changes");
+    let conversion = &conversions[0];
+    assert_eq!(conversion["name"], json!("purchase"));
+    assert_eq!(conversion["value"].as_f64(), Some(9.0), "900 cents");
+    assert_eq!(conversion["currency"], json!("EUR"));
+    assert_eq!(conversion["order_ref"], provider_ref);
+    assert_eq!(conversion["visitor"], json!(visitor));
+    assert_eq!(conversion["email_hashed"], json!(true));
+    assert_eq!(
+        conversion["source"]["clicks"]["google"]["click_id"],
+        json!("Cj0KCQpay")
+    );
+    let deliveries = server.rows("SELECT kind, status FROM vc_deliveries").await;
+    assert_eq!(
+        deliveries,
+        [json!({ "kind": "conversion", "status": "pending" })]
+    );
+
+    // Refunded: the conversion is retracted, and what was not sent yet is dropped.
+    let refunded = ann
+        .send(
+            "POST",
+            "/api/actions/refund_order",
+            Some(json!({ "order": order_id })),
+        )
+        .await;
+    assert_eq!(refunded.status, StatusCode::OK, "{}", refunded.text);
+    let mut retracted = Vec::new();
+    for _ in 0..200 {
+        retracted = server
+            .rows("SELECT retracted_at FROM vc_conversions WHERE retracted_at IS NOT NULL")
+            .await;
+        if !retracted.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(retracted.len(), 1);
+    let deliveries = server
+        .rows("SELECT kind, status, last_error FROM vc_deliveries")
+        .await;
+    assert_eq!(
+        deliveries,
+        [json!({ "kind": "conversion", "status": "skipped",
+                 "last_error": "retracted before it was sent" })]
     );
     Ok(())
 }

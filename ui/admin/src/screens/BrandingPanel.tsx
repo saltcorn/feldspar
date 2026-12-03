@@ -53,9 +53,9 @@ export function BrandingPanel() {
 
   const upload = (file: File | undefined) => {
     if (!file) return;
-    const problem = iconFileProblem(file);
+    const problem = iconFileProblem(file, t);
     if (problem) {
-      setError(t(problem.message, problem.args));
+      setError(problem);
       return;
     }
     void run(async () => {

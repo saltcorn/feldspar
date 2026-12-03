@@ -60,7 +60,7 @@ mod translate;
 pub use agg::{AggUse, INVERSE};
 pub use analyze::{
     Ambient, AmbientUse, Analysis, FreeVars, JOIN, JoinPath, ModelCall, ModuleArg, ModuleCall,
-    OpFlag, PREDICT, hoisted_call_key,
+    OpFlag, PREDICT, VISITOR, VISITOR_CALL, hoisted_call_key,
 };
 pub use ast::{Ast, BinaryOp, MAX_FORMULA_DEPTH, MemberProp, UnaryOp};
 #[cfg(feature = "eval")]

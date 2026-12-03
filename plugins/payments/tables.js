@@ -80,6 +80,13 @@ const tables = [
         label: "Allowance",
         description: "Subscriptions: the key of the LLM credits last granted for a period, which the next period's allowance rolls over from",
       },
+      {
+        name: "visitor",
+        type: "text",
+        label: "Visitor",
+        description:
+          "The visitor id of the browser that started the checkout (the visitor cookie), inherited by its payment and subscription: what the Visits & conversions module attributes the payment to",
+      },
       { name: "issue", type: "text", label: "Issue", description: "Why the module could not do what it should have for it: a subscription whose price is no plan's, a role it may not grant" },
       { name: "created_at", type: "timestamp", label: "Created" },
       { name: "updated_at", type: "timestamp", label: "Updated" },

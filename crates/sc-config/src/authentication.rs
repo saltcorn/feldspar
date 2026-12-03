@@ -25,6 +25,11 @@ use crate::defs::{ConfigDef, ConfigSection};
 /// Whether the session cookie is scoped to the base domain, so that one sign-in
 /// is good for the admin UI and every application under it.
 pub const SHARED_SESSION_COOKIE: &str = "shared_session_cookie";
+/// Whether the anonymous **visitor id** is kept in a cookie scoped to the base
+/// domain (`sc_visitor_shared`), so a visitor is one visitor on every
+/// application under it (TODO-web-analytics WA1.8). Off by default: the id is
+/// each application's own (`sc_visitor`).
+pub const SHARED_VISITOR_COOKIE: &str = "shared_visitor_cookie";
 /// How long a session lasts from sign-in, in hours.
 pub const SESSION_TTL_HOURS: &str = "session_ttl_hours";
 /// Whether a browser's session cookie outlives the browser: a `Max-Age` of the
@@ -92,6 +97,16 @@ pub fn authentication_section() -> ConfigSection {
                 "Includes the admin UI and identity-provider sign-ins. Changing this signs \
                  everyone out.",
             ),
+            // Live, and unlike the session cookie nobody is signed out: a
+            // visitor id is not a credential, and a host-only id a request
+            // still carries is adopted into the shared cookie (WA1.8).
+            ConfigDef::help(
+                FormField::new(SHARED_VISITOR_COOKIE, BasicType::Bool)
+                    .label("Share visitor ids between applications")
+                    .default_value(false),
+                "A visitor is one visitor on every application under the base domain: A/B tests \
+                 and visit counts follow them from one to another.",
+            ),
             // Live too: the next session started gets it. A session already
             // started keeps the expiry it was given.
             ConfigDef::help(
@@ -134,6 +149,19 @@ pub fn authentication_section() -> ConfigSection {
 /// every application.
 pub fn shared_session_cookie_from(config: &Attrs) -> bool {
     matches!(config.get(SHARED_SESSION_COOKIE), Some(Json::Bool(true)))
+}
+
+/// Read whether the visitor cookie is shared between applications out of a
+/// settings bag: anything but `true` reads as off.
+pub fn shared_visitor_cookie_from(config: &Attrs) -> bool {
+    matches!(config.get(SHARED_VISITOR_COOKIE), Some(Json::Bool(true)))
+}
+
+/// Read whether the visitor cookie is shared out of `_fd_config`.
+pub async fn shared_visitor_cookie(catalog: &Catalog) -> Result<bool> {
+    Ok(shared_visitor_cookie_from(
+        &crate::store::all_config(catalog).await?,
+    ))
 }
 
 /// Read whether the session cookie is shared out of `_fd_config`.
@@ -788,6 +816,7 @@ mod tests {
             keys,
             [
                 SHARED_SESSION_COOKIE,
+                SHARED_VISITOR_COOKIE,
                 SESSION_TTL_HOURS,
                 PERSISTENT_SESSION_COOKIE,
                 SECOND_FACTOR_ISSUER,

@@ -464,7 +464,10 @@ pub const MAX_TILES: usize = 100;
 /// and `h` in rows — without overlapping. The browser lays a narrow screen
 /// out in one column from the same tiles; what is stored is the wide layout.
 /// Beside the tiles, its own `filters` (conditions, A6.6) and how often it
-/// `refresh`es, in seconds.
+/// `refresh`es, in seconds. `links` are groups of columns of its datasets that
+/// hold the same thing, so a filter on one reaches the others; `live` is
+/// `{ stream, tiles }`, the tiles drawn again when an element arrives on a
+/// stream.
 fn check_dashboard(state: &Json) -> Result<()> {
     let tiles = match state.get("tiles") {
         None => &[][..],
@@ -527,6 +530,8 @@ fn check_dashboard(state: &Json) -> Result<()> {
             )));
         }
     }
+    check_links(state.get("links"))?;
+    check_live(state.get("live"))?;
     match state.get("refresh") {
         None | Some(Json::Null) => {}
         Some(r) => match r.as_u64() {
@@ -544,6 +549,62 @@ fn check_dashboard(state: &Json) -> Result<()> {
     Ok(())
 }
 
+/// A dashboard's `links`: groups of `{ dataset, column }`, each dataset at most
+/// once in a group.
+fn check_links(links: Option<&Json>) -> Result<()> {
+    let Some(links) = links.filter(|l| !l.is_null()) else {
+        return Ok(());
+    };
+    let groups: Vec<Vec<crossfilter::LinkedColumn>> = serde_json::from_value(links.clone())
+        .map_err(|e| Error::invalid(format!("the dashboard's links do not read: {e}")))?;
+    if groups.len() > MAX_LINKS {
+        return Err(Error::invalid(format!(
+            "a dashboard has at most {MAX_LINKS} groups of linked columns"
+        )));
+    }
+    for group in &groups {
+        let datasets: BTreeSet<DatasetId> = group.iter().map(|l| l.dataset).collect();
+        if datasets.len() != group.len() {
+            return Err(Error::invalid(
+                "a group of linked columns names a dataset twice",
+            ));
+        }
+        if group.len() > crossfilter::MAX_LINKED
+            || group.iter().any(|l| l.column.trim().is_empty())
+        {
+            return Err(Error::invalid(format!(
+                "a group of linked columns has at most {}, each named",
+                crossfilter::MAX_LINKED
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A dashboard's `live`: the stream's id, and the tiles it draws again.
+fn check_live(live: Option<&Json>) -> Result<()> {
+    let Some(live) = live.filter(|l| !l.is_null()) else {
+        return Ok(());
+    };
+    let stream = live
+        .get("stream")
+        .and_then(Json::as_str)
+        .is_some_and(|s| s.parse::<Uuid>().is_ok());
+    let tiles = live
+        .get("tiles")
+        .and_then(Json::as_array)
+        .is_some_and(|t| t.len() <= MAX_TILES && t.iter().all(Json::is_string));
+    if stream && tiles {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "a dashboard's live setting is a stream's id and the ids of the tiles it draws again",
+        ))
+    }
+}
+
+/// The most groups of linked columns a dashboard has.
+pub const MAX_LINKS: usize = 50;
 /// The most filters a dashboard keeps of its own; a panel is drawn
 /// with those and the selections, at most [`crossfilter::MAX_CONDITIONS`].
 pub const MAX_DASHBOARD_FILTERS: usize = 20;

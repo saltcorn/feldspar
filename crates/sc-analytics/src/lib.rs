@@ -29,8 +29,10 @@ pub mod card;
 pub mod classify;
 pub mod crossfilter;
 pub mod demo;
+pub mod experiments;
 pub mod layer;
 pub mod map;
+pub mod marketing;
 pub mod model_outputs;
 pub mod panel;
 pub mod plot;
@@ -38,6 +40,7 @@ pub mod selection;
 pub mod simulate;
 pub mod stats;
 pub mod tools;
+pub mod visits;
 mod workspace;
 
 pub use workspace::{

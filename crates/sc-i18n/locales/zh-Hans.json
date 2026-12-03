@@ -595,5 +595,20 @@
   "Groups claim": "组声明",
   "The claim listing the person's groups.": "列出此人所属组的声明。",
   "Roles from groups": "按组分配角色",
-  "One group=role per line, e.g. apps-plus=30. Set at every sign-in: the most privileged matching group wins. A role not listed here is never lowered, and no group can give the admin role.": "每行一个 组=角色，例如 apps-plus=30。每次登录时设置：权限最高的匹配组优先。此处未列出的角色永远不会被降低，任何组都不能授予管理员角色。"
+  "One group=role per line, e.g. apps-plus=30. Set at every sign-in: the most privileged matching group wins. A role not listed here is never lowered, and no group can give the admin role.": "每行一个 组=角色，例如 apps-plus=30。每次登录时设置：权限最高的匹配组优先。此处未列出的角色永远不会被降低，任何组都不能授予管理员角色。",
+  "Share visitor ids between applications": "在应用之间共享访客标识",
+  "A visitor is one visitor on every application under the base domain: A/B tests and visit counts follow them from one to another.": "访客在基础域名下的每个应用中都是同一位访客：A/B 测试和访问计数会在应用之间跟随他们。",
+  "Visitors": "访客",
+  "Where the server learns which country and region a visitor is in": "服务器从何处得知访客所在的国家和地区",
+  "Visitor location": "访客位置",
+  "Not known": "未知",
+  "From a proxy or CDN header": "来自代理或 CDN 的请求头",
+  "From a GeoIP database file": "来自 GeoIP 数据库文件",
+  "Used by modules that decide per visitor, such as a consent banner. Headers are believed only from the trusted proxies.": "供按访客做决定的模块使用，例如同意横幅。只信任来自受信任代理的请求头。",
+  "Country header": "国家请求头",
+  "Cloudflare: cf-ipcountry. CloudFront: cloudfront-viewer-country.": "Cloudflare：cf-ipcountry。CloudFront：cloudfront-viewer-country。",
+  "Region header": "地区请求头",
+  "Cloudflare: cf-region-code. CloudFront: cloudfront-viewer-country-region. Empty: no region.": "Cloudflare：cf-region-code。CloudFront：cloudfront-viewer-country-region。留空：不使用地区。",
+  "GeoIP database file": "GeoIP 数据库文件",
+  "Path of a .mmdb file on the server (GeoLite2 or DB-IP Lite, Country or City). Read again when it changes.": "服务器上 .mmdb 文件的路径（GeoLite2 或 DB-IP Lite，Country 或 City 版）。文件变化时会重新读取。"
 }

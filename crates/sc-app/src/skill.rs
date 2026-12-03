@@ -176,6 +176,8 @@ fn skill_name(app: &Application) -> String {
 ///
 /// `client_file` is the client's own file name, because the two sit in one
 /// directory and the file's whole subject is which files are whose.
+// One document, written as one string: its length is its prose.
+#[allow(clippy::too_many_lines)]
 pub fn generate_skill(catalog: &Catalog, app: &Application, client_file: &str) -> String {
     let (always, triggers, applications) = tool_lines(catalog);
     let render = |lines: &[ToolLine]| lines.iter().map(ToolLine::render).collect::<String>();
@@ -236,6 +238,35 @@ pub fn generate_skill(catalog: &Catalog, app: &Application, client_file: &str) -
          locale, and `save_translations` writes the translations you produce — only the keys you name change, so \
          a correction is one key. Keep every `{{placeholder}}` name exactly; a \
          translation that changes one is refused.\n\
+         \n\
+         ## Analytics, conversions and consent\n\
+         \n\
+         **Never add a third-party analytics or ad tag** (the Google tag, the \
+         Meta pixel) to this repository. Counting visits, reporting conversions \
+         to ad platforms and asking for consent are done by a module's page \
+         script, which an administrator switches on for the application and the \
+         server adds to every page. The code's part is to say what happened, \
+         with the functions in `events.ts` beside `{client_file}`: \
+         `track(name, props?)`, `consent({{ analytics, advertising }})` (only for \
+         a consent manager of the site's own) and `openConsent()` (a \"Privacy \
+         choices\" link). Each does nothing unless a page script listens. A \
+         conversion that writes a row (an order, a lead, a sign-up) is recorded by \
+         the server from that row, not by `track()`, which a browser can block or \
+         forge:\n\
+         \n\
+         1. With `edit_schema`, give the table a text field `visitor` whose \
+         `default_expression` is `visitor()`. The server fills it with the \
+         browser's visitor id. The page never sends it.\n\
+         2. With `save_trigger`, run the action `record_conversion` when a row is \
+         inserted, or on the update that makes it a conversion. Its settings are \
+         `name` (such as `purchase`) and fields of the row: `value`, `currency`, \
+         `order_ref` (usually `id`; it stops one order counting twice), `email`, \
+         `user`. On a refund or a cancellation, run `retract_conversion` with the \
+         same `order_ref`.\n\
+         \n\
+         Both actions come with the Visits & conversions module \
+         (`@feldspar/visits`). If it is not installed, still add the `visitor` \
+         field, and tell the user that an administrator has to install it.\n\
          \n\
          {allowed_values}\
          ## Whether you have the tools\n\

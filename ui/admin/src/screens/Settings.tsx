@@ -85,6 +85,7 @@ import { statusKey, terminalTicked } from "../claudeStatus";
 import { OAuthProvidersPanel } from "./OAuthProviders";
 import { ModulesTab } from "./ModulesTab";
 import { BuildHostsPanel } from "./BuildHosts";
+import { MarketingPanels } from "./Marketing";
 import { Checklists } from "./Checklists";
 import { PythonStatusPanel } from "./PythonStatus";
 import { SystemTab } from "./SystemTab";
@@ -677,7 +678,7 @@ function SectionCard({
  *
  * Kept to a single lookup so it is obvious what the exception costs — a section
  * with nothing here renders its form and nothing else, which is every section
- * but Email, Localisation, Development and Authentication. */
+ * but Email, Localisation, Development, Authentication and Visitors. */
 function SectionExtra({
   name,
   stored,
@@ -693,6 +694,9 @@ function SectionExtra({
   // Settings → Authentication → External identity providers: a list of
   // records with a form each, not fields of this one.
   if (name === "authentication") return <OAuthProvidersPanel />;
+  // Settings → Visitors → the marketing link: the links another instance calls
+  // with, and the briefs it sent (TODO-web-analytics WA10). Lists of records.
+  if (name === "visitors") return <MarketingPanels />;
   if (name === "development")
     return (
       <>

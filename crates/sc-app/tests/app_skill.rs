@@ -136,6 +136,21 @@ async fn the_skill_names_every_tool_the_mcp_server_offers() -> Result<()> {
     assert!(skill.contains("# The Saltcorn application `My Blog`"));
     assert!(skill.contains("served at `blog`"));
     assert!(skill.contains("`client.ts`"));
+    // The browser events (TODO-web-analytics WA1.6), and no third-party tag.
+    assert!(
+        skill.contains("## Analytics, conversions and consent"),
+        "{skill}"
+    );
+    assert!(skill.contains("`events.ts` beside `client.ts`"), "{skill}");
+    assert!(skill.contains("Never add a third-party analytics or ad tag"));
+    // A conversion is recorded from its row (WA7.2).
+    for said in [
+        "`default_expression` is `visitor()`",
+        "run the action `record_conversion`",
+        "run `retract_conversion`",
+    ] {
+        assert!(skill.contains(said), "{said}: {skill}");
+    }
 
     if std::env::var("SC_PRINT_SKILL").is_ok() {
         println!("{skill}");

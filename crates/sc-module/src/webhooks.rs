@@ -26,6 +26,39 @@
 //! name. There is no session and no CSRF check: the caller is a provider's
 //! server, and a webhook authenticates by verifying the signature itself.
 //!
+//! ## The visitor, and the module's own cookies
+//!
+//! A webhook a browser calls — a page script's beacon (TODO-web-analytics
+//! WA2.5) — may need to know who the browser is. It declares what it needs:
+//!
+//! ```js
+//! webhooks: {
+//!   e: { visitor: true, cookies: ["vc_consent"], handle: async (req) => ({
+//!     status: 204, visitor: "keep", cookies: { vc_consent: { value: "a1", max_age: 15552000 } },
+//!   }) },
+//! }
+//! ```
+//!
+//! - **`visitor: true`** (WA1.7): `req.visitor` is the browser's visitor id
+//!   (the router's cookie, shared between applications when Settings →
+//!   Authentication says so), or `null`. The answer may say `visitor: "keep"` —
+//!   mint one if there is none, and set it — or `"forget"`, which expires it.
+//!   The server sets the cookie, `HttpOnly`: Safari deletes what a script
+//!   stores after a week without a visit. A request that carried no id is
+//!   told the one a `"keep"` answer will set, `req.newVisitor` (WA2.5), so a
+//!   beacon can store the visitor on the very request that makes them.
+//! - **`req.app.scripts`**: the names of the module's own page scripts the
+//!   application has switched on (WA2.5): a beacon from an application whose
+//!   script is off can be ignored.
+//! - **`cookies: [names]`** (WA1.7a): the module's own cookies, each named with
+//!   the module's prefix ([`check_webhook_cookies`]). `req.cookies` has only
+//!   those, and the answer may set them, `{ name: { value, max_age } }`, or
+//!   expire one, `{ name: null }`. The server sets them `HttpOnly`,
+//!   `SameSite=Lax`, `Secure` on HTTPS, on the host or — with the shared visitor
+//!   cookie on — the base domain. A name the webhook did not declare is dropped.
+//!
+//! Every other cookie, the server's own above all, stays withheld.
+//!
 //! ## The module's authority, over the module's tables
 //!
 //! Nobody signed in, so a webhook runs as **the module** — the admin role, with
@@ -38,6 +71,7 @@
 use base64::Engine;
 use sc_action::TriggerDispatcher;
 use sc_api::code_host::{TableHost, TriggerRunHost, schema_snapshot};
+use sc_catalog::visitor_host::{VisitorEvent, VisitorStanding};
 use sc_catalog::{AdminPrincipal, Catalog};
 use sc_error::{Error, Result};
 use sc_expr::{CodeHosts, TriggerHost};
@@ -72,6 +106,66 @@ pub struct WebhookRequest {
     pub rest: String,
     /// The body, byte for byte.
     pub body: Vec<u8>,
+    /// The application whose host the request came to (TODO-web-analytics
+    /// WA1.5), or `None` on the admin host.
+    pub app: Option<WebhookApp>,
+    /// The client's address, resolved through the trusted proxies.
+    pub ip: Option<String>,
+    /// Whether the user agent is a crawler's (WA9.3): the server's one list.
+    pub crawler: bool,
+    /// Every host this instance serves: the admin's, the base domains, and
+    /// each application's. A referrer on one of them is the instance's own.
+    pub hosts: Vec<String>,
+    /// The visitor's country (ISO 3166-1), when the server knows it.
+    pub country: Option<String>,
+    /// The visitor's region (ISO 3166-2), when the server knows it.
+    pub region: Option<String>,
+    /// The browser's visitor id, for a webhook that declared `visitor: true`
+    /// and a request that carried one (WA1.7).
+    pub visitor: Option<String>,
+    /// For a webhook that declared `visitor: true` and a request that carried
+    /// no visitor id: the id the visitor cookie will hold if the answer is
+    /// `visitor: "keep"` (WA2.5), so what the webhook stores on the beacon that
+    /// makes the visitor already names them.
+    pub new_visitor: Option<String>,
+    /// The module's own cookies the request carried, of those the webhook
+    /// declared (WA1.7a).
+    pub cookies: std::collections::BTreeMap<String, String>,
+}
+
+/// What a webhook answered about the visitor cookie (WA1.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisitorAnswer {
+    /// Keep the visitor id: mint one if the request carried none, and set it.
+    Keep,
+    /// Expire it, in both scopes.
+    Forget,
+}
+
+/// One of the module's own cookies a webhook answered with (WA1.7a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieAnswer {
+    /// Its name: one the webhook declared.
+    pub name: String,
+    /// Its new value and how long it lasts in seconds (`None`: until the
+    /// browser closes), or `None` to expire it.
+    pub set: Option<(String, Option<i64>)>,
+}
+
+/// The application a webhook request came to, as `req.app`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookApp {
+    /// Its name.
+    pub name: String,
+    /// Its id.
+    pub id: String,
+    /// Its origin, as the request reached it: `https://shop.example.com`.
+    pub url: String,
+    /// The page scripts the application has switched on, by key
+    /// (`<module>:<name>`, WA1.3). The module is told the names of its own
+    /// (`req.app.scripts`), so a beacon from an application that has not
+    /// switched its script on can be refused (WA2.5).
+    pub page_scripts: Vec<String>,
 }
 
 /// What a webhook answered.
@@ -84,6 +178,12 @@ pub struct WebhookResponse {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: Vec<u8>,
+    /// What to do with the visitor cookie, when the webhook declared
+    /// `visitor: true` and said (WA1.7).
+    pub visitor: Option<VisitorAnswer>,
+    /// The module's own cookies to set or expire: only names the webhook
+    /// declared (WA1.7a).
+    pub cookies: Vec<CookieAnswer>,
 }
 
 /// The URL segment `module` is addressed by: the package name without its npm
@@ -98,6 +198,66 @@ pub fn hook_segment(module: &str) -> &str {
 /// The path a module's webhook is served at, for the module card.
 pub fn hook_path(module: &str, webhook: &str) -> String {
     format!("{HOOKS_PREFIX}/{}/{webhook}", hook_segment(module))
+}
+
+/// Check the cookies each of `module`'s webhooks, and its `visitors`
+/// (WA9.1), declared (WA1.7a), keeping
+/// the valid ones and answering a sentence for each that is not.
+///
+/// A module's cookie is named with **the module's prefix**: its URL segment and
+/// `_` (`visits_…` for `@feldspar/visits`), or the prefix up to the first `_`
+/// of a table it declares (`vc_…` for a module whose tables are `vc_*`). So a
+/// module cannot read or set another module's cookies, an application's own,
+/// or — never starting `sc_` — the server's.
+pub fn check_webhook_cookies(
+    module: &str,
+    tables: &[String],
+    webhooks: &mut [crate::host::WebhookManifest],
+    visitors: Option<&mut crate::host::VisitorsManifest>,
+) -> Vec<String> {
+    let segment = hook_segment(module).replace('-', "_");
+    let mut prefixes = vec![format!("{segment}_")];
+    for table in tables {
+        if let Some((head, _)) = table.split_once('_')
+            && !head.is_empty()
+        {
+            prefixes.push(format!("{head}_"));
+        }
+    }
+    let mut issues = Vec::new();
+    let declared = webhooks
+        .iter_mut()
+        .map(|w| (format!("the webhook `{}`", w.name), &mut w.cookies))
+        .chain(
+            visitors
+                .into_iter()
+                .map(|v| ("its `visitors`".to_owned(), &mut v.cookies)),
+        );
+    for (what, cookies) in declared {
+        let mut kept: Vec<String> = Vec::new();
+        for name in std::mem::take(cookies) {
+            let identifier = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let owned = prefixes
+                .iter()
+                .any(|p| name.len() > p.len() && name.starts_with(p.as_str()));
+            if !identifier || name.starts_with("sc_") || !owned {
+                issues.push(format!(
+                    "{what} may not use the cookie `{name}`: a module's cookie is \
+                     named with its prefix ({})",
+                    prefixes
+                        .iter()
+                        .map(|p| format!("`{p}…`"))
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                ));
+            } else if !kept.contains(&name) {
+                kept.push(name);
+            }
+        }
+        *cookies = kept;
+    }
+    issues
 }
 
 /// The loaded JavaScript module `segment` addresses, by [`hook_segment`].
@@ -167,6 +327,123 @@ pub async fn run_webhook(
             "module `{module}` has no webhook `{webhook}`"
         )));
     }
+    let manifest = loaded
+        .manifest
+        .as_ref()
+        .and_then(|m| m.webhooks.iter().find(|w| w.name == webhook));
+    let wants_visitor = manifest.is_some_and(|w| w.visitor);
+    let declared_cookies: Vec<String> = manifest.map(|w| w.cookies.clone()).unwrap_or_default();
+    // Only what it declared: the visitor id for a webhook that asked, and of
+    // the cookies the request carried, its own.
+    let mut request = request;
+    if !wants_visitor {
+        request.visitor = None;
+        request.new_visitor = None;
+    }
+    let answer = run_in_module(
+        catalog,
+        host,
+        dispatcher,
+        loaded,
+        ("webhook", webhook),
+        request,
+        &declared_cookies,
+        None,
+    )
+    .await?;
+    let mut response = response_from(&answer)?;
+    if !wants_visitor {
+        response.visitor = None;
+    }
+    response
+        .cookies
+        .retain(|c| declared_cookies.contains(&c.name));
+    Ok(response)
+}
+
+/// Ask `loaded`'s `visitors.check` (WA9.1) what may be done with the visitor
+/// of `request`, a page the application is rendering. `Ok(None)` is a module
+/// with nothing to say: it exports none, or it answered `null`.
+pub async fn run_visitors_check(
+    catalog: &Catalog,
+    host: &ModuleHost,
+    loaded: &LoadedModule,
+    request: WebhookRequest,
+) -> Result<Option<VisitorStanding>> {
+    let Some(visitors) = loaded.visitors().filter(|v| v.check) else {
+        return Ok(None);
+    };
+    let answer = run_in_module(
+        catalog,
+        host,
+        None,
+        loaded,
+        ("visitors", "check"),
+        request,
+        &visitors.cookies,
+        None,
+    )
+    .await?;
+    if answer.is_null() {
+        return Ok(None);
+    }
+    let yes = |key: &str| answer.get(key) == Some(&Json::Bool(true));
+    Ok(Some(VisitorStanding {
+        count: yes("count"),
+        identify: yes("identify"),
+    }))
+}
+
+/// Tell `loaded`'s `visitors.event` (WA9.4) what the visitor of `request` did,
+/// if it listens.
+pub async fn run_visitors_event(
+    catalog: &Catalog,
+    host: &ModuleHost,
+    dispatcher: Option<&TriggerDispatcher>,
+    loaded: &LoadedModule,
+    request: WebhookRequest,
+    event: &VisitorEvent,
+) -> Result<()> {
+    let Some(visitors) = loaded.visitors().filter(|v| v.event) else {
+        return Ok(());
+    };
+    let event = json!({
+        "name": event.name,
+        "props": event.props,
+        "browser": event.browser,
+    });
+    run_in_module(
+        catalog,
+        host,
+        dispatcher,
+        loaded,
+        ("visitors", "event"),
+        request,
+        &visitors.cookies,
+        Some(event),
+    )
+    .await
+    .map(drop)
+}
+
+/// Run one of `loaded`'s handlers of a request — `("webhook", <name>)`, or
+/// `("visitors", "check" | "event")` — as the module, over its own tables.
+#[allow(clippy::too_many_arguments)]
+async fn run_in_module(
+    catalog: &Catalog,
+    host: &ModuleHost,
+    dispatcher: Option<&TriggerDispatcher>,
+    loaded: &LoadedModule,
+    (kind, name): (&'static str, &str),
+    mut request: WebhookRequest,
+    declared_cookies: &[String],
+    event: Option<Json>,
+) -> Result<Json> {
+    let module = loaded.module.name.as_str();
+    let user = match kind {
+        "webhook" => webhook_user(module, name),
+        _ => json!({ "module": module, "visitors": name }),
+    };
     let tables = crate::services::TableScope::of(loaded)
         .with_trigger_reads(catalog, loaded)
         .await;
@@ -175,13 +452,13 @@ pub async fn run_webhook(
     // `{ module, webhook }` as the writes' user. A named proof listed in the
     // system-authority inventory (security review 2026-11 E5,
     // TODO-type-hardening H3.6), confined to the module's tables below.
-    let admin = AdminPrincipal::vouched(Some(webhook_user(module, webhook)), MODULE_WEBHOOK);
+    let admin = AdminPrincipal::vouched(Some(user), MODULE_WEBHOOK);
     let scoped = ScopedTables {
         inner: TableHost::new(catalog).for_admin(&admin),
         catalog,
         module,
         tables: &tables,
-        kind: "webhook",
+        kind,
     };
     let triggers = dispatcher.map(|d| TriggerRunHost::new(d, catalog).for_admin(&admin));
     let files = ModuleFiles::new(catalog, module, &areas);
@@ -201,10 +478,25 @@ pub async fn run_webhook(
             .with(AskSurface::Roles, &roles)
             .with(AskSurface::Credits, &credits),
     };
-    let answer = host
-        .run_webhook(module, webhook, request_json(&request), call)
-        .await?;
-    response_from(&answer)
+    if request.visitor.is_some() {
+        request.new_visitor = None;
+    }
+    // Of the application's page scripts, this module's own.
+    let own = format!("{module}:");
+    if let Some(app) = request.app.as_mut() {
+        app.page_scripts.retain(|key| key.starts_with(&own));
+    }
+    request
+        .cookies
+        .retain(|name, _| declared_cookies.contains(name));
+    let mut request = request_json(&request);
+    match kind {
+        "webhook" => host.run_webhook(module, name, request, call).await,
+        _ => {
+            request["event"] = event.unwrap_or(Json::Null);
+            host.run_visitors(module, name, request, call).await
+        }
+    }
 }
 
 /// The request as the host script takes it: the body base64, the headers an
@@ -235,6 +527,25 @@ pub(crate) fn request_json(request: &WebhookRequest) -> Json {
         "query": query,
         "rest": request.rest,
         "body": base64::engine::general_purpose::STANDARD.encode(&request.body),
+        "app": request.app.as_ref().map(|app| json!({
+            "name": app.name,
+            "id": app.id,
+            "url": app.url,
+            // The names: the module is the receiving one.
+            "scripts": app
+                .page_scripts
+                .iter()
+                .map(|key| key.rsplit_once(':').map_or(key.as_str(), |(_, name)| name))
+                .collect::<Vec<_>>(),
+        })),
+        "ip": request.ip,
+        "crawler": request.crawler,
+        "hosts": request.hosts,
+        "country": request.country,
+        "region": request.region,
+        "visitor": request.visitor,
+        "new_visitor": request.new_visitor,
+        "cookies": request.cookies,
     })
 }
 
@@ -261,10 +572,39 @@ pub(crate) fn response_from(answer: &Json) -> Result<WebhookResponse> {
             .map_err(|e| Error::invalid(format!("a webhook's answer is not base64: {e}")))?,
         None => Vec::new(),
     };
+    let visitor = match answer.get("visitor").and_then(Json::as_str) {
+        Some("keep") => Some(VisitorAnswer::Keep),
+        Some("forget") => Some(VisitorAnswer::Forget),
+        _ => None,
+    };
+    let cookies = answer
+        .get("cookies")
+        .and_then(Json::as_object)
+        .map(|set| {
+            set.iter()
+                .filter_map(|(name, value)| {
+                    let set = match value {
+                        Json::Null => None,
+                        Json::Object(cookie) => Some((
+                            cookie.get("value")?.as_str()?.to_owned(),
+                            cookie.get("max_age").and_then(Json::as_i64),
+                        )),
+                        _ => return None,
+                    };
+                    Some(CookieAnswer {
+                        name: name.clone(),
+                        set,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(WebhookResponse {
         status,
         headers,
         body,
+        visitor,
+        cookies,
     })
 }
 
@@ -291,11 +631,29 @@ mod tests {
             query: vec![("q".into(), "1".into())],
             rest: "acct".into(),
             body: vec![0, 255, 10],
+            ..WebhookRequest::default()
         };
         let json = request_json(&request);
+        assert_eq!(json["app"], Json::Null);
+        assert_eq!(json["hosts"], json!([]));
         assert_eq!(json["headers"]["x-sig"], json!("a, b"));
         assert_eq!(json["body"], json!("AP8K"));
         assert_eq!(json["query"]["q"], json!("1"));
+
+        // The application's page scripts reach the module by name (WA2.5).
+        let request = WebhookRequest {
+            app: Some(WebhookApp {
+                name: "shop".into(),
+                id: "1".into(),
+                url: "https://shop.example.com".into(),
+                page_scripts: vec!["@feldspar/visits:pv".into()],
+            }),
+            new_visitor: Some("0123".into()),
+            ..WebhookRequest::default()
+        };
+        let json = request_json(&request);
+        assert_eq!(json["app"]["scripts"], json!(["pv"]));
+        assert_eq!(json["new_visitor"], json!("0123"));
     }
 
     #[test]
@@ -308,6 +666,61 @@ mod tests {
         .unwrap();
         assert_eq!(response.status, 202);
         assert_eq!(response.body, b"pong");
+        assert_eq!(response.visitor, None);
+        assert!(response.cookies.is_empty());
         assert!(response_from(&json!({ "status": 42 })).is_err());
+
+        let response = response_from(&json!({
+            "status": 204,
+            "visitor": "keep",
+            "cookies": {
+                "vc_consent": { "value": "a1", "max_age": 60 },
+                "vc_old": null,
+                "vc_bad": { "max_age": 1 },
+            },
+        }))
+        .unwrap();
+        assert_eq!(response.visitor, Some(VisitorAnswer::Keep));
+        assert_eq!(
+            response.cookies,
+            [
+                CookieAnswer {
+                    name: "vc_consent".into(),
+                    set: Some(("a1".into(), Some(60))),
+                },
+                CookieAnswer {
+                    name: "vc_old".into(),
+                    set: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_webhooks_cookies_carry_its_modules_prefix() {
+        let mut hooks = vec![crate::host::WebhookManifest {
+            name: "e".into(),
+            description: String::new(),
+            methods: vec!["POST".into()],
+            visitor: true,
+            cookies: vec![
+                "vc_consent".into(),
+                "visits_seen".into(),
+                "vc_consent".into(),
+                "sc_session".into(),
+                "other_cookie".into(),
+                "vc_".into(),
+            ],
+        }];
+        let issues = check_webhook_cookies(
+            "@feldspar/visits",
+            &["vc_pageviews".into()],
+            &mut hooks,
+            None,
+        );
+        assert_eq!(hooks[0].cookies, ["vc_consent", "visits_seen"]);
+        assert_eq!(issues.len(), 3, "{issues:?}");
+        assert!(issues[0].contains("`sc_session`"), "{}", issues[0]);
+        assert!(issues[0].contains("`visits_…` or `vc_…`"), "{}", issues[0]);
     }
 }

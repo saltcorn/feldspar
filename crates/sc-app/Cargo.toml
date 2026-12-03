@@ -49,6 +49,8 @@ sc-expr.workspace = true
 regex-lite.workspace = true
 # The key an unchanged build is skipped on (`build_cache`).
 sha2.workspace = true
+# A brief's images, as they are sent and stored.
+base64.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 serde.workspace = true
