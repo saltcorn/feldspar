@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA12 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance, agents, the agency's screen and the client portal, the documentation); MA13.1–MA13.3 done (its own repository, published to npm, removed from here); MA13.4 next.**
+**Status: MA0–MA12 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance, agents, the agency's screen and the client portal, the documentation); MA13 done (its own repository, published to npm, removed from here, the core changes as separate commits for `main`).**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -496,8 +496,17 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
   `bundled_catalog.rs` passes.
   Removed; `bundled_catalog` passes (19 tests). Nothing in `crates/` or `ui/` named it. The Visits
   tutorial's §13 now links to the module's repository for its README and tutorial.
-- [ ] MA13.4 What is left on the branch for core is only the separate commits named above, each with
+- [x] MA13.4 What is left on the branch for core is only the separate commits named above, each with
   its CHANGELOG entry; that is what is merged.
+  Four patches on `main`, on the branch `meta-ads-core`, to be committed in order (kept in
+  `~/meta-ads-core-patches/`): 1. module files, a part of a file (`files.read` with `offset` and
+  `length`); 2. formulas, a relation anchored at the row a key leads to; 3. `cargo fmt` over the
+  `sc-api`, `sc-catalog` and `sc-server` files the agency-screens commit reformatted (no behaviour
+  change); 4. the Visits tutorial's §13 pointing at the npm package. Each has its own CHANGELOG
+  entry; TECHNICAL_DESIGN cites the module by its package name, not this file, which is not merged.
+  The four applied together on `main` give the same files as this branch apart from those two; the
+  tests of `sc-expr`, `sc-dataset`, `sc-api`, `sc-catalog`, `sc-module` and `sc-server` pass on it
+  (2,690). Formatting drift on `main` in crates neither feature touches is left alone.
 
 # Later (not part of this plan)
 

@@ -2,6 +2,14 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: the core changes as separate commits for `main` (TODO-meta-ads MA13.4)
+
+What this branch changed outside the module is now four patches on `main` (branch `meta-ads-core`),
+each with its own CHANGELOG entry: module files can read a part of a file; formulas can follow a
+relation anchored at the row a key leads to; `cargo fmt` over files that had drifted; and the
+Visits tutorial points at the module on npm. Together they give the same code as this branch, and
+the tests of the six crates they touch pass on them.
+
 ## Meta ads: removed from the bundled modules (TODO-meta-ads MA13.3)
 
 On the `meta-ads` branch only. The module lives at `github.com/saltcorn/feldspar-meta-ads` and is
