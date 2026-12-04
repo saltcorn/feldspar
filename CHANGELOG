@@ -2,6 +2,13 @@
 
 Changes in reverse chronological order.
 
+## Visits tutorial: what the ads cost
+
+`docs/tutorial-visits.md` §13 says that for Meta ads, the module **Meta ads**
+(`@saltcorn/feldspar-meta-ads` on npm, installed next to Marketing) puts each ad's spend beside
+`mk_results`, with the cost per conversion and the return on ad spend counted both by Visits and by
+Meta, and links to its repository for its README and tutorial. Documentation only.
+
 ## Formatting: `cargo fmt` over files that had drifted
 
 No change in behaviour. `cargo fmt --check` failed on `sc-api`, `sc-catalog` and `sc-server`: modules
