@@ -58,12 +58,20 @@ pub fn rename_relation_table(source: &str, from: &str, to: &str) -> Option<Strin
     }
     let mut changed = false;
     let out = rewrite_free_refs(source, &mut |path| {
-        let key = path[0].strip_prefix(&prefix)?;
+        // `fromↃkey`, or `anchorⱵfromↃkey` for a relation anchored at another
+        // row: the child table is what follows the anchor's last Ⱶ.
+        let (anchor, relation) = match path[0].rfind(crate::JOIN) {
+            Some(at) if at < path[0].find(crate::INVERSE)? => {
+                path[0].split_at(at + crate::JOIN.len_utf8())
+            }
+            _ => ("", path[0].as_str()),
+        };
+        let key = relation.strip_prefix(&prefix)?;
         if key.is_empty() || key.contains(crate::INVERSE) {
             return None;
         }
         changed = true;
-        Some((1, format!("{to}{}{key}", crate::INVERSE)))
+        Some((1, format!("{anchor}{to}{}{key}", crate::INVERSE)))
     })
     .ok()?;
     changed.then_some(out)
@@ -430,6 +438,28 @@ mod tests {
         assert_eq!(rename_relation_table("books + 1", "books", "x"), None);
         assert_eq!(
             rename_relation_table("not one; expression", "books", "x"),
+            None
+        );
+    }
+
+    #[test]
+    fn renaming_a_table_renames_an_anchored_relation_out_of_it() {
+        assert_eq!(
+            rename_relation_table(
+                "clientⱵmembersↃclient.some(m => m.user === user.id)",
+                "members",
+                "client_users"
+            )
+            .as_deref(),
+            Some("clientⱵclient_usersↃclient.some(m => m.user === user.id)")
+        );
+        assert_eq!(
+            rename_relation_table("launchⱵclientⱵmembersↃclient.length", "members", "x").as_deref(),
+            Some("launchⱵclientⱵxↃclient.length")
+        );
+        // A link named like the table is a field, not the relation's table.
+        assert_eq!(
+            rename_relation_table("membersⱵothersↃclient.length", "members", "x"),
             None
         );
     }

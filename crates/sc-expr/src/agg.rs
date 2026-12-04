@@ -21,6 +21,23 @@ use sc_error::{Error, Result};
 use crate::ast::{Ast, MemberProp};
 use crate::shape::SchemaShape;
 
+impl AggUse {
+    /// The identifier the relation is read under in the formula, and bound
+    /// under for the reified evaluator: `childↃkey`, or `anchorⱵchildↃkey`
+    /// for a relation anchored at another row.
+    pub fn relation_ident(&self) -> String {
+        match &self.anchor {
+            Some(anchor) => format!(
+                "{anchor}{}{}{INVERSE}{}",
+                crate::analyze::JOIN,
+                self.child_table,
+                self.key_field
+            ),
+            None => format!("{}{INVERSE}{}", self.child_table, self.key_field),
+        }
+    }
+}
+
 /// The inverse-relation operator (U+2183, ROMAN NUMERAL REVERSED ONE HUNDRED —
 /// the Claudian antisigma). One character, category Lu: a valid JavaScript
 /// identifier character, so `order_linesↃorder` is a single identifier to every
@@ -48,6 +65,13 @@ pub struct AggUse {
     pub value_fields: Vec<String>,
     /// Child fields read by the `filter` predicates.
     pub filter_fields: Vec<String>,
+    /// For a relation **anchored** at another row (`clientⱵma_client_usersↃclient`):
+    /// the links to that row, which are also what the child key is compared
+    /// with, read on the formula's own row — a field of it (`client`) or a
+    /// Ⱶ-path from it (`launchⱵclient`), which the analysis also records as a
+    /// field or a join path. `None` for a relation of the row itself, whose key
+    /// points at the formula's table.
+    pub anchor: Option<String>,
 }
 
 /// An arrow argument to a chain method: its single parameter (bound to the
@@ -140,6 +164,10 @@ pub(crate) struct Relation {
     pub parent_field: String,
     /// The child table's primary key, when known (for `length`/`maxBy` tie).
     pub child_pk: Option<String>,
+    /// For a relation anchored at another row (`pathⱵchildↃkey`), what the
+    /// child key is compared with: a field of the formula's row, or a Ⱶ-path
+    /// from it. See [`AggUse::anchor`].
+    pub anchor: Option<String>,
 }
 
 /// Try to read `ast` as an aggregation chain.
@@ -452,15 +480,37 @@ fn optional_selector<'a>(
 impl<'a> Chain<'a> {
     /// Resolve the relation against `shape`: the child table must be in the
     /// shape and its key field a Key targeting `parent_table`.
+    ///
+    /// A relation may be **anchored** at a row the formula's row reaches
+    /// forward: `clientⱵma_client_usersↃclient` on `ma_launches` is the
+    /// `ma_client_users` rows whose `client` points at this launch's client.
+    /// Every segment of the path before the child table is a Key field, and the
+    /// child key must point at the table the path ends at.
     pub(crate) fn resolve(&self, shape: &SchemaShape, parent_table: &str) -> Result<Relation> {
         let mut parts = self.relation.split(INVERSE);
-        let child_table = parts.next().unwrap_or_default();
+        let left = parts.next().unwrap_or_default();
         let key_field = parts.next().unwrap_or_default();
-        if child_table.is_empty() || key_field.is_empty() || parts.next().is_some() {
+        if left.is_empty() || key_field.is_empty() || parts.next().is_some() {
             return Err(err(
                 self.relation,
-                "a relation is spelled `childTableↃkeyField` (one Ↄ, no empty side)",
+                "a relation is spelled `childTableↃkeyField`, or `keyⱵchildTableↃkeyField` \
+                 from the row a key leads to (one Ↄ, no empty side)",
             ));
+        }
+        if key_field.contains(crate::analyze::JOIN) {
+            return Err(err(
+                self.relation,
+                "nothing may follow the key field of a relation; read a child's fields in \
+                 the chain's arrows",
+            ));
+        }
+        let mut segments: Vec<&str> = left.split(crate::analyze::JOIN).collect();
+        let child_table = segments.pop().unwrap_or_default();
+        if child_table.is_empty() || segments.iter().any(|s| s.is_empty()) {
+            return Err(err(self.relation, "empty segment around Ⱶ"));
+        }
+        if !segments.is_empty() {
+            return self.resolve_anchored(shape, parent_table, &segments, child_table, key_field);
         }
         let child = shape.tables.get(child_table).ok_or_else(|| {
             err(
@@ -520,6 +570,106 @@ impl<'a> Chain<'a> {
             key_field: key_field.to_string(),
             parent_field,
             child_pk: child.primary_key.clone(),
+            anchor: None,
+        })
+    }
+
+    /// The child table's key field, which must be a Key: its target table and
+    /// field.
+    fn child_key<'s>(
+        &self,
+        shape: &'s SchemaShape,
+        child_table: &str,
+        key_field: &str,
+    ) -> Result<(&'s crate::shape::TableShape, &'s crate::shape::KeyShape)> {
+        let child = shape.tables.get(child_table).ok_or_else(|| {
+            err(
+                self.relation,
+                &format!("child table `{child_table}` is not in the schema"),
+            )
+        })?;
+        let field = child.fields.get(key_field).ok_or_else(|| {
+            err(
+                self.relation,
+                &format!("`{key_field}` is not a field of `{child_table}`"),
+            )
+        })?;
+        let key = field.key.as_ref().ok_or_else(|| {
+            err(
+                self.relation,
+                &format!("`{key_field}` on `{child_table}` is not a Key field"),
+            )
+        })?;
+        Ok((child, key))
+    }
+
+    /// `linkⱵ…ⱵchildↃkey`: follow the links forward from the formula's row,
+    /// each a Key field, and correlate the child key with the last link's
+    /// value — the row's own column for one link (`client`), a Ⱶ-path for more
+    /// (`launchⱵclient`).
+    fn resolve_anchored(
+        &self,
+        shape: &SchemaShape,
+        parent_table: &str,
+        links: &[&str],
+        child_table: &str,
+        key_field: &str,
+    ) -> Result<Relation> {
+        let (child, key) = self.child_key(shape, child_table, key_field)?;
+        let mut current = parent_table.to_string();
+        let mut last_target_field = String::new();
+        for link in links {
+            let table = shape.tables.get(&current).ok_or_else(|| {
+                err(
+                    self.relation,
+                    &format!("table `{current}` is not in the schema"),
+                )
+            })?;
+            let field = table.fields.get(*link).ok_or_else(|| {
+                err(
+                    self.relation,
+                    &format!("`{link}` is not a field of `{current}`"),
+                )
+            })?;
+            let link_key = field.key.as_ref().ok_or_else(|| {
+                err(
+                    self.relation,
+                    &format!("`{link}` on `{current}` is not a Key field"),
+                )
+            })?;
+            current = link_key.target_table.clone();
+            last_target_field = link_key.target_field.clone();
+        }
+        if key.target_table != current {
+            return Err(err(
+                self.relation,
+                &format!(
+                    "`{key_field}` on `{child_table}` points at `{}`, and `{}` leads to `{current}`",
+                    key.target_table,
+                    links.join(&crate::analyze::JOIN.to_string()),
+                ),
+            ));
+        }
+        // The path's value is what its last link holds, which is the key of
+        // the row it leads to: a child key pointing at another field of that
+        // row would need one more hop, which nothing has asked for.
+        if last_target_field != key.target_field {
+            return Err(err(
+                self.relation,
+                &format!(
+                    "`{key_field}` on `{child_table}` points at `{current}`.`{}`, and the path \
+                     leads to `{current}` by `{last_target_field}`",
+                    key.target_field
+                ),
+            ));
+        }
+        let anchor = links.join(&crate::analyze::JOIN.to_string());
+        Ok(Relation {
+            child_table: child_table.to_string(),
+            key_field: key_field.to_string(),
+            parent_field: anchor.clone(),
+            child_pk: child.primary_key.clone(),
+            anchor: Some(anchor),
         })
     }
 
@@ -684,6 +834,7 @@ impl<'a> Chain<'a> {
             key_field: rel.key_field.clone(),
             value_fields: self.value_fields(),
             filter_fields: self.filter_fields(),
+            anchor: rel.anchor.clone(),
         }
     }
 }
@@ -820,6 +971,7 @@ mod tests {
                 key_field: "order".into(),
                 value_fields: vec!["qty".into()],
                 filter_fields: vec![],
+                anchor: None,
             }])
         );
     }
@@ -889,6 +1041,129 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("not `orders`"), "got: {err}");
+    }
+
+    /// clients(id, code); client_users(id, user, client→clients.id,
+    /// by_code→clients.code); launches(id, client→clients.id, name);
+    /// ads(id, launch→launches.id).
+    fn client_shape() -> SchemaShape {
+        SchemaShape::new()
+            .table(
+                "clients",
+                TableShape::new()
+                    .primary_key("id")
+                    .field("id")
+                    .field("code"),
+            )
+            .table(
+                "client_users",
+                TableShape::new()
+                    .primary_key("id")
+                    .field("id")
+                    .field("user")
+                    .key_field("client", "clients", "id")
+                    .key_field("by_code", "clients", "code"),
+            )
+            .table(
+                "launches",
+                TableShape::new()
+                    .primary_key("id")
+                    .field("id")
+                    .field("name")
+                    .key_field("client", "clients", "id"),
+            )
+            .table(
+                "ads",
+                TableShape::new()
+                    .primary_key("id")
+                    .field("id")
+                    .key_field("launch", "launches", "id"),
+            )
+    }
+
+    fn validate_on(table: &str, src: &str) -> Result<Analysis> {
+        Formula::parse(src)
+            .unwrap()
+            .validate(&client_shape(), table)
+    }
+
+    #[test]
+    fn an_anchored_relation_records_its_anchor_as_a_field_or_a_join_path() {
+        let a = validate_on(
+            "launches",
+            "clientⱵclient_usersↃclient.some(u => u.user === 1)",
+        )
+        .unwrap();
+        let use_ = a.agg_uses.first().unwrap();
+        assert_eq!(use_.child_table, "client_users");
+        assert_eq!(use_.key_field, "client");
+        assert_eq!(use_.anchor.as_deref(), Some("client"));
+        assert_eq!(use_.relation_ident(), "clientⱵclient_usersↃclient");
+        assert!(a.fields.contains("client"));
+        assert!(a.join_paths.is_empty());
+
+        let a = validate_on(
+            "ads",
+            "launchⱵclientⱵclient_usersↃclient.some(u => u.user === 1)",
+        )
+        .unwrap();
+        let use_ = a.agg_uses.first().unwrap();
+        assert_eq!(use_.anchor.as_deref(), Some("launchⱵclient"));
+        assert_eq!(use_.relation_ident(), "launchⱵclientⱵclient_usersↃclient");
+        let paths: Vec<_> = a.join_paths.iter().map(|p| p.ident.as_str()).collect();
+        assert_eq!(paths, vec!["launchⱵclient"]);
+        // A relation of the row itself has no anchor.
+        let a = validate_on("clients", "client_usersↃclient.length > 0").unwrap();
+        assert_eq!(a.agg_uses.first().unwrap().anchor, None);
+        assert_eq!(
+            a.agg_uses.first().unwrap().relation_ident(),
+            "client_usersↃclient"
+        );
+    }
+
+    #[test]
+    fn an_anchored_relation_that_does_not_lead_to_the_keys_table_is_refused() {
+        // `launch` leads to `launches`; `client_users.client` points at `clients`.
+        let err = validate_on("ads", "launchⱵclient_usersↃclient.length > 0")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("points at `clients`, and `launch` leads to `launches`"),
+            "got: {err}"
+        );
+        // A link that is not a Key.
+        let err = validate_on("launches", "nameⱵclient_usersↃclient.length > 0")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`name` on `launches` is not a Key field"),
+            "got: {err}"
+        );
+        // A link that is not a field.
+        let err = validate_on("launches", "nopeⱵclient_usersↃclient.length > 0")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`nope` is not a field of `launches`"),
+            "got: {err}"
+        );
+        // A key to another field of the row the path leads to.
+        let err = validate_on("launches", "clientⱵclient_usersↃby_code.length > 0")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("points at `clients`.`code`"), "got: {err}");
+        // Nothing after the key, and no empty segment.
+        let err = validate_on("launches", "clientⱵclient_usersↃclientⱵuser.length > 0")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("nothing may follow the key field"),
+            "got: {err}"
+        );
+        let err = validate_on("launches", "clientⱵⱵclient_usersↃclient.length > 0")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("empty segment"), "got: {err}");
     }
 
     #[test]

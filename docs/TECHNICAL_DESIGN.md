@@ -1723,6 +1723,14 @@ sharesↃdocument.some(s => s.shared_with === user.id && (_read || s.can_write))
 readingsↃsensor.maxBy("ts").temp
 ```
 
+A relation may also start from a row the formula's row reaches forward, by writing the Ⱶ-links
+before it: `clientⱵma_client_usersↃclient.some(u => u.user === user.id)` on a table with a
+`client` key is "a user of this row's client" (one link correlates on the row's own column,
+more on the Ⱶ-path's value; the child key must point at where the path ends). It is how a
+membership table grants the rows that point at what the members belong to (the Meta ads module's
+client portal is the first user). A list read under a formula that does not translate fetches
+Ⱶ-values but not Ↄ-rows, so an aggregation in a read rule is used in a form that translates.
+
 Kept native: `filter`, `map`, `some`, `every`, `length`, `includes`, `join`. Invented:
 `sum`/`min`/`max`/`avg`/`distinct`, each taking an optional **selector** (a constant
 field-name string or an arrow over the child row), and the ordered pair `maxBy`/`minBy`
@@ -15290,8 +15298,11 @@ module's own business, with its own `fetch`. The flow itself lives in `sc_auth::
 code bodies' `oauth.begin` also uses (§10, "`oauth`: a user's OAuth 2.0 tokens in a code body").
 
 **The vocabulary** is four functions, store-relative paths throughout:
-`write(store, path, data, { contentType, filename }) → path`, `read(store, path, { encoding }) →
-Buffer | string`, `remove(store, path) → bool`, `stat(store, path) → {size, …} | null`. The
+`write(store, path, data, { contentType, filename }) → path`, `read(store, path, { encoding,
+offset, length }) → Buffer | string`, `remove(store, path) → bool`, `stat(store, path) → {size, …} |
+null`. `offset` and `length` read only that part (to the end without `length`, shorter where the
+file ends), so a file larger than the heap is read a part at a time: the Meta ads module
+(`@saltcorn/feldspar-meta-ads`) sends a film to Meta in parts this way. The
 operations underneath are `FileStoreHost`'s own (`write`, `append`, `read` with `offset`/`length`,
 `stat`, `delete`, `rename`); any other operation, the `owner`/`minRole` options and a cross-store
 `toStore` are refused.
@@ -15304,7 +15315,8 @@ chunks gathered up to 1 MB). One piece is a single `write`. More are written to
 `<path>.part-<random>` with `write` then `append`s, and **renamed** over the target at the end, so
 a reader never sees half a file; a failure deletes the temporary. A 20 MB attachment is twenty
 asks of a 1.4 MB string each, and the test writes 20 MB from a stream and 20 MB from a buffer and
-reads one back inside the worker's 256 MB heap. `read` reads in 4 MB pieces by `offset`.
+reads one back inside the worker's 256 MB heap. `read` reads in 4 MB pieces by `offset`, from the
+caller's `offset` to its `length`.
 
 **Content type.** A file's declared type is kept in its metadata as
 `sc_files::CONTENT_TYPE_ATTRIBUTE` (`content_type`), and `file_response::serve` uses it before

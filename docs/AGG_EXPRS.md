@@ -55,6 +55,24 @@ inverse relation, one containing only Ⱶ is a forward path. R4 is thereby satis
 construction — no position-dependent resolution, no ambiguity rules; the only requirement
 is that Ↄ joins Ⱶ as a character refused in table and field names.
 
+**Anchored at another row.** A relation may start from a row the formula's row reaches
+forward, by writing the links before it: on `ma_launches`, whose `client` points at
+`ma_clients`,
+
+```
+clientⱵma_client_usersↃclient          // the client users of this launch's client
+launchⱵclientⱵma_client_usersↃclient   // on an ad: of its launch's client
+```
+
+Everything before the last Ⱶ is the path, each segment a Key field; the child key must point
+at the table the path ends at, at the field the last link points at (its primary key, in
+practice). The child rows are those whose key equals the path's value: for one link that is
+the row's own column (`ma_client_users.client = ma_launches.client`), for more it is the Ⱶ-path's
+value. The analysis records the path as a field or a join path besides the relation, so
+whatever prefetches, guards or watches those covers it. It exists for read rules over a
+membership table ("the client's people see the client's launches"), where the rows a user
+may see point at the client, not at the membership.
+
 A possible refinement, deferred: when exactly one key field of `order_lines` targets the
 current table, allow the bare table name — `order_lines.sum("qty")` — with the long form
 required only when the child table has two keys to the parent (`messages` with `from_user`

@@ -929,6 +929,20 @@ fn walk_aggregations(
         let chain = chain?;
         let rel = chain.resolve(shape, table)?;
         chain.validate_fields(shape, &rel)?;
+        // An anchored relation reads the formula's row too: the field or the
+        // Ⱶ-path its child key is compared with, recorded as any other, so
+        // whatever prefetches, guards or watches those covers it.
+        match &rel.anchor {
+            Some(anchor) if anchor.contains(JOIN) => {
+                analysis
+                    .join_paths
+                    .insert(resolve_join_path(shape, table, anchor)?);
+            }
+            Some(anchor) => {
+                analysis.fields.insert(anchor.clone());
+            }
+            None => {}
+        }
         analysis.agg_uses.insert(chain.agg_use(&rel));
         // Descend into the parent-scope sub-expressions the chain carries.
         for sub in chain.sub_expressions() {

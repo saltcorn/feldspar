@@ -1100,8 +1100,7 @@ pub(crate) async fn create_local_file_store(
     description: String,
     contents: sc_files::SyncContents,
 ) -> Result<FileStoreDef> {
-    let mut def =
-        FileStoreDef::new(name, sc_files::LOCAL_BACKEND).with_sync_contents(contents);
+    let mut def = FileStoreDef::new(name, sc_files::LOCAL_BACKEND).with_sync_contents(contents);
     def.description = description;
     run_backend_operation(&mut def, sc_files::OP_SUGGEST_DIR, &sc_types::Attrs::new()).await?;
     check_file_store_saveable(catalog, &def).await?;

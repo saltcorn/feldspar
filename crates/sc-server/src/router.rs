@@ -2047,9 +2047,7 @@ async fn dispatch_app(
     let visitor_host = (!app.is_preview() && !app.app.page_scripts().is_empty())
         .then(|| webhook_app_of(state, headers, &app.app))
         .and_then(|of| {
-            crate::visitor_host::host_for(
-                state, of, headers, &jar, client_ip, &location, &visitor,
-            )
+            crate::visitor_host::host_for(state, of, headers, &jar, client_ip, &location, &visitor)
         });
     let handled =
         sc_catalog::visitor_host::scope(visitor_host, app.framework.handle(req, catalog)).await;

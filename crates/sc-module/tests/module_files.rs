@@ -113,6 +113,14 @@ mod deno {
         assert_eq!(notes["stream_size"], (20 * MB).to_string());
         assert_eq!(notes["buffer_size"], (20 * MB).to_string());
         assert_eq!(notes["stream_read"], "true");
+        // A part of a file, across a piece's edge and past the end; a bad offset refused.
+        assert_eq!(notes["range_read"], "true");
+        assert_eq!(notes["range_tail"], "true");
+        assert!(
+            notes["range_bad"].contains("offset must be a whole number"),
+            "{}",
+            notes["range_bad"]
+        );
         for step in ["outside", "sibling", "store", "folder"] {
             let said = &notes[step];
             assert!(

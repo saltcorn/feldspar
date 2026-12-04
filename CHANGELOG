@@ -2,6 +2,65 @@
 
 Changes in reverse chronological order.
 
+## Visits tutorial: what the ads cost
+
+`docs/tutorial-visits.md` §13 says that for Meta ads, the module **Meta ads**
+(`@saltcorn/feldspar-meta-ads` on npm, installed next to Marketing) puts each ad's spend beside
+`mk_results`, with the cost per conversion and the return on ad spend counted both by Visits and by
+Meta, and links to its repository for its README and tutorial. Documentation only.
+
+## Formatting: `cargo fmt` over files that had drifted
+
+No change in behaviour. `cargo fmt --check` failed on `sc-api`, `sc-catalog` and `sc-server`: modules
+and `pub use` lines out of order (`marketing`, `visitor_host`, `module_agents`, `module_apps`,
+`visitor`, `visits`, `VisitorLocator`, `SHARED_VISITOR_COOKIE`), test modules out of order in
+`sc-server/tests/it.rs`, and lines wrapped as rustfmt would not in `router.rs`,
+`handlers/applications.rs` and five `sc-server` tests. Formatted with the workspace's
+`rustfmt.toml`; those three crates now pass `cargo fmt --check`.
+
+## Formulas: a relation anchored at the row a key leads to
+
+Additive: the new spelling was refused before, so no formula that worked changes meaning, and
+nothing stored is rewritten. The Meta ads module (`@saltcorn/feldspar-meta-ads`) needs it for the
+read rules of its client portal.
+
+- **`pathⱵchildↃkey`.** An Ↄ-relation may start from a row the formula's row reaches through its
+  Key fields: on `ma_launches`, `clientⱵma_client_usersↃclient.some(u => u.user === user.id)` is
+  "a user of this launch's client", and on an ad, `launchⱵclientⱵma_client_usersↃclient…` goes
+  through the launch. Until now a relation could only be the rows pointing at the formula's own
+  row, so a membership table could grant the client's row but not the rows that point at the
+  client. The child key must point at the table the path ends at (at the field its last link
+  points at); anything else is refused naming both.
+- **Both evaluators, RLS and the rest.** The SQL is the existing correlated subquery, compared with
+  the row's own column (one link) or with the Ⱶ-path's value (`AggregateSpec::parent_value`, a new
+  optional field; `correlation_to`). The analysis records the path as a field or a join path beside
+  the relation, so prefetch (`AggUse::anchor`, `AggUse::relation_ident`), the code-body plan's
+  guard, live-row dependencies and the RLS cycle check cover it unchanged. Renaming the child table
+  renames it in an anchored relation (`rename_relation_table`); dataset type inference reads its
+  child table.
+- **Tests.** `sc-expr`: resolution, the anchor recorded, each refusal, the SQL for one and two links
+  and in an ordered pick and a membership, renames. `ownership_enforcement.rs`: a read rule through
+  `projectⱵmembersↃproject` on posts, translated (reads, updates, an insert into another project
+  refused) and reified (updates and inserts over the prefetched members). `rls_policies.rs`: the
+  same as Postgres policies, one and two links from the client.
+- **Not changed:** a list read under a formula that does not translate fetches Ⱶ-values but not
+  Ↄ-rows (for any relation, as before), so such a read rule denies; the docs say to keep an
+  aggregation in a read rule translatable.
+
+## Module files: a part of a file (`files.read` with `offset` and `length`)
+
+A module's `files.read(store, path, { offset, length })` (TECHNICAL_DESIGN §15.1d) reads only that
+part of a file — to the end without `length`, shorter where the file ends — so a module can handle a
+file larger than its worker's 256 MB heap a part at a time. The server's `read` operation already
+took an offset and a length; the host script's `read` now passes the caller's through, still in
+pieces of 4 MB. An offset or length that is not a whole number of bytes is refused. Without the
+options, `read` is as before, so no module changes. The Meta ads module
+(`@saltcorn/feldspar-meta-ads`) uses it to send a film to Meta in parts.
+
+- **Tests.** `sc-module/tests/module_files.rs`: a 6 MB part across a 4 MB piece's edge and a part
+  past the end of the 20 MB file, read from the fixture module's service, and a negative offset
+  refused.
+
 ## Failing tests fixed
 
 Nothing stored changes, and no API changes.
