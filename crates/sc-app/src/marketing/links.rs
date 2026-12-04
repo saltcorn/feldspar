@@ -27,6 +27,13 @@ pub const MAX_DAYS: i64 = 730;
 /// A group of fewer visitors than this is merged into "other", unless the link says more.
 pub const DEFAULT_MIN_GROUP: i64 = 10;
 
+/// The most URL parameters a link may report (TODO MK1.3).
+pub const MAX_REPORT_PARAMS: usize = 5;
+
+/// What this server's side of the link speaks (TODO MK1.1). It goes up only for a change an older
+/// marketing module would read wrongly; anything new besides is a feature ([`features`]).
+pub const API_VERSION: i64 = 1;
+
 /// `last_used_at` is written at most this often.
 const LAST_USED_SECONDS: i64 = 60;
 
@@ -86,6 +93,9 @@ pub struct LinkSettings {
     pub publish_dir: Option<String>,
     /// The smallest group of visitors whose totals it is given.
     pub min_group: i64,
+    /// The URL parameters Visits keeps that its totals may be broken down by (`assetgroup`), as
+    /// `GET results?by=params` asks. None unless an admin names them: a parameter can carry anything.
+    pub report_params: Vec<String>,
 }
 
 /// One link, without its token's hash.
@@ -127,6 +137,8 @@ fn fields() -> Vec<DataField> {
         DataField::plain("auto_build", TypeRef::Basic(BasicType::Bool)).required(),
         DataField::plain("publish_dir", text()),
         DataField::plain("min_group", TypeRef::Basic(BasicType::Int)).required(),
+        // TODO MK1.3: none when null.
+        DataField::plain("report_params", json()),
         DataField::plain("created_by", uuid()).required(),
         DataField::plain("created_at", time()).required(),
         DataField::plain("expires_at", time()).required(),
@@ -161,6 +173,30 @@ fn checked(mut settings: LinkSettings) -> Result<LinkSettings> {
             "the smallest group must be at least 2 visitors: a group of one is a person",
         ));
     }
+    let mut params: Vec<String> = Vec::new();
+    for name in &settings.report_params {
+        let name = name.trim();
+        // As Visits checks the names it keeps.
+        let ok = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+        if !ok {
+            return Err(Error::invalid(format!(
+                "`{name}` is not a URL parameter's name: 1 to 64 letters, digits, `_`, `.` or `-`"
+            )));
+        }
+        if !params.iter().any(|p| p == name) {
+            params.push(name.to_owned());
+        }
+    }
+    if params.len() > MAX_REPORT_PARAMS {
+        return Err(Error::invalid(format!(
+            "a link reports at most {MAX_REPORT_PARAMS} URL parameters"
+        )));
+    }
+    settings.report_params = params;
     settings.publish_dir = match settings.publish_dir.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(dir) => Some(super::drafts::checked_publish_dir(dir)?),
@@ -180,7 +216,25 @@ fn settings_columns(settings: &LinkSettings) -> Vec<(&'static str, Value)> {
             or_null(settings.publish_dir.clone(), Value::Text),
         ),
         ("min_group", Value::Int(settings.min_group)),
+        ("report_params", Value::Json(json!(settings.report_params))),
     ]
+}
+
+/// What a link may ask of this server beyond what the first version did, as `GET status` lists it
+/// (TODO MK1.1). Each is listed only when the link has the permission it needs, so a marketing
+/// module sends a new kind of brief, or asks for a new breakdown, only where it would be taken.
+pub fn features(link: &Link) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if link.may(LinkPermission::Briefs) {
+        out.extend(["brief:page", "brief:variant", "publish_at"]);
+    }
+    if link.may(LinkPermission::Results) {
+        out.push("results:by_conversion");
+        if !link.settings.report_params.is_empty() {
+            out.push("results:params");
+        }
+    }
+    out
 }
 
 /// Make a link that ends in `days`, answering it and its token: the one time the token is known
@@ -375,6 +429,7 @@ pub fn settings_from_json(body: &Json) -> Result<LinkSettings> {
             .get("min_group")
             .and_then(Json::as_i64)
             .unwrap_or(DEFAULT_MIN_GROUP),
+        report_params: strings("report_params")?,
     })
 }
 
@@ -401,6 +456,7 @@ pub fn link_json(link: &Link) -> Json {
         "auto_build": link.settings.auto_build,
         "publish_dir": link.settings.publish_dir,
         "min_group": link.settings.min_group,
+        "report_params": link.settings.report_params,
         "state": state,
         "created_at": link.created_at,
         "expires_at": link.expires_at,
@@ -431,6 +487,10 @@ fn link_from_row(row: &Row) -> Result<Link> {
             auto_build: c.flag("auto_build")?,
             publish_dir: c.text_or_none("publish_dir")?,
             min_group: c.int("min_group")?,
+            report_params: match c.json("report_params")? {
+                Json::Null => Vec::new(),
+                list => serde_json::from_value(list).map_err(|_| c.bad("report_params"))?,
+            },
         },
         created_by: c.uuid("created_by")?,
         created_at: c.time("created_at")?.ok_or_else(|| c.bad("created_at"))?,

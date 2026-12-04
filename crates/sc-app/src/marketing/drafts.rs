@@ -17,6 +17,10 @@
 //! runs during a build, which happens before anybody looks. A draft may only change files in the
 //! usual source directories ([`SOURCE_DIRS`]). It may not change generated files, build
 //! configuration, or a file the project's build scripts name ([`check_changes`]).
+//!
+//! A **variant brief** (TODO MK1.4) may do less: change the one file that has its test, keep every
+//! option the test has, and add the ones it asks for ([`check_variant_changes`]). The options are
+//! what results are counted by, so one renamed or dropped would end a test's history.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -397,6 +401,150 @@ pub fn check_changes(
     Ok(())
 }
 
+/// The options of the test `<Optimise name="experiment">` in `text`, in their order, as the Astro
+/// components name them: `None` when `text` has no such test. A `<Variant>` without a name is
+/// `control` when it is the first and `variant-<n>` otherwise.
+///
+/// It reads the source, not a render: a `<Variant>` inside another component is not one, as it is
+/// not to `<Optimise>` either.
+pub fn variant_names(text: &str, experiment: &str) -> Option<Vec<String>> {
+    let open = regex_lite::Regex::new(r"<Optimise(\s[^>]*)?>").ok()?;
+    let variant = regex_lite::Regex::new(r"<Variant(\s[^>]*)?/?>").ok()?;
+    for found in open.captures_iter(text) {
+        let attributes = found.get(1).map_or("", |m| m.as_str());
+        if attribute(attributes, "name").as_deref() != Some(experiment) {
+            continue;
+        }
+        let start = found.get(0).map_or(0, |m| m.end());
+        let end = text[start..]
+            .find("</Optimise>")
+            .map_or(text.len(), |at| start + at);
+        let names = variant
+            .captures_iter(&text[start..end])
+            .enumerate()
+            .map(|(index, tag)| {
+                let given = tag
+                    .get(1)
+                    .and_then(|m| attribute(m.as_str(), "name"))
+                    .map(|name| name.trim().to_owned())
+                    .filter(|name| !name.is_empty());
+                given.unwrap_or_else(|| match index {
+                    0 => "control".to_owned(),
+                    n => format!("variant-{}", n + 1),
+                })
+            })
+            .collect();
+        return Some(names);
+    }
+    None
+}
+
+/// The value of `name="…"`, `name='…'` or `name={"…"}` among a tag's attributes.
+fn attribute(attributes: &str, name: &str) -> Option<String> {
+    let pattern = format!(
+        r#"(?:^|\s){}\s*=\s*(?:"([^"]*)"|'([^']*)'|\{{\s*["'`]([^"'`]*)["'`]\s*\}})"#,
+        regex_lite::escape(name)
+    );
+    let found = regex_lite::Regex::new(&pattern)
+        .ok()?
+        .captures(attributes)?;
+    (1..=3)
+        .find_map(|i| found.get(i))
+        .map(|m| m.as_str().to_owned())
+}
+
+/// The source files of the project at `root` that have the test `experiment`.
+pub fn files_with_test(root: &Path, experiment: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for (path, file) in files_of(root, &[])? {
+        let first = path.split('/').next().unwrap_or_default();
+        if !SOURCE_DIRS.contains(&first) || !path.contains('/') {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if text.contains("<Optimise") && variant_names(&text, experiment).is_some() {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a variant brief's draft only adds `wanted` to the test `experiment`: it changes one file
+/// that had the test, and the brief's own images in `images_dir`. Every option that was there is
+/// still there, and each of `wanted` is. The error says what is wrong, for the agent to correct.
+pub fn check_variant_changes(
+    draft: &Draft,
+    changes: &[Change],
+    images_dir: &str,
+    experiment: &str,
+    wanted: &[String],
+) -> Result<()> {
+    let refuse = |why: String| Err(Error::invalid(why));
+    let mut pages = changes.iter().filter(|c| !within(&c.path, images_dir));
+    let Some(page) = pages.next() else {
+        return refuse("no file was changed: add the options to the test".to_owned());
+    };
+    if let Some(other) = pages.next() {
+        return refuse(format!(
+            "the draft changes `{}` and `{}`, but a brief for new variants may change only the \
+             file that has `<Optimise name=\"{experiment}\">`. Put the other back as it was.",
+            page.path, other.path
+        ));
+    }
+    if page.kind != ChangeKind::Changed {
+        return refuse(format!(
+            "the draft {} `{}`, but a brief for new variants only changes the file that has \
+             `<Optimise name=\"{experiment}\">`",
+            if page.kind == ChangeKind::Added {
+                "adds"
+            } else {
+                "deletes"
+            },
+            page.path
+        ));
+    }
+    let read = |root: PathBuf| std::fs::read_to_string(root.join(&page.path)).unwrap_or_default();
+    let Some(before) = variant_names(&read(draft.base()), experiment) else {
+        return refuse(format!(
+            "`{}` had no `<Optimise name=\"{experiment}\">`, so it is not the file to change",
+            page.path
+        ));
+    };
+    let Some(after) = variant_names(&read(draft.work()), experiment) else {
+        return refuse(format!(
+            "`{}` no longer has `<Optimise name=\"{experiment}\">`: keep the test, with its name",
+            page.path
+        ));
+    };
+    let gone: Vec<&String> = before.iter().filter(|n| !after.contains(n)).collect();
+    if !gone.is_empty() {
+        return refuse(format!(
+            "the test lost its options {}: keep every `<Variant>` that was there, with its name and \
+             in its place, and add the new ones after them",
+            quoted(&gone)
+        ));
+    }
+    let missing: Vec<&String> = wanted.iter().filter(|n| !after.contains(n)).collect();
+    if !missing.is_empty() {
+        return refuse(format!(
+            "the test has no option {} yet: add each as `<Variant name=\"…\">` inside \
+             `<Optimise name=\"{experiment}\">`",
+            quoted(&missing)
+        ));
+    }
+    Ok(())
+}
+
+fn quoted(names: &[&String]) -> String {
+    names
+        .iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// What the build of the project at `base` is told to run: its command, its package scripts and its
 /// build configuration.
 fn build_texts(base: &Path, build_args: &[String]) -> Result<Vec<String>> {
@@ -636,6 +784,79 @@ mod tests {
         ] {
             assert!(!refused(path), "{path}");
         }
+    }
+
+    #[test]
+    fn a_test_s_options_are_read_as_the_components_name_them() {
+        let page = r#"<h1>
+  <Optimise name="other"><Variant name="x">X</Variant></Optimise>
+  <Optimise allocate="thompson" name="hero">
+    <Variant>The best tool</Variant>
+    <Variant name='speed'>Be done!</Variant>
+    <Variant>Cheap</Variant>
+    <Variant name={"bold"} />
+  </Optimise>
+</h1>"#;
+        assert_eq!(
+            variant_names(page, "hero").unwrap(),
+            ["control", "speed", "variant-3", "bold"]
+        );
+        assert_eq!(variant_names(page, "other").unwrap(), ["x"]);
+        assert_eq!(variant_names(page, "her"), None);
+    }
+
+    #[test]
+    fn a_variant_draft_only_adds_options() {
+        let (_dir, _project, draft) = project();
+        let test = |options: &str| {
+            format!("<Optimise name=\"hero\">\n<Variant>A</Variant>\n{options}</Optimise>")
+        };
+        for copy in [draft.base(), draft.work()] {
+            std::fs::write(copy.join("src/pages/index.astro"), test("")).unwrap();
+        }
+        assert_eq!(
+            files_with_test(&draft.base(), "hero").unwrap(),
+            ["src/pages/index.astro"]
+        );
+        let wanted = ["speed".to_owned(), "price".to_owned()];
+        let check = |draft: &Draft| {
+            let found = changes(draft);
+            check_variant_changes(draft, &found, "public/brief/x", "hero", &wanted)
+        };
+        let two = "<Variant name=\"speed\">S</Variant><Variant name=\"price\">P</Variant>\n";
+        write(&draft, "src/pages/index.astro", &test(two));
+        write(&draft, "public/brief/x/fast.png", "png");
+        check(&draft).unwrap();
+        // One of the two is missing.
+        write(
+            &draft,
+            "src/pages/index.astro",
+            &test("<Variant name=\"speed\">S</Variant>\n"),
+        );
+        assert!(check(&draft).unwrap_err().to_string().contains("`price`"));
+        // The first one was named, so it is not `control` any more.
+        let renamed =
+            format!("<Optimise name=\"hero\">\n<Variant name=\"a\">A</Variant>\n{two}</Optimise>");
+        write(&draft, "src/pages/index.astro", &renamed);
+        assert!(check(&draft).unwrap_err().to_string().contains("`control`"));
+        // Another page changed too.
+        write(&draft, "src/pages/index.astro", &test(two));
+        write(&draft, "src/pages/other.astro", "other");
+        assert!(
+            check(&draft)
+                .unwrap_err()
+                .to_string()
+                .contains("other.astro")
+        );
+        std::fs::remove_file(draft.work().join("src/pages/other.astro")).unwrap();
+        check(&draft).unwrap();
+        // The test was renamed.
+        write(
+            &draft,
+            "src/pages/index.astro",
+            &test(two).replace("hero", "hero-2"),
+        );
+        assert!(check(&draft).is_err());
     }
 
     #[test]

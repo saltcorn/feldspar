@@ -8,6 +8,13 @@
 //!   [`merge`]. A day with too few visitors altogether is not given at all.
 //! - Only whole days (UTC) that are over are given, and only those whose page views are all still
 //!   kept.
+//! - **Each conversion name is also given apart** (`by_conversion`, TODO MK1.2), inside the row of
+//!   its group: a B2B property's `lead`, `qualified` and `won` are stages, which an ad platform bids
+//!   on separately. Groups are still made by visitors, so the names add no group that is not given.
+//!   The row's own `conversions` and `revenue` are all names together, as they always were.
+//! - **The URL parameters a link names** (`report_params`, TODO MK1.3) are part of the key when
+//!   asked for (`?by=params`), as `params: { name: value }`. A parameter not named on the link is
+//!   never read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -36,7 +43,7 @@ const OTHER: &str = "other";
 
 /// What to count.
 #[derive(Debug, Clone, Copy)]
-pub struct Wanted {
+pub struct Wanted<'a> {
     pub from: NaiveDate,
     pub to: NaiveDate,
     pub min_group: usize,
@@ -44,6 +51,24 @@ pub struct Wanted {
     pub kept_days: u64,
     /// How long A/B test rows are kept, in days, if not for ever.
     pub tests_kept_days: Option<u64>,
+    /// The URL parameters (of `vc_pageviews.params`) to break the totals down by too.
+    pub params: &'a [String],
+}
+
+/// The conversions of one name in a group.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Stage {
+    conversions: i64,
+    revenue: BTreeMap<String, f64>,
+}
+
+impl Stage {
+    fn add(&mut self, conversions: i64, revenue: BTreeMap<String, f64>) {
+        self.conversions += conversions;
+        for (currency, value) in revenue {
+            *self.revenue.entry(currency).or_default() += value;
+        }
+    }
 }
 
 /// One group before merging.
@@ -54,6 +79,8 @@ struct Group {
     visits: i64,
     conversions: i64,
     revenue: BTreeMap<String, f64>,
+    /// The same by the conversion's name.
+    stages: BTreeMap<String, Stage>,
 }
 
 impl Group {
@@ -64,13 +91,28 @@ impl Group {
         for (currency, value) in from.revenue {
             *self.revenue.entry(currency).or_default() += value;
         }
+        for (name, stage) in from.stages {
+            self.stages
+                .entry(name)
+                .or_default()
+                .add(stage.conversions, stage.revenue);
+        }
     }
 
     fn sale(&mut self, sale: &Sale) {
+        let revenue: BTreeMap<String, f64> = sale
+            .currency
+            .iter()
+            .map(|currency| (currency.clone(), sale.value))
+            .collect();
         self.conversions += 1;
-        if let Some(currency) = &sale.currency {
-            *self.revenue.entry(currency.clone()).or_default() += sale.value;
+        for (currency, value) in &revenue {
+            *self.revenue.entry(currency.clone()).or_default() += value;
         }
+        self.stages
+            .entry(sale.name.clone())
+            .or_default()
+            .add(1, revenue);
     }
 }
 
@@ -130,6 +172,8 @@ fn merge(groups: BTreeMap<Key, Group>, min: usize) -> BTreeMap<Key, Group> {
 
 /// A conversion that still counts.
 struct Sale {
+    /// `purchase`, `lead`, `won`, …
+    name: String,
     visitor: Option<String>,
     at: DateTime<Utc>,
     day: NaiveDate,
@@ -143,7 +187,7 @@ struct Sale {
 }
 
 /// The totals `wanted` asks for, as the link answers them.
-pub async fn totals(catalog: &Catalog, wanted: Wanted, now: DateTime<Utc>) -> Result<Json> {
+pub async fn totals(catalog: &Catalog, wanted: Wanted<'_>, now: DateTime<Utc>) -> Result<Json> {
     if wanted.to < wanted.from || (wanted.to - wanted.from).num_days() >= MAX_DAYS as i64 {
         return Err(Error::invalid(format!(
             "ask for 1 to {MAX_DAYS} days, the first of them first"
@@ -162,9 +206,13 @@ pub async fn totals(catalog: &Catalog, wanted: Wanted, now: DateTime<Utc>) -> Re
     let has = |table: &str| Ok::<_, Error>(catalog.get(table)?.is_some());
     if from <= to && has(PAGEVIEWS)? && has(SALES)? {
         let sales = sales(catalog, from).await?;
-        traffic = traffic_of(catalog, from, to, &sales, wanted.min_group).await?;
+        let by = By {
+            params: wanted.params,
+            min: wanted.min_group,
+        };
+        traffic = traffic_of(catalog, from, to, &sales, by).await?;
         if tests_from <= to && has(EXPOSURES_TABLE)? {
-            tests = tests_of(catalog, tests_from, to, &sales, wanted.min_group).await?;
+            tests = tests_of(catalog, tests_from, to, &sales, by).await?;
         }
     }
     let covered = (from <= to).then(|| json!({ "from": from, "to": to }));
@@ -173,6 +221,8 @@ pub async fn totals(catalog: &Catalog, wanted: Wanted, now: DateTime<Utc>) -> Re
         "covered": covered,
         "tests_from": tests_from,
         "min_group": wanted.min_group,
+        // Present only when asked for: what `params` in each row is of.
+        "params": (!wanted.params.is_empty()).then_some(wanted.params),
         "traffic": traffic,
         "tests": tests,
     }))
@@ -204,15 +254,70 @@ const ORIGIN: [&str; 5] = ["platform", "campaign", "campaign_id", "adgroup_id", 
 
 type Groups = BTreeMap<NaiveDate, BTreeMap<Key, Group>>;
 
+/// How the groups are made: the parameters after the table's own key, and the smallest group.
+#[derive(Debug, Clone, Copy)]
+struct By<'a> {
+    params: &'a [String],
+    min: usize,
+}
+
+impl By<'_> {
+    /// `, p.params AS params` when there are parameters to read.
+    fn column(&self) -> &'static str {
+        if self.params.is_empty() {
+            ""
+        } else {
+            ", p.params AS params"
+        }
+    }
+
+    /// The parameters' values in a row, `""` for one it does not have.
+    fn values(&self, row: &sc_db::Row) -> Vec<String> {
+        if self.params.is_empty() {
+            return Vec::new();
+        }
+        let found = match row.get("params") {
+            Some(Value::Json(json)) => json.clone(),
+            // SQLite gives it as it is stored.
+            Some(Value::Text(text)) => serde_json::from_str(text).unwrap_or(Json::Null),
+            _ => Json::Null,
+        };
+        self.params
+            .iter()
+            .map(|name| match found.get(name) {
+                Some(Json::String(value)) => value.clone(),
+                None | Some(Json::Null) => String::new(),
+                Some(other) => other.to_string(),
+            })
+            .collect()
+    }
+}
+
+fn rounded(revenue: BTreeMap<String, f64>) -> BTreeMap<String, f64> {
+    revenue
+        .into_iter()
+        .map(|(currency, value)| (currency, (value * 100.0).round() / 100.0))
+        .collect()
+}
+
 /// The rows of `groups`, merged.
-fn out(groups: Groups, names: &[&str], visits: bool, min: usize) -> Vec<Json> {
+fn out(groups: Groups, names: &[&str], visits: bool, by: By<'_>) -> Vec<Json> {
     let mut rows = Vec::new();
     for (day, of_day) in groups {
-        for (key, group) in merge(of_day, min) {
+        for (key, group) in merge(of_day, by.min) {
             let mut row = serde_json::Map::new();
             row.insert("day".into(), json!(day));
             for (name, value) in names.iter().zip(&key) {
                 row.insert((*name).into(), json!(value));
+            }
+            if !by.params.is_empty() {
+                let params: serde_json::Map<String, Json> = by
+                    .params
+                    .iter()
+                    .zip(key.iter().skip(names.len()))
+                    .map(|(name, value)| (name.clone(), json!(value)))
+                    .collect();
+                row.insert("params".into(), Json::Object(params));
             }
             // "Other" is also what a site might call a campaign.
             let merged = key.iter().skip(1).all(|v| v == OTHER);
@@ -222,12 +327,19 @@ fn out(groups: Groups, names: &[&str], visits: bool, min: usize) -> Vec<Json> {
                 row.insert("visits".into(), json!(group.visits));
             }
             row.insert("conversions".into(), json!(group.conversions));
-            let revenue: BTreeMap<String, f64> = group
-                .revenue
+            row.insert("revenue".into(), json!(rounded(group.revenue)));
+            let stages: serde_json::Map<String, Json> = group
+                .stages
                 .into_iter()
-                .map(|(currency, value)| (currency, (value * 100.0).round() / 100.0))
+                .map(|(name, stage)| {
+                    let stage = json!({
+                        "conversions": stage.conversions,
+                        "revenue": rounded(stage.revenue),
+                    });
+                    (name, stage)
+                })
                 .collect();
-            row.insert("revenue".into(), json!(revenue));
+            row.insert("by_conversion".into(), Json::Object(stages));
             rows.push(Json::Object(row));
         }
     }
@@ -239,17 +351,18 @@ async fn traffic_of(
     from: NaiveDate,
     to: NaiveDate,
     sales: &[Sale],
-    min: usize,
+    by: By<'_>,
 ) -> Result<Vec<Json>> {
     let origin = ORIGIN.map(|c| format!("p.{c} AS {c}")).join(", ");
     let found = rows(
         catalog,
         format!(
             "SELECT p.page_id AS page_id, p.site AS site, p.path AS path, \
-             coalesce(p.identity, p.session) AS who, p.created_at AS at, {origin} \
+             coalesce(p.identity, p.session) AS who, p.created_at AS at, {origin}{params} \
              FROM {PAGEVIEWS} p WHERE p.entry AND p.created_at >= $1 AND p.created_at < $2 \
              LIMIT {limit}",
-            limit = MAX_ROWS + 1
+            limit = MAX_ROWS + 1,
+            params = by.column(),
         ),
         vec![start(from), end(to)],
     )
@@ -261,6 +374,7 @@ async fn traffic_of(
         let Some(at) = time(row, "at") else { continue };
         let mut key = vec![text(row, "site"), text(row, "path")];
         key.extend(ORIGIN.iter().map(|c| text(row, c)));
+        key.extend(by.values(row));
         let day = at.date_naive();
         let group = groups
             .entry(day)
@@ -278,10 +392,11 @@ async fn traffic_of(
                 // It landed on a day that was not asked for.
                 None => continue,
             },
-            // Nobody's visit: on its own day, by what it says itself.
+            // Nobody's visit: on its own day, by what it says itself. It has no parameters.
             None if (from..=to).contains(&sale.day) => {
                 let mut key = vec![sale.site.clone(), String::new()];
                 key.extend(sale.said.iter().cloned());
+                key.extend(by.params.iter().map(|_| String::new()));
                 (sale.day, key)
             }
             None => continue,
@@ -293,7 +408,7 @@ async fn traffic_of(
             .or_default()
             .sale(sale);
     }
-    Ok(out(groups, &TRAFFIC_KEY, true, min))
+    Ok(out(groups, &TRAFFIC_KEY, true, by))
 }
 
 async fn tests_of(
@@ -301,7 +416,7 @@ async fn tests_of(
     from: NaiveDate,
     to: NaiveDate,
     sales: &[Sale],
-    min: usize,
+    by: By<'_>,
 ) -> Result<Vec<Json>> {
     // Where the visitor came from when they saw the variant: their last entry page before it.
     let origin = ORIGIN.map(|c| format!("p.{c} AS {c}")).join(", ");
@@ -309,14 +424,15 @@ async fn tests_of(
         catalog,
         format!(
             "SELECT e.site AS site, e.experiment AS experiment, e.variant AS variant, \
-             e.visitor AS who, e.created_at AS at, {origin} \
+             e.visitor AS who, e.created_at AS at, {origin}{params} \
              FROM {EXPOSURES_TABLE} e LEFT JOIN {PAGEVIEWS} p ON p.page_id = (\
                SELECT q.page_id FROM {PAGEVIEWS} q WHERE q.visitor = e.visitor AND q.entry \
                ORDER BY CASE WHEN q.created_at <= e.created_at THEN 0 ELSE 1 END, \
                CASE WHEN q.created_at <= e.created_at THEN q.created_at END DESC, \
                q.created_at LIMIT 1) \
              WHERE e.created_at >= $1 AND e.created_at < $2 LIMIT {limit}",
-            limit = MAX_ROWS + 1
+            limit = MAX_ROWS + 1,
+            params = by.column(),
         ),
         vec![start(from), end(to)],
     )
@@ -338,6 +454,7 @@ async fn tests_of(
             text(row, "variant"),
         ];
         key.extend(ORIGIN.iter().map(|c| text(row, c)));
+        key.extend(by.values(row));
         let group = groups
             .entry(at.date_naive())
             .or_default()
@@ -350,7 +467,7 @@ async fn tests_of(
         }
         group.visitors.insert(who);
     }
-    Ok(out(groups, &TESTS_KEY, false, min))
+    Ok(out(groups, &TESTS_KEY, false, by))
 }
 
 /// The conversions since `from` that were not withdrawn, each with the page its visit landed on: the
@@ -363,7 +480,7 @@ async fn sales(catalog: &Catalog, from: NaiveDate) -> Result<Vec<Sale>> {
     let found = rows(
         catalog,
         format!(
-            "SELECT c.visitor AS visitor, c.created_at AS at, c.value AS value, \
+            "SELECT c.name AS name, c.visitor AS visitor, c.created_at AS at, c.value AS value, \
              c.restated_value AS restated, c.currency AS currency, \
              coalesce(c.landing_site, c.site) AS site, {said}, \
              (SELECT p.page_id FROM {PAGEVIEWS} p \
@@ -387,6 +504,7 @@ async fn sales(catalog: &Catalog, from: NaiveDate) -> Result<Vec<Sale>> {
         .filter_map(|row| {
             let at = time(row, "at")?;
             Some(Sale {
+                name: text(row, "name"),
                 visitor: optional(row, "visitor"),
                 at,
                 day: at.date_naive(),
@@ -508,6 +626,67 @@ mod tests {
         );
         // A day too small altogether is not given.
         assert_eq!(merged(&[("a", "/", 5), ("b", "/", 4)]), vec![]);
+    }
+
+    fn sale(name: &str, value: f64) -> Sale {
+        let at = Utc::now();
+        Sale {
+            name: name.to_owned(),
+            visitor: None,
+            at,
+            day: at.date_naive(),
+            value,
+            currency: Some("GBP".to_owned()),
+            site: "a".to_owned(),
+            said: Vec::new(),
+            landing: None,
+        }
+    }
+
+    #[test]
+    fn stages_are_kept_apart_and_merged_with_their_groups() {
+        let mut all = groups(&[("a", "/", 20), ("a", "/x", 6), ("a", "/y", 5)]);
+        let key = |page: &str| vec!["a".to_owned(), page.to_owned()];
+        for (page, name, value) in [
+            ("/", "lead", 0.0),
+            ("/", "won", 100.0),
+            ("/x", "lead", 0.0),
+            ("/y", "won", 50.0),
+            ("/y", "qualified", 0.0),
+        ] {
+            all.get_mut(&key(page)).unwrap().sale(&sale(name, value));
+        }
+        let rows = out(
+            [(Utc::now().date_naive(), all)].into(),
+            &["application", "landing_page"],
+            true,
+            By {
+                params: &[],
+                min: 10,
+            },
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["conversions"], 2);
+        assert_eq!(
+            rows[0]["by_conversion"],
+            json!({
+                "lead": { "conversions": 1, "revenue": { "GBP": 0.0 } },
+                "won": { "conversions": 1, "revenue": { "GBP": 100.0 } },
+            })
+        );
+        // The two small pages are "other", with each of their stages.
+        assert_eq!(rows[1]["landing_page"], "other");
+        assert_eq!(rows[1]["conversions"], 3);
+        assert_eq!(rows[1]["revenue"], json!({ "GBP": 50.0 }));
+        let stages = &rows[1]["by_conversion"];
+        assert_eq!(
+            [
+                &stages["lead"]["conversions"],
+                &stages["qualified"]["conversions"],
+                &stages["won"]["conversions"]
+            ],
+            [&json!(1), &json!(1), &json!(1)]
+        );
     }
 
     #[test]

@@ -31,6 +31,8 @@ fn brief_json(brief: &Brief) -> Json {
         "title": input.content.title,
         "path": input.content.path,
         "goal": input.content.goal,
+        "kind": input.content.kind.as_str(),
+        "experiment": input.content.experiment,
         "ads": input.ads,
         "starts_on": input.starts_on,
         "ends_on": input.ends_on,
@@ -43,6 +45,9 @@ fn brief_json(brief: &Brief) -> Json {
         "live_path": brief.live_path,
         "published_at": brief.published_at,
         "preview_until": brief.shared_preview(now).and(brief.preview_until),
+        "publish_at": input.publish_at,
+        "scheduled_for": brief.scheduled_for,
+        "scheduled_by": brief.scheduled_by,
         "updated_at": brief.updated_at,
     })
 }
@@ -92,6 +97,15 @@ async fn detail_json(catalog: &Catalog, brief: &Brief) -> Result<Json> {
     };
     out["text"] = json!(brief.input.content.text);
     out["images"] = json!(images);
+    out["variants"] = json!(
+        brief
+            .input
+            .content
+            .variants
+            .iter()
+            .map(|v| json!({ "name": v.name, "text": v.text, "images": v.images }))
+            .collect::<Vec<_>>()
+    );
     out["notes"] = json!(brief.notes);
     out["changes"] = json!(changes);
     Ok(out)
@@ -115,8 +129,22 @@ async fn act(
     Ok(match text("action") {
         "build" => plain(drafting::start(apps, &brief).await?),
         "publish" => {
-            publishing::publish(apps, id, brief.revision, by).await?;
+            let at = match body.get("at") {
+                None | Some(Json::Null) => None,
+                Some(at) => Some(
+                    serde_json::from_value::<chrono::DateTime<chrono::Utc>>(at.clone())
+                        .map_err(|_| Error::invalid("`at` is a time"))?,
+                ),
+            };
+            match at {
+                Some(at) => publishing::schedule(apps, id, brief.revision, at, by).await?,
+                None => publishing::publish(apps, id, brief.revision, by).await?,
+            }
             plain(true)
+        }
+        "unschedule" => {
+            let (scheduled, ready) = (BriefStatus::Scheduled, BriefStatus::Ready);
+            plain(briefs::advance(catalog, &brief, &[scheduled], ready, Default::default()).await?)
         }
         "refuse" => {
             let reason = text("reason").trim();

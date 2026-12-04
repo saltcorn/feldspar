@@ -2,6 +2,104 @@
 
 Changes in reverse chronological order.
 
+## Marketing link: scheduled publishing, and the marketing module's new fields (MK1.5–MK1.7)
+
+These changes are additive. The new columns are nullable and the bootstrap makes them:
+`_fd_marketing_briefs.publish_at`, `scheduled_for` and `scheduled_by`. The module's tables gain their new fields
+as it loads (`sc_module::tables::sync`), and `mk_param_results` is a new table, so no migration is needed. A
+module from 0.1.7 stores a `scheduled` status as it stores any other.
+
+- **Scheduled publishing (MK1.5).** A brief may carry `publish_at`, a time with its offset. Changing it is not a
+  new revision. `GET status` lists the feature `publish_at`.
+  - A person approves a ready draft for now, or for a time: Settings → Visitors has "Publish at", filled with
+    the sender's time. The brief becomes `scheduled` (new `BriefStatus::Scheduled`), and "Do not publish then"
+    takes that back. The admin API's `act` takes `at` with `publish`, and the action `unschedule`. A brief has
+    `publish_at`, `scheduled_for` and `scheduled_by`.
+  - A draft that publishes itself waits for `publish_at`, and follows the sender if they move it.
+  - A task started with the server (`spawn_marketing`) publishes what is due through the same path, once. It
+    runs at start, so a time missed while the server was down is not lost, then at the next due time or within a
+    minute. At its time a draft is published only if the person who chose it is still an admin, or, for one that
+    publishes itself, the link's directory rule still holds. A failure goes back to `ready`, with the reason.
+  - Any other step, and a new revision, ends a schedule. The sender's status has `scheduled_for` and
+    `publish_at`.
+  - `sc_server::publish_scheduled_pages` is one round of that task, public for tests.
+- **The marketing module (MK1.6).**
+  - `mk_properties` keeps the property's `features` and `report_params`.
+  - `mk_briefs` has `kind`, `experiment`, `variants`, `publish_at` and `scheduled_for`. A variant brief, or a
+    time, is sent only to a property that lists the feature. Otherwise the brief is not sent and its `problem`
+    says why. A page brief is sent as before.
+  - `mk_results` and `mk_test_results` have `by_conversion`, on the first row of each group.
+  - The new table `mk_param_results` holds the traffic again by the URL parameters the property's link names.
+    It is asked for (`by=params`) only from a property that lists `results:params`.
+- **Two servers (MK1.7).** `a_marketing_instance_works_with_a_property` now covers:
+  - a variant brief and a scheduled page, sent by the real module, built and approved on the property, with their
+    statuses read back;
+  - stages and URL parameters in the stored results;
+  - the same module against an older property (a proxy whose status lists no features), which is sent neither
+    new kind and is not asked for parameters.
+- **Tests.**
+  - `a_draft_is_published_at_the_time_chosen`: later, taken back, missed while down, once, a new revision, a
+    failed build, a time already passed.
+  - `a_page_that_publishes_itself_waits_for_publish_at`: SQLite.
+  - The module's `sync.test.mjs`: feature-gated sending, a scheduled status, stages and parameters stored, and
+    an older property not asked.
+  - `briefs::tests::publish_at_is_a_time_with_its_offset`, and the admin UI's scheduling actions.
+- **Docs.** The WA10 section of TECHNICAL_DESIGN covers scheduled publishing and the module's new fields.
+  `tutorial-visits.md` covers Performance Max asset groups (`assetgroup={assetgroupid}`), B2B stages, variant
+  briefs and publishing at a time. The module's manifest lists five tables.
+
+## Marketing link: features, conversion stages, URL parameters and variant briefs (MK1.1–MK1.4)
+
+These changes are additive. An existing link, and a marketing module from 0.1.7, see the same answers as before
+apart from new fields. The new columns are nullable and the bootstrap makes them, so no migration is needed:
+`_fd_marketing_links.report_params`, and `_fd_marketing_briefs.kind`, `experiment` and `variants`.
+
+- **What a property takes (MK1.1).** `GET /_feldspar/marketing/v1/status` gives `api: 1` and `features`, and the
+  link's `report_params`. Each feature is listed only when the link has the permission it needs:
+  - `brief:page` and `brief:variant` need `briefs`;
+  - `results:by_conversion` needs `results`;
+  - `results:params` needs `results` and URL parameters named on the link.
+
+  A brief now has a `kind`. A brief with no kind is a page, exactly as before. A kind the property does not know
+  (`content`, …) is refused with 400 instead of being built as a page, and so is `experiment` or `variants` on a
+  page brief. A brief's status also gives its `kind`.
+- **Stages in results (MK1.2).** Each traffic and test row has
+  `by_conversion: { <name>: { conversions, revenue } }`, so `lead`, `qualified` and `won` are apart. Before this,
+  all names were added together. They still are in `conversions` and `revenue`, which do not change. Groups are
+  still made and merged by visitors. A retracted conversion leaves its stage, and a restated one counts at its new
+  value.
+- **URL parameters in results (MK1.3).** A link may name up to 5 parameters that Visits keeps, such as
+  `assetgroup` for Performance Max. The setting is called "URL parameters its totals may be broken down by", in
+  Settings → Visitors and in the admin API (`report_params`). `GET results?by=params` adds them to the traffic and
+  test keys, as `params: { name: value }`, read from `vc_pageviews.params`. A sale with no known landing page has
+  `""` for each. Parameters the link does not name are never read. `by=params` is refused with 400 when the link
+  names none, and so is any other `by`.
+- **Variant briefs (MK1.4).** `kind: "variant"` with `path`, `experiment` (the `<Optimise name>`) and
+  `variants: [{ name, text, images }]` adds options to a test that is already there.
+  - A repeat with the same variants changes nothing. New ones are a new revision.
+  - The drafting agent gets its own rules and prompt. It is told which file has the test, and that the brief is
+    text from outside.
+  - When no file has the test, the brief fails before an agent is asked.
+  - The server accepts only a draft that changes that one file and the brief's images. Every option that was
+    there must still be there under its name (an unnamed first option is `control`), and the new ones must be
+    added. Otherwise the agent is told what is wrong. The same check runs again at publishing.
+  - In Settings → Visitors, a variant brief shows which test it widens and each new option. It also says that a
+    `thompson` test on a sale goes back to an even split until each new option has 30 settled visitors.
+- **Tests.**
+  - `sc-app`: brief kinds and the 0.1.7 page brief; how options are named; a variant draft that renames an option,
+    misses one, changes another page or renames the test is refused.
+  - `sc-analytics`: stages merged with their groups.
+  - `marketing_link.rs`, on both databases:
+    - features by permission;
+    - an unknown kind;
+    - a variant brief built after one refused try, then published;
+    - a test the application does not have;
+    - B2B stages with a refund and a restatement;
+    - an asset group reported, a parameter the link does not name never reported, and merging with the wider key.
+  - `ui/admin`: the form's parameters.
+- The scripted agent in `marketing_link.rs` now reads a file before writing it, as the editing tools require. In
+  the test of a brief that tries to give the agent orders, the first file refused is therefore `build.sh`.
+
 ## Visits tutorial: what the ads cost
 
 `docs/tutorial-visits.md` §13 says that for Meta ads, the module **Meta ads**

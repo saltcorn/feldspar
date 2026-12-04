@@ -9,7 +9,12 @@
 //! | `GET status` | any |
 //! | `PUT briefs/{id}`, `POST briefs/{id}/retire` | briefs |
 //! | `GET briefs`, `GET briefs/{id}` | status |
-//! | `GET results?from=&to=` | results |
+//! | `GET results?from=&to=[&by=params]` | results |
+//!
+//! `GET status` says what else this server takes (`api`, `features`: TODO MK1.1), so a marketing
+//! instance sends a new kind of brief, or asks for a new breakdown, only where it is understood:
+//! `brief:page`, `brief:variant` (MK1.4), `publish_at` (MK1.5), `results:by_conversion` (MK1.2) and
+//! `results:params` (MK1.3). A brief's status may be `scheduled`, with `scheduled_for`.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -177,11 +182,14 @@ pub(crate) async fn status(
             Ok((
                 StatusCode::OK,
                 json!({
+                    "api": links::API_VERSION,
                     "name": call.link.settings.name,
                     "permissions": permissions,
+                    "features": links::features(&call.link),
                     "applications": applications,
                     "expires_at": call.link.expires_at,
                     "min_group": call.link.settings.min_group,
+                    "report_params": call.link.settings.report_params,
                 }),
             ))
         },
@@ -321,6 +329,7 @@ async fn status_json(call: &Call, brief: &Brief) -> Result<Json> {
     Ok(json!({
         "id": brief.external_id,
         "revision": brief.revision,
+        "kind": brief.input.content.kind.as_str(),
         "status": brief.status.as_str(),
         "ended": brief.ended(now.date_naive()),
         "reason": (brief.status == BriefStatus::Refused).then_some(brief.reason.as_deref()).flatten(),
@@ -330,6 +339,8 @@ async fn status_json(call: &Call, brief: &Brief) -> Result<Json> {
             .and_then(|token| address(&preview::link_path(token))),
         "preview_until": brief.shared_preview(now).and(brief.preview_until),
         "published_at": brief.published_at,
+        "publish_at": brief.input.publish_at,
+        "scheduled_for": brief.scheduled_for,
         "updated_at": brief.updated_at,
     }))
 }
@@ -338,6 +349,8 @@ async fn status_json(call: &Call, brief: &Brief) -> Result<Json> {
 pub(crate) struct Range {
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
+    /// `params`: break the totals down by the link's `report_params` too (TODO MK1.3).
+    by: Option<String>,
 }
 
 pub(crate) async fn results(
@@ -348,12 +361,32 @@ pub(crate) async fn results(
 ) -> Response {
     let needs = Some(LinkPermission::Results);
     let said = |day: Option<NaiveDate>| day.map(|d| d.to_string()).unwrap_or_default();
-    let what = format!("GET results {}–{}", said(range.from), said(range.to));
+    let by = range
+        .by
+        .as_deref()
+        .map(|by| format!(" by {by}"))
+        .unwrap_or_default();
+    let what = format!("GET results {}–{}{by}", said(range.from), said(range.to));
     called(state, peer, headers, needs, what, |call| async move {
         let (Some(from), Some(to)) = (range.from, range.to) else {
             return Err(Error::invalid(
                 "ask for results with `from` and `to`, both dates",
             ));
+        };
+        let params = match range.by.as_deref() {
+            None | Some("") => Vec::new(),
+            Some("params") if call.link.settings.report_params.is_empty() => {
+                return Err(Error::invalid(
+                    "this link reports no URL parameters: an administrator of the property names \
+                     them on the link",
+                ));
+            }
+            Some("params") => call.link.settings.report_params.clone(),
+            Some(other) => {
+                return Err(Error::invalid(format!(
+                    "results cannot be broken down by `{other}`: by `params`, or not at all"
+                )));
+            }
         };
         let wanted = sc_analytics::marketing::Wanted {
             from,
@@ -366,6 +399,7 @@ pub(crate) async fn results(
             tests_kept_days: kept(&call.catalog, "@feldspar/astro", "test_days")
                 .await?
                 .filter(|days| *days > 0),
+            params: &params,
         };
         let body = sc_analytics::marketing::totals(&call.catalog, wanted, Utc::now()).await?;
         Ok((StatusCode::OK, body))

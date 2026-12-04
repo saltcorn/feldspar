@@ -21,6 +21,8 @@ fn link_settings() -> Vec<StructField> {
         StructField::new("auto_build", TypeSchema::bool()),
         StructField::new("publish_dir", optional(TypeSchema::text())),
         StructField::new("min_group", TypeSchema::int()),
+        // URL parameters its totals may be broken down by (TODO MK1.3). Missing: none.
+        StructField::new("report_params", optional(texts())),
     ]
 }
 
@@ -48,6 +50,10 @@ fn brief_fields() -> Vec<StructField> {
         StructField::new("title", text()),
         StructField::new("path", text()),
         StructField::new("goal", text()),
+        // `page` or `variant` (TODO MK1.4).
+        StructField::new("kind", text()),
+        // For a variant brief: the test it adds options to.
+        StructField::new("experiment", optional(text())),
         StructField::new("ads", texts()),
         StructField::new("starts_on", optional(text())),
         StructField::new("ends_on", optional(text())),
@@ -60,6 +66,11 @@ fn brief_fields() -> Vec<StructField> {
         StructField::new("live_path", optional(text())),
         StructField::new("published_at", optional(time())),
         StructField::new("preview_until", optional(time())),
+        // When the sender would like it published (TODO MK1.5).
+        StructField::new("publish_at", optional(time())),
+        // While it is `scheduled`: when, and who chose it (none: it publishes itself).
+        StructField::new("scheduled_for", optional(time())),
+        StructField::new("scheduled_by", optional(TypeSchema::uuid())),
         StructField::new("updated_at", time()),
     ]
 }
@@ -125,6 +136,15 @@ pub(super) fn register(set: &mut EndpointSet) {
     detail.extend([
         StructField::new("text", TypeSchema::text()),
         StructField::new("images", texts()),
+        // For a variant brief: the options it adds.
+        StructField::new(
+            "variants",
+            TypeSchema::array(TypeSchema::struct_of([
+                StructField::new("name", TypeSchema::text()),
+                StructField::new("text", TypeSchema::text()),
+                StructField::new("images", texts()),
+            ])),
+        ),
         // What the agent said about the draft.
         StructField::new("notes", optional(TypeSchema::text())),
         // What the draft changes: each file, and its difference where it is text.
@@ -152,7 +172,7 @@ pub(super) fn register(set: &mut EndpointSet) {
             briefs().param("id", ValueType::Uuid).lit("act"),
         )
         .input(TypeSchema::struct_of([
-            // `build`, `publish`, `refuse`, `retire`, `preview` or `share`.
+            // `build`, `publish`, `unschedule`, `refuse`, `retire`, `preview` or `share`.
             StructField::new("action", TypeSchema::text()),
             // The revision the person looked at.
             StructField::new("revision", TypeSchema::int()),
@@ -160,6 +180,8 @@ pub(super) fn register(set: &mut EndpointSet) {
             StructField::new("reason", optional(TypeSchema::text())),
             // For `share`.
             StructField::new("days", optional(TypeSchema::int())),
+            // For `publish`: when, if not now.
+            StructField::new("at", optional(TypeSchema::timestamp())),
         ]))
         .output(TypeSchema::struct_of([
             StructField::new("done", TypeSchema::bool()),

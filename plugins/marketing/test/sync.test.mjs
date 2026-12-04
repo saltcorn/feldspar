@@ -119,6 +119,82 @@ test("results replace those of the same days, and only those", async () => {
   assert.ok(db.data.mk_results.some((r) => r.day === kept.day), "days out of range stay");
 });
 
+const FEATURES = ["brief:page", "brief:variant", "publish_at", "results:by_conversion", "results:params"];
+const newer = (more = {}) => [200, { permissions: ["briefs", "status", "results"], applications: [{ id: APP, name: "Shop" }], features: FEATURES, report_params: ["assetgroup"], ...more }];
+const VARIANT = { kind: "variant", path: "/", experiment: "hero", variants: JSON.stringify([{ name: "speed", text: "Fast." }]) };
+const AT = "2027-03-20T09:00:00.000Z";
+
+test("a variant brief or a time to publish is sent only to a property that lists it", async () => {
+  // As 0.1.7 answers: no features.
+  const fake = property();
+  const { db, id, context } = await setup(fake);
+  const plain = await db.mk_briefs.insert(brief(id));
+  await db.mk_briefs.insert(brief(id, VARIANT));
+  await db.mk_briefs.insert(brief(id, { publish_at: new Date(AT) }));
+  await db.mk_briefs.insert(brief(id, { kind: "email" }));
+  await sweep(db, context, NOW);
+  const puts = fake.asked.filter((a) => a.call.startsWith("PUT"));
+  assert.deepEqual(puts.map((a) => a.call), [`PUT /briefs/brief-${plain.id}`]);
+  assert.ok(!("kind" in puts[0].body) && !("publish_at" in puts[0].body), "a page is sent as before");
+  const problems = db.data.mk_briefs.map((b) => b.problem);
+  assert.equal(problems[0], null);
+  assert.match(problems[1], /variant briefs: it runs an older Feldspar/);
+  assert.match(problems[2], /a time to publish at/);
+  assert.match(problems[3], /"email" is not a kind of brief/);
+  assert.deepEqual(db.data.mk_briefs.map((b) => b.send), [false, false, false, false]);
+  assert.deepEqual(db.data.mk_properties[0].features, []);
+
+  // The property is upgraded: they are sent when ticked again.
+  fake.answers["GET /status"] = newer();
+  for (const row of db.data.mk_briefs.slice(1, 3)) row.send = true;
+  context.seen.clear();
+  await sweep(db, context, NOW + 1000);
+  const sent = fake.asked.filter((a) => a.call.startsWith("PUT")).slice(1).map((a) => a.body);
+  assert.deepEqual([sent[0].kind, sent[0].experiment, sent[0].variants], ["variant", "hero", [{ name: "speed", text: "Fast." }]]);
+  assert.equal(sent[1].publish_at, AT);
+  assert.deepEqual(db.data.mk_briefs.slice(1, 3).map((b) => b.problem), [null, null]);
+  assert.deepEqual(db.data.mk_properties[0].features, FEATURES);
+});
+
+test("a scheduled brief says when", async () => {
+  const fake = property({ "GET /status": newer() });
+  const { db, id, context } = await setup(fake);
+  const row = await db.mk_briefs.insert(brief(id, { send: false }));
+  fake.answers["GET /briefs"] = [200, { briefs: [{ id: `brief-${row.id}`, status: "scheduled", scheduled_for: AT }] }];
+  await sweep(db, context, NOW);
+  assert.deepEqual([db.data.mk_briefs[0].status, db.data.mk_briefs[0].scheduled_for], ["scheduled", AT]);
+});
+
+test("stages are stored, and URL parameters fetched only where the property reports some", async () => {
+  const stages = { lead: { conversions: 3, revenue: {} }, won: { conversions: 1, revenue: { GBP: 900 } } };
+  const traffic = { day: "2027-03-01", application: "Shop", landing_page: "/", platform: "google", ad: "1", merged: false, visitors: 30, visits: 31, conversions: 4, revenue: { GBP: 900, USD: 10 }, by_conversion: stages };
+  const answer = (path) => {
+    const { from, to, by } = Object.fromEntries(new URL(`https://x${path}`).searchParams);
+    const rows = traffic.day >= from && traffic.day <= to ? [by === "params" ? { ...traffic, params: { assetgroup: "ag-1" } } : traffic] : [];
+    return [200, { covered: { from, to }, tests_from: to, traffic: rows, tests: [] }];
+  };
+
+  const fake = property({ "GET /status": newer(), "GET /results": answer });
+  const { db, context } = await setup(fake);
+  await sweep(db, context, NOW);
+  const results = db.data.mk_results.filter((r) => r.day === traffic.day);
+  assert.deepEqual(results.map((r) => [r.currency, r.conversions, r.by_conversion]), [["GBP", 4, stages], ["USD", 0, null]]);
+  const params = db.data.mk_param_results;
+  assert.deepEqual(params.map((r) => [r.currency, r.visits, r.params]), [["GBP", 31, { assetgroup: "ag-1" }], ["USD", 0, { assetgroup: "ag-1" }]]);
+  assert.deepEqual(params[0].by_conversion, stages);
+  assert.ok(fake.asked.some((a) => a.call.endsWith("&by=params")));
+
+  // A property that names no parameters, or an older one, is not asked.
+  for (const status of [newer({ report_params: [] }), [200, { permissions: ["results"], applications: [] }]]) {
+    const older = property({ "GET /status": status, "GET /results": answer });
+    const { db, context } = await setup(older);
+    await sweep(db, context, NOW);
+    assert.ok(!older.asked.some((a) => a.call.includes("by=params")));
+    assert.equal(db.data.mk_param_results.length, 0);
+    assert.equal(db.data.mk_results.length, 2);
+  }
+});
+
 test("the token is never sent in the open", () => {
   assert.equal(originOf("https://a.example/x?y"), "https://a.example");
   assert.equal(originOf("http://127.0.0.1:3000"), "http://127.0.0.1:3000");

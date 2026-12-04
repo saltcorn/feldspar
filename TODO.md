@@ -1686,3 +1686,163 @@ Decisions (from the design discussion):
 
 - [x] **AL1.1** Send password email: pick an application; initial or forgotten; built-in page.
 - [x] **AL1.2** Create impersonation link: pick an application; 5 minutes, once; off by default.
+
+## MK1 — The marketing link for paid ads and landing pages (MARKETING_APP_PROPOSAL §11)
+
+The marketing application (MARKETING_APP_PROPOSAL.md, kept outside the repo) promotes many
+products from one instance. This milestone extends the WA10 link (TODO-web-analytics.md, and
+TECHNICAL_DESIGN "The marketing link (WA10)") with what **paid campaigns and landing pages** need.
+Email, unpaid sources, content briefs, facts and audiences come later (MK2).
+
+What the code does today, and why it matters here:
+
+- `briefs::input_from_json` (`crates/sc-app/src/marketing/briefs.rs:342`) **ignores fields it does
+  not know**. A variant brief sent to a property that has not been upgraded would be built as a new
+  page. The marketing side must know what each property takes before it sends anything new.
+- `sc_analytics::marketing::sales` counts **every** conversion name together (`kind IS NULL`). On
+  a B2B property, `lead`, `qualified` and `won` are added up, and so are their values. Ad
+  platforms are meant to bid on the later stages (proposal §5, §8.5), so the marketing side needs
+  them apart.
+- Results are grouped by `platform, campaign, campaign_id, adgroup_id, ad_id` only.
+  Performance Max has no ad id. It is joined by asset group, which Visits keeps only in
+  `vc_pageviews.params` (`keep_params`).
+- A brief is always a whole page, so adding variants to a running `<Optimise>` means briefing the
+  page again. A brief is published when a person approves it. It cannot be approved ahead of the
+  campaign's start.
+
+Decisions:
+
+- **Nothing changes for an existing link or an older marketing module.** New things are opt-in.
+  The marketing module sends a new kind of brief, or asks for a new breakdown, only to a property
+  whose `GET status` lists it. A property that does not list it is left alone, and the module says
+  why on the row.
+- **Stages are a breakdown inside each group, not a new grouping dimension.** Each traffic and
+  test row gains `by_conversion: { <name>: { conversions, revenue: { <currency>: x } } }`. Groups
+  stay defined by visitors, so the minimum group size holds as it does now. The row's
+  `conversions` and `revenue` are kept exactly as today, so older consumers see no change.
+- **Extra parameters are reported only when named on the link.** A new link setting,
+  `report_params` (an admin-chosen list such as `assetgroup`), each name also in Visits'
+  `keep_params`. A kept parameter can carry anything, so nothing is reported by default. They
+  are reported through `GET results?by=params`, which adds the named parameters to the key. That
+  makes more groups merge into "other", so it is not the default.
+- **A brief has a `kind`**: `page` (what exists, and what a missing kind means) and `variant`. An
+  unknown kind is refused with 400. `content` waits for MK2.
+- **A variant brief adds options to one test and changes nothing else.** It names the `path`, the
+  `experiment` (the `<Optimise name>`) and the variants to add (name plus what each says or
+  shows). The server refuses a draft that changes another page file, or that removes or renames
+  a variant that is there. Results stay continuous because variant names do not change. By WA9.6,
+  a test whose new arm has fewer than 30 settled visitors goes back to an even split until it has
+  them. The docs say so, and the brief's status says the test was widened.
+- **Scheduled publishing is a status after approval.** A person approves a ready draft, now or for
+  a time, which defaults to the brief's `publish_at`. The new status is `scheduled`. At that time
+  the property's marketing service publishes through the existing path (`publishing::publish`),
+  with the same checks. A new revision clears the schedule and goes back to `received`. A
+  publishing failure goes back to `ready` with the reason. Automatic publishing (`publish_dir`)
+  also waits for `publish_at`.
+- **Storage is additive.** New nullable columns on `_fd_marketing_briefs` (`kind`,
+  `experiment`, `variants`, `publish_at`, `scheduled_by`) and `report_params` on
+  `_fd_marketing_links` (JSON, empty when null) are made by the bootstrap, so no migration.
+  `goal` stays required, and a variant brief stores the test's goal or `""`.
+
+- [x] **MK1.1** **What a property takes.** `GET status` adds `api: 1` and `features`: the brief
+  kinds (`brief:page`, `brief:variant`), `publish_at`, and the results breakdowns
+  (`results:by_conversion`, `results:params`). Each feature is listed only when the link has the
+  permission it needs. `input_from_json` reads `kind` and refuses an unknown one, and refuses a
+  variant field (`experiment`, `variants`) on a page brief. Tests in `marketing_link.rs`:
+  features by permission, an unknown kind, a page brief exactly as a 0.1.7 module sends it.
+  *(Done. `publish_at` will be listed with MK1.5. `results:params` is listed only when the link names parameters, and status also gives `report_params`.)*
+- [x] **MK1.2** **Stages in results.** `sc_analytics::marketing`: each `Sale` carries its
+  conversion name, and `Group` keeps counts and revenue by name. `out` writes `by_conversion`
+  next to the unchanged totals, and merging carries it. A group's names are reported only when
+  the group itself is reported, so no new small group appears. Tests: a property with `lead`,
+  `qualified` and `won` gives each apart with the same `conversions` as before; a restated `won`
+  value; a refund taken away from its stage; small groups merged with their stages.
+  *(Done. A retracted conversion leaves its stage, and a restated one counts at its new value.)*
+- [x] **MK1.3** **Extra parameters in results.** `report_params` on the link (settings,
+  `checked`, admin API, Settings → Visitors), each name validated as Visits' `keep_params`
+  names are. `GET results?by=params` adds them to the traffic and test keys, read from
+  `vc_pageviews.params`. A sale with no known landing page has no parameters, and its row says
+  so (an empty value). Refused with 400 when the link names none. Tests: an asset group joined,
+  a parameter not on the link never reported, merging with the wider key.
+  *(Done. At most 5 parameters, deduplicated. Any other `by` is refused too.)*
+- [x] **MK1.4** **Variant briefs.**
+  - The brief: `kind: "variant"`, `path`, `experiment`, and `variants: [{ name, text, images }]`.
+    A repeat with new variants is a new revision.
+  - The agent: its own prompt in `sc-server/src/marketing/drafting.rs` ("add these options to
+    `<Optimise name=…>` in the file of `<path>`; change nothing else"). It is still told the
+    brief is text from outside.
+  - The server's check (`drafts::check_changes` or a check of its own): only that page's file and
+    the brief's images changed. Every variant name in `base` is still in `work`. The new names
+    are there.
+  - The reviewer sees which test was widened.
+
+  Tests: a draft that adds two variants is accepted; one that drops a variant, edits another page
+  or renames an option is refused and goes back to the agent; a repeat with the same variants
+  changes nothing. An Astro Node test, if needed: a new arm in a running Thompson test gets the
+  even split until it has 30 settled visitors.
+  *(Done. `drafts::check_variant_changes`, run before the build and again at publishing. A brief whose test is in no file fails before an agent is asked. A variant brief has no `after_end` and is not counted among ended pages. No Astro Node test was needed: WA9.6 already covers the even split.)*
+- [x] **MK1.5** **Scheduled publishing.**
+  - The model: `BriefStatus::Scheduled`, `publish_at` on the brief (from the sender, optional),
+    and the approver's chosen time.
+  - The admin API and UI: "Publish now" or "Publish at …", defaulting to `publish_at`.
+  - A property-side task on the existing `Marketing` service publishes what is due, once, under
+    the draft lock. A server that was down publishes on start.
+  - `status_json` reports `scheduled_for`. Automatic publishing honours `publish_at`.
+  - Tests: approved for later stays scheduled, then publishes; a new revision while scheduled
+    clears it; a failing build at the time goes back to `ready` with the reason; a schedule in
+    the past publishes at once; a restart in between.
+  *(Done. The approver's time or the sender's `publish_at` is stored as `scheduled_for` with `scheduled_by`. A task started with the server publishes what is due, at once on start and then at the next due time or within a minute. At its time a draft is published only if the person who chose it is still an admin, or, for one that publishes itself, the link's directory rule still holds. "Do not publish then" takes a schedule back.)*
+- [x] **MK1.6** **The marketing module** (`plugins/marketing`):
+  - `mk_properties.features`.
+  - New nullable `mk_briefs` columns: `kind`, `experiment`, `variants`, `publish_at`,
+    `scheduled_for`.
+  - `mk_results.by_conversion` and `mk_test_results.by_conversion` (JSON), plus a new table
+    `mk_param_results` (property, day, application, landing page, origin, `params` JSON,
+    counts).
+  - `sync.js` sends a variant brief or `publish_at` only where the property lists the feature,
+    and otherwise writes the reason in `problem`. It asks for `by=params` only for properties
+    whose link reports some.
+  - Older properties keep working as now.
+  - Check how module tables gain columns on upgrade (the bootstrap of a bundled module's tables).
+    If a column cannot be added that way, use a new table rather than a migration.
+  - Tests in `plugins/marketing/test/sync.test.mjs`: feature-gated sending, the stage breakdown
+    stored, a property that does not list it.
+  *(Done. `sc_module::tables::sync` adds a declared field to an installed table as it loads, nullable, and creates a new table, so no migration was needed. The module also keeps `report_params` from the status. A page brief is still sent without `kind`.)*
+- [x] **MK1.7** **Two servers.** Extend `crates/sc-server/tests/marketing_link.rs`: a marketing
+  instance with the real module against a property, covering a variant brief end to end, a
+  scheduled page, stages and an asset group in stored results, and the same module against a
+  property link without the features. Then the docs: the WA10 section of TECHNICAL_DESIGN (the
+  routes table, features, `by_conversion`, `report_params`, variant briefs, `scheduled`),
+  `docs/tutorial-visits.md` (asset group tracking for Performance Max, and B2B stages), the
+  module manifest's `supplies`, and the route table at the top of `routes.rs`.
+  *(Done. The older property is a proxy in front of the same server whose status lists no features. Statuses are read again by restarting the module's service. In the shared fixture the visits with an asset group are too few to stand apart, so the stored `mk_param_results` rows are `other` and the empty value; `results_by_the_url_parameters_the_link_names` checks a named group on the property's side.)*
+
+## MK2 — Later: unpaid channels, facts, email and audiences (not scheduled)
+
+Kept here so MK1's choices leave room for them. Each is a new permission or an opt-in breakdown,
+listed in `features`, as MK1.1 sets up.
+
+- **Unpaid sources in results.** `?by=source` grouping by `source`, `medium` and
+  `referrer_host` (columns already on `vc_pageviews`), for `social`, `email`, `organic` and
+  referrals. Decide first whether overlapping breakdowns of the same visitors (traffic, tests,
+  params, sources) may be subtracted to reveal a group below the minimum, and if so merge across
+  them.
+- **Content briefs** (`kind: "content"`): an article for a content collection (`src/content/…`),
+  with frontmatter, no goal, and a check that only that collection's directory changes. Decide
+  whether `publish_dir` applies per kind.
+- **`facts`** (new permission, `GET facts`): the application's name and description, languages,
+  chosen screenshots, and plans with prices, each with `as_of` and a hash. The payments module
+  binds only a provider price ref (`plugins/payments/plans.js`). It needs a price cache (amount,
+  currency, interval) read through its adapters, or new plan field settings.
+- **`email`** (new permission): needs a bulk-sending module on properties:
+  - provider adapters;
+  - bounces and complaints;
+  - one-click List-Unsubscribe;
+  - sender domain checks;
+  - per-product consent and a global suppression list.
+
+  Segments are named on the property, and a brief only picks one. Totals come back above the
+  minimum group. Decide about opens, which need a pixel (proposal P6).
+- **`audiences`**: prefer the property uploading a consented, hashed list itself (Visits already
+  holds Data Manager credentials), with the link carrying only the request and a count. No list
+  crosses the link.

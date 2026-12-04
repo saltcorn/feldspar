@@ -1,4 +1,7 @@
 // **The module's tables** (TODO-web-analytics WA10.7), for admins only.
+//
+// A field added later (TODO MK1.6) is added to an installed table as it loads, empty: such fields are
+// nullable, and a property that does not say what they hold leaves them so.
 
 "use strict";
 
@@ -27,6 +30,12 @@ const COUNTS = [
     label: "Currency",
     description: "A group with sales in several currencies has a row for each; its counts are on the first",
   },
+  {
+    name: "by_conversion",
+    type: "json",
+    label: "By conversion",
+    description: 'Each conversion name apart: {"lead": {"conversions": 4, "revenue": {}}, "won": …}. On the first row; empty from an older property',
+  },
 ];
 
 const DAY = { name: "day", type: "date", required: true, label: "Day", description: "The UTC day of the visit" };
@@ -44,6 +53,8 @@ const tables = [
       { name: "enabled", type: "bool", required: true, default: true, label: "Enabled" },
       { name: "permissions", type: "json", label: "Permissions", description: "What the link may be used for, as the property says" },
       { name: "applications", type: "json", label: "Applications", description: "The applications it takes briefs for, as the property says" },
+      { name: "features", type: "json", label: "Features", description: "What else it takes, as the property says: brief:variant, publish_at, results:params, …" },
+      { name: "report_params", type: "json", label: "URL parameters", description: "The URL parameters its results are broken down by, as the property's link names them" },
       time("expires_at", "Link ends"),
       text("problem", "Problem", "Why it could not be reached, or what must be fixed"),
       time("contacted_at", "Last reached"),
@@ -67,14 +78,19 @@ const tables = [
       { name: "starts_on", type: "date", label: "First day" },
       { name: "ends_on", type: "date", label: "Last day" },
       text("after_end", "Afterwards", "The path its visitors are sent to when it has ended"),
+      text("kind", "Kind", "page (when empty): a page of its own; variant: new options of an A/B test on the page at Path"),
+      text("experiment", "A/B test", "For a variant brief: the test's name, as <Optimise name> has it"),
+      { name: "variants", type: "json", label: "New options", description: 'For a variant brief: [{"name": "speed", "text": "What it says", "images": []}]' },
+      time("publish_at", "Publish at"),
       { name: "send", type: "bool", required: true, default: false, label: "Send" },
       { name: "retire", type: "bool", required: true, default: false, label: "Retire" },
       time("sent_at", "Sent"),
-      text("status", "Status", "received, building, ready, published, refused or retired"),
+      text("status", "Status", "received, building, ready, scheduled, published, refused or retired"),
       text("reason", "Reason", "Why the property refused it"),
       text("live_url", "Live address", "For your ads"),
       text("preview_url", "Preview", "A link that ends"),
       time("preview_until", "Preview ends"),
+      time("scheduled_for", "Scheduled for"),
       text("problem", "Problem", "Why it could not be sent"),
     ],
     indexes: [["property"]],
@@ -93,6 +109,23 @@ const tables = [
     label: "A/B test results",
     description: "Totals by the day a visitor was first shown a variant.",
     fields: [PROPERTY, DAY, text("application", "Application"), text("experiment", "Test"), text("variant", "Variant"), ...ORIGIN, ...COUNTS],
+    indexes: [["property", "day"]],
+    ...ADMIN,
+  },
+  {
+    name: "mk_param_results",
+    label: "Results by URL parameter",
+    description: "The results again, broken down by the URL parameters the property's link names too: a Performance Max asset group, say.",
+    fields: [
+      PROPERTY,
+      DAY,
+      text("application", "Application"),
+      text("landing_page", "Landing page"),
+      ...ORIGIN,
+      { name: "params", type: "json", label: "URL parameters", description: '{"assetgroup": "123"}: empty where a sale has no known landing page' },
+      { name: "visits", type: "int", label: "Visits" },
+      ...COUNTS,
+    ],
     indexes: [["property", "day"]],
     ...ADMIN,
   },

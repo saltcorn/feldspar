@@ -53,6 +53,8 @@ pub(crate) struct Marketing {
     drafts: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     passes: Mutex<HashMap<String, Pass>>,
     ended: Mutex<Option<(Instant, Arc<Ended>)>>,
+    /// Told when a draft is scheduled, so the scheduler looks again sooner than in a minute.
+    scheduled: tokio::sync::Notify,
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -76,6 +78,7 @@ impl Marketing {
             drafts: Mutex::default(),
             passes: Mutex::default(),
             ended: Mutex::default(),
+            scheduled: tokio::sync::Notify::new(),
         });
         catalog.set_extension(Some(Arc::clone(&made)));
         made
@@ -88,6 +91,12 @@ impl Marketing {
     /// A brief changed: what was worked out from the briefs is worked out again.
     pub(crate) fn changed(&self) {
         *held(&self.ended) = None;
+    }
+
+    /// A draft was scheduled: the scheduler looks again now.
+    pub(crate) fn wake_scheduler(&self) {
+        // A permit is kept if it is not waiting, so a wake while it works is not lost.
+        self.scheduled.notify_one();
     }
 
     /// Where a visitor of an ended brief's page goes (WA10.6).
@@ -162,11 +171,13 @@ pub(crate) async fn close(
 ) -> Result<bool> {
     use briefs::BriefStatus::*;
     let catalog = catalog_of(apps)?;
-    let from: Vec<_> = [Received, Building, Ready, Published, Refused, Retired]
-        .into_iter()
-        // A published page is retired, not refused.
-        .filter(|s| *s != to && !(to == Refused && matches!(*s, Published | Retired)))
-        .collect();
+    let from: Vec<_> = [
+        Received, Building, Ready, Scheduled, Published, Refused, Retired,
+    ]
+    .into_iter()
+    // A published page is retired, not refused.
+    .filter(|s| *s != to && !(to == Refused && matches!(*s, Published | Retired)))
+    .collect();
     let step = briefs::Step {
         reason,
         ..briefs::Step::default()
@@ -179,8 +190,51 @@ pub(crate) async fn close(
     Ok(done)
 }
 
-/// The module's timer, for the life of the process: shared previews end, and old calls are deleted.
+/// What the scheduler does each time it wakes, and first as the server starts (TODO MK1.5): publish
+/// the scheduled drafts that are due, each once. When the next one is due.
+pub async fn publish_scheduled_pages(apps: &Arc<AppMounts>) -> Result<Option<DateTime<Utc>>> {
+    publishing::publish_due(apps).await
+}
+
+/// The longest the scheduler sleeps.
+const SCHEDULER_SLEEP: Duration = Duration::from_secs(60);
+
+/// The module's timers, for the life of the process: shared previews end, old calls are deleted, and
+/// scheduled drafts are published.
 pub(crate) fn spawn_marketing(apps: Arc<AppMounts>) {
+    sc_catalog::supervise("the marketing link's schedule", {
+        let apps = Arc::clone(&apps);
+        move || {
+            let apps = Arc::clone(&apps);
+            async move {
+                loop {
+                    let Some(catalog) = apps.catalog().cloned() else {
+                        tokio::time::sleep(SCHEDULER_SLEEP).await;
+                        continue;
+                    };
+                    let marketing = Marketing::of(&catalog);
+                    drop(catalog);
+                    // As the server starts too: what fell due while it was down.
+                    let next = match publish_scheduled_pages(&apps).await {
+                        Ok(next) => next,
+                        Err(e) => {
+                            log_failure("publishing the scheduled pages", &e);
+                            None
+                        }
+                    };
+                    let sleep = next
+                        .and_then(|at| (at - Utc::now()).to_std().ok())
+                        .unwrap_or(SCHEDULER_SLEEP)
+                        .min(SCHEDULER_SLEEP);
+                    tokio::select! {
+                        () = tokio::time::sleep(sleep) => {}
+                        () = marketing.scheduled.notified() => {}
+                    }
+                }
+            }
+        }
+    });
+
     sc_catalog::supervise("the marketing link", move || {
         let apps = Arc::clone(&apps);
         async move {

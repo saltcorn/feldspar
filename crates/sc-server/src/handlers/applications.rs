@@ -729,7 +729,10 @@ pub(crate) async fn create_application_agent(
     })?;
     let mut name = spec.name.clone();
     let mut n = 1;
-    while sc_agent::load_agent_by_name(catalog, &name).await?.is_some() {
+    while sc_agent::load_agent_by_name(catalog, &name)
+        .await?
+        .is_some()
+    {
         n += 1;
         name = format!("{}-{n}", spec.name);
     }

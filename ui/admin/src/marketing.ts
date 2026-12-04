@@ -15,6 +15,8 @@ export type LinkForm = {
   auto_build: boolean;
   publish_dir: string;
   min_group: string;
+  /** The URL parameters its totals may be broken down by: one per line or comma. */
+  report_params: string;
   days: string;
 };
 
@@ -25,6 +27,7 @@ export const NEW_LINK: LinkForm = {
   auto_build: false,
   publish_dir: "",
   min_group: "10",
+  report_params: "",
   days: "365",
 };
 
@@ -37,6 +40,7 @@ export function linkForm(link: MarketingLink): LinkForm {
     auto_build: link.auto_build,
     publish_dir: link.publish_dir ?? "",
     min_group: String(link.min_group),
+    report_params: (link.report_params ?? []).join("\n"),
     days: "",
   };
 }
@@ -50,7 +54,21 @@ export function linkBody(form: LinkForm) {
     auto_build: form.auto_build,
     publish_dir: form.publish_dir.trim() || null,
     min_group: Number(form.min_group),
+    report_params: paramNames(form.report_params),
   };
+}
+
+/** The names in a list typed one per line or with commas. */
+export function paramNames(text: string): string[] {
+  return text
+    .split(/[\n,]/)
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+}
+
+/** What a brief asks for, as the list shows it. */
+export function briefKind(t: Translate, brief: MarketingBrief): string | null {
+  return brief.kind === "variant" ? t("New variants of a test") : null;
 }
 
 /** Whether a form can be saved. */
@@ -92,6 +110,8 @@ export function briefBadge(t: Translate, brief: MarketingBrief): { label: string
       return { label: t("Building"), tone: "bg-blue-lt" };
     case "ready":
       return { label: t("Ready to review"), tone: "bg-yellow-lt" };
+    case "scheduled":
+      return { label: t("Scheduled"), tone: "bg-purple-lt" };
     case "published":
       return brief.ended
         ? { label: t("Ended"), tone: "bg-secondary-lt" }
@@ -107,7 +127,8 @@ export function briefBadge(t: Translate, brief: MarketingBrief): { label: string
 
 /** What can be done with a brief now. */
 export function briefActions(brief: MarketingBrief): string[] {
-  const draft = brief.has_draft && brief.status === "ready" ? ["preview", "share", "publish"] : [];
+  const waiting = brief.status === "ready" || brief.status === "scheduled";
+  const draft = brief.has_draft && waiting ? ["preview", "share", "publish"] : [];
   switch (brief.status) {
     case "received":
       return ["build", "refuse", "retire"];
@@ -115,6 +136,8 @@ export function briefActions(brief: MarketingBrief): string[] {
       return ["refuse", "retire"];
     case "ready":
       return [...draft, "build", "refuse", "retire"];
+    case "scheduled":
+      return [...draft, "unschedule", "build", "refuse", "retire"];
     case "published":
       return ["build", "retire"];
     case "refused":
@@ -122,6 +145,22 @@ export function briefActions(brief: MarketingBrief): string[] {
     default:
       return [];
   }
+}
+
+/** A time as a `datetime-local` input shows it, in this browser's time zone: `2027-03-01T09:00`. */
+export function localTimeInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+/** What a `datetime-local` input holds, as a time to send: `null` for none, or one that is no time. */
+export function timeFromInput(value: string): string | null {
+  if (!value.trim()) return null;
+  const at = new Date(value);
+  return Number.isNaN(at.getTime()) ? null : at.toISOString();
 }
 
 /** A path of this server as a whole address, to send to somebody. */

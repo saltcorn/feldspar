@@ -11,6 +11,8 @@ import {
   linkBody,
   linkComplete,
   linkForm,
+  localTimeInput,
+  timeFromInput,
   toggled,
 } from "./marketing";
 
@@ -37,6 +39,19 @@ describe("a marketing link's form", () => {
     expect(linkForm(link as unknown as MarketingLink).min_group).toBe("12");
   });
 
+  it("reports only the URL parameters it names", () => {
+    expect(linkBody(NEW_LINK).report_params).toEqual([]);
+    expect(linkBody({ ...NEW_LINK, report_params: "assetgroup, campaign\n\n" }).report_params).toEqual([
+      "assetgroup",
+      "campaign",
+    ]);
+    const link = { report_params: ["assetgroup", "x"], min_group: 10, permissions: [], applications: [] };
+    expect(linkForm(link as unknown as MarketingLink).report_params).toBe("assetgroup\nx");
+    // A link from before the setting.
+    const older = { min_group: 10, permissions: [], applications: [] };
+    expect(linkForm(older as unknown as MarketingLink).report_params).toBe("");
+  });
+
   it("ticks and unticks", () => {
     expect(toggled(["a"], "b", true)).toEqual(["a", "b"]);
     expect(toggled(["a", "b"], "a", false)).toEqual(["b"]);
@@ -50,6 +65,19 @@ describe("a brief", () => {
     expect(briefActions(brief({ status: "received" }))).toEqual(["build", "refuse", "retire"]);
     expect(briefActions(brief({ status: "published" }))).not.toContain("refuse");
     expect(briefActions(brief({ status: "retired" }))).toEqual([]);
+  });
+
+  it("can be published now or later, and a schedule taken back", () => {
+    const scheduled = briefActions(brief({ status: "scheduled" }));
+    expect(scheduled).toContain("publish");
+    expect(scheduled).toContain("unschedule");
+    expect(briefActions(brief({}))).not.toContain("unschedule");
+    expect(briefBadge(t, brief({ status: "scheduled" })).label).toBe("Scheduled");
+    const at = "2027-03-01T08:30:00.000Z";
+    expect(timeFromInput(localTimeInput(at))).toBe(at);
+    expect(localTimeInput(null)).toBe("");
+    expect(timeFromInput("  ")).toBeNull();
+    expect(timeFromInput("not a time")).toBeNull();
   });
 
   it("says where it is", () => {

@@ -569,8 +569,7 @@ fn check_links(links: Option<&Json>) -> Result<()> {
                 "a group of linked columns names a dataset twice",
             ));
         }
-        if group.len() > crossfilter::MAX_LINKED
-            || group.iter().any(|l| l.column.trim().is_empty())
+        if group.len() > crossfilter::MAX_LINKED || group.iter().any(|l| l.column.trim().is_empty())
         {
             return Err(Error::invalid(format!(
                 "a group of linked columns has at most {}, each named",

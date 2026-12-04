@@ -7,6 +7,14 @@
 //!
 //! Every later step names the revision it is of ([`advance`]), so a build of an old revision that
 //! ends late changes nothing.
+//!
+//! A brief has a **kind** (TODO MK1.1): a [`Page`](BriefKind::Page) is a page of its own, and a
+//! [`Variant`](BriefKind::Variant) adds options to one A/B test that is there already (MK1.4). A
+//! kind this server does not know is refused, never built as a page.
+//!
+//! A ready draft may be **scheduled** (TODO MK1.5): it is published at a time a person chose, or at
+//! the sender's `publish_at` when it publishes itself. Any other step, and a new revision, ends the
+//! schedule.
 
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -32,6 +40,8 @@ const MAX_IMAGES: usize = 12;
 const MAX_TEXT: usize = 20_000;
 const MAX_LINE: usize = 200;
 const MAX_ADS: usize = 500;
+const MAX_VARIANTS: usize = 8;
+const MAX_NAME: usize = 64;
 
 /// The most briefs one link may have here.
 const MAX_BRIEFS: usize = 2_000;
@@ -42,6 +52,8 @@ pub enum BriefStatus {
     Received,
     Building,
     Ready,
+    /// Ready, and to be published at [`Brief::scheduled_for`].
+    Scheduled,
     Published,
     Refused,
     Retired,
@@ -53,6 +65,7 @@ impl BriefStatus {
             BriefStatus::Received => "received",
             BriefStatus::Building => "building",
             BriefStatus::Ready => "ready",
+            BriefStatus::Scheduled => "scheduled",
             BriefStatus::Published => "published",
             BriefStatus::Refused => "refused",
             BriefStatus::Retired => "retired",
@@ -61,10 +74,48 @@ impl BriefStatus {
 
     fn parse(name: &str) -> Option<BriefStatus> {
         use BriefStatus::*;
-        [Received, Building, Ready, Published, Refused, Retired]
-            .into_iter()
-            .find(|s| s.as_str() == name)
+        [
+            Received, Building, Ready, Scheduled, Published, Refused, Retired,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == name)
     }
+}
+
+/// What a brief asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BriefKind {
+    /// A page of its own. What a brief without a kind is.
+    Page,
+    /// New options of one A/B test (`<Optimise name>`) that is there already, and nothing else.
+    Variant,
+}
+
+impl BriefKind {
+    /// Every kind this server takes.
+    pub const ALL: [BriefKind; 2] = [BriefKind::Page, BriefKind::Variant];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BriefKind::Page => "page",
+            BriefKind::Variant => "variant",
+        }
+    }
+
+    fn parse(name: &str) -> Option<BriefKind> {
+        Self::ALL.into_iter().find(|k| k.as_str() == name)
+    }
+}
+
+/// One option a variant brief adds to its test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefVariant {
+    /// What the test records it as: `speed`.
+    pub name: String,
+    /// What it says or shows.
+    pub text: String,
+    /// The names of its images, among the brief's.
+    pub images: Vec<String>,
 }
 
 /// An image of a brief.
@@ -85,7 +136,13 @@ pub struct BriefContent {
     pub path: String,
     /// What a visitor should do: `sign_up`.
     pub goal: String,
+    /// Every image of it, its variants' too.
     pub images: Vec<BriefImage>,
+    pub kind: BriefKind,
+    /// For a variant brief: the test's name, as `<Optimise name>` has it.
+    pub experiment: Option<String>,
+    /// For a variant brief: the options it adds.
+    pub variants: Vec<BriefVariant>,
 }
 
 /// A brief as it was sent.
@@ -99,6 +156,9 @@ pub struct BriefInput {
     pub ends_on: Option<NaiveDate>,
     /// The path its visitors are sent to afterwards.
     pub after_end: Option<String>,
+    /// When the sender would like it published. A page that publishes itself waits for it, and a
+    /// person is offered it.
+    pub publish_at: Option<DateTime<Utc>>,
 }
 
 /// A stored brief.
@@ -126,6 +186,10 @@ pub struct Brief {
     pub preview_token: Option<String>,
     /// When the shared preview link ends.
     pub preview_until: Option<DateTime<Utc>>,
+    /// When a scheduled draft is published.
+    pub scheduled_for: Option<DateTime<Utc>>,
+    /// Who scheduled it. `None` when it publishes itself at the sender's `publish_at`.
+    pub scheduled_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -141,6 +205,16 @@ impl Brief {
         self.preview_until
             .filter(|until| *until > now)
             .and(self.preview_token.as_deref())
+    }
+
+    /// Whether it is a page of its own, and not variants of one.
+    pub fn is_page(&self) -> bool {
+        self.input.content.kind == BriefKind::Page
+    }
+
+    /// Whether it is scheduled, and its time has come by `now`.
+    pub fn due(&self, now: DateTime<Utc>) -> bool {
+        self.status == BriefStatus::Scheduled && self.scheduled_for.is_none_or(|at| at <= now)
     }
 
     /// Whether there is a draft of it as it is now.
@@ -191,6 +265,14 @@ fn fields() -> Vec<DataField> {
         DataField::plain("published_by", uuid()),
         DataField::plain("preview_token", text()),
         DataField::plain("preview_until", time()),
+        // TODO MK1: `page` when null.
+        DataField::plain("kind", text()),
+        DataField::plain("experiment", text()),
+        DataField::plain("variants", json()),
+        // TODO MK1.5.
+        DataField::plain("publish_at", time()),
+        DataField::plain("scheduled_for", time()),
+        DataField::plain("scheduled_by", uuid()),
         DataField::plain("created_at", time()).required(),
         DataField::plain("updated_at", time()).required(),
     ]
@@ -269,6 +351,20 @@ fn date(body: &Json, key: &str) -> Result<Option<NaiveDate>> {
         .ok_or_else(|| Error::invalid(format!("`{key}` is a date, such as 2027-01-31")))
 }
 
+fn time(body: &Json, key: &str) -> Result<Option<DateTime<Utc>>> {
+    let text = line(body, key, false, 40)?;
+    if text.is_empty() {
+        return Ok(None);
+    }
+    DateTime::parse_from_rfc3339(&text)
+        .map(|t| Some(t.with_timezone(&Utc)))
+        .map_err(|_| {
+            Error::invalid(format!(
+                "`{key}` is a time with its offset, such as 2027-01-31T09:00:00Z"
+            ))
+        })
+}
+
 fn parse_date(text: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
 }
@@ -286,6 +382,21 @@ fn image_kind(bytes: &[u8]) -> Option<&'static [&'static str]> {
     } else {
         None
     }
+}
+
+/// A name a test records: `hero-headline`, `speed`.
+fn checked_name(what: &str, name: &str) -> Result<String> {
+    let ok = !name.is_empty()
+        && name.len() <= MAX_NAME
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !ok {
+        return Err(Error::invalid(format!(
+            "`{what}` is 1 to {MAX_NAME} letters, digits, `-`, `_` or `.`"
+        )));
+    }
+    Ok(name.to_owned())
 }
 
 fn images(body: &Json) -> Result<Vec<BriefImage>> {
@@ -384,20 +495,129 @@ pub fn input_from_json(body: &Json, link: &Link) -> Result<BriefInput> {
             "`after_end` is the page itself, so its visitors would be sent round in a circle",
         ));
     }
+    let kind = match line(body, "kind", false, 40)?.as_str() {
+        "" => BriefKind::Page,
+        name => BriefKind::parse(name).ok_or_else(|| {
+            Error::invalid(format!(
+                "this property does not take briefs of the kind `{name}`: ask for its status"
+            ))
+        })?,
+    };
+    let given = |key: &str| body.get(key).is_some_and(|v| !v.is_null());
+    let mut images = images(body)?;
+    let (title, text, experiment, variants) = match kind {
+        BriefKind::Page => {
+            if let Some(key) = ["experiment", "variants"].into_iter().find(|k| given(k)) {
+                return Err(Error::invalid(format!(
+                    "`{key}` is for a brief of the kind `variant`, not a page"
+                )));
+            }
+            (
+                line(body, "title", true, MAX_LINE)?,
+                line(body, "text", true, MAX_TEXT)?,
+                None,
+                Vec::new(),
+            )
+        }
+        BriefKind::Variant => {
+            // The page is not the brief's, so where its visitors go is not either.
+            if after_end.is_some() {
+                return Err(Error::invalid(
+                    "a variant brief adds to a page that is not its own, so it has no `after_end`",
+                ));
+            }
+            let experiment =
+                checked_name("experiment", &line(body, "experiment", true, MAX_NAME)?)?;
+            let variants = variants(body, &mut images)?;
+            let title = match line(body, "title", false, MAX_LINE)? {
+                title if title.is_empty() => format!("New variants of `{experiment}`"),
+                title => title,
+            };
+            (
+                title,
+                line(body, "text", false, MAX_TEXT)?,
+                Some(experiment),
+                variants,
+            )
+        }
+    };
     Ok(BriefInput {
         content: BriefContent {
             application,
-            title: line(body, "title", true, MAX_LINE)?,
-            text: line(body, "text", true, MAX_TEXT)?,
+            title,
+            text,
             path,
             goal: line(body, "goal", false, MAX_LINE)?,
-            images: images(body)?,
+            images,
+            kind,
+            experiment,
+            variants,
         },
         ads,
         starts_on,
         ends_on,
         after_end,
+        publish_at: time(body, "publish_at")?,
     })
+}
+
+/// A variant brief's options. Their images join the brief's, whose names they must not share.
+fn variants(body: &Json, images: &mut Vec<BriefImage>) -> Result<Vec<BriefVariant>> {
+    let list = match body.get("variants") {
+        Some(Json::Array(list)) if !list.is_empty() && list.len() <= MAX_VARIANTS => list,
+        _ => {
+            return Err(Error::invalid(format!(
+                "a variant brief needs `variants`: a list of 1 to {MAX_VARIANTS} options, each with \
+                 a `name` and a `text`"
+            )));
+        }
+    };
+    let mut out: Vec<BriefVariant> = Vec::new();
+    for variant in list {
+        if !variant.is_object() {
+            return Err(Error::invalid("each of `variants` is a JSON object"));
+        }
+        let name = checked_name("name", &line(variant, "name", true, MAX_NAME)?)?;
+        if out.iter().any(|v| v.name == name) {
+            return Err(Error::invalid(format!("two variants are named `{name}`")));
+        }
+        let own = self::images(variant)?;
+        let mut names = Vec::new();
+        for image in own {
+            if images.iter().any(|i| i.name == image.name) {
+                return Err(Error::invalid(format!(
+                    "two images are named `{}`",
+                    image.name
+                )));
+            }
+            names.push(image.name.clone());
+            images.push(image);
+        }
+        out.push(BriefVariant {
+            name,
+            text: line(variant, "text", true, MAX_TEXT)?,
+            images: names,
+        });
+    }
+    if images.len() > MAX_IMAGES {
+        return Err(Error::invalid(format!(
+            "a brief has at most {MAX_IMAGES} images, its variants' too"
+        )));
+    }
+    if images.iter().map(|i| i.bytes.len()).sum::<usize>() > MAX_IMAGE_BYTES {
+        return Err(Error::invalid(format!(
+            "a brief's images have at most {} MB together, its variants' too",
+            MAX_IMAGE_BYTES / 1_048_576
+        )));
+    }
+    Ok(out)
+}
+
+fn variants_json(variants: &[BriefVariant]) -> Json {
+    variants
+        .iter()
+        .map(|v| json!({ "name": v.name, "text": v.text, "images": v.images }))
+        .collect()
 }
 
 // --- rows ----------------------------------------------------------------------
@@ -428,10 +648,23 @@ fn input_columns(input: &BriefInput) -> Vec<(&'static str, Value)> {
         ("path", Value::Text(content.path.clone())),
         ("goal", Value::Text(content.goal.clone())),
         ("images", Value::Json(images_json(&content.images))),
+        ("kind", Value::Text(content.kind.as_str().into())),
+        (
+            "experiment",
+            or_null(content.experiment.clone(), Value::Text),
+        ),
+        (
+            "variants",
+            match content.kind {
+                BriefKind::Page => Value::Null,
+                BriefKind::Variant => Value::Json(variants_json(&content.variants)),
+            },
+        ),
         ("ads", Value::Json(json!(input.ads))),
         ("starts_on", day(input.starts_on)),
         ("ends_on", day(input.ends_on)),
         ("after_end", or_null(input.after_end.clone(), Value::Text)),
+        ("publish_at", or_null(input.publish_at, Value::Timestamp)),
     ]
 }
 
@@ -533,7 +766,16 @@ pub async fn store_brief(
             ("reason", Value::Null),
             ("preview_token", Value::Null),
             ("preview_until", Value::Null),
+            ("scheduled_for", Value::Null),
+            ("scheduled_by", Value::Null),
         ]);
+    } else if before.status == BriefStatus::Scheduled
+        && before.scheduled_by.is_none()
+        && before.input.publish_at != input.publish_at
+    {
+        // It publishes itself when the sender asks. A person's time is theirs.
+        let at = input.publish_at.unwrap_or_else(Utc::now);
+        columns.push(("scheduled_for", Value::Timestamp(at)));
     }
     if !update(catalog, columns, is_revision(before.id, before.revision)).await? {
         return Err(Error::invalid(
@@ -606,6 +848,8 @@ pub struct Step {
     pub notes: Option<String>,
     /// There is a draft of this revision now.
     pub drafted: bool,
+    /// For [`Scheduled`](BriefStatus::Scheduled): when, and by whom (`None`: by itself).
+    pub schedule: Option<(DateTime<Utc>, Option<Uuid>)>,
 }
 
 /// Move revision `brief.revision` from one of `from` to `to`. `false` when it is not there any more:
@@ -627,6 +871,17 @@ pub async fn advance(
     if step.drafted {
         columns.push(("draft_revision", Value::Int(brief.revision)));
     }
+    let (at, by) = match (to, step.schedule) {
+        (BriefStatus::Scheduled, Some((at, by))) => {
+            (Value::Timestamp(at), or_null(by, Value::Uuid))
+        }
+        (BriefStatus::Scheduled, None) => {
+            return Err(Error::invalid("a brief is scheduled for a time"));
+        }
+        // Every other step ends a schedule.
+        _ => (Value::Null, Value::Null),
+    };
+    columns.extend([("scheduled_for", at), ("scheduled_by", by)]);
     if matches!(
         to,
         BriefStatus::Building | BriefStatus::Refused | BriefStatus::Retired
@@ -737,7 +992,8 @@ pub fn ended_pages(
     let mut running = std::collections::HashSet::new();
     // Newest first, so the newest brief of a page says where its visitors go.
     for brief in briefs {
-        let Some(path) = &brief.live_path else {
+        // A variant brief's page is another's.
+        let Some(path) = brief.live_path.as_ref().filter(|_| brief.is_page()) else {
             continue;
         };
         let page = (brief.input.content.application, path.clone());
@@ -792,6 +1048,25 @@ fn from_row(row: &Row) -> Result<Brief> {
             .ok_or_else(|| c.bad("images"))?,
         _ => return Err(c.bad("images")),
     };
+    let kind = match c.text_or_none("kind")? {
+        None => BriefKind::Page,
+        Some(name) => BriefKind::parse(&name).ok_or_else(|| c.bad("kind"))?,
+    };
+    let variants = match c.json("variants")? {
+        Json::Null => Vec::new(),
+        Json::Array(list) => list
+            .iter()
+            .map(|v| {
+                Some(BriefVariant {
+                    name: v.get("name")?.as_str()?.to_owned(),
+                    text: v.get("text")?.as_str()?.to_owned(),
+                    images: serde_json::from_value(v.get("images")?.clone()).ok()?,
+                })
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(|| c.bad("variants"))?,
+        _ => return Err(c.bad("variants")),
+    };
     Ok(Brief {
         id: c.uuid("id")?,
         link: c.uuid("link")?,
@@ -804,11 +1079,15 @@ fn from_row(row: &Row) -> Result<Brief> {
                 path: c.text("path")?,
                 goal: c.text("goal")?,
                 images,
+                kind,
+                experiment: c.text_or_none("experiment")?,
+                variants,
             },
             ads: serde_json::from_value(c.json("ads")?).map_err(|_| c.bad("ads"))?,
             starts_on: day("starts_on")?,
             ends_on: day("ends_on")?,
             after_end: c.text_or_none("after_end")?,
+            publish_at: c.time("publish_at")?,
         },
         revision: c.int("revision")?,
         status: BriefStatus::parse(&c.text("status")?).ok_or_else(|| c.bad("status"))?,
@@ -823,6 +1102,8 @@ fn from_row(row: &Row) -> Result<Brief> {
         published_by: c.uuid_or_none("published_by")?,
         preview_token: c.text_or_none("preview_token")?,
         preview_until: c.time("preview_until")?,
+        scheduled_for: c.time("scheduled_for")?,
+        scheduled_by: c.uuid_or_none("scheduled_by")?,
         created_at: c.time("created_at")?.ok_or_else(|| c.bad("created_at"))?,
         updated_at: c.time("updated_at")?.ok_or_else(|| c.bad("updated_at"))?,
     })
@@ -843,6 +1124,7 @@ mod tests {
                 auto_build: false,
                 publish_dir: None,
                 min_group: 10,
+                report_params: vec![],
             },
             created_by: Uuid::new_v4(),
             created_at: Utc::now(),
@@ -886,6 +1168,90 @@ mod tests {
         }
     }
 
+    #[test]
+    fn publish_at_is_a_time_with_its_offset() {
+        let app = Uuid::new_v4();
+        let link = link(app);
+        let page = json!({ "application": app, "title": "T", "text": "A page.", "path": "/a" });
+        assert_eq!(input_from_json(&page, &link).unwrap().publish_at, None);
+        let mut body = page.clone();
+        body["publish_at"] = json!("2027-03-01T09:00:00+01:00");
+        let at = input_from_json(&body, &link).unwrap().publish_at.unwrap();
+        assert_eq!(at.to_rfc3339(), "2027-03-01T08:00:00+00:00");
+        for value in [json!("2027-03-01"), json!("2027-03-01T09:00"), json!(1)] {
+            body["publish_at"] = value.clone();
+            assert!(input_from_json(&body, &link).is_err(), "{value}");
+        }
+
+        let now = Utc::now();
+        let mut brief = brief(app, "/a", "2027-03-31", "/");
+        brief.status = BriefStatus::Scheduled;
+        brief.scheduled_for = Some(now + chrono::Duration::minutes(5));
+        assert!(!brief.due(now));
+        assert!(brief.due(now + chrono::Duration::minutes(5)));
+        brief.status = BriefStatus::Ready;
+        assert!(!brief.due(now + chrono::Duration::minutes(5)));
+    }
+
+    #[test]
+    fn a_brief_has_a_kind_and_an_unknown_one_is_refused() {
+        let app = Uuid::new_v4();
+        let link = link(app);
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nrest");
+        // As a 0.1.7 module sends it: no kind, so a page.
+        let page = json!({ "application": app, "title": "T", "text": "A page.", "path": "/a" });
+        let input = input_from_json(&page, &link).unwrap();
+        assert_eq!(input.content.kind, BriefKind::Page);
+        assert!(input.content.variants.is_empty());
+        let mut explicit = page.clone();
+        explicit["kind"] = json!("page");
+        assert_eq!(input_from_json(&explicit, &link).unwrap(), input);
+        for (key, value) in [
+            ("kind", json!("content")),
+            ("kind", json!("email")),
+            ("experiment", json!("hero")),
+            ("variants", json!([{ "name": "a", "text": "A" }])),
+        ] {
+            let mut body = page.clone();
+            body[key] = value.clone();
+            let e = input_from_json(&body, &link).unwrap_err().to_string();
+            assert!(e.contains(key) || e.contains("kind"), "{key}: {e}");
+        }
+
+        let variant = json!({
+            "application": app, "kind": "variant", "path": "/a", "experiment": "hero-headline",
+            "variants": [
+                { "name": "speed", "text": "Be done in no time!",
+                  "images": [{ "name": "fast.png", "data": png }] },
+                { "name": "price", "text": "Half the price." },
+            ],
+        });
+        let input = input_from_json(&variant, &link).unwrap();
+        let content = &input.content;
+        assert_eq!(content.kind, BriefKind::Variant);
+        assert_eq!(content.experiment.as_deref(), Some("hero-headline"));
+        assert_eq!(content.title, "New variants of `hero-headline`");
+        assert_eq!(content.variants[0].images, ["fast.png"]);
+        assert_eq!(content.images.len(), 1);
+        for (key, value) in [
+            ("experiment", json!("")),
+            ("experiment", json!("a b")),
+            ("variants", json!([])),
+            ("variants", json!([{ "name": "a" }])),
+            (
+                "variants",
+                json!([{ "name": "a", "text": "A" }, { "name": "a", "text": "B" }]),
+            ),
+            ("variants", json!([{ "name": "a\"b", "text": "A" }])),
+            ("after_end", json!("/")),
+            ("images", json!([{ "name": "fast.png", "data": png }])),
+        ] {
+            let mut body = variant.clone();
+            body[key] = value.clone();
+            assert!(input_from_json(&body, &link).is_err(), "{key}: {value}");
+        }
+    }
+
     fn brief(app: Uuid, path: &str, ends_on: &str, after_end: &str) -> Brief {
         let now = Utc::now();
         Brief {
@@ -900,11 +1266,15 @@ mod tests {
                     path: path.into(),
                     goal: String::new(),
                     images: vec![],
+                    kind: BriefKind::Page,
+                    experiment: None,
+                    variants: vec![],
                 },
                 ads: vec![],
                 starts_on: None,
                 ends_on: parse_date(ends_on),
                 after_end: Some(after_end.into()),
+                publish_at: None,
             },
             revision: 1,
             status: BriefStatus::Published,
@@ -916,6 +1286,8 @@ mod tests {
             published_by: None,
             preview_token: None,
             preview_until: None,
+            scheduled_for: None,
+            scheduled_by: None,
             created_at: now,
             updated_at: now,
         }

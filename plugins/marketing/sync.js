@@ -58,9 +58,26 @@ function json(value) {
 /** A date field's value, as `YYYY-MM-DD`. */
 const day = (value) => (value instanceof Date ? value.toISOString() : value || "").slice(0, 10) || null;
 
+/** A timestamp field's value, as a time with its offset, or `null`. */
+function time(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const ms = value instanceof Date ? value.getTime() : Date.parse(value);
+  return Number.isFinite(ms) ? iso(ms) : null;
+}
+
+const listOf = (value) => (Array.isArray(json(value)) ? json(value) : []);
+const objectOf = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : null);
+
 const idOf = (row) => `brief-${row.id}`;
 
-/** A brief as the property takes it. */
+/** Refused before it is sent: the property would not understand it. */
+function lacking(property, feature, what) {
+  if (!listOf(property.features).includes(feature)) {
+    throw new Error(`the property does not take ${what}: it runs an older Feldspar, or its link does not allow it`);
+  }
+}
+
+/** A brief as the property takes it. What only a newer property understands is sent where it is. */
 function bodyOf(row, property) {
   const known = json(property.applications) || [];
   const wanted = String(row.application || "").trim();
@@ -69,7 +86,7 @@ function bodyOf(row, property) {
     const names = known.map((a) => a.name).join(", ") || "none";
     throw new Error(`the link takes no briefs for the application "${wanted}"; it takes them for: ${names}`);
   }
-  return {
+  const body = {
     application: app.id,
     title: row.title,
     text: row.text,
@@ -81,6 +98,19 @@ function bodyOf(row, property) {
     ends_on: day(row.ends_on),
     after_end: row.after_end || null,
   };
+  const kind = String(row.kind || "").trim() || "page";
+  if (kind === "variant") {
+    lacking(property, "brief:variant", "variant briefs");
+    Object.assign(body, { kind, experiment: row.experiment || null, variants: listOf(row.variants) });
+  } else if (kind !== "page") {
+    throw new Error(`"${kind}" is not a kind of brief: page, or variant`);
+  }
+  const at = time(row.publish_at);
+  if (at) {
+    lacking(property, "publish_at", "a time to publish at");
+    body.publish_at = at;
+  }
+  return body;
 }
 
 /** Send what is ticked. */
@@ -124,8 +154,10 @@ async function readStatuses(db, property, options) {
       live_url: address(said.live_url),
       preview_url: address(said.preview_url),
       preview_until: str(said.preview_until) || null,
+      scheduled_for: str(said.scheduled_for) || null,
     };
-    const same = Object.keys(now).every((k) => k === "preview_until" ? Date.parse(row[k] || 0) === Date.parse(now[k] || 0) : (row[k] || null) === now[k]);
+    const times = ["preview_until", "scheduled_for"];
+    const same = Object.keys(now).every((k) => times.includes(k) ? Date.parse(row[k] || 0) === Date.parse(now[k] || 0) : (row[k] || null) === now[k]);
     if (!same) await db.mk_briefs.where({ id: row.id }).update(now);
   }
 }
@@ -139,18 +171,23 @@ async function forget(table, property, from, to) {
   }
 }
 
-/** A result's rows: one, or one per currency with the counts on the first. */
+/** A result's rows: one, or one per currency with the counts and stages on the first. */
 function rowsOf(said, property, keys, counts) {
   const base = { property: property.id, day: str(said.day), merged: said.merged === true };
   for (const key of keys) base[key] = str(said[key]);
+  const params = objectOf(said.params);
+  if (params) base.params = params;
   const money = Object.entries(said.revenue || {}).filter(([, value]) => Number.isFinite(value));
   if (!money.length) money.push([null, 0]);
   return money.map(([currency, value], i) => {
-    const row = { ...base, currency, revenue: value };
+    const row = { ...base, currency, revenue: value, by_conversion: i === 0 ? objectOf(said.by_conversion) : null };
     for (const key of counts) row[key] = i === 0 ? count(said[key]) : 0;
     return row;
   });
 }
+
+/** Whether the property breaks its results down by URL parameters too. */
+const byParams = (property) => listOf(property.features).includes("results:params") && listOf(property.report_params).length > 0;
 
 const ORIGIN = ["platform", "campaign", "campaign_id", "ad_set", "ad"];
 
@@ -176,6 +213,16 @@ async function fetchResults(db, property, days, options, now = Date.now()) {
         for (const row of rowsOf(said, property, ["application", "experiment", "variant", ...ORIGIN], ["visitors", "conversions"])) await db.mk_test_results.insert(row);
       }
     }
+    if (byParams(property)) {
+      const by = await link.call(property, "GET", `/results?from=${from}&to=${to}&by=params`, null, options);
+      if (by.covered) {
+        await forget(db.mk_param_results, property, by.covered.from, by.covered.to);
+        for (const said of by.traffic || []) {
+          if (!within(said, by.covered.from)) continue;
+          for (const row of rowsOf(said, property, ["application", "landing_page", ...ORIGIN], ["visits", "visitors", "conversions"])) await db.mk_param_results.insert(row);
+        }
+      }
+    }
   }
   await db.mk_properties.where({ id: property.id }).update({ results_at: iso(now) });
 }
@@ -189,10 +236,15 @@ async function syncProperty(db, property, { configuration, options, log, seen },
     const status = await link.call(property, "GET", "/status", null, options);
     const permissions = Array.isArray(status.permissions) ? status.permissions : [];
     const applications = (Array.isArray(status.applications) ? status.applications : []).map((a) => ({ id: str(a.id), name: str(a.name) }));
-    const known = { ...property, permissions, applications };
+    // An older property says neither: it takes what it took.
+    const features = (Array.isArray(status.features) ? status.features : []).map(str);
+    const report_params = (Array.isArray(status.report_params) ? status.report_params : []).map(str);
+    const known = { ...property, permissions, applications, features, report_params };
     await db.mk_properties.where({ id: property.id }).update({
       permissions,
       applications,
+      features,
+      report_params,
       expires_at: str(status.expires_at) || null,
       contacted_at: iso(now),
       problem: null,

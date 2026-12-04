@@ -161,6 +161,11 @@ campaigns appear by their id.
 **Check it.** Open your page with `?utm_source=test&utm_medium=cpc&utm_campaign=hello` added to its
 address. The new row in `vc_pageviews` has those values.
 
+**Performance Max.** A Performance Max campaign has no ad id, so its visits all look alike. Tell them
+apart by asset group: add `assetgroup={assetgroupid}` to the campaign's *Final URL suffix* (after the
+parameters above, with `&`), and add `assetgroup` to the Visits setting *URL parameters to keep*. Each
+visit's `vc_pageviews.params` then has it. A marketing link can report results by it (section 13).
+
 ## 5 — Any table: a `visitor` field and a trigger
 
 Record conversions **on the server**, from the row that makes them. A page's
@@ -485,6 +490,33 @@ directory. Nobody will have read those pages, and their code runs on your server
 sender you trust fully.
 
 **Small groups.** Fewer than 10 visitors are not shown apart; they are added together as `other`.
+
+**Stages of a sale.** A business that sells over weeks records several conversions for one customer,
+each with its own name: `lead` when a form is sent, `qualified` when a person has spoken to them, `won`
+with the contract's value (one trigger each, section 5, with the stage as *Conversion*). Each row of
+`mk_results` and `mk_test_results` has `by_conversion`, the conversions and revenue of each name, so you
+can see which ads bring customers that are won, not only leads. `conversions` and `revenue` are the
+total of every name. An older property leaves `by_conversion` empty.
+
+**Asset groups.** To read results by a URL parameter, such as Performance Max's `assetgroup` (section
+4), name it on the property's link under *URL parameters its totals may be broken down by* (at most five). The module then
+fills `mk_param_results` too: the same totals, with `params` such as `{"assetgroup": "6512345678"}`.
+Only the parameters the link names are ever reported. A wider breakdown makes smaller groups, so more of
+them are merged into `other`.
+
+**New options for an A/B test.** A brief can add options to a test already on a page instead of asking
+for a page: set its *Kind* to `variant`, *Path* to the page, *A/B test* to the test's name (as in
+`<Optimise name="hero">`), and *New options* to a list such as
+`[{"name": "speed", "text": "Be done in no time!"}]`. The agent adds them and changes nothing else; the
+options that were there keep their names, so results go on. A test that chooses by results shows every
+option equally often again until each new one has 30 visitors whose result is known.
+
+**At a time.** Set *Publish at* on a brief to ask for it to go live then. The person who approves it on
+the property is offered that time, and a page that publishes itself waits for it. The brief's status is
+then `scheduled`, and *Scheduled for* says when.
+
+A property that runs an older Feldspar is not sent a variant brief or a time; the brief's *Problem* says
+so, and nothing else changes.
 
 ## 14 — What cannot be measured
 

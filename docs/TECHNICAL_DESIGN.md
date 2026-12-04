@@ -16510,6 +16510,17 @@ first. With automatic building, the build runs before anybody reads it.
 project is built again. Publishing without a person is off by default. It needs a directory set on the link,
 every change of the draft inside it, and that the link's creator is still an admin.
 
+**Scheduled publishing** (MK1.5). A sender may give `publish_at`, a time with its offset; it is not part of the
+content, so changing it is not a new revision. A person approves a ready draft for now or for a time ("Publish at",
+filled with `publish_at`), and the brief is then `scheduled`, with `scheduled_for` and `scheduled_by`. A draft that
+publishes itself waits for `publish_at` the same way, with no `scheduled_by`, and follows the sender if they move
+it. A task on the `Marketing` service publishes what is due, once, through the same path and under the same lock as
+a person's publishing. It runs as the server starts, so a time passed while it was down is not missed, then at
+the next due time or within a minute. A due draft is published only if what allowed it still holds: the person
+who chose the time is still an admin, or, for one that publishes itself, the link's directory rule. A failure goes
+back to `ready` with the reason. Any other step, a new revision, or "Do not publish then" ends the schedule. The
+sender's status has `scheduled_for`.
+
 **Previews** are served on a host of their own, and only with its cookie. An admin's own lasts an hour. An admin may
 share one for 1 to 30 days; its address is then in the brief's status. No page scripts run in a preview and no
 visitor is recorded.
@@ -16517,11 +16528,64 @@ visitor is recorded.
 **Ended pages.** A published brief with a last day and an `after_end` path redirects its visitors after that day
 (UTC), before the framework is asked.
 
-**The module** (`plugins/marketing`) has four tables, for admins only, and one service. It sends ticked briefs,
+**What a property takes** (TODO MK1.1). `GET status` gives `api: 1` and `features`. A marketing module sends
+anything new only to a property that lists it, so an older property is never sent something it would misread.
+`input_from_json` used to ignore fields it did not know, so an unlisted kind of brief would have been built as
+a page. Each feature is listed only when the link has the permission it needs:
+
+| Feature | Needs | What it is |
+|---|---|---|
+| `brief:page`, `brief:variant` | briefs | The kinds of brief taken. A brief's `kind` defaults to `page`; another kind is refused with 400 |
+| `publish_at` | briefs | A brief's `publish_at` is honoured (MK1.5) |
+| `results:by_conversion` | results | Each row has `by_conversion` |
+| `results:params` | results, and `report_params` on the link | `GET results?by=params` |
+
+**Stages** (MK1.2). Each traffic and test row has `by_conversion: { <name>: { conversions, revenue } }`. A B2B
+property's `lead`, `qualified` and `won` are then apart, and ad platforms bid on the later stages. Groups are still
+made, and merged, by visitors, so this adds no group that would not be given. A retracted conversion leaves its
+stage, and a restated one counts at its new value. `conversions` and `revenue` stay the total of every name.
+
+**URL parameters** (MK1.3). Some campaigns have no ad id, such as Performance Max. Their visits are told apart only
+by a parameter that Visits keeps in `vc_pageviews.params`, such as `assetgroup`. An admin names such parameters on
+the link (`report_params`, at most 5, named as Visits names them). With `?by=params` they are added to the key, as
+`params: { name: value }`. A sale with no known landing page has `""` for each. A wider key merges more groups into
+`other`, so this breakdown happens only when asked for. A parameter the link does not name is never read.
+
+**Variant briefs** (MK1.4). `kind: "variant"` with `path`, `experiment` (the `<Optimise name>`) and
+`variants: [{ name, text, images }]`. It adds options to a test that is already there, and nothing else:
+
+- The variant images are stored with the brief's other images, so all image names must be distinct.
+- The brief has no `after_end`, and is not counted among the briefs whose pages end.
+- Before running the agent, the server finds the files with that test (`drafts::files_with_test`). If there are none,
+  the build fails before any agent is asked.
+- The agent gets its own rules and prompt.
+- `drafts::check_variant_changes` accepts only a draft that changes one existing file which had the test, plus the
+  brief's images. Every option that was there must still be there, under its name, and each new one must be added.
+  Options are read from the source as the Astro components name them: an unnamed first option is `control`, and the
+  n-th is `variant-<n>`. A refusal goes back to the agent like a failed build.
+- The check runs again when the draft is published.
+- Results stay continuous because names do not change. A `thompson` test on a sale shows every option equally often
+  until each has 30 settled visitors (WA9.6), so adding an option resets it to an even split for a while. Settings
+  → Visitors says so on the brief.
+
+**The module** (`plugins/marketing`) has five tables, for admins only, and one service. It sends ticked briefs,
 reads their status every five minutes while something is under way, and fetches results every six hours. It may
 reach no host until an admin allows the properties'. The token is sent over https only, except to this machine.
 
-**Tests.** `marketing_link.rs` runs a property, and a marketing instance with the real module calling it. The
+It keeps what each property's status says it takes (`mk_properties.features`, `report_params`), and (MK1.6):
+
+- sends a variant brief, or a `publish_at`, only to a property that lists the feature. Otherwise the brief is not
+  sent and its `problem` says why. A page brief is sent as before, without `kind`;
+- stores `by_conversion` on the first row of each group in `mk_results` and `mk_test_results`;
+- asks for `by=params` only when the property lists `results:params` and its link names parameters, and stores the
+  traffic rows in `mk_param_results`, with `params` as JSON.
+
+A module's tables gain the fields it declares later as it loads (`sc_module::tables::sync`), nullable, and a new
+table is created, so an installed module needs no migration. An older property leaves the new fields empty.
+
+**Tests.** `marketing_link.rs` runs a property, and a marketing instance with the real module calling it: a page
+brief, a variant brief built and published, a page scheduled for the sender's time, stages and URL parameters in
+the stored results, and the same module against an older property (a proxy whose status lists no features). The
 module's own tests are in `plugins/marketing/test`.
 
 ### 15.2 Python: one interpreter, code bodies and plugin modules (`sc-python`)

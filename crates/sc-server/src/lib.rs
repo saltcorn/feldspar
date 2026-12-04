@@ -240,6 +240,7 @@ pub use live::LiveServices;
 pub use location::VisitorLocator;
 pub use logging::log_requests;
 pub use lsp::{LSP_ROUTE, MAX_LANGUAGE_SERVERS};
+pub use marketing::publish_scheduled_pages;
 pub use mcp::{MCP_PROTOCOL_VERSION, MCP_ROUTE, MCP_SERVER_NAME};
 pub use mcp_proxy::MCP_PROXY_ROUTE;
 pub use models::{

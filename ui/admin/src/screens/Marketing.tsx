@@ -26,12 +26,15 @@ import {
   NEW_LINK,
   briefActions,
   briefBadge,
+  briefKind,
   diffLine,
   linkBadge,
   linkBody,
   linkComplete,
   linkForm,
+  localTimeInput,
   permissionChoices,
+  timeFromInput,
   toggled,
   wholeAddress,
 } from "../marketing";
@@ -230,6 +233,21 @@ function LinksPanel({
               </Form.Group>
             </>
           )}
+          {form.permissions.includes("results") && (
+            <Form.Group className="mb-3" controlId="marketing-link-report-params">
+              <Form.Label><T text="URL parameters its totals may be broken down by" /></Form.Label>
+              <Form.Control
+                as="textarea"
+                rows={2}
+                value={form.report_params}
+                placeholder="assetgroup"
+                onChange={(e) => change({ report_params: e.target.value })}
+              />
+              <Form.Text>
+                <T text="One per line, each also kept by Visits (URL parameters to keep). Such as the asset group of a Performance Max ad. Leave empty to report none: a parameter can carry anything." />
+              </Form.Text>
+            </Form.Group>
+          )}
           <Form.Group className="mb-3" controlId="marketing-link-min-group">
             <Form.Label><T text="Smallest group of visitors shown apart" /></Form.Label>
             <Form.Control
@@ -364,6 +382,9 @@ function BriefsPanel({
                     <tr key={brief.id}>
                       <td>
                         {brief.title} <span className={`badge ${badge.tone} ms-1`}>{badge.label}</span>
+                        {briefKind(t, brief) && (
+                          <span className="badge bg-purple-lt ms-1">{briefKind(t, brief)}</span>
+                        )}
                         {brief.reason && <div className="text-secondary small">{brief.reason}</div>}
                       </td>
                       <td>{nameOf(apps, brief.application)}</td>
@@ -413,6 +434,8 @@ function BriefDetail({
   const [reason, setReason] = useState("");
   const [shared, setShared] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // "Publish at": the sender's time, if they gave one.
+  const [publishAt, setPublishAt] = useState(() => localTimeInput(brief.publish_at));
 
   useEffect(() => {
     api.getMarketingBrief(brief.id).then(setDetail, (e) => setError(message(e)));
@@ -428,6 +451,7 @@ function BriefDetail({
         revision: brief.revision,
         reason: reason.trim() || null,
         days: null,
+        at: action === "publish" ? timeFromInput(publishAt) : null,
       });
       if (done.preview_path) {
         const address = wholeAddress(window.location.origin, done.preview_path);
@@ -444,7 +468,8 @@ function BriefDetail({
 
   const labels: Record<string, string> = {
     build: brief.has_draft ? t("Build again") : t("Build a draft"),
-    publish: t("Publish"),
+    publish: timeFromInput(publishAt) !== null ? t("Publish at that time") : t("Publish now"),
+    unschedule: t("Do not publish then"),
     preview: t("Open preview"),
     share: t("Share preview"),
     refuse: t("Refuse"),
@@ -454,8 +479,26 @@ function BriefDetail({
   return (
     <div className="border rounded p-3 mt-3">
       <h4>{detail.title}</h4>
+      {detail.kind === "variant" && (
+        <p>
+          <T text="This brief adds options to the A/B test" /> <code>{detail.experiment}</code>{" "}
+          <T text="on" /> <code>{detail.path}</code>.{" "}
+          <T text="The options there are kept. A test that chooses by results (Thompson sampling on a sale) shows every option equally often again until each new one has 30 visitors whose result is known." />
+        </p>
+      )}
       <p className="text-secondary small"><T text="This text was sent by the other instance." /></p>
-      <pre className="border rounded p-3 text-wrap">{detail.text}</pre>
+      {detail.text && <pre className="border rounded p-3 text-wrap">{detail.text}</pre>}
+      {detail.variants.map((variant) => (
+        <div key={variant.name}>
+          <h5>
+            <T text="New option" /> <code>{variant.name}</code>
+            {variant.images.length > 0 && (
+              <span className="text-secondary small ms-2">{variant.images.join(", ")}</span>
+            )}
+          </h5>
+          <pre className="border rounded p-3 text-wrap">{variant.text}</pre>
+        </div>
+      ))}
       <dl className="row mb-2">
         {detail.goal && (
           <>
@@ -530,6 +573,38 @@ function BriefDetail({
             <pre className="border rounded p-3 mb-0 text-wrap">{shared}</pre>
           </AlertBody>
         </Alert>
+      )}
+      {brief.status === "scheduled" && brief.scheduled_for && (
+        <Alert variant="info">
+          <AlertBody>
+            <T text="It will be published at" /> {new Date(brief.scheduled_for).toLocaleString()}
+            {brief.scheduled_by === null || brief.scheduled_by === undefined ? (
+              <>
+                {" "}
+                <T text="(the time the sender asked for)" />
+              </>
+            ) : null}
+          </AlertBody>
+        </Alert>
+      )}
+      {briefActions(brief).includes("publish") && (
+        <Form.Group className="mb-3" controlId={`marketing-publish-at-${brief.id}`}>
+          <Form.Label><T text="Publish at" /></Form.Label>
+          <Form.Control
+            type="datetime-local"
+            value={publishAt}
+            onChange={(e) => setPublishAt(e.target.value)}
+          />
+          <Form.Text>
+            <T text="Leave it empty to publish now. A time that has passed publishes now." />
+            {brief.publish_at && (
+              <>
+                {" "}
+                <T text="The sender asked for" /> {new Date(brief.publish_at).toLocaleString()}.
+              </>
+            )}
+          </Form.Text>
+        </Form.Group>
       )}
       {briefActions(brief).includes("refuse") && (
         <Form.Group className="mb-3" controlId={`marketing-reason-${brief.id}`}>
