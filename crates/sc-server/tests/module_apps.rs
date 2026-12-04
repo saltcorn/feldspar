@@ -117,7 +117,10 @@ async fn built(modules: &ModuleServices, admin: &Principal) -> Json {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines, reason = "one module's applications, read, written and built")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one module's applications, read, written and built"
+)]
 async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Result<()> {
     if !have_npm() {
         eprintln!("skipping: npm is not on the PATH");
@@ -169,7 +172,8 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
     let mut framework = FrameworkRef::new("react");
     framework.config.insert("store".to_owned(), json!("apps"));
     framework.config.insert("project".to_owned(), json!("crm"));
-    let mut app = Application::new("CRM", "crm", framework).with_api(ApiConfig::new("rest", "/api"));
+    let mut app =
+        Application::new("CRM", "crm", framework).with_api(ApiConfig::new("rest", "/api"));
     app.file_stores = vec![FileStoreId("apps".to_owned())];
     app.attributes
         .insert("constructor_provider".to_owned(), json!("house"));
@@ -186,7 +190,8 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
     let admin =
         sc_auth::create_user(&catalog, "admin@example.com", "hunter2pass", Role::ADMIN).await?;
     sc_auth::save_role(&catalog, &sc_auth::RoleDef::new(Role::of(80), "user")).await?;
-    let user = sc_auth::create_user(&catalog, "user@example.com", "hunter2pass", Role::of(80)).await?;
+    let user =
+        sc_auth::create_user(&catalog, "user@example.com", "hunter2pass", Role::of(80)).await?;
     let as_admin = sc_access::principal_of(Some(&admin));
     let as_user = sc_access::principal_of(Some(&user));
 
@@ -200,7 +205,10 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
         )
         .await?;
     let refused = call(&modules, &as_admin, "GET", "/apps/crm", json!({})).await;
-    assert!(error_of(&refused).contains("not been allowed"), "{refused:?}");
+    assert!(
+        error_of(&refused).contains("not been allowed"),
+        "{refused:?}"
+    );
 
     // Its application settings, as the form shows them; the one that is not a
     // setting is an issue on the card.
@@ -247,7 +255,10 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
         [("notes", "application", "/ui.js")]
     );
     assert!(
-        loaded.issues.iter().any(|i| i.contains("\"lost\"") && i.contains("/missing.js")),
+        loaded
+            .issues
+            .iter()
+            .any(|i| i.contains("\"lost\"") && i.contains("/missing.js")),
         "{:?}",
         loaded.issues
     );
@@ -284,9 +295,19 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
     assert_eq!(status, 200, "{read}");
     assert_eq!(read["id"], json!(app.id.0.to_string()));
     assert_eq!(read["framework"], json!("react"));
-    assert_eq!(read["builder_agent"], json!(sc_app::builder_agent_name(&app)));
+    assert_eq!(
+        read["builder_agent"],
+        json!(sc_app::builder_agent_name(&app))
+    );
     assert_eq!(read["settings"]["constructor_provider"], json!("house"));
-    let (_, by_id) = call(&modules, &as_admin, "GET", &format!("/apps/{}", app.id.0), json!({})).await;
+    let (_, by_id) = call(
+        &modules,
+        &as_admin,
+        "GET",
+        &format!("/apps/{}", app.id.0),
+        json!({}),
+    )
+    .await;
     assert_eq!(by_id["subdomain"], json!("crm"));
     let (_, list) = call(&modules, &as_admin, "GET", "/apps", json!({})).await;
     assert_eq!(list.as_array().map(Vec::len), Some(1));
@@ -309,12 +330,18 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
         json!({ "path": "a.txt", "content": "x" }),
     )
     .await;
-    assert!(error_of(&refused).contains("not change their projects"), "{refused:?}");
+    assert!(
+        error_of(&refused).contains("not change their projects"),
+        "{refused:?}"
+    );
     let refused = call(&modules, &as_admin, "POST", "/apps/crm/build", json!({})).await;
     assert!(error_of(&refused).contains("not build them"), "{refused:?}");
     // Only an administrator's call.
     let refused = call(&modules, &as_user, "GET", "/apps/crm", json!({})).await;
-    assert!(error_of(&refused).contains("only an administrator"), "{refused:?}");
+    assert!(
+        error_of(&refused).contains("only an administrator"),
+        "{refused:?}"
+    );
     // `set_setting`: the module's own settings only, and `null` clears one.
     let (status, set) = call(
         &modules,
@@ -336,7 +363,10 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
         json!({ "name": "constructor_provider", "value": "other" }),
     )
     .await;
-    assert!(error_of(&refused).contains("not one of module"), "{refused:?}");
+    assert!(
+        error_of(&refused).contains("not one of module"),
+        "{refused:?}"
+    );
     let (_, cleared) = call(
         &modules,
         &as_admin,
@@ -345,7 +375,10 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
         json!({ "name": "notes_agent", "value": null }),
     )
     .await;
-    assert!(cleared["settings"].get("notes_agent").is_none(), "{cleared}");
+    assert!(
+        cleared["settings"].get("notes_agent").is_none(),
+        "{cleared}"
+    );
 
     // `build`: the project's files, inside it only.
     module.permissions.apps = Some(AppsGrant::Build);
@@ -392,7 +425,10 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
         json!({ "path": "../other/secret" }),
     )
     .await;
-    assert!(error_of(&refused).contains("leaves the application's project"), "{refused:?}");
+    assert!(
+        error_of(&refused).contains("leaves the application's project"),
+        "{refused:?}"
+    );
     let (_, removed) = call(
         &modules,
         &as_admin,

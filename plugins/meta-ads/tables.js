@@ -1,7 +1,10 @@
 // **The module's tables** (TODO-meta-ads MA2.1, the mirror of MA3.1, the history of MA4, the media
 // library of MA5, the change log of MA7.1, the results next to spend of MA8 and the rules and
-// summaries of MA9, and the changes asked through an agent of MA10), for admins only
-// until the client portal (MA11) gives a client's own people read rules on some of them.
+// summaries of MA9, the changes asked through an agent of MA10, and the client's people of MA11).
+// Every table is an admin's to read and write. The ones about a client's own ads also have a read
+// rule (MA11.2): the people `ma_client_users` names for the client read its rows, and nothing else,
+// in the client portal (MA11.3). A rule is the table's creation's: a table made before MA11 gets
+// none, and the README gives each rule for the admin to set.
 //
 // Money is as Meta gives it: budgets, limits and spend caps in the currency's minor unit (cents)
 // as integers, each beside its currency. Meta's ids are text: they are too long for a number in
@@ -12,6 +15,45 @@
 const { PLACEMENTS } = require("./checks.js");
 
 const ADMIN = { min_role_read: 1, min_role_write: 1 };
+
+/**
+ * The read rule of a table about a client's ads (MA11.2): a user `ma_client_users` names for the
+ * row's client reads it. `path` is the keys from the row to its client, each followed by Ⱶ
+ * (`clientⱵ`, `launchⱵclientⱵ`), and empty for the client itself. Writes stay an admin's.
+ */
+const membersOf = (path) => `_read && ${path}ma_client_usersↃclient.some(u => u.member === user.id)`;
+const CLIENT_READS = (path) => ({ ...ADMIN, ownership: membersOf(path) });
+
+/** The tables a client's people read, and the keys from each row to its client. */
+const CLIENT_TABLES = {
+  ma_clients: "",
+  ma_media: "clientⱵ",
+  ma_creatives: "accountⱵclientⱵ",
+  ma_ads: "accountⱵclientⱵ",
+  ma_daily: "clientⱵ",
+  ma_periods: "clientⱵ",
+  ma_landing_pages: "clientⱵ",
+  ma_launches: "clientⱵ",
+  ma_launch_adsets: "launchⱵclientⱵ",
+  ma_launch_ads: "launchⱵclientⱵ",
+  ma_alerts: "clientⱵ",
+};
+
+/** What a client's person does with a launch in the portal (`ma_launch_reviews.kind`), and what the
+ * launches service makes of it. */
+const REVIEW_KINDS = ["approve", "comment"];
+const REVIEW_STATES = ["new", "done", "refused"];
+
+/**
+ * `ma_launch_reviews`' rule: the client's people read the reviews of its launches, and add their
+ * own, an approval only with "may approve".
+ */
+const REVIEWS_RULE =
+  "launchⱵclientⱵma_client_usersↃclient.some(u => u.member === user.id && " +
+  '(_read || (_insert && by === user.id && (kind === "comment" || u.may_approve === true))))';
+
+/** `ma_client_users`' rule: a person reads their own rows. */
+const CLIENT_USERS_RULE = "_read && member === user.id";
 
 const text = (name, label, description) => ({ name, type: "text", label, ...(description ? { description } : {}) });
 const time = (name, label, description) => ({ name, type: "timestamp", label, ...(description ? { description } : {}) });
@@ -153,8 +195,31 @@ const tables = [
       cents("daily_budget_limit", "Daily budget limit", "The largest daily budget of one campaign or ad set"),
       cents("target_cost_per_result", "Target cost per result", "What a result (a sale, a lead) should cost at most"),
       text("notes", "Notes"),
+      {
+        name: "client_approves", type: "bool", default: false, label: "Approves in the portal",
+        description: "Its people with \"may approve\" (Client users) approve its launches in the client portal, as an admin may",
+      },
     ],
+    ...CLIENT_READS(CLIENT_TABLES.ma_clients),
+  },
+  // The client's people (MA11.2), who read its rows in the client portal.
+  {
+    name: "ma_client_users",
+    label: "Client users",
+    description:
+      "Who reads a client's ads, results and launches in the client portal: each a user of the instance (give them a role below admin), " +
+      "and for one client. With \"may approve\", they approve its launches there when the client approves in the portal.",
+    fields: [
+      { name: "member", references: "users", required: true, label: "User" },
+      { name: "client", references: "ma_clients", required: true, label: "Client" },
+      text("email", "Email", "The user's, as the change log names an approval"),
+      { name: "may_approve", type: "bool", required: true, default: false, label: "May approve", description: "Approves the client's launches in the portal" },
+      text("notes", "Notes"),
+    ],
+    unique: [["member", "client"]],
+    indexes: [["client"]],
     ...ADMIN,
+    ownership: CLIENT_USERS_RULE,
   },
   {
     name: "ma_connections",
@@ -313,7 +378,7 @@ const tables = [
       text("notes", "Notes"),
     ],
     indexes: [["client"], ["md5"], ["source", "source_id"]],
-    ...ADMIN,
+    ...CLIENT_READS(CLIENT_TABLES.ma_media),
   },
   {
     name: "ma_media_uploads",
@@ -390,7 +455,7 @@ const tables = [
       ...MIRROR_END,
     ],
     indexes: [["account"]],
-    ...ADMIN,
+    ...CLIENT_READS(CLIENT_TABLES.ma_creatives),
   },
   {
     name: "ma_creative_media",
@@ -432,7 +497,7 @@ const tables = [
       ...MIRROR_END,
     ],
     indexes: [["account"], ["adset"], ["campaign"], ["creative"]],
-    ...ADMIN,
+    ...CLIENT_READS(CLIENT_TABLES.ma_ads),
   },
   // The performance history (MA4): what each ad cost and did, by day, kept for longer than Meta
   // keeps it. Written by the sync service; a day read again replaces its row.
@@ -508,7 +573,7 @@ const tables = [
     ],
     unique: [["ad_meta_id", "day"]],
     indexes: [["day"], ["client", "day"], ["account", "day"], ["campaign_meta_id", "day"], ["in_mirror"]],
-    ...ADMIN,
+    ...CLIENT_READS(CLIENT_TABLES.ma_daily),
   },
   {
     name: "ma_daily_days",
@@ -562,7 +627,7 @@ const tables = [
     ],
     unique: [["period", "starts", "group_key"]],
     indexes: [["client", "period", "starts"], ["level", "period", "starts"], ["meta_id"]],
-    ...ADMIN,
+    ...CLIENT_READS(CLIENT_TABLES.ma_periods),
   },
   {
     name: "ma_landing_pages",
@@ -592,7 +657,7 @@ const tables = [
       time("checked_at", "Checked"),
     ],
     indexes: [["client"], ["brief"]],
-    ...ADMIN,
+    ...CLIENT_READS(CLIENT_TABLES.ma_landing_pages),
   },
   // Launches (MA6): a campaign, its ad sets and its ads as a draft in the module's tables, checked
   // by the module (the client's limits, the brief's landing page) and by Meta (`validate_only`)
@@ -625,7 +690,7 @@ const tables = [
       { name: "meta_problems", type: "json", label: "Meta's objections", description: "What Meta said about the campaign at the last check" },
       { name: "approved_by", references: "users", label: "Approved by" },
       time("approved_at", "Approved"),
-      text("approved_by_email", "Approver", "The email of the admin who approved it, as the change log names them"),
+      text("approved_by_email", "Approver", "The email of the admin, or the client's person in the portal, who approved it, as the change log names them"),
       text("approved_version", "Approved version", "A fingerprint of what was approved: a change after it sends the launch back to draft"),
       // Publishing (MA7.3) and turning on (MA7.4).
       text("meta_id", "Campaign id", "Meta's id of its campaign, once made"),
@@ -638,9 +703,10 @@ const tables = [
       time("turned_on_at", "Turned on"),
       text("refused", "Refused ads", "Its ads Meta's review refused, and why (MA7.6)"),
       text("notes", "Notes"),
+      text("version", "Version", "A fingerprint of the launch as the module last checked it, which an approval in the portal names"),
     ],
     indexes: [["client"], ["account"], ["status"]],
-    ...ADMIN,
+    ...CLIENT_READS(CLIENT_TABLES.ma_launches),
   },
   {
     name: "ma_launch_adsets",
@@ -671,7 +737,7 @@ const tables = [
       text("published_version", "Published version", "A fingerprint of its targeting and goal as made at Meta"),
     ],
     indexes: [["launch"]],
-    ...ADMIN,
+    ...CLIENT_READS(CLIENT_TABLES.ma_launch_adsets),
   },
   {
     name: "ma_launch_ads",
@@ -703,7 +769,30 @@ const tables = [
       text("refused_because", "Why refused", "Meta's reasons, when its review refused the ad"),
     ],
     indexes: [["launch"], ["adset"]],
+    ...CLIENT_READS(CLIENT_TABLES.ma_launch_ads),
+  },
+  // What a client's people do with a launch in the portal (MA11.3).
+  {
+    name: "ma_launch_reviews",
+    label: "Launch reviews",
+    description:
+      "An approval or a comment on a launch by one of its client's people, in the client portal. The launches service approves the launch for an " +
+      "approval, when the client approves in the portal and the person may approve, and the launch is as it was shown to them.",
+    fields: [
+      { name: "launch", references: "ma_launches", required: true, label: "Launch" },
+      { name: "kind", type: "text", required: true, label: "Kind", description: REVIEW_KINDS.join(", ") },
+      text("text", "Comment"),
+      text("version", "Version", "The launch's version as it was shown; an approval of another version is refused"),
+      { name: "by", references: "users", required: true, label: "By" },
+      time("at", "At"),
+      { name: "status", type: "text", default: "new", label: "Status", description: REVIEW_STATES.join(", ") },
+      text("problem", "Problem", "Why an approval was refused"),
+      text("by_email", "By (email)", "Filled by the launches service"),
+      time("done_at", "Done"),
+    ],
+    indexes: [["launch"], ["status"]],
     ...ADMIN,
+    ownership: REVIEWS_RULE,
   },
   {
     name: "ma_targeting_searches",
@@ -833,8 +922,8 @@ const tables = [
       text("notified", "Email", "sent, or why it was not"),
     ],
     indexes: [["kind", "object"], ["client"], ["notified_at"]],
-    ...ADMIN,
+    ...CLIENT_READS(CLIENT_TABLES.ma_alerts),
   },
 ];
 
-module.exports = { OBJECTIVES, SPECIAL_AD_CATEGORIES, LAUNCH_STATES, REQUEST_KINDS, REQUEST_STATES, MAX_TEXTS, MAX_MEDIA, ASSET_KINDS, BREAKDOWNS, EVENTS, MEDIA_STORE, MEDIA_FOLDER, THUMBNAIL_FOLDER, UPLOAD_STATES, tables };
+module.exports = { CLIENT_TABLES, REVIEW_KINDS, REVIEW_STATES, membersOf, OBJECTIVES, SPECIAL_AD_CATEGORIES, LAUNCH_STATES, REQUEST_KINDS, REQUEST_STATES, MAX_TEXTS, MAX_MEDIA, ASSET_KINDS, BREAKDOWNS, EVENTS, MEDIA_STORE, MEDIA_FOLDER, THUMBNAIL_FOLDER, UPLOAD_STATES, tables };

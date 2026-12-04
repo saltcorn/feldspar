@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use sc_db::Row;
 use sc_error::{Error, Result};
-use sc_expr::{AggUse, Analysis, INVERSE, ModelCall, ModuleArg, ModuleCall, SchemaShape};
+use sc_expr::{AggUse, Analysis, ModelCall, ModuleArg, ModuleCall, SchemaShape};
 use sc_query::{Expr, Projection, Select, Source, Value};
 use sc_types::{value_from_json, value_to_script_json};
 use serde_json::{Map, Value as Json};
@@ -77,7 +77,7 @@ pub async fn prefetch_bindings(
     // I/O, so prefetch each relation's child rows and bind them under the
     // relation identifier (`childↃkey`) — the array the prelude aggregates.
     for agg in &analysis.agg_uses {
-        let ident = format!("{}{}{}", agg.child_table, INVERSE, agg.key_field);
+        let ident = agg.relation_ident();
         if !values.contains_key(&ident) {
             let rows = resolve_agg_relation(cat, shape, agg, values).await?;
             values.insert(ident, rows);
@@ -225,14 +225,18 @@ async fn resolve_agg_relation(
     values: &BTreeMap<String, Value>,
 ) -> Result<Value> {
     let empty = Value::Json(Json::Array(Vec::new()));
-    // The parent column the child key references (the correlation target).
-    let Some(parent_field) = shape
-        .tables
-        .get(&agg.child_table)
-        .and_then(|t| t.fields.get(&agg.key_field))
-        .and_then(|f| f.key.as_ref())
-        .map(|k| k.target_field.clone())
-    else {
+    // The parent column the child key references (the correlation target), or,
+    // for a relation anchored at another row, the field or Ⱶ-path whose value
+    // it is compared with: bound already, as the analysis records it as a
+    // field or a join path (resolved above).
+    let Some(parent_field) = agg.anchor.clone().or_else(|| {
+        shape
+            .tables
+            .get(&agg.child_table)
+            .and_then(|t| t.fields.get(&agg.key_field))
+            .and_then(|f| f.key.as_ref())
+            .map(|k| k.target_field.clone())
+    }) else {
         return Ok(empty);
     };
     let parent_value = values.get(&parent_field).cloned().unwrap_or(Value::Null);

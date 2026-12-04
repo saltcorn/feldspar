@@ -123,7 +123,10 @@ fn error_of(answer: &(u16, Json)) -> String {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines, reason = "one module's agents, followed from grant to removal")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one module's agents, followed from grant to removal"
+)]
 async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Result<()> {
     if !have_npm() {
         eprintln!("skipping: npm is not on the PATH");
@@ -203,7 +206,10 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     modules.start_services().await;
     let helper = json!({ "name": "helper", "provider": "house", "system_prompt": "Help." });
     let refused = call(&modules, &as_admin, "POST", "/agents", helper.clone()).await;
-    assert!(error_of(&refused).contains("not been allowed"), "{refused:?}");
+    assert!(
+        error_of(&refused).contains("not been allowed"),
+        "{refused:?}"
+    );
 
     module.permissions.agents = Some(AgentGrant::Console);
     // The reload restarts the module's service with the grant.
@@ -211,7 +217,10 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
 
     // Only an administrator makes an agent.
     let refused = call(&modules, &as_staff, "POST", "/agents", helper.clone()).await;
-    assert!(error_of(&refused).contains("only an administrator"), "{refused:?}");
+    assert!(
+        error_of(&refused).contains("only an administrator"),
+        "{refused:?}"
+    );
     let (status, saved) = call(&modules, &as_admin, "POST", "/agents", helper).await;
     assert_eq!(status, 200, "{saved}");
     assert_eq!(saved["attributes"]["module"], json!("agent-runner-module"));
@@ -242,7 +251,10 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
         traits.clone(),
     )
     .await;
-    assert!(error_of(&refused).contains("only an administrator"), "{refused:?}");
+    assert!(
+        error_of(&refused).contains("only an administrator"),
+        "{refused:?}"
+    );
     let (status, added) = call(
         &modules,
         &as_admin,
@@ -252,7 +264,14 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     )
     .await;
     assert_eq!(status, 200, "{added}");
-    let (_, again) = call(&modules, &as_admin, "POST", "/agents/admins-own/traits", traits).await;
+    let (_, again) = call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/agents/admins-own/traits",
+        traits,
+    )
+    .await;
     assert_eq!(
         again["traits"],
         json!([{ "trait": "data_model", "config": {} }]),
@@ -323,11 +342,27 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     )
     .await;
     let theirs = theirs["id"].as_str().unwrap().to_owned();
-    let row = sc_agent::load_run(&catalog, run_id(&theirs)).await?.unwrap();
+    let row = sc_agent::load_run(&catalog, run_id(&theirs))
+        .await?
+        .unwrap();
     assert_eq!(row.attributes["module_authority"], json!("user"));
-    let (_, staff_run) = call(&modules, &as_admin, "GET", &format!("/runs/{theirs}"), json!({})).await;
+    let (_, staff_run) = call(
+        &modules,
+        &as_admin,
+        "GET",
+        &format!("/runs/{theirs}"),
+        json!({}),
+    )
+    .await;
     assert_eq!(staff_run["authority"], json!("user"));
-    let hidden = call(&modules, &as_staff, "GET", &format!("/runs/{first}"), json!({})).await;
+    let hidden = call(
+        &modules,
+        &as_staff,
+        "GET",
+        &format!("/runs/{first}"),
+        json!({}),
+    )
+    .await;
     assert!(error_of(&hidden).contains("started no run"), "{hidden:?}");
     model.gate.add_permits(1);
     let (_, read) = call(
@@ -382,7 +417,9 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     .await;
     assert_eq!(status, 200, "{behalf}");
     let behalf = behalf["id"].as_str().unwrap().to_owned();
-    let row = sc_agent::load_run(&catalog, run_id(&behalf)).await?.unwrap();
+    let row = sc_agent::load_run(&catalog, run_id(&behalf))
+        .await?
+        .unwrap();
     assert_eq!(row.user, Some(admin.id()));
     assert_eq!(row.attributes["module_authority"], json!("console"));
     model.gate.add_permits(1);
@@ -397,7 +434,9 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
     assert_eq!(read["answer"], json!("on behalf"), "{read}");
 
     // A run a restart left live is driven on by the service.
-    let agent = sc_agent::load_agent_by_name(&catalog, "helper").await?.unwrap();
+    let agent = sc_agent::load_agent_by_name(&catalog, "helper")
+        .await?
+        .unwrap();
     let mut left = sc_agent::Runner::new(
         &catalog,
         &agents.registry(),
@@ -412,7 +451,14 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
         .insert("module_authority".to_owned(), json!("console"));
     sc_agent::save_run(&catalog, &left).await?;
     let left = left.id.0.to_string();
-    let (_, stalled) = call(&modules, &as_admin, "GET", &format!("/runs/{left}"), json!({})).await;
+    let (_, stalled) = call(
+        &modules,
+        &as_admin,
+        "GET",
+        &format!("/runs/{left}"),
+        json!({}),
+    )
+    .await;
     assert_eq!(
         (stalled["live"].clone(), stalled["driven"].clone()),
         (json!(true), json!(false))
@@ -457,7 +503,14 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
         .insert("module_authority".to_owned(), json!("console"));
     sc_agent::save_run(&catalog, &stuck).await?;
     let stuck = stuck.id.0.to_string();
-    call(&modules, &as_admin, "POST", "/service", json!({ "op": "drive", "id": stuck })).await;
+    call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/service",
+        json!({ "op": "drive", "id": stuck }),
+    )
+    .await;
     let (_, read) = call(
         &modules,
         &as_admin,
@@ -472,7 +525,10 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
         "{read}"
     );
     assert!(
-        read["error"].as_str().unwrap_or_default().contains("no LLM provider `gone`"),
+        read["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no LLM provider `gone`"),
         "{read}"
     );
 
@@ -486,10 +542,30 @@ async fn a_module_makes_an_agent_and_starts_follows_and_stops_its_runs() -> Resu
         json!({ "name": "theirs", "system_prompt": "Mine now." }),
     )
     .await;
-    assert!(error_of(&refused).contains("not made by module"), "{refused:?}");
-    let refused = call(&modules, &as_admin, "POST", "/agents/theirs/delete", json!({})).await;
-    assert!(error_of(&refused).contains("not made by module"), "{refused:?}");
-    let (_, deleted) = call(&modules, &as_admin, "POST", "/agents/helper/delete", json!({})).await;
+    assert!(
+        error_of(&refused).contains("not made by module"),
+        "{refused:?}"
+    );
+    let refused = call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/agents/theirs/delete",
+        json!({}),
+    )
+    .await;
+    assert!(
+        error_of(&refused).contains("not made by module"),
+        "{refused:?}"
+    );
+    let (_, deleted) = call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/agents/helper/delete",
+        json!({}),
+    )
+    .await;
     assert_eq!(deleted["deleted"], json!(true));
 
     modules.stop_module_runs();

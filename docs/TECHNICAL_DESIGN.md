@@ -1723,6 +1723,14 @@ sharesↃdocument.some(s => s.shared_with === user.id && (_read || s.can_write))
 readingsↃsensor.maxBy("ts").temp
 ```
 
+A relation may also start from a row the formula's row reaches forward, by writing the Ⱶ-links
+before it: `clientⱵma_client_usersↃclient.some(u => u.user === user.id)` on a table with a
+`client` key is "a user of this row's client" (one link correlates on the row's own column,
+more on the Ⱶ-path's value; the child key must point at where the path ends). It is how a
+membership table grants the rows that point at what the members belong to (TODO-meta-ads
+MA11.2). A list read under a formula that does not translate fetches Ⱶ-values but not
+Ↄ-rows, so an aggregation in a read rule is used in a form that translates.
+
 Kept native: `filter`, `map`, `some`, `every`, `length`, `includes`, `join`. Invented:
 `sum`/`min`/`max`/`avg`/`distinct`, each taking an optional **selector** (a constant
 field-name string or an arrow over the child row), and the ordered pair `maxBy`/`minBy`

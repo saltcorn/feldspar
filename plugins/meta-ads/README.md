@@ -4,7 +4,7 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA10 of `TODO-meta-ads.md`) has its settings, the Marketing
+**Status: being built.** This version (MA11 of `TODO-meta-ads.md`) has its settings, the Marketing
 tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
 accounts, pages, Instagram accounts and datasets they reach, checked daily, a mirror of the
 campaigns, ad sets, ads and creatives of each client's ad accounts, the history of what each ad
@@ -18,8 +18,14 @@ the landing page it sends people to. Rules watch the ads and raise alerts (an ad
 of, a client spending too fast, a campaign spending nothing, a cost per result above the client's
 target, limited learning, a refused ad, a landing page that is not live), which are emailed to the
 agency with a weekly summary of each client. Agents can read all of it, draft launches for a person
-to approve, and, for an admin at the console, change what runs. What it will do next: give each
-client a portal of their own.
+to approve, and, for an admin at the console, change what runs. The agency works from its own
+screen, *Meta ads*, and each client's people see their own results, ads and launches in a client
+portal, an application the module writes and builds, where they comment on a launch and, when the
+client wants, approve it.
+
+This version's read rules need Feldspar with relations anchored at another row
+(`clientⱵma_client_usersↃclient`, see the CHANGELOG). An older one refuses the new tables' rules,
+and with them the whole of the module's table changes, and the card says why.
 
 This version needs Feldspar 0.1.8 or later, whose module file reads take `{ offset, length }`, so a
 film is read a part at a time.
@@ -605,9 +611,9 @@ named, and sent through the same trigger (`payload.kind` is `summary`, with `pay
 ## Agents
 
 The module gives agents three skills, each a trait on the agent's screen. A tool reads and writes
-the tables **as the run's caller**, so an agent can do no more than the person chatting with it,
-and since the module's tables are an admin's (until the client portal, MA11), that person is an
-admin. A connection's token comes back hidden to a caller, so no token ever reaches an agent.
+the tables **as the run's caller**, so an agent can do no more than the person chatting with it.
+The module's tables are written by admins only, and a client's people read only their client's rows
+(below), so in practice that person is an admin. A connection's token comes back hidden to a caller, so no token ever reaches an agent.
 
 | trait | tools | what it may do |
 |---|---|---|
@@ -641,6 +647,80 @@ for the agent that builds their page (`outside.js`).
 
 To give an agent these skills: on the agent's screen, add the traits. An agent for the agency's
 staff gets *read* and *draft*; the admin console's agent may also get *manage*.
+
+## The agency's screen
+
+The module's card opens **Meta ads** (`#/m/meta-ads/agency` in the admin), a screen of six tabs.
+It is a script the admin imports (`screen.js`, served by the route `/screen.js`), and every change
+it makes goes through the module's routes (`screens.js`) as the signed-in admin: only an admin is
+answered. Nothing on it calls Meta itself: what follows is the services' work, as for a change made
+in Data → Tables.
+
+- **Clients**: each client's limits, and whether its people approve in the portal; what the
+  connections found with no client yet, each given its client from a list; the connections, with
+  *Look again*. A connection is added, with its token, in Data → Tables → `ma_connections`: the
+  token is kept secret and never shown on the screen. A client's page has its people (below) and
+  its ad accounts, pages, Instagram accounts and datasets.
+- **Media**: the library, by client, with upload. A file goes to the admin's own upload route, in
+  the folder `media` of the store `meta-ads-media`, and then becomes a row the media service checks.
+  A file an ad uses is not removed.
+- **Launches**: the launch builder, a launch's campaign, ad sets and ads as forms, with its
+  problems, Meta's objections, the audience estimates and a link to each preview (Meta's previews
+  are frames of www.facebook.com, which the admin's page does not frame). *Check with Meta*,
+  *Approve* (as you) and *Turn on* (now, or at a time) are buttons. A search for Meta's interests and
+  locations answers what to copy into an ad set. An approved launch can be changed (it goes back to
+  draft); once at Meta, its campaign is changed by Meta id (the actions), and its ad sets and ads
+  are changed and added, and what Meta has is paused there rather than removed. The client's
+  comments and approvals are listed, with a box for the agency's own comment.
+- **Alerts**, with *Dismiss*, and **Changes at Meta**, the change log, newest first.
+- **Client portal**: writing the portal into an application, and building it (below).
+
+## The client's people and the portal
+
+**Who sees what.** A client's people are users of the instance with a role below admin (make a
+role such as `client` for them), each named for one client in **`ma_client_users`**, with *May
+approve* or not; add them on the client's page by email. Read rules on the tables about a client's
+ads let them read their own client's rows, and only those:
+
+| table | rule |
+|---|---|
+| `ma_clients` | `_read && ma_client_usersↃclient.some(u => u.member === user.id)` |
+| `ma_media`, `ma_daily`, `ma_periods`, `ma_landing_pages`, `ma_launches`, `ma_alerts` | `_read && clientⱵma_client_usersↃclient.some(u => u.member === user.id)` |
+| `ma_ads`, `ma_creatives` | `_read && accountⱵclientⱵma_client_usersↃclient.some(u => u.member === user.id)` |
+| `ma_launch_adsets`, `ma_launch_ads` | `_read && launchⱵclientⱵma_client_usersↃclient.some(u => u.member === user.id)` |
+| `ma_client_users` | `_read && member === user.id` |
+| `ma_launch_reviews` | `launchⱵclientⱵma_client_usersↃclient.some(u => u.member === user.id && (_read \|\| (_insert && by === user.id && (kind === "comment" \|\| u.may_approve === true))))` |
+
+Every other table (connections and their tokens, ad accounts, assets, the history, the change log,
+requests, rules) stays the admins'; an alert about a connection, which has no client, is nobody
+else's either. A rule is set when its table is made: **on an instance that had this module before
+MA11**, the old tables have none, so set each in Data → Tables → the table's settings → Ownership,
+as above. Until then a client's people read nothing of that table, which is the safe side.
+
+**Approving in the portal.** `ma_launch_reviews` is the one table a client's people write: a
+comment on one of their client's launches, or an approval, which its rule lets only a person who
+may approve add, as themselves. An approval names the launch's `version` it was shown, the
+fingerprint the launches service writes as it checks the launch. The service takes it when the
+client's *Approves in the portal* is set, the person still may, and the launch is still that version
+and has no error, and approves the launch as them (`approved_by_email` is *their email (in the
+portal)*, as the change log names them); it is then made at Meta paused, like an admin's approval,
+and turned on by an admin. Anything else is refused, and the review says why. An admin may still
+approve any launch.
+
+**The portal.** Make a React application for it (the instance's own, so its sign-in is the clients'
+people's), and give it the tables `ma_clients`, `ma_client_users`, `ma_periods`, `ma_ads`,
+`ma_creatives`, `ma_launches`, `ma_launch_ads`, `ma_landing_pages` and `ma_launch_reviews`. Switch on
+its content-security source **`meta-ads:previews`** (the module's `csp` suggestion: frames of
+`https://www.facebook.com`, pictures from `https://*.fbcdn.net`), which Meta's previews need. Then
+*Write the portal and build it* on the screen's last tab (the module's `apps: build` permission,
+granted on install). It writes `src/routes.tsx` (in place of the scaffold's) and `src/portal/`:
+results by week and month, Visits' count beside Meta's; the running ads with their text and a link
+to Meta's preview; the launches, with their ads, Meta's previews, comments, and *Approve* for a
+person who may; and the landing pages (`portal-project.js`). The pages read rows through the
+scaffold's generated hooks, as the signed-in person, so what they show is what the rules grant. The
+project is yours from then on, and the application's builder agent can change it. Writing again
+does not overwrite a file you changed (it is named, and kept) unless you tick *Write over files I
+changed*.
 
 ## The Graph API version
 
@@ -717,4 +797,9 @@ recorded mirror and history, the emails and the summaries) against the in-memory
 the agent skills' tools as an admin and as other users, with the launches service run while a tool
 waits. That the server refuses the manage skill to any run but an administrator's at the console is
 the server's own (its `admin_only`), tested in Feldspar; here the skill's flags and the tools' own
-refusal are.
+refusal are. `test/portal.test.mjs` checks that each read rule reaches the client through the
+table's own keys and that nothing else is readable, and the launches service's taking of the
+portal's comments and approvals. That a rule grants a client's people their client's rows and
+nobody else's is the formula language's, tested in Feldspar with rules of the same shape.
+`test/screens.test.mjs` calls the screen's routes as an admin and as others, and writes the portal
+into a fake application.

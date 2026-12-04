@@ -4,8 +4,9 @@
 // - **Approving** (`approve`, the action Approve launch). Only an admin, as themselves: the launch
 //   is reviewed again, and one with an error or held by its brief is refused. What was approved is
 //   kept as a fingerprint (`approved_version`); a change after it sends the launch back to draft
-//   (`reviewLaunch`). Approval is never a tool of an agent (decision 10); the client approving in
-//   the portal is MA11.
+//   (`reviewLaunch`). Approval is never a tool of an agent (decision 10). A client that approves in
+//   the portal (MA11) has its people with "may approve" approve as well (`approveAs`, from
+//   `portal.js`).
 // - **Publishing** (`publishLaunch`, by the service `launches`): the media at the ad account first
 //   (MA5), then the campaign, the ad sets, and each ad's creative and ad, in that order, **all
 //   paused**. Each Meta id is written on its row as soon as Meta answers, so a publish that stops
@@ -104,10 +105,21 @@ async function setStatus(metaId, status, before, cfg, opts) {
 async function approve(db, settings, launchId, user, now = Date.now()) {
   const admin = adminOf(user);
   if (!admin) throw new Error("Only an admin approves a launch, as themselves: run the action as a signed-in admin");
+  return await approveAs(db, settings, launchId, admin, now);
+}
+
+/**
+ * Approve a launch as `approver` (`{ id, email }`): an admin (`approve`), or a client's person in
+ * the portal (`portal.js`), who names the `version` they were shown, so a launch changed since is
+ * refused rather than approved unseen.
+ */
+async function approveAs(db, settings, launchId, approver, now = Date.now(), version = null) {
+  const admin = approver;
   const launch = await db.ma_launches.where({ id: Number(launchId) }).first();
   if (!launch) throw new Error(`There is no launch ${launchId}`);
   if (!["draft", "failed", "published", "live"].includes(launch.status)) throw new Error(`The launch is ${launch.status}: there is nothing to approve`);
   const reviewed = await launches.reviewLaunch(db, settings, launch, now);
+  if (version !== null && reviewed.version !== version) throw new Error("The launch has changed since it was shown: look at it again");
   const errors = reviewed.problems.filter((p) => p.severity === "error");
   if (errors.length) throw new Error(`The launch cannot be approved: ${errors.map((e) => e.message).join("; ")}`);
   if (reviewed.held) throw new Error(`The launch cannot be approved yet: ${reviewed.held}`);
@@ -388,4 +400,4 @@ async function watchReview(db, launch, now) {
   if ((launch.refused || null) !== summary) await db.ma_launches.where({ id: launch.id }).update({ refused: summary });
 }
 
-module.exports = { ADMIN_ROLE, adminOf, keys, made, findByName, approve, toPublish, publishLaunch, adParams, requestTurnOn, turnOn, watchReview };
+module.exports = { ADMIN_ROLE, adminOf, keys, made, findByName, approve, approveAs, toPublish, publishLaunch, adParams, requestTurnOn, turnOn, watchReview };

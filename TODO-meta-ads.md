@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA10 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance, agents); MA11 next.**
+**Status: MA0–MA11 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance, agents, the agency's screen and the client portal); MA12 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -407,18 +407,49 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA11 — The agency's screens and the client portal
 
-- [ ] MA11.1 Admin screens (§15.1l): clients and their accounts; the media library with upload;
+- [x] MA11.1 Admin screens (§15.1l): clients and their accounts; the media library with upload;
   the launch builder with previews and "Check with Meta"; alerts; the change log.
-- [ ] MA11.2 Ownership: `ma_client_users` (user, client, may approve). The tables a client may see
+  One admin screen, *Meta ads*, opened from the card: `screen.js`, plain DOM served as an ES module
+  by the route `/screen.js` (no build step), over JSON routes for admins only (`screens.js`), as the
+  admin. Clients (with what the connections found given a client, and *Look again*; a connection
+  and its token are still added in Data → Tables), media (a file goes to the admin's own upload
+  route, then becomes a row), the launch builder (forms, problems, Meta's objections, preview links,
+  targeting searches, Check with Meta, Approve, Turn on, the portal's reviews), alerts, the change
+  log, and the portal. Saving a launch's parts moved from `agents.js` to `drafts.js`, shared: an
+  agent changes drafts only; a person also an approved launch, and a published one's ad sets and
+  ads. Previews are links: the admin's page does not frame www.facebook.com. How it looks in a
+  browser is a hand check.
+- [x] MA11.2 Ownership: `ma_client_users` (user, client, may approve). The tables a client may see
   (`ma_clients`, `ma_launches` and their ads, `ma_daily`, `ma_alerts`, `ma_media`) get read rules
   through it, so a client's users see only their client's rows; nothing else is readable by them.
-- [ ] MA11.3 The portal: the module writes a starting project (React) into an application an admin
+  The rules needed one core change, in its own CHANGELOG entry: an Ↄ-relation anchored at the row a
+  key leads to (`clientⱵma_client_usersↃclient`). Also `ma_periods`, `ma_landing_pages`, `ma_ads`,
+  `ma_creatives` and the launch's ad sets, for the portal. The user field is `member` (a field
+  `user` would be confused with the caller). A rule is the table's creation's: tables made before
+  MA11 get none, and the README gives each for the admin to set.
+- [x] MA11.3 The portal: the module writes a starting project (React) into an application an admin
   made, with the `apps: build` permission. It shows spend and results by week and month, the running
   ads with their previews, the launches waiting for the client's approval with Approve and Comment, and
   the landing pages. The agency's coding agent changes it from there.
-- [ ] MA11.4 Content security: a `csp` suggestion for Meta's preview frames, which the portal switches on.
-- [ ] MA11.5 Tests: a client user reads only their client's rows; approval in the portal requires
+  `portal-project.js`: `src/routes.tsx` and `src/portal/`, over the scaffold's generated hooks; a
+  file the agency changed is kept unless written over. Approve and Comment are rows of the new
+  `ma_launch_reviews`, which the launches service takes (`portal.js`): an approval when the client's
+  new *Approves in the portal* is set, the person may approve, and the launch is the version shown
+  (`ma_launches.version`); it approves as that person (`publish.approveAs`). The running ads link to
+  Meta's preview; a launch's ads show Meta's preview frames.
+- [x] MA11.4 Content security: a `csp` suggestion for Meta's preview frames, which the portal switches on.
+  `previews`: `frame-src https://www.facebook.com`, `img-src https://*.fbcdn.net`. The admin switches
+  it on in the application's settings (a module cannot set an application's `csp_sources`); the
+  screen's Portal tab says so.
+- [x] MA11.5 Tests: a client user reads only their client's rows; approval in the portal requires
   "may approve"; the portal project builds.
+  `test/portal.test.mjs` and `test/screens.test.mjs`; in core, the anchored relation on reads,
+  writes and RLS (`ownership_enforcement.rs`, `rls_policies.rs`). Once by hand in the real server
+  (a scratch test, not kept): the module's rules install and validate, each client's person reads
+  only their client's clients, launches, ad sets, ads, mirrored ads and alerts, an approval of
+  another client's launch, by a person who may not approve, or in another's name is refused, a
+  comment is not, and the portal, written into a scaffolded React application by the route, builds
+  with the real npm (`tsc --noEmit && vite build`).
 
 # MA12 — Documentation
 

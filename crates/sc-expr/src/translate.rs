@@ -60,7 +60,7 @@ use crate::analyze::{Ambient, GLOBALS, JOIN, OpFlag};
 use crate::ast::{Ast, BinaryOp, MemberProp, UnaryOp};
 use crate::formula::Formula;
 use crate::shape::SchemaShape;
-use crate::subquery::{AggFunc, AggregateSpec, correlated_aggregate, correlation};
+use crate::subquery::{AggFunc, AggregateSpec, correlated_aggregate, correlation, correlation_to};
 
 /// The GUC that carries the logged-in user as a JSON object in
 /// [`UserEnv::Guc`] mode. Phase 6 issues `SET LOCAL sc.user = '<json>'` per
@@ -1350,7 +1350,7 @@ impl<'a> Translator<'a> {
                 let needle = self.value(x)?;
                 let sub = Select::from(Source::table_as(rel.child_table.clone(), alias.clone()))
                     .columns(vec![Projection::expr(value)])
-                    .filter(self.correlated(&rel, &alias, extra));
+                    .filter(self.correlated(&rel, &alias, extra)?);
                 Ok(QExpr::In {
                     e: Box::new(needle),
                     set: InSet::Subquery(Box::new(sub)),
@@ -1388,7 +1388,7 @@ impl<'a> Translator<'a> {
     /// Build one correlated aggregate over `rel` through the shared builder,
     /// correlated to the table this formula is written on.
     fn agg(
-        &self,
+        &mut self,
         rel: &Relation,
         alias: &str,
         func: AggFunc,
@@ -1396,11 +1396,13 @@ impl<'a> Translator<'a> {
         value: Option<QExpr>,
         filter: Option<QExpr>,
     ) -> Result<QExpr, TranslateError> {
+        let parent_value = self.anchor_value(rel)?;
         correlated_aggregate(AggregateSpec {
             child_table: rel.child_table.clone(),
             key_field: rel.key_field.clone(),
             parent: self.root.to_string(),
             parent_field: rel.parent_field.clone(),
+            parent_value,
             alias: alias.to_string(),
             func,
             distinct,
@@ -1410,14 +1412,32 @@ impl<'a> Translator<'a> {
         .map_err(TranslateError::Error)
     }
 
+    /// What an anchored relation's child key is compared with when it is not a
+    /// column of the formula's row: the Ⱶ-path's value (`launchⱵclient`).
+    /// `None` when the correlation is a column (`parent_field`).
+    fn anchor_value(&mut self, rel: &Relation) -> Result<Option<QExpr>, TranslateError> {
+        match &rel.anchor {
+            Some(anchor) if anchor.contains(JOIN) => Ok(Some(self.join_value(anchor)?)),
+            _ => Ok(None),
+        }
+    }
+
     /// The `WHERE` for a child subquery the builder does not build: the
     /// correlation, plus whatever else constrains the child rows.
-    fn correlated(&self, rel: &Relation, alias: &str, filter: Option<QExpr>) -> QExpr {
-        let corr = correlation(alias, &rel.key_field, self.root, &rel.parent_field);
-        match filter {
+    fn correlated(
+        &mut self,
+        rel: &Relation,
+        alias: &str,
+        filter: Option<QExpr>,
+    ) -> Result<QExpr, TranslateError> {
+        let corr = match self.anchor_value(rel)? {
+            Some(value) => correlation_to(alias, &rel.key_field, value),
+            None => correlation(alias, &rel.key_field, self.root, &rel.parent_field),
+        };
+        Ok(match filter {
             Some(p) => corr.and(p),
             None => corr,
-        }
+        })
     }
 
     /// `avg`/`min`/`max`: a bare aggregate (empty → SQL NULL, matching the
@@ -1461,7 +1481,7 @@ impl<'a> Translator<'a> {
         };
         // Ignore rows with a null key, as every other aggregate does.
         let filter = self
-            .correlated(rel, alias, filter)
+            .correlated(rel, alias, filter)?
             .and(QExpr::unary(QUnOp::IsNotNull, key.clone()));
         let desc = matches!(chain.terminal, Terminal::MaxBy(_));
         let ob = |e: QExpr| {
@@ -2671,6 +2691,110 @@ mod tests {
         );
     }
 
+    /// The SQL of `src` as a read rule on `table` of [`client_shape`].
+    fn client_where_sql(src: &str, table: &str) -> String {
+        let formula = Formula::parse(src).unwrap();
+        let env = inline_user(&[("id", Value::Int(7))]);
+        let pred = translate(
+            &formula,
+            Operation::Read,
+            &Env::new(&env),
+            &client_shape(),
+            table,
+        )
+        .unwrap();
+        let stmt: Statement = Select::from(Source::table(table)).filter(pred).into();
+        let (sql, _) = Pg.render(&stmt).unwrap();
+        sql.split_once(" WHERE ").unwrap().1.to_string()
+    }
+
+    /// clients(id); client_users(id, user, client→clients.id);
+    /// launches(id, client→clients.id); ads(id, launch→launches.id).
+    fn client_shape() -> SchemaShape {
+        SchemaShape::new()
+            .table("clients", TableShape::new().primary_key("id").field("id"))
+            .table(
+                "client_users",
+                TableShape::new()
+                    .primary_key("id")
+                    .field("id")
+                    .field("user")
+                    .key_field("client", "clients", "id"),
+            )
+            .table(
+                "launches",
+                TableShape::new()
+                    .primary_key("id")
+                    .field("id")
+                    .key_field("client", "clients", "id"),
+            )
+            .table(
+                "ads",
+                TableShape::new()
+                    .primary_key("id")
+                    .field("id")
+                    .key_field("launch", "launches", "id"),
+            )
+            .user_fields(["id", "role"])
+    }
+
+    #[test]
+    fn an_anchored_relation_correlates_on_the_key_that_leads_to_its_row() {
+        // One link: the row's own column.
+        assert_eq!(
+            client_where_sql(
+                "clientⱵclient_usersↃclient.some(u => u.user === user.id)",
+                "launches"
+            ),
+            "((SELECT count(*) FROM \"client_users\" AS \"_fd_a1\" \
+             WHERE ((\"_fd_a1\".\"client\" = \"launches\".\"client\") AND \
+             (\"_fd_a1\".\"user\" IS NOT DISTINCT FROM $1))) > $2)"
+        );
+        // Two links: the Ⱶ-path's value.
+        assert_eq!(
+            client_where_sql(
+                "launchⱵclientⱵclient_usersↃclient.some(u => u.user === user.id)",
+                "ads"
+            ),
+            "((SELECT count(*) FROM \"client_users\" AS \"_fd_a1\" \
+             WHERE ((\"_fd_a1\".\"client\" = (SELECT \"_fd_j2\".\"client\" FROM \"launches\" AS \"_fd_j2\" \
+             WHERE (\"_fd_j2\".\"id\" = \"ads\".\"launch\"))) AND \
+             (\"_fd_a1\".\"user\" IS NOT DISTINCT FROM $1))) > $2)"
+        );
+        // The same rule on the row itself is today's relation.
+        assert_eq!(
+            client_where_sql(
+                "client_usersↃclient.some(u => u.user === user.id)",
+                "clients"
+            ),
+            "((SELECT count(*) FROM \"client_users\" AS \"_fd_a1\" \
+             WHERE ((\"_fd_a1\".\"client\" = \"clients\".\"id\") AND \
+             (\"_fd_a1\".\"user\" IS NOT DISTINCT FROM $1))) > $2)"
+        );
+    }
+
+    #[test]
+    fn an_anchored_relation_in_an_ordered_pick_and_a_membership_correlates_the_same() {
+        let sql = client_where_sql(
+            "launchⱵclientⱵclient_usersↃclient.map(u => u.user).includes(user.id)",
+            "ads",
+        );
+        assert!(
+            sql.contains(
+                "WHERE (\"_fd_a1\".\"client\" = (SELECT \"_fd_j2\".\"client\" FROM \"launches\""
+            ),
+            "{sql}"
+        );
+        let sql = client_where_sql(
+            "clientⱵclient_usersↃclient.maxBy(\"id\").user === user.id",
+            "launches",
+        );
+        assert!(
+            sql.contains("(\"_fd_a1\".\"client\" = \"launches\".\"client\")"),
+            "{sql}"
+        );
+    }
+
     #[test]
     fn aggregation_sum_coalesces_and_takes_a_selector() {
         let (sql, binds) = where_sql(
@@ -2839,6 +2963,7 @@ mod tests {
             key_field: "book".into(),
             parent: "books".into(),
             parent_field: "id".into(),
+            parent_value: None,
             alias: "_fd_a1".into(),
             func,
             distinct: false,

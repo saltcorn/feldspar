@@ -36,6 +36,8 @@ const requests = require("./requests.js");
 const { outside, outsideAll, answer } = require("./outside.js");
 const { OBJECTIVES, SPECIAL_AD_CATEGORIES, MAX_TEXTS, MAX_MEDIA } = require("./tables.js");
 const { PLACEMENTS } = require("./checks.js");
+const drafts = require("./drafts.js");
+const { clientOf, accountsOf, launchOf, LAUNCH_FIELDS, ADSET_FIELDS, AD_FIELDS } = drafts;
 
 const ROWS = 1000;
 /** The most rows of a list a tool answers with. */
@@ -50,42 +52,6 @@ const ENDED = new Set(["ARCHIVED", "DELETED"]);
 //
 // Finding things
 //
-
-/** A client, by id or name (any case). Throws naming the clients when there is none. */
-async function clientOf(db, ref) {
-  if (!has(ref)) throw new Error("Say which client: its id or name");
-  const all = await db.ma_clients.orderBy("name").limit(ROWS).rows();
-  const want = String(ref).trim().toLowerCase();
-  const found = all.find((c) => String(c.id) === want) || all.find((c) => String(c.name).toLowerCase() === want);
-  if (!found) throw new Error(`There is no client ${JSON.stringify(ref)}. The clients are: ${all.map((c) => `${c.name} (${c.id})`).join(", ") || "none"}`);
-  return found;
-}
-
-const accountsOf = async (db, clientId) => await db.ma_accounts.where({ client: clientId }).orderBy("name").limit(ROWS).rows();
-
-async function launchOf(db, id) {
-  if (!has(id) || !Number.isInteger(Number(id))) throw new Error("Say which launch, by its id");
-  const launch = await db.ma_launches.where({ id: Number(id) }).first();
-  if (!launch) throw new Error(`There is no launch ${id}`);
-  return launch;
-}
-
-/** The ad account of a client, by id or Meta id; its only one when not named. */
-async function accountFor(db, client, ref) {
-  const accounts = await accountsOf(db, client.id);
-  if (!has(ref)) {
-    if (accounts.length === 1) return accounts[0];
-    throw new Error(
-      accounts.length
-        ? `${client.name} has ${accounts.length} ad accounts: say which, by id (${accounts.map((a) => a.id).join(", ")})`
-        : `${client.name} has no ad account: an admin gives the client one of the ad accounts the connections reach`,
-    );
-  }
-  const want = String(ref).replace(/^act_/, "");
-  const found = accounts.find((a) => String(a.id) === want || String(a.meta_id) === want);
-  if (!found) throw new Error(`The ad account ${ref} is not ${client.name}'s`);
-  return found;
-}
 
 //
 // What a tool answers
@@ -392,159 +358,27 @@ async function readLaunches(db, args, now) {
 // Drafting (MA10.2)
 //
 
-/** What an agent may set on each part of a launch; anything else is refused by name. */
-const LAUNCH_FIELDS = ["name", "client", "account", "objective", "special_ad_categories", "budget_level", "daily_budget", "lifetime_budget", "bid_strategy", "start_time", "end_time", "notes"];
-const ADSET_FIELDS = [
-  "name", "locations", "age_min", "age_max", "genders", "interests", "advantage_audience", "placements", "optimization_goal", "dataset",
-  "conversion_event", "daily_budget", "lifetime_budget", "bid_strategy", "bid_amount",
-];
-const AD_FIELDS = ["adset", "name", "media", "primary_texts", "headlines", "descriptions", "call_to_action", "page", "instagram", "brief"];
-
-/** The values of `fields` in `args`, refusing any other argument but `keys`. */
-function valuesOf(args, fields, keys) {
-  const values = {};
-  for (const [k, v] of Object.entries(args || {})) {
-    if (keys.includes(k)) continue;
-    if (!fields.includes(k)) {
-      throw new Error(`${k} is not something an agent sets. It may set: ${fields.join(", ")}. Approving, publishing and turning on are a person's`);
-    }
-    if (v !== undefined) values[k] = v === "" ? null : v;
-  }
-  return values;
-}
-
-/** A list of at most `max` strings, for texts. */
-function textsOf(name, v, max) {
-  if (v === null) return [];
-  const list = Array.isArray(v) ? v : [v];
-  if (list.some((t) => typeof t !== "string")) throw new Error(`${name} is a list of texts`);
-  const kept = list.map((t) => t.trim()).filter(Boolean);
-  if (kept.length > max) throw new Error(`${name} has ${kept.length} texts: at most ${max}`);
-  return kept;
-}
-
-/** A launch the agent may change: a draft. */
-async function draftOf(db, id) {
-  const launch = await launchOf(db, id);
-  if (launch.status !== "draft") {
-    throw new Error(
-      `The launch ${launch.name} is ${launch.status}: an agent changes only drafts. Once a launch is approved, or at Meta, a person changes it ` +
-        "(or adds a new launch for the agent to draft)",
-    );
-  }
-  return launch;
-}
+// Saving is `drafts.js`'s, for an agent (`drafts.AGENT`: drafts only, a person's fields refused by
+// name); each answers the launch as it now is, with the problems the module finds.
 
 async function saveLaunch(db, args, now) {
-  const values = valuesOf(args, LAUNCH_FIELDS, ["launch"]);
-  const existing = has(args.launch) ? await draftOf(db, args.launch) : null;
-  if (!existing && !has(values.name)) throw new Error("A new launch needs a name: its campaign's name at Meta");
-  if (!existing && !has(values.objective)) throw new Error(`A new launch needs an objective: one of ${OBJECTIVES.filter((o) => o !== "OUTCOME_APP_PROMOTION").join(", ")}`);
-  if (has(values.objective) && !OBJECTIVES.includes(values.objective)) throw new Error(`The objective is one of ${OBJECTIVES.join(", ")}`);
-  if (values.special_ad_categories !== undefined) {
-    const categories = values.special_ad_categories === null ? [] : Array.isArray(values.special_ad_categories) ? values.special_ad_categories : [values.special_ad_categories];
-    const unknown = categories.filter((c) => !SPECIAL_AD_CATEGORIES.includes(c));
-    if (unknown.length) throw new Error(`Not one of Meta's special ad categories: ${unknown.join(", ")}`);
-    values.special_ad_categories = categories;
-  }
-  if (has(values.budget_level) && !["campaign", "adset"].includes(values.budget_level)) throw new Error("budget_level is campaign or adset");
-  const clientRef = has(values.client) ? values.client : existing?.client;
-  if (!existing && !has(clientRef)) throw new Error("A new launch needs its client");
-  const client = await clientOf(db, clientRef);
-  values.client = client.id;
-  if ("account" in values || !existing || client.id !== existing.client) {
-    values.account = (await accountFor(db, client, values.account ?? (existing && client.id === existing.client ? existing.account : null))).id;
-  }
-  for (const k of ["start_time", "end_time"]) if (has(values[k])) values[k] = isoOf(values[k]);
-  let launch;
-  if (existing) {
-    await db.ma_launches.where({ id: existing.id }).update(values);
-    launch = await launchOf(db, existing.id);
-  } else launch = await db.ma_launches.insert({ ...values, status: "draft" });
+  const { launch } = await drafts.saveLaunch(db, args, drafts.AGENT);
   return answer({ saved: { launch: launch.id }, launch: await launchView(db, launch, now) });
 }
 
 async function saveAdset(db, args, now) {
-  const values = valuesOf(args, ADSET_FIELDS, ["launch", "adset"]);
-  const launch = await draftOf(db, args.launch);
-  let existing = null;
-  if (has(args.adset)) {
-    existing = await db.ma_launch_adsets.where({ id: Number(args.adset), launch: launch.id }).first();
-    if (!existing) throw new Error(`The launch ${launch.name} has no ad set ${args.adset}`);
-  } else if (!has(values.name)) throw new Error("A new ad set needs a name");
-  if (has(values.dataset)) {
-    const dataset = await db.ma_assets.where({ id: Number(values.dataset), kind: "dataset" }).first();
-    if (!dataset || dataset.client !== launch.client) throw new Error(`The dataset ${values.dataset} is not the launch's client's`);
-  }
-  if (values.placements !== undefined && values.placements !== null) {
-    const unknown = (Array.isArray(values.placements) ? values.placements : [values.placements]).filter((p) => !(p in PLACEMENTS));
-    if (unknown.length) throw new Error(`Not a placement: ${unknown.join(", ")}. The placements are ${Object.keys(PLACEMENTS).join(", ")}, or none for Advantage+ placements`);
-  }
-  let id;
-  if (existing) {
-    await db.ma_launch_adsets.where({ id: existing.id }).update(values);
-    id = existing.id;
-  } else id = (await db.ma_launch_adsets.insert({ ...values, launch: launch.id })).id;
-  return answer({ saved: { adset: id }, launch: await launchView(db, await launchOf(db, launch.id), now) });
+  const { launch, adset } = await drafts.saveAdset(db, args, drafts.AGENT);
+  return answer({ saved: { adset }, launch: await launchView(db, launch, now) });
 }
 
 async function saveAd(db, args, now) {
-  const values = valuesOf(args, AD_FIELDS, ["launch", "ad"]);
-  const launch = await draftOf(db, args.launch);
-  let existing = null;
-  if (has(args.ad)) {
-    existing = await db.ma_launch_ads.where({ id: Number(args.ad), launch: launch.id }).first();
-    if (!existing) throw new Error(`The launch ${launch.name} has no ad ${args.ad}`);
-  } else {
-    if (!has(values.name)) throw new Error("A new ad needs a name");
-    if (!has(values.adset)) throw new Error("A new ad needs its ad set: one of the launch's");
-  }
-  if (has(values.adset)) {
-    const adset = await db.ma_launch_adsets.where({ id: Number(values.adset), launch: launch.id }).first();
-    if (!adset) throw new Error(`The launch ${launch.name} has no ad set ${values.adset}`);
-    values.adset = adset.id;
-  }
-  for (const [k, max] of [["primary_texts", MAX_TEXTS], ["headlines", MAX_TEXTS], ["descriptions", MAX_TEXTS]]) if (k in values) values[k] = textsOf(k, values[k], max);
-  if ("media" in values) {
-    const ids = values.media === null ? [] : (Array.isArray(values.media) ? values.media : [values.media]).map(Number);
-    if (ids.some((i) => !Number.isInteger(i))) throw new Error("media is a list of the media library's ids");
-    if (ids.length > MAX_MEDIA) throw new Error(`At most ${MAX_MEDIA} pictures, or one film`);
-    for (const i of ids) {
-      const m = await db.ma_media.where({ id: i }).first();
-      if (!m) throw new Error(`The media library has no file ${i}`);
-      if (has(m.client) && m.client !== launch.client) throw new Error(`The file ${i} is another client's`);
-    }
-    values.media = ids;
-  }
-  for (const [k, kind] of [["page", "page"], ["instagram", "instagram"]]) {
-    if (!has(values[k])) continue;
-    const asset = await db.ma_assets.where({ id: Number(values[k]), kind }).first();
-    if (!asset || asset.client !== launch.client) throw new Error(`The ${kind === "page" ? "page" : "Instagram account"} ${values[k]} is not the launch's client's`);
-    values[k] = asset.id;
-  }
-  if (has(values.brief)) values.brief = String(values.brief);
-  let id;
-  if (existing) {
-    await db.ma_launch_ads.where({ id: existing.id }).update(values);
-    id = existing.id;
-  } else id = (await db.ma_launch_ads.insert({ ...values, launch: launch.id })).id;
-  return answer({ saved: { ad: id }, launch: await launchView(db, await launchOf(db, launch.id), now) });
+  const { launch, ad } = await drafts.saveAd(db, args, drafts.AGENT);
+  return answer({ saved: { ad }, launch: await launchView(db, launch, now) });
 }
 
 async function removeFromDraft(db, args, now) {
-  valuesOf(args, [], ["launch", "adset", "ad"]);
-  const launch = await draftOf(db, args.launch);
-  if (has(args.ad) === has(args.adset)) throw new Error("Say which ad, or which ad set, to remove");
-  if (has(args.ad)) {
-    const { deleted } = await db.ma_launch_ads.where({ id: Number(args.ad), launch: launch.id }).delete();
-    if (!deleted) throw new Error(`The launch ${launch.name} has no ad ${args.ad}`);
-  } else {
-    const adset = await db.ma_launch_adsets.where({ id: Number(args.adset), launch: launch.id }).first();
-    if (!adset) throw new Error(`The launch ${launch.name} has no ad set ${args.adset}`);
-    if (await db.ma_launch_ads.where({ adset: adset.id }).count()) await db.ma_launch_ads.where({ adset: adset.id }).delete();
-    await db.ma_launch_adsets.where({ id: adset.id }).delete();
-  }
-  return answer({ launch: await launchView(db, await launchOf(db, launch.id), now) });
+  const { launch } = await drafts.remove(db, args, drafts.AGENT);
+  return answer({ launch: await launchView(db, launch, now) });
 }
 
 /** What a launch of the client can be made of. */
@@ -965,4 +799,4 @@ class ManageSkill {
   }
 }
 
-module.exports = { ReadSkill, DraftSkill, ManageSkill, skills: [ReadSkill, DraftSkill, ManageSkill], configure, waiting, LAUNCH_FIELDS, ADSET_FIELDS, AD_FIELDS };
+module.exports = { ReadSkill, DraftSkill, ManageSkill, skills: [ReadSkill, DraftSkill, ManageSkill], configure, configuration, waiting, LAUNCH_FIELDS, ADSET_FIELDS, AD_FIELDS };

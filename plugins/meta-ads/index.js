@@ -41,13 +41,20 @@
 //   launches; drafting launches; and, for an admin at the console only, turning on, pausing,
 //   resuming, budgets and ends, which the launches service makes (`requests.js`), since an agent's
 //   tools never see a token. What Meta and the clients wrote reaches an agent marked as text from
-//   outside (`outside.js`).
+//   outside (`outside.js`). Saving a launch's parts is `drafts.js`'s, the agent's and the screen's.
+// - `screens.js` and `screen.js` (MA11.1): the agency's admin screen — clients and their people,
+//   the media library, the launch builder, alerts, the change log — and the routes it calls.
+// - `portal.js` (MA11.2, MA11.3): approvals and comments from the client portal, taken by the
+//   launches service; `portal-project.js` writes the portal's starting project into an
+//   application and builds it. A client's people read their client's rows by the tables' read
+//   rules (`tables.js`).
 
 "use strict";
 
 const { configuration_workflow, reads } = require("./settings.js");
 const { tables } = require("./tables.js");
 const agents = require("./agents.js");
+const screens = require("./screens.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
@@ -62,6 +69,18 @@ module.exports = {
   reads,
   // Approving, turning on, and changes to what runs (MA7), for an admin and for triggers.
   actions: (configuration) => require("./actions.js").actionsFor(configuration),
+  // The agency's screen (MA11.1), opened from the module's card, and the routes it calls; one of
+  // them writes the client portal into an application (MA11.3).
+  routes: screens.routes,
+  admin_screens: screens.admin_screens,
+  // Meta's previews of an ad are frames of www.facebook.com showing pictures from Meta's CDN: an
+  // application that shows them (the client portal) switches this on in its settings (MA11.4).
+  csp: {
+    previews: {
+      description: "Meta's previews of an ad, framed from www.facebook.com with pictures from Meta's CDN, as the client portal shows them",
+      sources: { "frame-src": ["https://www.facebook.com"], "img-src": ["https://*.fbcdn.net"] },
+    },
+  },
   services: {
     health: {
       description: "Checks each Meta connection's token daily, renews a person's, and lists the ad accounts, pages and datasets it reaches",

@@ -33,7 +33,6 @@ mod admin_host;
 mod calc;
 mod caller;
 pub mod cascade;
-pub mod visitor_host;
 mod catalog;
 mod change_log;
 pub mod change_log_sqlite;
@@ -69,6 +68,7 @@ mod table;
 mod table_meta;
 mod tx;
 mod vector;
+pub mod visitor_host;
 mod wakeups;
 
 pub use admin_host::{AdminHost, BackendOperation, NewFileStore, TranslationsOf};

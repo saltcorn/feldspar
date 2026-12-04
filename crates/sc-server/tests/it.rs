@@ -64,12 +64,12 @@ mod app_api_tokens;
 mod app_astro_interactive;
 #[path = "app_builder_agent.rs"]
 mod app_builder_agent;
-#[path = "app_constructor_module.rs"]
-mod app_constructor_module;
 #[path = "app_calling_app.rs"]
 mod app_calling_app;
 #[path = "app_code_files.rs"]
 mod app_code_files;
+#[path = "app_constructor_module.rs"]
+mod app_constructor_module;
 #[path = "app_email_verification.rs"]
 mod app_email_verification;
 #[path = "app_file_access.rs"]
@@ -108,8 +108,6 @@ mod app_trigger_api;
 mod app_uploads;
 #[path = "backup_api.rs"]
 mod backup_api;
-#[path = "marketing_link.rs"]
-mod marketing_link;
 #[path = "build_agent.rs"]
 mod build_agent;
 #[path = "builder_route.rs"]
@@ -176,6 +174,8 @@ mod llm_provider_admin_api;
 mod llm_usage;
 #[path = "locale_negotiation.rs"]
 mod locale_negotiation;
+#[path = "marketing_link.rs"]
+mod marketing_link;
 #[path = "mcp_client.rs"]
 mod mcp_client;
 #[path = "mcp_server.rs"]
@@ -196,14 +196,14 @@ mod model_formulas;
 mod model_handle;
 #[path = "models_without_actions.rs"]
 mod models_without_actions;
-#[path = "module_consent.rs"]
-mod module_consent;
 #[path = "module_agent_runs.rs"]
 mod module_agent_runs;
 #[path = "module_agent_skills.rs"]
 mod module_agent_skills;
 #[path = "module_apps.rs"]
 mod module_apps;
+#[path = "module_consent.rs"]
+mod module_consent;
 #[path = "module_routes.rs"]
 mod module_routes;
 #[path = "module_seams.rs"]

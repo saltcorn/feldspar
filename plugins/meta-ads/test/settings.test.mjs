@@ -11,19 +11,20 @@ const { API_VERSION, DEFAULTS, settingsOf, reads } = require("../settings.js");
 
 const json = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 
-test("the manifest names the package, and asks only for Meta's hosts", () => {
+test("the manifest names the package, and asks only for Meta's hosts and to build the client portal", () => {
   const manifest = json("../feldspar-module.json");
   assert.equal(manifest.name, json("../package.json").name);
   assert.equal(manifest.name, "@feldspar/meta-ads");
   // The Graph API and its film uploads; the frames ad previews are drawn in (www.facebook.com);
   // and Meta's CDN, whose hosts differ by edge server (scontent.xx.fbcdn.net,
   // video.fcph1-1.fna.fbcdn.net), so it is named by a subdomain wildcard, which Deno allows.
-  assert.deepEqual(manifest.permissions, { net: ["graph.facebook.com", "graph-video.facebook.com", "www.facebook.com", "*.fbcdn.net"] });
+  // `apps: build` writes the client portal into an application and builds it (MA11.3).
+  assert.deepEqual(manifest.permissions, { net: ["graph.facebook.com", "graph-video.facebook.com", "www.facebook.com", "*.fbcdn.net"], apps: ["build"] });
   for (const host of manifest.permissions.net) assert.ok(host.endsWith(".facebook.com") || host === "*.fbcdn.net", host);
 });
 
-test("the plugin declares its settings, its reads, its tables, its services, its actions and its agent skills", () => {
-  assert.deepEqual(Object.keys(plugin).sort(), ["actions", "agent_skills", "configuration_workflow", "onLoad", "reads", "sc_plugin_api_version", "services", "tables"]);
+test("the plugin declares its settings, its reads, its tables, its services, its actions, its agent skills and its screen", () => {
+  assert.deepEqual(Object.keys(plugin).sort(), ["actions", "admin_screens", "agent_skills", "configuration_workflow", "csp", "onLoad", "reads", "routes", "sc_plugin_api_version", "services", "tables"]);
   assert.deepEqual(Object.keys(plugin.actions({})), ["meta_ads_approve", "meta_ads_turn_on", "meta_ads_pause", "meta_ads_resume", "meta_ads_set_budget", "meta_ads_set_end"]);
   assert.deepEqual(Object.keys(plugin.services), ["health", "sync", "media", "launches", "guidance"]);
   for (const service of Object.values(plugin.services)) assert.equal(typeof service.start, "function");
@@ -47,7 +48,7 @@ test("the card lists the tables and the service the plugin declares", () => {
   assert.deepEqual(manifest.services, Object.keys(plugin.services));
   for (const table of plugin.tables) {
     assert.ok(table.name.startsWith("ma_"), table.name);
-    // Admins only, until the client portal gives a client's people read rules (MA11).
+    // Admins write; a client's people read their client's rows of some through read rules (MA11.2).
     assert.deepEqual([table.min_role_read, table.min_role_write], [1, 1], table.name);
   }
   // The token is a secret field, and the only one.

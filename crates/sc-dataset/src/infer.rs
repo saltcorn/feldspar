@@ -125,7 +125,10 @@ fn call(callee: &Ast, args: &[Ast], schema: &Schema) -> (ColType, Option<Foreign
                 sc_expr::GeoResult::Bool => (ColType::Bool, None),
             };
         }
-        if let Some((child, _)) = root.split_once(sc_expr::INVERSE) {
+        if let Some((left, _)) = root.split_once(sc_expr::INVERSE) {
+            // The child table is the last segment: an anchored relation
+            // (`clientⱵordersↃcustomer`) names the links to its row first.
+            let child = left.rsplit(sc_expr::JOIN).next().unwrap_or(left);
             // The child field an aggregation's selector names, if it names one
             // by a string: `ordersↃcustomer.max("placed")`.
             let field = args.first().and_then(|a| match a {

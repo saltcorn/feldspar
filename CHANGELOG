@@ -2,6 +2,79 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: the agency's screen and the client portal (TODO-meta-ads MA11)
+
+On the `meta-ads` branch only, and moved with the module (MA13). It needs the core change below
+(an Ↄ-relation anchored at another row) for its read rules. Additive: two new tables
+(`ma_client_users`, `ma_launch_reviews`) and two nullable columns (`ma_clients.client_approves`,
+`ma_launches.version`), declared by the module, which `sc-module::tables` creates on the next load.
+
+- **The agency's screen (MA11.1).** *Meta ads*, an admin screen opened from the module's card
+  (`admin_screens`): `screen.js`, plain DOM served as an ES module by the route `/screen.js`, with no
+  build step, over JSON routes answered to admins only, as the admin (`screens.js`). Clients and
+  their limits, what the connections found given a client, *Look again*; the client's people; the
+  media library with upload (to the admin's own upload route, then a row the media service checks);
+  the launch builder (the campaign, ad sets and ads, problems, Meta's objections, preview links,
+  targeting searches, Check with Meta, Approve, Turn on, the client's comments); alerts with
+  Dismiss; the change log. Text from outside is never written as HTML. Saving a launch's parts moved
+  from `agents.js` to `drafts.js`, shared by the agent (drafts only, as before) and the builder (an
+  approved launch too, and a published one's ad sets and ads; what Meta has is paused, not removed).
+- **A client's people (MA11.2).** `ma_client_users` (the user, the client, may approve). Read rules
+  on `ma_clients`, `ma_media`, `ma_creatives`, `ma_ads`, `ma_daily`, `ma_periods`,
+  `ma_landing_pages`, `ma_launches`, `ma_launch_adsets`, `ma_launch_ads` and `ma_alerts`
+  (`clientⱵma_client_usersↃclient.some(u => u.member === user.id)` and its forms) let each read only
+  their client's rows; every other table stays the admins'. Set when a table is made: on an instance
+  that had the module before, the README gives each rule to set by hand.
+- **Approving and commenting in the portal (MA11.3).** `ma_launch_reviews`, the one table a client's
+  people write: a comment, or an approval, which its rule lets only a person who may approve add, as
+  themselves. The launches service (`portal.js`) approves the launch as that person
+  (`publish.approveAs`) when the client's new *Approves in the portal* is set, the person still may,
+  and the launch is the version they were shown (`ma_launches.version`, written by the review);
+  anything else is refused on the row. It is then made at Meta paused, and turned on by an admin.
+- **The portal (MA11.3).** `portal-project.js` writes a React project into an application the admin
+  made (`apps: build`, now asked for on the card) and builds it: results by week and month, the
+  running ads, the launches with Approve and Comment and Meta's previews, the landing pages, over the
+  scaffold's generated hooks. A file the agency changed is kept unless written over.
+- **Content security (MA11.4).** A `csp` suggestion, `previews`: frames of `https://www.facebook.com`
+  and pictures from `https://*.fbcdn.net`, which the portal's application switches on.
+- **Tests (MA11.5).** `test/portal.test.mjs`: each read rule reaches the client by the table's own
+  keys and nothing else is readable, a comment is kept, and an approval is refused without the
+  client's setting, by a person who may not approve, by another client's person, or for another
+  version, and otherwise approves the launch as them and makes it at Meta paused.
+  `test/screens.test.mjs`: the screen's routes as an admin and as others, and the portal written
+  into a fake application. Checked once in the real server (not kept): the rules install, each
+  client's person reads only their client's rows, the review rule refuses what it should, and the
+  written portal builds with the real npm.
+
+## Formulas: a relation anchored at the row a key leads to
+
+A core change, on its own so it can be merged without the Meta ads module that needs it
+(TODO-meta-ads MA11.2). Additive: the new spelling was refused before, so no formula that worked
+changes meaning, and nothing stored is rewritten.
+
+- **`pathⱵchildↃkey`.** An Ↄ-relation may start from a row the formula's row reaches through its
+  Key fields: on `ma_launches`, `clientⱵma_client_usersↃclient.some(u => u.user === user.id)` is
+  "a user of this launch's client", and on an ad, `launchⱵclientⱵma_client_usersↃclient…` goes
+  through the launch. Until now a relation could only be the rows pointing at the formula's own
+  row, so a membership table could grant the client's row but not the rows that point at the
+  client. The child key must point at the table the path ends at (at the field its last link
+  points at); anything else is refused naming both.
+- **Both evaluators, RLS and the rest.** The SQL is the existing correlated subquery, compared with
+  the row's own column (one link) or with the Ⱶ-path's value (`AggregateSpec::parent_value`, a new
+  optional field; `correlation_to`). The analysis records the path as a field or a join path beside
+  the relation, so prefetch (`AggUse::anchor`, `AggUse::relation_ident`), the code-body plan's
+  guard, live-row dependencies and the RLS cycle check cover it unchanged. Renaming the child table
+  renames it in an anchored relation (`rename_relation_table`); dataset type inference reads its
+  child table.
+- **Tests.** `sc-expr`: resolution, the anchor recorded, each refusal, the SQL for one and two links
+  and in an ordered pick and a membership, renames. `ownership_enforcement.rs`: a read rule through
+  `projectⱵmembersↃproject` on posts, translated (reads, updates, an insert into another project
+  refused) and reified (updates and inserts over the prefetched members). `rls_policies.rs`: the
+  same as Postgres policies, one and two links from the client.
+- **Not changed:** a list read under a formula that does not translate fetches Ⱶ-values but not
+  Ↄ-rows (for any relation, as before), so such a read rule denies; the docs say to keep an
+  aggregation in a read rule translatable.
+
 ## Meta ads: agents (TODO-meta-ads MA10)
 
 On the `meta-ads` branch only, and moved with the module (MA13). No core change: one new table,

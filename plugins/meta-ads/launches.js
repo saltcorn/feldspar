@@ -25,8 +25,9 @@
 //   gets Meta's preview in each of its placements (`/generatepreviews`).
 // - **Targeting searches** (MA6.3, `targeting.js`).
 //
-// The same service publishes and turns on what an admin approved (`publish.js`), and makes the
-// changes to what runs that an admin asked an agent for (MA10.3, `requests.js`).
+// The same service publishes and turns on what an admin approved (`publish.js`), makes the
+// changes to what runs that an admin asked an agent for (MA10.3, `requests.js`), and takes the
+// approvals and comments of the client portal (MA11.3, `portal.js`).
 //
 // What publishing will send (MA7.3) is built here too, by `campaignParams`, `adsetParams` and
 // `creativeParams`, so that what Meta checked is what is published; every one of them says `PAUSED`.
@@ -774,6 +775,8 @@ async function reviewLaunch(db, settings, launch, now) {
   const change = {};
   if (!same(launch.problems, problems)) change.problems = problems;
   if ((launch.held_because || null) !== result.held) change.held_because = result.held;
+  // What the portal shows and an approval there names (MA11.3).
+  if ((launch.version || null) !== result.version) change.version = result.version;
   // A change after the approval (MA7.2): back to draft, to be approved again. A launch at Meta
   // keeps its status, and loses the approval of what was not published yet.
   const pendingApproval = launch.approved_version && launch.approved_version !== launch.published_version;
@@ -999,6 +1002,9 @@ async function pass(db, context, now = Date.now()) {
       }
     }
   }
+  // Approvals and comments from the client portal (MA11.3), before publishing what they approve.
+  await require("./portal.js").doReviews(db, settings, context, now);
+  if (context.stopped()) return { more: true };
   // Publishing (MA7.3) and turning on (MA7.4).
   const acting = [
     ...(await db.ma_launches.where({ status: { in: ["approved", "publishing", ...AT_META] } }).orderBy("id").limit(ROWS).rows()).filter(publish.toPublish).map((l) => ["publish", l]),
@@ -1079,7 +1085,7 @@ async function start(ctx, extra) {
     schedule(more || again ? SOON_MS : MINUTE_MS);
   }
   if (typeof ctx.onTableChange === "function") {
-    for (const table of ["ma_launches", "ma_launch_adsets", "ma_launch_ads", "ma_targeting_searches", "ma_requests"]) {
+    for (const table of ["ma_launches", "ma_launch_adsets", "ma_launch_ads", "ma_targeting_searches", "ma_requests", "ma_launch_reviews"]) {
       await ctx.onTableChange(table, (change) => {
         if (!heard(context, table, change)) return;
         if (running) again = true;

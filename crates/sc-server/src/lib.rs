@@ -61,8 +61,6 @@ mod build_archive;
 mod builder;
 mod change_log_cleanup;
 mod chat;
-mod module_agents;
-mod module_apps;
 mod check_steps;
 mod checklist_live;
 mod checklists;
@@ -79,6 +77,8 @@ mod i18n;
 mod live;
 mod llm_usage_cleanup;
 mod marketing;
+mod module_agents;
+mod module_apps;
 // An application's own strings: the Translations screen's server half
 // (§16.1, 4.4).
 mod agent_memory;
@@ -101,9 +101,6 @@ mod page_scripts;
 // A visitor's country and region (TODO-web-analytics WA1.9).
 mod location;
 // The visitor cookie, host-only or shared (TODO-web-analytics WA1.7, WA1.8).
-mod visitor;
-mod visitor_host;
-mod visits;
 mod posterior;
 mod raw_routes;
 mod reload;
@@ -121,6 +118,9 @@ mod table_rename;
 mod terminal;
 #[cfg(unix)]
 mod terminal_watch;
+mod visitor;
+mod visitor_host;
+mod visits;
 // Build targets as background jobs the admin UI polls (§13.3).
 pub mod public_datasets;
 pub mod target_builds;
@@ -237,6 +237,7 @@ pub use handler::{
 pub use handlers::{admin_handlers, admin_handlers_with};
 pub use i18n::{LANG_COOKIE, LANG_QUERY};
 pub use live::LiveServices;
+pub use location::VisitorLocator;
 pub use logging::log_requests;
 pub use lsp::{LSP_ROUTE, MAX_LANGUAGE_SERVERS};
 pub use mcp::{MCP_PROTOCOL_VERSION, MCP_ROUTE, MCP_SERVER_NAME};
@@ -265,9 +266,7 @@ pub use security::{BUILDER_CONTENT_SECURITY_POLICY, builder_content_security_pol
 pub use security::{
     CONTENT_SECURITY_POLICY, GUEST_COOKIE, PREVIEW_COOKIE, SESSION_COOKIE, VISITOR_COOKIE,
 };
-pub use location::VisitorLocator;
 pub use serve::{serve, serve_browser};
-pub use visitor::SHARED_VISITOR_COOKIE;
 pub use streams::{StreamServices, TriggerBridge, install_streams, install_streams_with};
 pub use system::version_line;
 pub use systemd::ServiceManager;
@@ -286,3 +285,4 @@ pub use uploads::{
     ABANDONED_AFTER_SECS, FILE_PATH_HEADER, FILE_URL_HEADER, TEMP_DIR as UPLOAD_TEMP_DIR,
     sweep_uploads,
 };
+pub use visitor::SHARED_VISITOR_COOKIE;
