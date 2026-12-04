@@ -1675,8 +1675,9 @@ sudo systemctl daemon-reload && sudo systemctl restart feldspar
 ```
 
 Under OpenRC, add `export FELDSPAR_ALLOW_UNSAFE_MODULES="1"` to `/etc/conf.d/feldspar` and
-restart the service. For the Docker image (§12), add it to the `feldspar` service's
-`environment:` in `compose.yml`. To turn it off, delete the drop-in (or the line) and restart.
+restart the service. For the Docker image, add `-e FELDSPAR_ALLOW_UNSAFE_MODULES=1` to the
+`docker run` command and recreate the container (§12.1), or add it to the `feldspar`
+service's `environment:` in `compose.yml` (§12.2). To turn it off, delete the drop-in (or the line) and restart.
 
 `feldspar module install` and the rest of the module commands (above) run the Modules tab's code
 in their own process, so they read the variable from **their own** environment. To install an
@@ -2587,9 +2588,12 @@ Without it those tests print `skipped: this test needs pgvector…` and pass.
 runs under. It is for a host that runs containers rather than services; it is not a
 fourth way to get the executable onto a host, and nothing in §2–§3 needs it.
 
-- **Where it is.** Each release is on Docker Hub as `saltcorn/feldspar:X.Y.Z`, and
-  the newest as `saltcorn/feldspar:latest` (§13.1). Building it yourself from
-  `deploy/docker`, as below, gives the same image.
+- **Where it is.** From 0.1.9, each release is on Docker Hub as
+  `saltcorn/feldspar:X.Y.Z`, and the newest as `saltcorn/feldspar:latest` (§13.1).
+  §12.1 runs it; nothing else is needed. Building it yourself from `deploy/docker`
+  (§12.2) gives the same image.
+- **x86_64 only.** The image is `linux/amd64`. On an ARM host (Graviton, Apple
+  silicon) it runs under emulation at best; install with §2 there instead.
 - **What is in it.** One released x86_64 tarball from the bucket, the one the
   Dockerfile's `RELEASE_VERSION=` names (`feldspar-X.Y.Z-linux-x86_64.tar.gz`), checked
   against its `.sha256` and unpacked at `/opt/feldspar`. It is not built from source.
@@ -2597,8 +2601,9 @@ fourth way to get the executable onto a host, and nothing in §2–§3 needs it.
   `X.Y.Z` and the one on `main` builds the newest release. Chromium for
   `view_app`, Node and npm from NodeSource, git and `tini` are installed with it.
 - **The base** is Docker Hardened Images' Debian 13 (`dhi.io/debian-base`, the `-dev`
-  variant, which has apt). Pulling it needs a free Docker account: run
-  `docker login dhi.io` once before the first build.
+  variant, which has apt). Only building the image needs it, and pulling it needs a
+  free Docker account: run `docker login dhi.io` once before the first build. Running
+  the published image does not.
 - **How it runs.** As uid 10001, never root, on plain HTTP port 8080. The only writable
   path is the `/var/lib/feldspar` volume (file stores, npm's cache, the secrets key).
   Everything else can be read-only.
@@ -2606,6 +2611,86 @@ fourth way to get the executable onto a host, and nothing in §2–§3 needs it.
   the public URLs are `https://`, the session cookie is `Secure`, no certificate is
   ordered, and the admin UI has no SSL / TLS tab. Put a TLS-terminating proxy in front
   that sends the base domain **and** `*.<base domain>` to port 8080.
+
+### 12.1 Running the published image
+
+All you need is Docker and an x86_64 host. You don't need a checkout of this repository or
+a Docker login. The commands below use `:latest`. To stay on one release until you choose
+to upgrade, use its version (`saltcorn/feldspar:0.1.9`) everywhere instead.
+
+**1. A database.** PostgreSQL 13 or newer. To use one you already run, create a user and
+a database for Feldspar (§3.1) and skip to step 2. To run one in a container instead, on
+a network of its own that the Feldspar container will join:
+
+```bash
+docker network create feldspar
+docker run -d --name feldspar-db --network feldspar --restart unless-stopped \
+  -e POSTGRES_USER=feldspar -e POSTGRES_DB=feldspar -e POSTGRES_PASSWORD=change-me \
+  -v feldspar-db:/var/lib/postgresql/data \
+  postgres:17
+```
+
+Replace `change-me` with a password of your own, here and in step 3.
+
+**2. The image, and the seccomp profile it runs under.** The profile lets Chromium keep its
+sandbox (§12.3). It comes from the image itself, so it always matches the release:
+
+```bash
+docker pull saltcorn/feldspar:latest
+docker run --rm --entrypoint feldspar saltcorn/feldspar:latest seccomp-profile > feldspar-seccomp.json
+```
+
+**3. Feldspar.** Arguments after the image name are `feldspar serve` flags. Set
+`--base-domain` to your domain: applications are served at `<subdomain>.<base domain>`,
+and the admin UI at the base domain itself.
+
+```bash
+docker run -d --name feldspar --network feldspar --restart unless-stopped \
+  -p 8080:8080 -v feldspar-data:/var/lib/feldspar \
+  --security-opt seccomp=feldspar-seccomp.json --security-opt no-new-privileges:true \
+  --cap-drop ALL --read-only --tmpfs /tmp --shm-size 512m \
+  -e PGHOST=feldspar-db -e PGUSER=feldspar -e PGDATABASE=feldspar -e PGPASSWORD=change-me \
+  saltcorn/feldspar:latest --base-domain example.com
+```
+
+If the database container is still starting, the log first shows `error: migrating
+database … error connecting to server` once or twice. Feldspar exits, and
+`--restart unless-stopped` starts it again until the database answers.
+
+With a database outside Docker, leave out `--network feldspar` and the `PG*` variables,
+and pass `-e DATABASE_URL=postgres://feldspar:…@db.internal/feldspar` instead.
+
+**4. A TLS proxy in front.** Feldspar serves plain HTTP on port 8080 and expects HTTPS to
+be terminated in front of it. Send the base domain **and** `*.<base domain>` to that port
+(README §7). Then open the base domain and create the first user. Whoever gets there
+first becomes the admin (§2.6), so do this straight away.
+
+To check on it:
+
+```bash
+docker logs -f feldspar                        # the server's log
+curl -fsS http://127.0.0.1:8080/health         # what the image's healthcheck asks
+docker exec feldspar feldspar --version        # which release is running
+```
+
+**Updating.** A container keeps the image it was started from, so `:latest` changes only
+when you pull it. On the first start after an update, the server upgrades the database.
+There is no way back to the old image after that except restoring a dump, so take one
+first. Then pull, write the profile again, and recreate the container with the same
+command as step 3. The `feldspar-data` volume and the database are kept:
+
+```bash
+docker exec feldspar-db pg_dump -U feldspar feldspar > feldspar-$(date +%F).sql
+docker pull saltcorn/feldspar:latest
+docker run --rm --entrypoint feldspar saltcorn/feldspar:latest seccomp-profile > feldspar-seccomp.json
+docker rm -f feldspar
+docker run -d --name feldspar … saltcorn/feldspar:latest --base-domain example.com   # as in step 3
+```
+
+### 12.2 Building it yourself, with compose
+
+`deploy/docker/compose.yml` builds the image from this repository and runs it beside its
+own PostgreSQL:
 
 ```bash
 docker login dhi.io
@@ -2615,6 +2700,19 @@ docker compose -f deploy/docker/compose.yml up -d --build
 
 Then open the base domain and create the first user (§2.6: whoever gets there first
 becomes the admin).
+
+To update, take a `pg_dump` first (§3.1), then pull the repository and rebuild. A new
+release changes the Dockerfile's `RELEASE_VERSION=` line, so the build downloads that
+release. `--pull` also picks up the base image's security updates. The volume and the
+database are kept:
+
+```bash
+git pull
+docker compose -f deploy/docker/compose.yml build --pull
+docker compose -f deploy/docker/compose.yml up -d
+```
+
+### 12.3 Configuration
 
 **The database** comes from the environment: `DATABASE_URL`, or `PGHOST`, `PGPORT`,
 `PGUSER`, `PGPASSWORD`, `PGDATABASE`. The compose file uses the `PG*` variables and its
@@ -2630,17 +2728,8 @@ variables (§4.3).
 without one. The sandbox needs to create a user namespace, which Docker's default
 seccomp profile forbids. `deploy/docker/seccomp.json` is Docker's default profile with
 one entry added that allows `clone`, `unshare` and `chroot`. It needs no change on the
-host, only a run flag. The compose file already uses it. With plain `docker run`, get
-the profile from the image itself:
-
-```bash
-docker run --rm --entrypoint feldspar feldspar seccomp-profile > feldspar-seccomp.json
-docker run -d -p 8080:8080 -v feldspar-data:/var/lib/feldspar \
-  --security-opt seccomp=feldspar-seccomp.json --security-opt no-new-privileges:true \
-  --cap-drop ALL --read-only --tmpfs /tmp --shm-size 512m \
-  -e DATABASE_URL=postgres://feldspar:…@db.internal/feldspar \
-  feldspar --base-domain example.com
-```
+host, only a run flag. The compose file already uses it, and §12.1 gets it from the
+image (`feldspar seccomp-profile`).
 
 Without the profile the server still starts and serves everything else. It logs
 `view_app is unavailable`, with the flag to add, and the coding agent cannot look at
@@ -2648,17 +2737,10 @@ the applications it builds. On an Ubuntu 23.10+ host with AppArmor's restriction
 unprivileged user namespaces switched on, `--security-opt apparmor=unconfined` may also
 be needed. This has not been tested.
 
-**Updating.** Take a `pg_dump` first (§3.1). Then either pull the new release's image
-(`docker pull saltcorn/feldspar:X.Y.Z`) and recreate the container from it, or pull the
-repository and rebuild: a new release changes the Dockerfile's `RELEASE_VERSION=`
-line, so the build downloads it. `--pull` also takes the base image's security
-updates. The volume and the database survive either way:
-
-```bash
-git pull
-docker compose -f deploy/docker/compose.yml build --pull
-docker compose -f deploy/docker/compose.yml up -d
-```
+**The other flags** in §12.1 are the hardening the image is built for:
+`--cap-drop ALL`, `no-new-privileges`, and `--read-only` with `--tmpfs /tmp` (the volume
+is the only writable path). `--shm-size 512m` is there because Chromium keeps its shared
+memory in `/dev/shm`, and Docker's 64 MB default is too small for a page of any size.
 
 ---
 

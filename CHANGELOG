@@ -17,8 +17,11 @@ Changes in reverse chronological order.
 - If only the image step fails (no `docker login`, a refused push), the run says so and names
   `scripts/docker-release.sh X.Y.Z`, a new script that builds and pushes a published release's image on its own.
   Running the release again would be refused, because the version is published by then.
-- Docs: OPERATIONS §12 (where the image is, updating) and §13.1 (the image step, `--no-docker-image`, revoking),
-  README §2.9.
+- Docs: OPERATIONS §12 is now in three parts. §12.1 runs the published image with plain `docker run`: a
+  PostgreSQL container on a network of its own (or an existing database), the seccomp profile taken from the
+  image, the run command, a TLS proxy, checking on it, and updating (dump, pull, recreate). §12.2 builds it with
+  the compose file. §12.3 covers configuration. Every §12.1 command was run as written against an image built
+  locally from `deploy/docker`. Also §13.1 (the image step, `--no-docker-image`, revoking) and README §2.9.
 - Tests: `the_docker_image_is_pushed_only_for_the_public_x86_64_release_and_a_failed_push_says_how_to_finish`,
   and the release fixture stubs `docker`. The existing tests now also check that the release commit carries the
   Dockerfile, which images are pushed (`:latest` only for the newest), and that a resumed older release pushes
