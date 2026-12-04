@@ -461,12 +461,13 @@ landing pages and read totals. It sees no visitors.
 4. Read `mk_results` and `mk_test_results`. They arrive every six hours, and the last 35 days are fetched
    again, so refunds and late sales are included. To compare with what an ad cost, match the day and the ad id.
 
-**What the ads cost.** For Meta ads, the module **Meta ads** (`@feldspar/meta-ads`, installed next to
-Marketing) does that match for you. It reads what each ad spent from the clients' ad accounts, and puts it
-beside `mk_results` by ad and day, week and month, with the cost per conversion and the return on ad spend
-counted both by Visits and by Meta. It also builds the campaigns, with a brief's `live_url` as the landing
-page and the tags of section 4 on every ad, and gives each client a portal of their own results. Its README
-and its tutorial, which goes from a brief to results, come with it.
+**What the ads cost.** For Meta ads, the module **Meta ads** (`@saltcorn/feldspar-meta-ads` on npm,
+installed next to Marketing) does that match for you. It reads what each ad spent from the clients' ad
+accounts, and puts it beside `mk_results` by ad and day, week and month, with the cost per conversion
+and the return on ad spend counted both by Visits and by Meta. It also builds the campaigns, with a
+brief's `live_url` as the landing page and the tags of section 4 on every ad, and gives each client a
+portal of their own results. Its README, and a tutorial that goes from a brief to results, are in [its
+repository](https://github.com/saltcorn/feldspar-meta-ads).
 
 **What happens to a brief.** It appears on the property under Settings → Visitors.
 

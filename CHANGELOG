@@ -2,6 +2,42 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: removed from the bundled modules (TODO-meta-ads MA13.3)
+
+On the `meta-ads` branch only. The module lives at `github.com/saltcorn/feldspar-meta-ads` and is
+installed from npm as `@saltcorn/feldspar-meta-ads`.
+
+- `plugins/meta-ads` and its row in `plugins/README.md` are removed; `bundled_catalog` passes.
+- `docs/tutorial-visits.md` §13 links to the module's repository for its README and tutorial.
+
+## Meta ads: its own repository, and on npm (TODO-meta-ads MA13.1–MA13.2)
+
+On the `meta-ads` branch only, except the package name in `docs/tutorial-visits.md` §13.
+
+- **`github.com/saltcorn/feldspar-meta-ads`** holds the module, its history copied from
+  `plugins/meta-ads` by `git subtree split`: the 13 commits that touched it, with the module's files
+  at the root. Its 220 tests pass from a fresh clone outside this checkout, with no file from this
+  repository.
+- **Made publishable** there: `package.json` is no longer private and names its repository and the
+  files npm ships (the module's `.js` files, `feldspar-module.json`, the README, the tutorial and the
+  licence, not the tests); an MIT `LICENSE` as this repository's; a `.gitignore`; a GitHub workflow
+  running the tests on Node 22 and 24.
+- **Renamed `@saltcorn/feldspar-meta-ads`**, since the `@feldspar` scope is not available on npm. The
+  admin screen moves with the unscoped name to `#/m/feldspar-meta-ads/agency`. The README, the
+  tutorial and `docs/tutorial-visits.md` §13 name the new package.
+- **Fixed: the content-security key the screen and the docs name.** An application stores a
+  module's suggestion as `<package name>:<name>` and ignores a key that matches none; the screen's
+  portal tab, the README and the tutorial said `meta-ads:previews`, which matched none. It is now
+  `@saltcorn/feldspar-meta-ads:previews`, and the test checks it against `package.json`, so a later
+  rename cannot leave it behind.
+- **The README and the tutorial** install it as an npm package (Settings → Modules, *JavaScript — npm
+  package*), and its development notes no longer `cd plugins/meta-ads`.
+- **Published to npm** as `@saltcorn/feldspar-meta-ads` 0.1.0, and checked on a scratch instance
+  (MA13.2): with the bundled copy uninstalled, the npm package takes its 29 tables with their rows,
+  and the file store `meta-ads-media` with its files, which it reads and adds to. Its settings are
+  entered again: uninstalling deletes the module's row, and the settings with it.
+- `plugins/meta-ads` stays on the branch until MA13.3 removes it.
+
 ## Meta ads: documentation (TODO-meta-ads MA12)
 
 On the `meta-ads` branch only, and moved with the module (MA13), except the pointer in

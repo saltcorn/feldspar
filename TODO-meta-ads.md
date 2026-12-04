@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA12 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance, agents, the agency's screen and the client portal, the documentation); MA13 next.**
+**Status: MA0–MA12 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance, agents, the agency's screen and the client portal, the documentation); MA13.1–MA13.3 done (its own repository, published to npm, removed from here); MA13.4 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -25,7 +25,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 ## The shape
 
-- **The module**, `plugins/meta-ads` (`@feldspar/meta-ads`, card title "Meta ads"). Tables are `ma_*`.
+- **The module**, `plugins/meta-ads` (`@saltcorn/feldspar-meta-ads`, card title "Meta ads"). Tables are `ma_*`.
   A JavaScript module on the module worker, using only the public module API: declared tables
   (§15.1b), services (§15.1c), file fields (§15.1d), webhooks (§15.1e), `reads` of the marketing
   module's tables, agent skills (§15.1h), admin screens (§15.1l) and `apps` (§15.1j). No import from
@@ -49,9 +49,10 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 ## Decisions this plan makes (please confirm or overrule)
 
 1. **A new module, not a port of v1** (discussed on 2026-12-03). v1's `api.js` and its tests are kept.
-2. **Package name `@feldspar/meta-ads`**, kept when it moves out and published to npm under that name,
-   so a test instance that installed the bundled copy can move to the npm one by name. (Alternative:
-   an unscoped `feldspar-meta-ads`.)
+2. **Package name `@saltcorn/feldspar-meta-ads`** on npm. It was `@feldspar/meta-ads` while bundled;
+   the `@feldspar` scope is not available on npm, so it was renamed when it moved out (MA13.1). An
+   instance that installed the bundled copy uninstalls it and installs the npm package: its tables
+   and files are kept, its settings are entered again (MA13.2).
 3. **The agency brings its own Meta app.** App id, app secret and system user tokens are the
    agency's. Business verification is done; **Advanced Access** for `ads_management`,
    `ads_read`, `business_management`, `pages_read_engagement` and `pages_show_list` must be granted in
@@ -462,16 +463,39 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
   results.
   `TUTORIAL.md`: a bakery and its shop, through to its portal. Its links stay within the module.
 - [x] MA12.3 `docs/tutorial-visits.md` §13 points to the module for spend.
-  By its package name, `@feldspar/meta-ads`, not a path: the module leaves this repository.
+  By its package name, now `@saltcorn/feldspar-meta-ads`, not a path: the module leaves this repository.
 
 # MA13 — Moving it out
 
-- [ ] MA13.1 A repository for the module, its history copied from `plugins/meta-ads`; its tests run
+- [x] MA13.1 A repository for the module, its history copied from `plugins/meta-ads`; its tests run
   there with no file from this repository.
-- [ ] MA13.2 Published to npm. Installed from npm on a scratch instance with the bundled copy
+  `github.com/saltcorn/feldspar-meta-ads`, made by `git subtree split --prefix=plugins/meta-ads`: the
+  13 commits that touched it, paths at the root. 220 tests pass from a fresh clone outside this
+  checkout; the only import that is not its own file is `react`, inside the portal project's source,
+  which the module writes and never loads. Added there: `package.json` no longer private, with its
+  repository and the files npm ships; `LICENSE`; `.gitignore`; a test workflow; the README and
+  tutorial install it as the npm package. Renamed `@saltcorn/feldspar-meta-ads` (no `@feldspar` scope
+  on npm): the screen is now at `#/m/feldspar-meta-ads/agency`, and the portal's content-security
+  key is `@saltcorn/feldspar-meta-ads:previews` — it was `meta-ads:previews`, which named no
+  suggestion (the key is the whole package name), and a test now checks it against `package.json`.
+  Pushed.
+- [x] MA13.2 Published to npm. Installed from npm on a scratch instance with the bundled copy
   uninstalled first: tables, files and settings are kept.
-- [ ] MA13.3 `plugins/meta-ads` and its line in `plugins/README.md` removed from the branch;
+  `@saltcorn/feldspar-meta-ads` 0.1.0, 36 files. Checked on a scratch instance (0.1.8-dev, its own
+  database, data and modules directories) through the Modules API: the bundled copy installed, its
+  settings saved, a client made and a picture uploaded and probed; uninstalled; the npm package
+  installed. **Tables and files are kept**: all 29 `ma_*` tables with their rows, taken by the npm
+  package with no issue; the store `meta-ads-media` and its files, which the npm copy read (a
+  re-probe of the picture the bundled copy uploaded) and added to. **Settings are not**: uninstalling
+  deletes the module's `_fd_modules` row, which holds them, so they are entered again (the app id and
+  secret; the rest have defaults). That is so for any name; keeping them took installing the npm
+  copy *over* the bundled one as an upgrade, which the rename rules out, and nothing was released
+  to need it. The screen moved to `#/m/feldspar-meta-ads/agency` and the content-security key to
+  `@saltcorn/feldspar-meta-ads:previews`, as expected. The app secret is in no log line.
+- [x] MA13.3 `plugins/meta-ads` and its line in `plugins/README.md` removed from the branch;
   `bundled_catalog.rs` passes.
+  Removed; `bundled_catalog` passes (19 tests). Nothing in `crates/` or `ui/` named it. The Visits
+  tutorial's §13 now links to the module's repository for its README and tutorial.
 - [ ] MA13.4 What is left on the branch for core is only the separate commits named above, each with
   its CHANGELOG entry; that is what is merged.
 
