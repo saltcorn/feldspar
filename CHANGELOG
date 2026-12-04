@@ -2,6 +2,20 @@
 
 Changes in reverse chronological order.
 
+## Module files: a part of a file (`files.read` with `offset` and `length`)
+
+A module's `files.read(store, path, { offset, length })` (TECHNICAL_DESIGN §15.1d) reads only that
+part of a file — to the end without `length`, shorter where the file ends — so a module can handle a
+file larger than its worker's 256 MB heap a part at a time. The server's `read` operation already
+took an offset and a length; the host script's `read` now passes the caller's through, still in
+pieces of 4 MB. An offset or length that is not a whole number of bytes is refused. Without the
+options, `read` is as before, so no module changes. The Meta ads module
+(`@saltcorn/feldspar-meta-ads`) uses it to send a film to Meta in parts.
+
+- **Tests.** `sc-module/tests/module_files.rs`: a 6 MB part across a 4 MB piece's edge and a part
+  past the end of the 20 MB file, read from the fixture module's service, and a negative offset
+  refused.
+
 ## Failing tests fixed
 
 Nothing stored changes, and no API changes.

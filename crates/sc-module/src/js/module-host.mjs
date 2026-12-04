@@ -3744,16 +3744,28 @@ function moduleFiles(send) {
       return target;
     },
     /** The file's bytes, as a `Buffer` — or a string, with `{ encoding:
-     * "utf8" }`. Read in pieces, so any size the heap can hold is readable. */
+     * "utf8" }`. Read in pieces, so any size the heap can hold is readable.
+     * `{ offset, length }` reads only that part (to the end when `length` is
+     * left out, and less where the file ends), so a file larger than the heap
+     * can be read a part at a time. */
     async read(store, path, options = {}) {
       const target = storePath(path);
       const stat = await send({ op: "stat", store, path: target });
       if (!stat) throw new Error(`${JSON.stringify(target)} does not exist in file store ${store}`);
       if (stat.isDirectory) throw new Error(`${JSON.stringify(target)} in file store ${store} is a directory`);
+      const whole = (name) => {
+        const value = options && options[name];
+        if (value == null) return null;
+        if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`files.read: ${name} must be a whole number of bytes, not ${value}`);
+        return value;
+      };
+      const from = whole("offset") ?? 0;
+      const length = whole("length");
+      const end = length === null ? stat.size : Math.min(stat.size, from + length);
       const parts = [];
       let got = 0;
-      for (let offset = 0; offset < stat.size; ) {
-        const answer = await send({ op: "read", store, path: target, offset, length: 4 * FILE_CHUNK });
+      for (let offset = from; offset < end; ) {
+        const answer = await send({ op: "read", store, path: target, offset, length: Math.min(4 * FILE_CHUNK, end - offset) });
         const bytes = Buffer.from(answer.base64, "base64");
         if (bytes.length === 0) break;
         parts.push(bytes);
