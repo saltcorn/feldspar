@@ -4,34 +4,50 @@ A Feldspar module for an agency that runs Facebook and Instagram ads for its cli
 agency's **marketing instance**, next to the Marketing module (`@feldspar/marketing`), which asks the
 clients' sites (properties) for landing pages and collects their visits and sales.
 
-**Status: being built.** This version (MA11 of `TODO-meta-ads.md`) has its settings, the Marketing
-tables it reads, the Graph API client, the agency's clients, its connections to Meta and the ad
-accounts, pages, Instagram accounts and datasets they reach, checked daily, a mirror of the
-campaigns, ad sets, ads and creatives of each client's ad accounts, the history of what each ad
-cost and did, by day, a library of pictures and films, which it uploads to an ad account when
-asked, and new campaigns built as drafts (launches), checked against the client's limits and, when
-asked, by Meta. An admin approves a launch, which is then made at Meta paused, and turns it on;
-what runs can be paused, resumed, given a new budget or end, within the client's limits, by a
-person or by a trigger. Every write to Meta is in a change log. Each ad's spend is put beside the
-visits, conversions and revenue the clients' sites counted from it, by day, week and month, with
-the landing page it sends people to. Rules watch the ads and raise alerts (an ad people are tired
-of, a client spending too fast, a campaign spending nothing, a cost per result above the client's
-target, limited learning, a refused ad, a landing page that is not live), which are emailed to the
-agency with a weekly summary of each client. Agents can read all of it, draft launches for a person
-to approve, and, for an admin at the console, change what runs. The agency works from its own
-screen, *Meta ads*, and each client's people see their own results, ads and launches in a client
-portal, an application the module writes and builds, where they comment on a launch and, when the
-client wants, approve it.
+It connects the clients' ad accounts through the agency's own Meta business; keeps their campaigns
+and what each ad cost, by day, for longer than Meta does; keeps a library of pictures and films;
+builds new campaigns as drafts that a person approves before anything can spend; puts each ad's
+spend beside the visits and sales its landing page counted; watches the ads and raises alerts; and
+gives each client's people a portal with their own results, where they can comment on a launch and
+approve it.
 
-This version's read rules need Feldspar with relations anchored at another row
-(`clientⱵma_client_usersↃclient`, see the CHANGELOG). An older one refuses the new tables' rules,
-and with them the whole of the module's table changes, and the card says why.
+**New to it?** Follow the [tutorial](TUTORIAL.md): one agency, one client, one property, and a
+launch from a brief to its results. This README is the reference.
 
-This version needs Feldspar 0.1.8 or later, whose module file reads take `{ offset, length }`, so a
-film is read a part at a time.
+## Contents
 
-It is developed as a bundled module and will move to its own repository; it imports nothing from
-the Feldspar repository.
+1. [What it needs](#what-it-needs) and [Installing](#installing)
+2. [Settings](#settings)
+3. [Setting up Meta](#setting-up-meta): the business, partner access, the app, the system user, Advanced Access
+4. [How the work goes](#how-the-work-goes)
+5. [The agency's screen](#the-agencys-screen)
+6. [Clients and connections](#clients-and-connections)
+7. [The mirror](#the-mirror) and [the performance history](#the-performance-history)
+8. [The media library](#the-media-library)
+9. [Launches](#launches), and [approving, publishing and changes](#approving-publishing-and-changes)
+10. [Results next to spend](#results-next-to-spend)
+11. [Guidance: rules and alerts](#guidance-rules-and-alerts)
+12. [Agents](#agents)
+13. [The client's people and the portal](#the-clients-people-and-the-portal)
+14. [Rate limits](#rate-limits)
+15. [The Graph API version](#the-graph-api-version) and [the Graph API client](#the-graph-api-client)
+16. [Development](#development)
+
+## What it needs
+
+- **Feldspar 0.1.8 or later.** Its module file reads take `{ offset, length }`, so a film is read a
+  part at a time, and its formulas take a relation anchored at the row a key leads to
+  (`clientⱵma_client_usersↃclient`), which the read rules for the client's people use. An older
+  Feldspar refuses those rules, and with them the whole of the module's table changes; the card
+  says why.
+- **The Marketing module**, for the landing pages (briefs) and the visits and sales (results). Without
+  it the module still mirrors, launches and reports spend, but an ad cannot take its landing page
+  from a brief and Visits' columns are empty.
+- **The agency's own Meta business and app** (below). The module brings no app of its own.
+
+It imports nothing from Feldspar's own code: it uses only the module API (declared tables, services,
+file stores, `reads`, actions, agent skills, an admin screen, routes, `csp` suggestions and
+`apps: build`).
 
 ## Installing
 
@@ -44,6 +60,7 @@ the Feldspar repository.
    the tables its saved settings name, so until they are saved it reads none, and its card lists
    nothing under **Reads**. After saving, the card lists `mk_results`, `mk_briefs` and
    `mk_properties`.
+4. Do the steps of [Setting up Meta](#setting-up-meta), then open **Meta ads** from the module's card.
 
 ## Settings
 
@@ -105,10 +122,74 @@ The module works through the agency's own Meta business and app. Once, before th
 
 A page token or an app token is refused.
 
+## How the work goes
+
+Five services do the work in the background; people decide. A client's ads go through these steps,
+most of them on the agency's screen, **Meta ads**, opened from the module's card:
+
+1. **Connect.** A connection (a system user's token) is added once; the service **health** lists the
+   ad accounts, pages, Instagram accounts and datasets it reaches, and checks the token daily. Each
+   is given its client ([Clients and connections](#clients-and-connections)).
+2. **Mirror.** From then on the service **sync** keeps the client's campaigns, ad sets, ads and
+   creatives in tables, and what each ad cost and did by day, back as far as Meta keeps it
+   ([The mirror](#the-mirror), [the performance history](#the-performance-history)).
+3. **Media.** Pictures and films go into the library, where the service **media** checks them against
+   Meta's specifications and uploads them to an ad account when an ad needs them
+   ([The media library](#the-media-library)).
+4. **Draft.** A launch (a campaign with its ad sets and ads) is written as a draft, by a person in the
+   launch builder or by an agent. Its ads land on a page the Marketing module asked a property for
+   (a brief). The service **launches** checks it against the client's limits as it changes, and with
+   Meta when asked, which creates nothing ([Launches](#launches)).
+5. **Approve.** An admin, or the client's person in the portal when the client wants that, approves
+   it. A change afterwards sends it back to draft.
+6. **Publish, paused.** The service **launches** makes it at Meta, every object paused, so nothing
+   spends yet.
+7. **Turn on.** An admin turns it on, now or at a time, after the client's limits are checked again.
+   Pausing, resuming, budgets and ends are changed the same way, and every write to Meta is in the
+   change log ([Approving, publishing and changes](#approving-publishing-and-changes)).
+8. **Watch.** The service **guidance** runs rules over what runs and raises alerts, emailed to the
+   agency with a weekly summary per client. Rules suggest; they never act
+   ([Guidance](#guidance-rules-and-alerts)).
+9. **Report.** Each ad's spend is put beside the visits, conversions and revenue its landing page
+   counted, by day, week and month ([Results next to spend](#results-next-to-spend)), which the
+   client's people see in their portal ([The client's people and the portal](#the-clients-people-and-the-portal)).
+
+Nothing spends money without a person: everything is made at Meta paused, approving and turning on
+are separate steps, each by a named person, and a budget above the client's limits is refused before
+Meta is called.
+
+## The agency's screen
+
+The module's card opens **Meta ads** (`#/m/meta-ads/agency` in the admin), a screen of six tabs.
+It is a script the admin imports (`screen.js`, served by the route `/screen.js`), and every change
+it makes goes through the module's routes (`screens.js`) as the signed-in admin: only an admin is
+answered. Nothing on it calls Meta itself: what follows is the services' work, as for a change made
+in Data → Tables, where every table of the module can also be changed by hand.
+
+- **Clients**: each client's limits, and whether its people approve in the portal; what the
+  connections found with no client yet, each given its client from a list; the connections, with
+  *Look again*. A connection is added, with its token, in Data → Tables → `ma_connections`: the
+  token is kept secret and never shown on the screen. A client's page has its people (below) and
+  its ad accounts, pages, Instagram accounts and datasets.
+- **Media**: the library, by client, with upload. A file goes to the admin's own upload route, in
+  the folder `media` of the store `meta-ads-media`, and then becomes a row the media service checks.
+  A file an ad uses is not removed.
+- **Launches**: the launch builder, a launch's campaign, ad sets and ads as forms, with its
+  problems, Meta's objections, the audience estimates and a link to each preview (Meta's previews
+  are frames of www.facebook.com, which the admin's page does not frame). *Check with Meta*,
+  *Approve* (as you) and *Turn on* (now, or at a time) are buttons. A search for Meta's interests and
+  locations answers what to copy into an ad set. An approved launch can be changed (it goes back to
+  draft); once at Meta, its campaign is changed by Meta id (the actions), and its ad sets and ads
+  are changed and added, and what Meta has is paused there rather than removed. The client's
+  comments and approvals are listed, with a box for the agency's own comment.
+- **Alerts**, with *Dismiss*, and **Changes at Meta**, the change log, newest first.
+- **Client portal**: writing the portal into an application, and building it (below).
+
 ## Clients and connections
 
-Five tables, readable and writable by admins only (Data → Tables) until the agency's own screens
-arrive (MA11):
+Five tables, the admins' only. Clients, their limits and their people are made on the screen's
+**Clients** tab; a connection, with its token, is added in Data → Tables → `ma_connections` (the
+screen never shows a token):
 
 | table | what a row is |
 |---|---|
@@ -128,8 +209,8 @@ service **health** checks the token and lists what it reaches:
 - for each ad account, its datasets (`adspixels`, the ones its ad sets may optimise for) and its
   Instagram accounts.
 
-Each becomes a row **without a client**. Give each one its client; the module leaves an account with
-no client alone. Discovery never changes a client once given. A page reads its posts when the
+Each becomes a row **without a client**, listed on the Clients tab under *Found without a client*.
+Give each one its client; the module leaves an account with no client alone. Discovery never changes a client once given. A page reads its posts when the
 token's user acts for it and the token has `pages_read_engagement`.
 
 **Every day after that**, and at once when its token is changed or *Look again* is ticked, the
@@ -157,7 +238,7 @@ again after a quarter of an hour.
 
 The service **sync** keeps what Meta has in each ad account **with a client** (and reached by an
 enabled connection) in five tables, for reports, rules and the portal to read without asking Meta.
-They are written by the service: change a campaign at Meta (later, through a launch), not here.
+They are written by the service: change a campaign at Meta (through a launch or the actions), not here.
 
 | table | what a row is |
 |---|---|
@@ -181,7 +262,7 @@ as well: a campaign or ad set whose effective status changed has its ad sets and
 
 **What is gone.** A deleted object that Meta still lists keeps its row with the status `DELETED`.
 One the daily whole read no longer lists is marked `at_meta` off, with the time (`gone_at`); rows
-are never deleted, so the history of its spend (MA4) still has it. If it comes back, so does it.
+are never deleted, so the history of its spend still has it. If it comes back, so does it.
 
 **Creatives** are read when an ad first names them, fifty to a call. Meta does not change a creative
 once it is made (a changed ad gets a new one), so each is read once. Their media is found as the v1
@@ -275,8 +356,8 @@ before installing, or change the one made afterwards.
 | `ma_media_imports` | a request to bring files into the library: an ad account's, or a brief's images |
 | `ma_changes` | every write to Meta (so far, the uploads), written before it is sent and completed after |
 
-**Adding a file.** Add a row to `ma_media` with a name, a client and the file (Data → Tables until the
-agency's screens, MA11). The service **media** reads it within seconds and writes what it is. A
+**Adding a file.** *Upload* on the screen's **Media** tab, for a client or for every client (or add
+a row to `ma_media` with a name, a client and the file). The service **media** reads it within seconds and writes what it is. A
 picture is read whole; a film is read a part at a time (the headers of its boxes, then its movie
 box, wherever the camera put it), so a film larger than the worker's memory can be checked and sent.
 A portrait photo or film stored on its side (EXIF orientation, a film's turned track) is measured
@@ -296,7 +377,7 @@ and per placement, the shapes Meta asks for, with 3% to spare: **feeds** from 4:
 **stories** 9:16 (films up to 60 seconds); **reels** 9:16 (films up to 15 minutes); **Facebook's
 right column** 1:1 or 1.91:1, pictures only; **search results** 1:1 or 1.91:1. Stories and reels
 also want at least 500 pixels across. A file that fails the overall checks says why in `problem`
-and is never uploaded. When a file is chosen for an ad (the launch builder, MA6), one that fits
+and is never uploaded. When a file is chosen for an ad (in the launch builder), one that fits
 none of the ad's placements is refused there, and one that fits some is a warning naming the others
 (Advantage+ placements are all of them).
 
@@ -340,13 +421,13 @@ when the mirror reads the creative, when an upload becomes ready, and when an im
 
 ## Launches
 
-A **launch** is a new campaign with its ad sets and ads, made as a draft in the module's tables
-(Data → Tables until the agency's screens, MA11). Nothing of it is sent to Meta to run until an admin
+A **launch** is a new campaign with its ad sets and ads, made as a draft in the module's tables: on
+the screen's **Launches** tab (the launch builder), by an agent's *draft* skill, or in Data → Tables. Nothing of it is sent to Meta to run until an admin
 approves it and it is published, paused, and then turned on (see Approving, publishing and changes).
 
 | table | what a row is |
 |---|---|
-| `ma_launches` | the campaign: name, client, one of the client's ad accounts, Meta's objective (`OUTCOME_AWARENESS`, `OUTCOME_TRAFFIC`, `OUTCOME_ENGAGEMENT`, `OUTCOME_LEADS`, `OUTCOME_SALES`; `OUTCOME_APP_PROMOTION` is refused, since a launch's ads send people to a landing page), special ad categories, where the budget is (`campaign` or `adset`), the campaign's budget and bid strategy when it is there, the schedule, its status (`draft`, then MA7's `approved`, `publishing`, `published`, `failed`, `live`, `ended`), why it is held, its problems, and Meta's check |
+| `ma_launches` | the campaign: name, client, one of the client's ad accounts, Meta's objective (`OUTCOME_AWARENESS`, `OUTCOME_TRAFFIC`, `OUTCOME_ENGAGEMENT`, `OUTCOME_LEADS`, `OUTCOME_SALES`; `OUTCOME_APP_PROMOTION` is refused, since a launch's ads send people to a landing page), special ad categories, where the budget is (`campaign` or `adset`), the campaign's budget and bid strategy when it is there, the schedule, its status (`draft`, then `approved`, `publishing`, `published`, `failed`, `live`, `ended`), why it is held, its problems, and Meta's check |
 | `ma_launch_adsets` | an ad set: locations (Meta's `geo_locations`), ages, genders, interests, Advantage+ audience (on by default), placements (none for Advantage+ placements; or some of `feed`, `stories`, `reels`, `right_column`, `search`), the optimisation goal (the objective's usual one when empty), the dataset and event of a sales or leads ad set, its budget and bid strategy when the budget is on the ad sets, and Meta's estimate of its audience |
 | `ma_launch_ads` | an ad: pictures (up to ten) or one film from the media library, up to five primary texts, headlines and descriptions for Meta to combine, the call to action (`LEARN_MORE` when empty), the client's page and Instagram account, a brief, the landing address and URL tags, and Meta's previews |
 | `ma_targeting_searches` | a search of Meta's interests or locations by name |
@@ -406,7 +487,7 @@ are there. Then:
 - each ad set's targeting, goal and dataset event go to `/act_<id>/delivery_estimate`, which refuses
   what Meta would refuse in the ad set and estimates how many people it could reach
   (`audience_low`, `audience_high`). An ad set or ad cannot itself be sent with `validate_only`
-  before its campaign exists, because Meta checks the parent's id; that check is publishing's (MA7);
+  before its campaign exists, because Meta checks the parent's id; that check is publishing's;
 - each ad Meta did not object to gets a preview in each of its ad set's placements, Facebook's and,
   when the ad names an Instagram account, Instagram's (`/generatepreviews`, kept in `previews`).
 
@@ -426,9 +507,11 @@ combine (`optimization_type: DEGREES_OF_FREEDOM`).
 
 ## Approving, publishing and changes
 
-Three steps take a launch from draft to running, and the first and last are an admin's, as
-themselves. Until the agency's screens (MA11), they are **actions**: run them from a trigger an admin
-runs (a button on Launches, say), with `{ "launch": <id> }` or on the launch's row.
+Three steps take a launch from draft to running, and the first and last are a person's, as
+themselves. On the screen, *Approve* and *Turn on* are buttons of the launch builder (and a client's
+person may approve in the portal, below); publishing between them is the service's. Approving,
+turning on and each change to what runs are also **actions**, for a trigger an admin runs or an
+application's own rules, with `{ "launch": <id> }` or on the launch's row:
 
 | action | what it does |
 |---|---|
@@ -490,7 +573,7 @@ and when.
 
 The service **sync** also puts what each ad cost beside what its visitors did on the landing pages,
 as the clients' sites counted them (Visits, through the Marketing module's `mk_results`), in tables
-with plain columns, so a dataset of the Analytics UI, and later the client portal, reads them without
+with plain columns, so a dataset of the Analytics UI, and the client portal, reads them without
 a join:
 
 | table | what a row is |
@@ -573,8 +656,9 @@ itself is a later option, and would be off by default.
 | `ad_refused` | Meta's review refused an ad, in some or all placements. A launch's ads are the launches service's (same kind) | — |
 | `landing_page` | an ad runs to a page with a problem in `ma_landing_pages`: not published, retired, refused, past its last day, or not the brief's address | — |
 
-The other services' alerts (above: the tokens, the accounts, a launch that failed, a film Meta could
-not process) are listed in `ma_rules` too, so their emails can be switched off; switching one off
+The other services' alerts (above: the tokens and the accounts, `account_status`, `token_ending`,
+`data_access_ending`, `token_invalid`, `token_scopes`, `lists_refused` and `unreachable`; a launch that
+was not published or turned on, `launch_failed`; a film Meta could not process, `media_failed`) are listed in `ma_rules` too, so their emails can be switched off; switching one off
 does not stop it being raised.
 
 **`ma_rules`** has a row per kind for all clients, made with the defaults on the service's first
@@ -622,7 +706,7 @@ The module's tables are written by admins only, and a client's people read only 
 | **Meta ads: manage** (`meta_ads_manage`), an administrator's | `meta_ads_turn_on`, `meta_ads_pause`, `meta_ads_resume`, `meta_ads_set_budget`, `meta_ads_set_end`, `meta_ads_change_status` | Turn on a launch made at Meta (published), and pause, resume, change a budget or an end, by Meta id. |
 
 **What an agent cannot do.** Approving a launch is never a tool: it stays a person's step, the action
-*Approve launch* (decision 10), after which the launches service makes it at Meta, paused. The draft
+*Approve launch*, after which the launches service makes it at Meta, paused. The draft
 skill changes only a launch in `draft`: one approved, or at Meta, is refused, and so is any field a
 person sets (`status`, the approval, Meta's ids, *Check with Meta*), by name. Nothing it does sends
 anything to Meta: a targeting search is a read, made by the launches service. Its saving tools are
@@ -648,33 +732,6 @@ for the agent that builds their page (`outside.js`).
 To give an agent these skills: on the agent's screen, add the traits. An agent for the agency's
 staff gets *read* and *draft*; the admin console's agent may also get *manage*.
 
-## The agency's screen
-
-The module's card opens **Meta ads** (`#/m/meta-ads/agency` in the admin), a screen of six tabs.
-It is a script the admin imports (`screen.js`, served by the route `/screen.js`), and every change
-it makes goes through the module's routes (`screens.js`) as the signed-in admin: only an admin is
-answered. Nothing on it calls Meta itself: what follows is the services' work, as for a change made
-in Data → Tables.
-
-- **Clients**: each client's limits, and whether its people approve in the portal; what the
-  connections found with no client yet, each given its client from a list; the connections, with
-  *Look again*. A connection is added, with its token, in Data → Tables → `ma_connections`: the
-  token is kept secret and never shown on the screen. A client's page has its people (below) and
-  its ad accounts, pages, Instagram accounts and datasets.
-- **Media**: the library, by client, with upload. A file goes to the admin's own upload route, in
-  the folder `media` of the store `meta-ads-media`, and then becomes a row the media service checks.
-  A file an ad uses is not removed.
-- **Launches**: the launch builder, a launch's campaign, ad sets and ads as forms, with its
-  problems, Meta's objections, the audience estimates and a link to each preview (Meta's previews
-  are frames of www.facebook.com, which the admin's page does not frame). *Check with Meta*,
-  *Approve* (as you) and *Turn on* (now, or at a time) are buttons. A search for Meta's interests and
-  locations answers what to copy into an ad set. An approved launch can be changed (it goes back to
-  draft); once at Meta, its campaign is changed by Meta id (the actions), and its ad sets and ads
-  are changed and added, and what Meta has is paused there rather than removed. The client's
-  comments and approvals are listed, with a box for the agency's own comment.
-- **Alerts**, with *Dismiss*, and **Changes at Meta**, the change log, newest first.
-- **Client portal**: writing the portal into an application, and building it (below).
-
 ## The client's people and the portal
 
 **Who sees what.** A client's people are users of the instance with a role below admin (make a
@@ -693,8 +750,8 @@ ads let them read their own client's rows, and only those:
 
 Every other table (connections and their tokens, ad accounts, assets, the history, the change log,
 requests, rules) stays the admins'; an alert about a connection, which has no client, is nobody
-else's either. A rule is set when its table is made: **on an instance that had this module before
-MA11**, the old tables have none, so set each in Data → Tables → the table's settings → Ownership,
+else's either. A rule is set when its table is made: **on an instance that installed an early
+build of this module, from before its client portal**, the old tables have none, so set each in Data → Tables → the table's settings → Ownership,
 as above. Until then a client's people read nothing of that table, which is the safe side.
 
 **Approving in the portal.** `ma_launch_reviews` is the one table a client's people write: a
@@ -721,6 +778,39 @@ scaffold's generated hooks, as the signed-in person, so what they show is what t
 project is yours from then on, and the application's builder agent can change it. Writing again
 does not overwrite a file you changed (it is named, and kept) unless you tick *Write over files I
 changed*.
+
+## Rate limits
+
+Meta limits how much an app may ask of each ad account in an hour, and how much of its insights; the
+limits grow with an account's spend, and are far lower on **Standard Access** than on **Advanced
+Access** (see [Setting up Meta](#setting-up-meta)). Meta tells the app, with every answer, how much of
+each it has used, in four headers (`X-App-Usage`, `X-Business-Use-Case-Usage`, `X-Ad-Account-Usage`,
+`X-FB-Ads-Insights-Throttle`). The module reads them and **slows down before Meta refuses**, not
+after:
+
+| used, for one ad account (or the app) | what the module does |
+|---|---|
+| below 75% | calls go as they come |
+| 75% to 95% | calls on that account are spaced, more the closer it is, up to 10 seconds apart |
+| 95%, or Meta says when access comes back, or Meta refused a call for its rate | the account is left alone until then, at least a minute |
+
+One limiter is shared by every service, so the mirror, the history, uploads and launches reading the
+same account see each other's use. A call that would have to wait more than a minute is not made; the
+service notes why and moves on to another account, and comes back when Meta's time is up:
+
+- the mirror and the history say so on the account (`mirror_problem`, `insights_problem`) and go on
+  from where they stopped;
+- *Check with Meta*, publishing and turning on wait and try again (five minutes later for a publish);
+- an upload waits and goes on in the same session;
+- an action (pause, a budget, …) fails with the time Meta gave, having changed nothing: run it
+  again then.
+
+Accounts take turns (twenty pages of a read at a time), so one large account does not hold up the
+others; Meta's asynchronous report runs read the 28 days and the history, which costs less of the
+insights limit than asking day by day. The first days after connecting many accounts, while their
+history is read back, are the busiest; a `mirror_problem` that says *rate limit* then is expected
+and clears by itself. One that never clears means the app needs Advanced Access, or the
+`backfill_months` setting is deeper than the accounts' limits allow for now.
 
 ## The Graph API version
 
@@ -754,9 +844,9 @@ parts do with Meta goes through it.
   32, 341, 613 and 80000–80014), on a 5xx answer that is not JSON, and when the connection drops. A
   write is tried again only when Meta refused it for its rate, which means nothing was done; any other
   failure of a write is reported, never sent twice.
-- **Rate limits.** The usage headers of every answer (`X-App-Usage`, `X-Business-Use-Case-Usage`,
-  `X-Ad-Account-Usage`, `X-FB-Ads-Insights-Throttle`) are kept per ad account and for the app, by one
-  limiter shared by everything on the module's worker. Below 75% calls go as they come; from 75% to
+- **Rate limits** ([above](#rate-limits), `ratelimit.js`). The usage headers of every answer
+  (`X-App-Usage`, `X-Business-Use-Case-Usage`, `X-Ad-Account-Usage`, `X-FB-Ads-Insights-Throttle`) are
+  kept per ad account and for the app, by one limiter shared by everything on the module's worker. Below 75% calls go as they come; from 75% to
   95% calls on that account are spaced, up to 10 seconds apart; at 95%, when Meta says how long until
   access returns, or after Meta refused a call for its rate, the account is left alone until then (at
   least a minute). A call that would wait more than a minute is not made: it fails with the time to come
@@ -765,7 +855,7 @@ parts do with Meta goes through it.
 - **Writes** (`post`, `del`) are each recorded in the module's change log before they are sent and
   completed after (`ma_changes`, `changes.js`); without a change log a write is refused before Meta is
   called. A write sent with `validate_only` is checked by Meta, creates nothing and is not logged.
-- **Media** (MA5): a picture's upload (`uploadImage`), and a film's chunked upload in three steps
+- **Media**: a picture's upload (`uploadImage`), and a film's chunked upload in three steps
   (`startVideoUpload`, `transferVideoChunk`, `finishVideoUpload`) to the video host. A part of a film
   goes as a file in a multipart request (`graphFetch`'s `files`); it is never retried by the client,
   since the caller knows where Meta wants it to go on from.
@@ -802,4 +892,22 @@ table's own keys and that nothing else is readable, and the launches service's t
 portal's comments and approvals. That a rule grants a client's people their client's rows and
 nobody else's is the formula language's, tested in Feldspar with rules of the same shape.
 `test/screens.test.mjs` calls the screen's routes as an admin and as others, and writes the portal
-into a fake application.
+into a fake application. `test/docs.test.mjs` checks that this README names every table, service,
+setting, action, alert kind and agent tool the module has, and that this README and the tutorial
+link only to files and headings within the module.
+
+### What is checked by hand
+
+Some things depend on Meta's real answers, which the fake Graph server only records as they were
+seen or documented. Check them against a real ad account (with `validate_only` where it creates
+something) after a change to the Graph API version or to the code that calls them:
+
+- that Meta returns archived and deleted objects when asked for every status, and their insights
+  with the filter on `ad.effective_status`; that the history's totals match Ads Manager's per goal;
+- that Meta's chunked film upload asks for parts and answers errors as the fake does, and that the
+  specifications in `checks.js` still match Meta's Ads Guide;
+- that Meta's answers to `validate_only`, `delivery_estimate` and `generatepreviews` are shaped as
+  recorded, and that a campaign just made is found by name (`CONTAIN`) with its `created_time`;
+- that the server's `send_email` renders `{{ payload.… }}` from a run by name;
+- how the screen and the portal look in a browser, and whether v27.0's *product showcase* shows on
+  a launch's ads.

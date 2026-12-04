@@ -596,7 +596,7 @@ function screen() {
               { name: "genders", label: "Genders", type: "json", help: "[1] men, [2] women; empty for all" },
               { name: "interests", label: "Interests", type: "json", help: 'A list of {"id","name"}, from an interest search' },
               { name: "advantage_audience", label: "Advantage+ audience", type: "check" },
-              { name: "placements", label: "Placements", type: "json", help: 'Empty for Advantage+ placements, else a list like ["facebook_feed","instagram_stream"]' },
+              { name: "placements", label: "Placements", type: "json", help: 'Empty for Advantage+ placements, else some of ["feed","stories","reels","right_column","search"]' },
               { name: "optimization_goal", label: "Optimisation goal" },
               { name: "dataset", label: "Dataset", type: "select", numbers: true, options: assetsOf("dataset") },
               { name: "conversion_event", label: "Conversion event", help: "PURCHASE, LEAD, …, for a sales or leads campaign" },

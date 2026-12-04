@@ -2,6 +2,37 @@
 
 Changes in reverse chronological order.
 
+## Meta ads: documentation (TODO-meta-ads MA12)
+
+On the `meta-ads` branch only, and moved with the module (MA13), except the pointer in
+`docs/tutorial-visits.md`, which is core's and names the module by its package, not its path. No
+change to tables or behaviour.
+
+- **The README (MA12.1)** is the module's reference rather than a log of its milestones: what it
+  does, a contents list, what it needs (Feldspar 0.1.8, Marketing, the agency's own Meta app), *How the
+  work goes* (connect, mirror, media, draft, approve, publish paused, turn on, watch, report, each
+  linked to its section), the agency's screen moved ahead of the tables it works on, and a new
+  section on **rate limits** for whoever runs it (the thresholds, what each service does when Meta
+  asks it to wait, and when a lasting `mirror_problem` means the app needs Advanced Access). Wording
+  of the time before the screen ("Data → Tables until MA11"), milestone numbers and the plan's
+  decision numbers are gone, since `TODO-meta-ads.md` stays behind when the module moves out. The
+  alerts `launch_failed` and the health service's kinds are named in Guidance. *Development* lists
+  what is checked by hand against a real ad account rather than by the tests.
+- **A tutorial (MA12.2)**, `plugins/meta-ads/TUTORIAL.md`: an agency, one client (a bakery), one
+  property (its shop), from the shop's Visits and Meta destination and the marketing link, through
+  the Meta business, the connection, the client and its limits, a brief, pictures, a sales launch
+  built on the screen (or drafted by an agent), Check with Meta, Approve and Turn on, the first days'
+  alerts, a week of `ma_periods` with Visits' and Meta's counts side by side, to the bakery's portal.
+- **The Visits tutorial (MA12.3)**, §13, says that `@feldspar/meta-ads` makes the match of spend to
+  `mk_results` by ad and day, and builds the campaigns from a brief's `live_url`.
+- The launch builder's hint for an ad set's placements named Meta's position names
+  (`facebook_feed`), which the module's own check refuses; it now names the module's (`feed`,
+  `stories`, `reels`, `right_column`, `search`). The card's description no longer says "being built".
+- Tests: `test/docs.test.mjs` checks that the README names every table, service, setting, action,
+  alert kind and agent tool the module has; that the README and the tutorial link only to files and
+  headings within the module (it moves to its own repository); that neither speaks of milestones or
+  `TODO-meta-ads.md`; and that the tutorial walks through the module's own names.
+
 ## Meta ads: the agency's screen and the client portal (TODO-meta-ads MA11)
 
 On the `meta-ads` branch only, and moved with the module (MA13). It needs the core change below

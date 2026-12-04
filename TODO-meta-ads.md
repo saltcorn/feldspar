@@ -1,6 +1,6 @@
 # Saltcorn v2 — Meta ads: running Facebook and Instagram ads for clients (milestones MA0–MA13)
 
-**Status: MA0–MA11 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance, agents, the agency's screen and the client portal); MA12 next.**
+**Status: MA0–MA12 done (the empty module, the Graph client, clients and connections, the mirror, the performance history, the media library, launches as drafts, approval, publishing and changes, results next to spend, guidance, agents, the agency's screen and the client portal, the documentation); MA13 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10) run by a small agency: it connects the
 agency's clients' Meta ad accounts, keeps a history of their campaigns and what they cost, builds new
@@ -453,11 +453,16 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
 # MA12 — Documentation
 
-- [ ] MA12.1 The module's `README.md`: setting up the Meta app and the business, connections,
+- [x] MA12.1 The module's `README.md`: setting up the Meta app and the business, connections,
   clients, the mirror, media, launches, approval, rules, the portal, rate limits, the API version.
-- [ ] MA12.2 A tutorial in the module: an agency, one client, one property, a launch from a brief to
+  Rewritten as the module's reference: contents, what it needs, *How the work goes*, the screen
+  before the tables, a section on rate limits, and what is checked by hand; no milestone numbers,
+  since this file stays behind (MA13). `test/docs.test.mjs` checks it names everything the module has.
+- [x] MA12.2 A tutorial in the module: an agency, one client, one property, a launch from a brief to
   results.
-- [ ] MA12.3 `docs/tutorial-visits.md` §13 points to the module for spend.
+  `TUTORIAL.md`: a bakery and its shop, through to its portal. Its links stay within the module.
+- [x] MA12.3 `docs/tutorial-visits.md` §13 points to the module for spend.
+  By its package name, `@feldspar/meta-ads`, not a path: the module leaves this repository.
 
 # MA13 — Moving it out
 
