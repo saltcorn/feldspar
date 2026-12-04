@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const messages = require("../../rules/messages.js");
 const m = require("../../rules/model.js");
 
-const app = { id: "a", name: "CRM", subdomain: "crm", description: "Contacts", framework: "react", builder_agent: "build-crm" };
+const app = { id: "a", name: "CRM", subdomain: "crm", description: "Contacts", framework: "react", coding: null };
 
 test("a feature task is told where the chosen mockup's screens are", () => {
   const mockup = { title: "Dense table", rationale: "", screens: [{ name: "Orders list", html: "<table></table>" }], status: "chosen", feedback: null };

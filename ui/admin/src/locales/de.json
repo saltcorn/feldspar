@@ -1901,6 +1901,8 @@
   "Its tasks are planned when the phase is reached.": "Ihre Aufgaben werden geplant, wenn die Phase erreicht ist.",
   "Agent for Plan & build": "Agent für Planen & bauen",
   "{agent} (lacks the traits this needs)": "{agent} (ihm fehlen die nötigen Traits)",
+  "{agent} (edits another application)": "{agent} (bearbeitet eine andere Anwendung)",
+  "{agent} (edits no application)": "{agent} (bearbeitet keine Anwendung)",
   "The agents could not be loaded.": "Die Agenten konnten nicht geladen werden.",
   "Choose later, in Plan & build's Settings": "Später wählen, in den Einstellungen von Planen & bauen",
   "The agent that plans the application and builds its data model. Plan & build's Settings can add the tools it needs.": "Der Agent, der die Anwendung plant und ihr Datenmodell baut. Die Einstellungen von Planen & bauen können ihm die nötigen Werkzeuge hinzufügen.",
@@ -2186,5 +2188,8 @@
   "Page scripts": "Seitenskripte",
   "Supplies scripts for an application's pages, which run only where an admin switches them on": "Liefert Skripte für die Seiten einer Anwendung, die nur dort laufen, wo ein Administrator sie einschaltet",
   "Added to every page of an application whose Security tab switches it on, and nowhere else.": "Wird jeder Seite einer Anwendung hinzugefügt, deren Registerkarte „Sicherheit“ es einschaltet, und sonst nirgends.",
-  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "Ein Skript eines Moduls auf jeder Seite dieser Anwendung ausführen (z. B. Besuchszählung oder ein Einwilligungsbanner). Es wird von diesem Server ausgeliefert, daher muss die Inhaltsrichtlinie nicht geändert werden."
+  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "Ein Skript eines Moduls auf jeder Seite dieser Anwendung ausführen (z. B. Besuchszählung oder ein Einwilligungsbanner). Es wird von diesem Server ausgeliefert, daher muss die Inhaltsrichtlinie nicht geändert werden.",
+  "Create an agent": "Agenten erstellen",
+  "Could not create the agent.": "Der Agent konnte nicht erstellt werden.",
+  "Created {agent}, which builds this application. Save to keep it chosen.": "{agent} wurde erstellt und baut diese Anwendung. Speichern, damit er ausgewählt bleibt."
 }

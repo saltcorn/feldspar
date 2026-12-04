@@ -49,7 +49,7 @@ const PROMPT =
   "keep by its `id`. A phase that already has tasks stays even when you leave it out.\n\n" +
   "When a phase is reached you are asked to plan its tasks with `save_tasks`. A " +
   "`data_model` task makes tables, fields or queries, and you run it yourself; a `feature` " +
-  "task makes part of the code, and the application's builder agent runs it. Plan few " +
+  "task makes part of the code, and the Task agent runs it. Plan few " +
   "tasks, each a sizeable piece of work: every task starts a fresh session that reads the " +
   "schema and the code again before it does anything, so two small tasks cost far more than " +
   "one that does both. One to three tasks suit most phases: the phase's tables and fields " +

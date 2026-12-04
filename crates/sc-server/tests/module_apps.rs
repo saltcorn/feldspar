@@ -276,15 +276,16 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
     );
     assert!(String::from_utf8_lossy(&served.body).contains("export function mount"));
 
-    // `read`: the application, by subdomain or id, with its builder agent and
-    // settings — but no writing and no building.
+    // `read`: the application, by subdomain or id, with the `coding` trait that
+    // edits it and its settings — but no writing and no building.
     module.permissions.apps = Some(AppsGrant::Read);
     modules.update_module(&module).await?;
     let (status, read) = call(&modules, &as_admin, "GET", "/apps/crm", json!({})).await;
     assert_eq!(status, 200, "{read}");
     assert_eq!(read["id"], json!(app.id.0.to_string()));
     assert_eq!(read["framework"], json!("react"));
-    assert_eq!(read["builder_agent"], json!(sc_app::builder_agent_name(&app)));
+    assert_eq!(read["coding"]["trait"], json!("coding"));
+    assert_eq!(read["coding"]["config"]["application"], json!("crm"));
     assert_eq!(read["settings"]["constructor_provider"], json!("house"));
     let (_, by_id) = call(&modules, &as_admin, "GET", &format!("/apps/{}", app.id.0), json!({})).await;
     assert_eq!(by_id["subdomain"], json!("crm"));

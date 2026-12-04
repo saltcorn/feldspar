@@ -81,6 +81,27 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
         typed(state, build_application),
     );
 
+    // Create one more agent that builds the application (§15.1j's `create`).
+    reg.handle(sc_api::handler_ids::CREATE_APPLICATION_AGENT, {
+        let catalog = catalog.clone();
+        let apps = apps.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            let apps = apps.clone();
+            async move {
+                let id = parse_app_id(ctx.path_param("id")?)?;
+                let app = load_application(&catalog, id)
+                    .await?
+                    .ok_or_else(|| Error::not_found(format!("no application with id {id}")))?;
+                let services = apps
+                    .agents()
+                    .ok_or_else(|| Error::config("this server runs no agents"))?;
+                let name = create_application_agent(&catalog, services, &app).await?;
+                Ok(HandlerResponse::ok(json!({ "name": name })))
+            }
+        }
+    });
+
     // Deep clean: delete the installed dependencies, then build — which
     // installs them again because they are missing. The removal waits for any
     // build in progress (`sc_app::remove_dependencies`), and a build failure
@@ -683,7 +704,47 @@ async fn create_builder_agent(
     {
         return Ok(None);
     }
+    let name = spec.name.clone();
+    save_app_agent(catalog, services, spec, &name).await?;
+    Ok(Some(name))
+}
 
+/// Create one more agent that builds `app` and answer its name: what "Create an agent" does
+/// beside a module's `agent` setting that declares `create` (§15.1j), on the application's
+/// Development tab and, through the module's `agents.create_for_application`, on the module's
+/// own screen. It is the agent the application was created with — the traits and prompt its
+/// framework declares, on the installation's default provider and model — under the first free
+/// name of `build-<subdomain>`, `build-<subdomain>-2`, …. The name is only a readable default:
+/// whatever chose the agent stores its name, and nothing finds it by the derivation.
+pub(crate) async fn create_application_agent(
+    catalog: &Catalog,
+    services: &crate::agents::AgentServices,
+    app: &Application,
+) -> Result<String> {
+    let spec = framework_builder_agent(&app.framework, app).ok_or_else(|| {
+        Error::invalid(format!(
+            "`{}` has no project for an agent to build, so there is no agent to create for it",
+            app.name
+        ))
+    })?;
+    let mut name = spec.name.clone();
+    let mut n = 1;
+    while sc_agent::load_agent_by_name(catalog, &name).await?.is_some() {
+        n += 1;
+        name = format!("{}-{n}", spec.name);
+    }
+    save_app_agent(catalog, services, spec, &name).await?;
+    Ok(name)
+}
+
+/// Save the agent `spec` declares under `name`, on the installation's default provider and its
+/// default chat model.
+async fn save_app_agent(
+    catalog: &Catalog,
+    services: &crate::agents::AgentServices,
+    spec: sc_app::BuilderAgentSpec,
+    name: &str,
+) -> Result<()> {
     // An agent needs a provider that is connected, and a framework cannot know
     // which one a deployment has: it gets the installation's default (the
     // admin's pick, else the configuration file's, else the first by name), and
@@ -693,10 +754,9 @@ async fn create_builder_agent(
         .await?
         .ok_or_else(|| {
             Error::config(format!(
-                "no LLM provider is connected, so the `{}` agent that builds this \
+                "no LLM provider is connected, so the `{name}` agent that builds this \
                  application was not created; connect a provider and create it from \
-                 the Agents screen",
-                spec.name
+                 the Agents screen"
             ))
         })?;
 
@@ -709,10 +769,10 @@ async fn create_builder_agent(
         .any(|m| m.is_default && m.kind == sc_llm::ModelKind::Chat)
     {
         return Err(Error::config(format!(
-            "LLM provider `{}` has no default model, so the `{}` agent that builds this \
+            "LLM provider `{}` has no default model, so the `{name}` agent that builds this \
              application was not created; mark one of its models as the default and \
              create the agent from the Agents screen",
-            provider.name, spec.name
+            provider.name
         )));
     }
 
@@ -721,7 +781,7 @@ async fn create_builder_agent(
     // builder that edits, checks and commits — it just cannot look, and the
     // admin can tick the box once a browser is installed.
     let has_browser = services.registry().host().browser.is_ok();
-    let mut agent = sc_agent::Agent::new(&spec.name, &provider.name)
+    let mut agent = sc_agent::Agent::new(name, &provider.name)
         .description(spec.description)
         .system_prompt(spec.system_prompt);
     for mut enabled in spec.traits {
@@ -736,7 +796,7 @@ async fn create_builder_agent(
     // The same save the Agents screen makes, so the same validation applies: a
     // builder agent this server would refuse to run is not one it quietly stores.
     sc_agent::save_agent(catalog, &services.registry(), &agent).await?;
-    Ok(Some(agent.name))
+    Ok(())
 }
 
 /// Delete the agent created to build `app`, returning its name if one went.

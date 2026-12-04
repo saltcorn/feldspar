@@ -45,6 +45,8 @@ pub const BUILD_APPLICATION: HandlerId<AdminOnly> = HandlerId::new("buildApplica
 pub const DEEP_CLEAN_APPLICATION: HandlerId<AdminOnly> = HandlerId::new("deepCleanApplication");
 /// `visitsDashboards`: an application's links to the visits dashboards (WA6.5).
 pub const VISITS_DASHBOARDS: HandlerId<AdminOnly> = HandlerId::new("visitsDashboards");
+pub const CREATE_APPLICATION_AGENT: HandlerId<AdminOnly> =
+    HandlerId::new("createApplicationAgent");
 pub const BUILD_APPLICATION_TARGET: HandlerId<AdminOnly> = HandlerId::new("buildApplicationTarget");
 pub const RUN_APPLICATION_TARGET_OPERATION: HandlerId<AdminOnly> =
     HandlerId::new("runApplicationTargetOperation");

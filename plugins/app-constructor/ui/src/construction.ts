@@ -631,8 +631,9 @@ export function mockupPages(
   return pages;
 }
 
-/** One agent Plan & build could use, with the Plan & build tools it lacks
- * (`constructor`, `data_model`). */
+/** One agent Plan & build could use: the planning tools it lacks
+ * (`constructor`, `data_model`), whether it has a `coding` trait, and the
+ * application whose code that edits, or `null`. */
 export type AgentChoice = {
   id: string | null;
   name: string;
@@ -640,26 +641,78 @@ export type AgentChoice = {
   provider: string;
   model: string | null;
   missing: string[];
+  has_coding: boolean;
+  coding: string | null;
 };
 
-/** Plan & build's Settings: the agent the application's settings choose
- * (`constructor_agent`, by name), and every agent. */
-export type AgentSettings = { agent: string | null; agents: AgentChoice[] };
+/** Plan & build's Settings: the Plan & build agent (`constructor_agent`) and
+ * the Task agent (`constructor_task_agent`), by name or `null`; the
+ * application the Task agent's `coding` trait must edit; and every agent. */
+export type AgentSettings = {
+  agent: string | null;
+  task_agent: string | null;
+  coding: string | null;
+  agents: AgentChoice[];
+};
 
-/** Why Plan & build cannot start a run on the agent, or `null` when it can:
- * none is chosen, the chosen one is gone, or it lacks the tools. */
+/** Which of the two settings an agent problem is about. */
+export type AgentRole = "agent" | "task_agent";
+
+/** Why a setting's agent cannot be used: none is chosen, the chosen one is
+ * gone, it lacks tools, or (the Task agent) its `coding` trait edits another
+ * application's code (`edits`, `null` for none). */
 export type AgentProblem =
-  | { kind: "none" }
-  | { kind: "gone"; agent: string }
-  | { kind: "tools"; agent: string; missing: string[] };
+  | { kind: "none"; role: AgentRole }
+  | { kind: "gone"; role: AgentRole; agent: string }
+  | { kind: "tools"; role: AgentRole; agent: string; missing: string[] }
+  | { kind: "coding"; role: AgentRole; agent: string; edits: string | null };
 
+/** The problem with each setting, the Plan & build agent's first; empty when
+ * both agents can be used. */
+export function agentProblems(settings: AgentSettings): AgentProblem[] {
+  const byName = (name: string) =>
+    settings.agents.find((a) => a.name === name) ?? null;
+  const problems: AgentProblem[] = [];
+  if (!settings.agent) problems.push({ kind: "none", role: "agent" });
+  else {
+    const planner = byName(settings.agent);
+    if (!planner)
+      problems.push({ kind: "gone", role: "agent", agent: settings.agent });
+    else if (planner.missing.length)
+      problems.push({
+        kind: "tools",
+        role: "agent",
+        agent: planner.name,
+        missing: planner.missing,
+      });
+  }
+  const role = "task_agent";
+  if (!settings.task_agent) problems.push({ kind: "none", role });
+  else {
+    const builder = byName(settings.task_agent);
+    if (!builder)
+      problems.push({ kind: "gone", role, agent: settings.task_agent });
+    else if (!builder.has_coding)
+      problems.push({
+        kind: "tools",
+        role,
+        agent: builder.name,
+        missing: ["coding"],
+      });
+    else if (builder.coding !== settings.coding)
+      problems.push({
+        kind: "coding",
+        role,
+        agent: builder.name,
+        edits: builder.coding,
+      });
+  }
+  return problems;
+}
+
+/** The first thing that stops Plan & build, or `null` when nothing does. */
 export function agentProblem(settings: AgentSettings): AgentProblem | null {
-  if (!settings.agent) return { kind: "none" };
-  const chosen = settings.agents.find((a) => a.name === settings.agent);
-  if (!chosen) return { kind: "gone", agent: settings.agent };
-  if (chosen.missing.length)
-    return { kind: "tools", agent: chosen.name, missing: chosen.missing };
-  return null;
+  return agentProblems(settings)[0] ?? null;
 }
 
 /** The admin's page of an agent, where its provider and models are set. */
@@ -739,13 +792,17 @@ export function constructionCalls(request: RouteRequest, appId: string) {
     /** Plan one phase's tasks (again, told `note`) and stop before they run. */
     planTasks: (phase: Id, note: string | null) =>
       post(`/phases/${id(phase)}/plan`, { note }),
-    /** Settings: the agent chosen, and every agent. Needs no construction. */
+    /** Settings: the agents chosen, and every agent. Needs no construction. */
     agentSettings: () => get<AgentSettings>("/agent"),
-    /** Choose the agent, or none with `null`: the application's setting. */
-    chooseAgent: (agent: string | null) =>
-      post<AgentSettings>("/agent", { agent }),
-    /** Give the chosen agent the Plan & build tools it lacks. */
-    addAgentTools: () => post<AgentSettings>("/agent/tools"),
+    /** Choose the Plan & build agent (`agent`) or the Task agent
+     * (`task_agent`), or none with `null`: the application's settings. */
+    chooseAgent: (role: AgentRole, agent: string | null) =>
+      post<AgentSettings>("/agent", { [role]: agent }),
+    /** Give the chosen Plan & build agent or Task agent the tools it lacks. */
+    addAgentTools: (role: AgentRole) =>
+      post<AgentSettings>("/agent/tools", { which: role }),
+    /** Create a Task agent for the application, and choose it. */
+    createTaskAgent: () => post<AgentSettings>("/agent/task"),
   };
 }
 

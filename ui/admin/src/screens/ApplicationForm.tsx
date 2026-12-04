@@ -47,7 +47,7 @@ import {
   withCodingAgent,
   type CodingAgentChoice,
 } from "../appNav";
-import { IconArrowLeft } from "../icons";
+import { IconArrowLeft, IconPlus } from "../icons";
 import { applicationsCrumbs } from "../breadcrumbs";
 import { PageBody, PageHeader, PublicBadge } from "../layout";
 import { isPublic, roleName, roleOptions, useRoles } from "../roles";
@@ -252,6 +252,17 @@ export function ApplicationForm({
   const [allAgents, setAllAgents] = useState<string[]>([]);
   // …with their traits, for a module's `agent` setting that asks for some.
   const [agentTraits, setAgentTraits] = useState<AgentTraits[]>([]);
+  /** Create an agent that builds the application (a module setting's "Create
+   * an agent"), and list it with the others so the setting offers it. */
+  const createAgentFor = async (id: string): Promise<string> => {
+    const { name } = await api.createApplicationAgent(id);
+    const agentList = await api.listAgents().catch(() => null);
+    if (agentList) {
+      setAllAgents(agentList.map((a) => a.name));
+      setAgentTraits(agentList.map(toAgentTraits));
+    }
+    return name;
+  };
   // The API providers this server registers, for the same reason: a provider name
   // is the one field of an application whose typo survives the save and turns up
   // later as "unknown API provider" from a mount that failed.
@@ -387,7 +398,7 @@ export function ApplicationForm({
         setAvailablePageScripts(scripts);
         setModuleSettings(fromModules);
         setAllAgents(agentNames);
-        setAgentTraits(agentList.map((a) => ({ name: a.name, traits: a.traits.map((t) => t.trait) })));
+        setAgentTraits(agentList.map(toAgentTraits));
         setLlmProviders(llmProviderNames);
         if (existing) {
           setStored(existing);
@@ -1520,6 +1531,8 @@ export function ApplicationForm({
                   onChange={(value) =>
                     setModuleValues((values) => ({ ...values, [m.name]: value }))
                   }
+                  onCreateAgent={stored ? () => createAgentFor(stored.id) : undefined}
+                  application={stored?.subdomain}
                 />
               ))}
           </>
@@ -2024,8 +2037,22 @@ export function UnknownFrameworkAlert({
 /** One field a module adds to an application's settings (TODO-app-constructor
  * AC12.9): a text, a switch, or a choice of LLM provider or of agent. An empty
  * text or choice is stored as nothing. */
-/** An agent, by name, with the traits it has. */
-export type AgentTraits = { name: string; traits: string[] };
+/** An agent, by name, with the traits it has and, when one is `coding`, the
+ * application (by subdomain) whose project that edits, or `null` for none. */
+export type AgentTraits = { name: string; traits: string[]; edits?: string | null };
+
+/** An agent from the server as `AgentTraits`: its `coding` trait names the
+ * application it edits in `config.application`. */
+export function toAgentTraits(agent: { name: string; traits: Array<{ trait: string; config: unknown }> }): AgentTraits {
+  const coding = agent.traits.find((tr) => tr.trait === "coding");
+  const config = coding && typeof coding.config === "object" && coding.config ? coding.config : {};
+  const application = (config as { application?: unknown }).application;
+  return {
+    name: agent.name,
+    traits: agent.traits.map((tr) => tr.trait),
+    edits: coding ? (typeof application === "string" && application ? application : null) : undefined,
+  };
+}
 
 /** The agents a module's `agent` setting offers: those with every trait it
  * asks for (`traits`), or all of them when it asks for none. */
@@ -2040,6 +2067,8 @@ export function ModuleSettingField({
   llmProviders,
   agents,
   onChange,
+  onCreateAgent,
+  application,
 }: {
   setting: ModuleSetting;
   value: unknown;
@@ -2047,8 +2076,33 @@ export function ModuleSettingField({
   /** Every agent; an `agent` setting offers those `agentsFor` allows. */
   agents: AgentTraits[];
   onChange: (value: unknown) => void;
+  /** Creates an agent that builds the application and answers its name: the
+   * button beside an `agent` setting that declares `create`. Absent until the
+   * application is saved, since there is no application to build yet. */
+  onCreateAgent?: () => Promise<string>;
+  /** The saved application's subdomain. A setting that asks for the `coding`
+   * trait marks the agents whose `coding` edits another application, or none. */
+  application?: string;
 }) {
   const { t } = useT();
+  const [creating, setCreating] = useState(false);
+  const [created, setCreated] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const create = async () => {
+    if (!onCreateAgent) return;
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const name = await onCreateAgent();
+      setCreated(name);
+      onChange(name);
+    } catch (err) {
+      setCreateError(errorMessage(err, t("Could not create the agent.")));
+    } finally {
+      setCreating(false);
+    }
+  };
+  const offersCreate = setting.kind === "agent" && setting.create && onCreateAgent !== undefined;
   const id = `moduleSetting-${setting.module}-${setting.name}`;
   const help = setting.description ? (
     <Form.Text muted>
@@ -2072,6 +2126,16 @@ export function ModuleSettingField({
   }
   const text = typeof value === "string" ? value : "";
   const choices = setting.kind === "agent" ? agentsFor(setting, agents).map((a) => a.name) : llmProviders;
+  // An offered agent as shown: marked when the setting wants an agent that
+  // edits this application and its `coding` edits another, or none.
+  const marksCoding = setting.kind === "agent" && (setting.traits ?? []).includes("coding") && !!application;
+  const labelOf = (name: string): string => {
+    const edits = marksCoding ? agents.find((a) => a.name === name)?.edits : undefined;
+    if (edits === undefined || edits === application) return name;
+    return edits === null
+      ? t("{agent} (edits no application)", { agent: name })
+      : t("{agent} (edits another application)", { agent: name });
+  };
   // The value stored, when it is not offered: an agent without the traits, or
   // one gone. Shown as it is, so opening the form does not change it.
   const unoffered =
@@ -2084,19 +2148,39 @@ export function ModuleSettingField({
     <Form.Group className="mb-3" controlId={id}>
       <Form.Label>{setting.label}</Form.Label>
       {setting.kind === "llm_provider" || setting.kind === "agent" ? (
-        <Form.Select value={text} onChange={(e) => onChange(e.target.value || undefined)}>
-          <option value="">{t("None chosen")}</option>
-          {unoffered === null ? null : <option value={text}>{unoffered}</option>}
-          {choices.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </Form.Select>
+        <div className="d-flex align-items-center gap-2">
+          <Form.Select value={text} onChange={(e) => onChange(e.target.value || undefined)}>
+            <option value="">{t("None chosen")}</option>
+            {unoffered === null ? null : <option value={text}>{unoffered}</option>}
+            {choices.map((name) => (
+              <option key={name} value={name}>
+                {labelOf(name)}
+              </option>
+            ))}
+          </Form.Select>
+          {offersCreate && (
+            <Button
+              variant="outline-primary"
+              size="sm"
+              className="flex-shrink-0 text-nowrap"
+              disabled={creating}
+              onClick={() => void create()}
+            >
+              <IconPlus className="icon-2" />
+              <T text="Create an agent" />
+            </Button>
+          )}
+        </div>
       ) : (
         <Form.Control value={text} onChange={(e) => onChange(e.target.value || undefined)} />
       )}
       {help}
+      {created && text === created && (
+        <Form.Text className="d-block text-success">
+          {t("Created {agent}, which builds this application. Save to keep it chosen.", { agent: created })}
+        </Form.Text>
+      )}
+      {createError && <Form.Text className="d-block text-danger">{createError}</Form.Text>}
     </Form.Group>
   );
 }

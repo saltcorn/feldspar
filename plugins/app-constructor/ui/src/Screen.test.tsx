@@ -90,8 +90,11 @@ function fakeHost(loaded: Construction | number, path = "") {
       if (p.endsWith("/agent"))
         return {
           agent: "planner",
+          task_agent: "coder",
+          coding: "crm",
           agents: [
-            { id: "1", name: "planner", description: "", provider: "house", model: null, missing: [] },
+            { id: "1", name: "planner", description: "", provider: "house", model: null, missing: [], has_coding: false, coding: null },
+            { id: "2", name: "coder", description: "", provider: "house", model: null, missing: ["constructor", "data_model"], has_coding: true, coding: "crm" },
           ],
         };
       return typeof loaded === "number" ? construction() : loaded;
@@ -239,21 +242,26 @@ describe("the mounted screen", () => {
       return p.includes("/agent")
         ? {
             agent: "planner",
-            agents: [{ id: "1", name: "planner", description: "", provider: "house", model: null, missing }],
+            task_agent: "coder",
+            coding: "crm",
+            agents: [
+              { id: "1", name: "planner", description: "", provider: "house", model: null, missing, has_coding: false, coding: null },
+              { id: "2", name: "coder", description: "", provider: "house", model: null, missing: [], has_coding: true, coding: "crm" },
+            ],
           }
         : answered;
     }) as Host["json"];
     await show(host);
-    expect(element.textContent).toContain("The agent planner lacks the Plan & build tools.");
+    expect(element.textContent).toContain("The Plan & build agent planner lacks constructor.");
     expect(button("Run").disabled).toBe(true);
-    await act(async () => button("Add the Plan & build tools").click());
+    await act(async () => button("Add the tools").click());
     await settle();
     expect(requests[requests.length - 1]).toEqual({
       path: "/applications/a1/construction/agent/tools",
       method: "POST",
-      body: {},
+      body: { which: "agent" },
     });
-    expect(element.textContent).not.toContain("lacks the Plan & build tools");
+    expect(element.textContent).not.toContain("lacks constructor");
     expect(button("Run").disabled).toBe(false);
   });
 

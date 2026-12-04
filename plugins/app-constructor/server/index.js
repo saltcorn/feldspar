@@ -1,7 +1,8 @@
 // **App Constructor** — the bundled module `@feldspar/app-constructor` (TODO-app-constructor
 // AC13). An application described in a few paragraphs is broken into phases, each phase into
-// tasks, and each task is run by an agent: the agent the application's settings choose for Plan &
-// build (`constructor_agent`) for the data model, the application's builder agent for features. Before the phases are planned the agent may ask
+// tasks, and each task is run by an agent the application's settings choose: the Plan & build
+// agent (`constructor_agent`) for the data model, and the Task agent (`constructor_task_agent`)
+// for features. Before the phases are planned the agent may ask
 // clarifying questions and propose mockups; after a phase is built the admin may give feedback,
 // planned as follow-up tasks.
 //
@@ -33,7 +34,7 @@
 const { tables } = require("./data/tables.js");
 const { routes, applicationDeleted, CONSTRUCTOR_AGENT } = require("./http/routes.js");
 const { ConstructorSkill } = require("./agent/skill.js");
-const { REQUIRED_TRAITS } = require("./http/agents.js");
+const { TASK_AGENT, REQUIRED_TRAITS, TASK_TRAITS } = require("./http/agents.js");
 const runner = require("./agent/runner.js");
 
 module.exports = {
@@ -43,21 +44,32 @@ module.exports = {
   routes,
   services: {
     runner: {
-      description: "Follows the construction agent's runs and runs each construction's tasks, as the admin who started it",
+      description: "Follows the Plan & build agent's runs and runs each construction's tasks with the Plan & build agent and the Task agent, as the admin who started it",
       start: (ctx) => runner.start(ctx),
     },
   },
-  // A setting this module adds to a React application's Development settings: the agent that
-  // plans and builds it. Plan & build's Settings shows and changes the same setting.
+  // The settings this module adds to a React application's Development settings: the agent
+  // that plans and builds it, and the one that builds its feature tasks. Plan & build's Settings
+  // shows and changes the same settings.
   application_settings: [
     {
       name: CONSTRUCTOR_AGENT,
-      label: "Agent for Plan & build",
+      label: "Plan & build agent",
       kind: "agent",
       frameworks: ["react"],
       // Only agents with these are offered; Plan & build's Settings lists every agent and adds them.
       traits: REQUIRED_TRAITS,
-      description: "The agent that plans the application and builds its data model. Only agents with the `constructor` skill and the `data_model` trait are listed; Plan & build's Settings can give an agent both.",
+      description: "Asks the questions, plans the phases and tasks and builds the data model. One agent can do this for every application. Only agents with the `constructor` skill and the `data_model` trait are listed; Plan & build's Settings can add them.",
+    },
+    {
+      name: TASK_AGENT,
+      label: "Task agent",
+      kind: "agent",
+      frameworks: ["react"],
+      traits: TASK_TRAITS,
+      // A button beside it creates the agent this application's framework declares, and chooses it.
+      create: true,
+      description: "Builds the feature tasks by editing this application's code. Only agents with the `coding` trait are listed, and their `coding` must edit this application. Set one up by hand on the Agents page, or create one here.",
     },
   ],
   admin_screens: [{ name: "construct", label: "Plan & build", script: "/ui.js", scope: "application", frameworks: ["react"] }],

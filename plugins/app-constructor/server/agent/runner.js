@@ -8,7 +8,7 @@
 // step (`model.nextStep`) until none is left:
 // - a phase without tasks: the construction agent plans them;
 // - a `data_model` task: the construction agent runs it;
-// - a `feature` task: the builder agent runs it, then the app is built. It's done only if the
+// - a `feature` task: the Task agent runs it, then the app is built. It's done only if the
 //   build succeeds.
 // A failed task fails the construction. When all is done it's `done`, or `planned` if it was
 // only asked to go up to a phase.
@@ -32,7 +32,7 @@ const model = require("../rules/model.js");
 const store = require("../data/store.js");
 const messages = require("../rules/messages.js");
 const state = require("./state.js");
-const { requireAgent, skillContext } = require("../http/agents.js");
+const { requireAgent, requireTaskAgent, skillContext } = require("../http/agents.js");
 
 const { failure, sameId, invalid } = model;
 
@@ -125,10 +125,11 @@ async function startStep(
   { note = null, onBehalfOf = null } = {}
 ) {
   if (next.kind !== "plan_tasks" && next.kind !== "run_task") return null;
-  const builder = next.kind === "run_task" && next.task.kind !== "data_model";
-  // The application's agent plans and builds the data model; it is read from the application's
-  // settings at every step, so a change of agent applies from the next step on.
-  const agent = builder ? app.builder_agent : await requireAgent(env, app);
+  const feature = next.kind === "run_task" && next.task.kind !== "data_model";
+  // The Plan & build agent plans and builds the data model, and the Task agent builds the
+  // features. Both are read from the application's settings at every step, so a change of agent
+  // applies from the next step on.
+  const agent = feature ? await requireTaskAgent(env, app) : await requireAgent(env, app);
   const mockup = await store.chosenMockup(env.db, construction.id);
   if (next.kind === "plan_tasks") {
     const run = await startRun(
@@ -158,8 +159,8 @@ async function startStep(
     env,
     {
       agent,
-      // Only the application's agent carries the `constructor` skill that reads it.
-      skill_context: builder ? undefined : skillContext(app),
+      // Only the Plan & build agent's `constructor` skill reads it.
+      skill_context: feature ? undefined : skillContext(app),
       prompt: messages.taskMessage(app, task, phases, mockup),
       description: `Construct: ${task.title}`,
     },

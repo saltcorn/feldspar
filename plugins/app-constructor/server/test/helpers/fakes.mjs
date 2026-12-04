@@ -2,7 +2,7 @@
 // so the routes, the skill and the runner are tested without a server. They keep the shapes
 // crates/sc-module/src/js/module-host.mjs documents: a run is `{ id, agent, state, live, driven,
 // conclusion, answer, error, authority, … }`, an application `{ id, name, subdomain, framework,
-// settings, builder_agent }`.
+// settings, coding }`.
 
 import { createRequire } from "node:module";
 import { fakeDb } from "./fake-db.mjs";
@@ -23,6 +23,8 @@ export function fakeAgents({ script = () => ({ answer: "Done." }), providers, au
   const agents = new Map();
   const runs = new Map();
   const started = [];
+  /** The applications `createForApplication` made an agent for, by id. */
+  const created = [];
   let n = 0;
   const view = (r) => {
     const { done, abort, prompt, on_behalf_of, messages, ...out } = r;
@@ -53,6 +55,15 @@ export function fakeAgents({ script = () => ({ answer: "Done." }), providers, au
       for (const t of traits) {
         if (!agent.traits.some((has) => has.trait === t.trait)) agent.traits.push(copy(t));
       }
+      return copy(agent);
+    },
+    // The server's agent for building the application: its `coding` trait, under a free name.
+    createForApplication: async (id) => {
+      let name = "build-crm";
+      for (let n = 2; agents.has(name); n++) name = `build-crm-${n}`;
+      const agent = { name, provider: "house", model: null, traits: [codingFor("crm")], attributes: {} };
+      agents.set(name, agent);
+      created.push(id);
       return copy(agent);
     },
     save: async (agent) => {
@@ -123,6 +134,7 @@ export function fakeAgents({ script = () => ({ answer: "Done." }), providers, au
     agents,
     runs,
     started,
+    created,
     /** A run as a restart leaves it: live, nothing driving it, its work done once driven on. */
     leave(id, outcome) {
       const r = own(id);
@@ -183,7 +195,7 @@ export function fakeApps(list = [], { build = () => "succeeded" } = {}) {
   return { api, files, builds };
 }
 
-/** A React application, with its builder agent's name. */
+/** A React application, with the `coding` trait that edits it. */
 export function reactApp(subdomain = "crm", extra = {}) {
   return {
     id: globalThis.crypto.randomUUID(),
@@ -192,7 +204,7 @@ export function reactApp(subdomain = "crm", extra = {}) {
     description: "",
     framework: "react",
     settings: {},
-    builder_agent: `build-${subdomain}`,
+    coding: codingFor(subdomain),
     ...extra,
   };
 }
@@ -251,12 +263,19 @@ export async function call(env, method, path, body = {}, user = ADMIN) {
   throw new Error(`no route ${method} ${path}`);
 }
 
+/** The `coding` trait that edits the application `subdomain`, as the server describes it. */
+export function codingFor(subdomain) {
+  return { trait: "coding", config: { store: "apps", root: subdomain, application: subdomain } };
+}
+
 /** The agent the world's application chooses for Plan & build, with the tools it needs. */
 export const PLANNER = "planner";
 export const PLAN_TOOLS = [
   { trait: "constructor", config: {} },
   { trait: "data_model", config: {} },
 ];
+/** The world's Task agent, with the `coding` trait that edits `crm`. */
+export const CODER = "coder";
 
 /** A world to construct in: a fake db, agents, one React application `crm` with its builder
  * agent and the agent its settings choose for Plan & build (`PLANNER`, unless `app.settings`
@@ -265,10 +284,10 @@ export async function world({ script, build, authority, app: extra } = {}) {
   state.reset();
   const { db, tables } = fakeDb();
   const agents = fakeAgents({ script: (opts, run) => (env.script ? env.script(opts, run) : { answer: "Done." }), authority });
-  const app = reactApp("crm", { settings: { constructor_agent: PLANNER }, ...extra });
+  const app = reactApp("crm", { settings: { constructor_agent: PLANNER, constructor_task_agent: CODER }, ...extra });
   const apps = fakeApps([app], { build: (a) => (env.build ? env.build(a) : "succeeded") });
-  await agents.api.save({ name: app.builder_agent, provider: "other", traits: [] });
   await agents.api.save({ name: PLANNER, provider: "house", traits: copy(PLAN_TOOLS) });
+  await agents.api.save({ name: CODER, provider: "house", traits: [codingFor("crm")] });
   const controller = new AbortController();
   const env = { db, tables, agents, apps, app, controller, script, build };
   env.runner = new Runner({ db, agents: agents.api, apps: apps.api, signal: controller.signal, log: { error: () => {}, warn: () => {} } });
