@@ -487,8 +487,9 @@ database (§7).
 profile it runs under, for a host that runs containers rather than services. It serves
 plain HTTP on 8080 as an unprivileged user, behind a TLS-terminating proxy
 (`FELDSPAR_SSL_MODE=proxy`), and keeps Chromium's sandbox through a seccomp profile with
-one entry added to Docker's default. docs/OPERATIONS.md §12 is how to build, run and
-update it.
+one entry added to Docker's default. From 0.1.9, each release is published to Docker Hub as
+`saltcorn/feldspar:X.Y.Z` (and the newest as `saltcorn/feldspar:latest`).
+docs/OPERATIONS.md §12 is how to build, run and update it.
 
 ---
 

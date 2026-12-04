@@ -8,6 +8,8 @@
 #   docker build -t feldspar deploy/docker
 #   docker compose -f deploy/docker/compose.yml up -d
 #
+# or, built by the release that this file names: docker pull saltcorn/feldspar
+#
 # README §2.9 is the operator's guide; this header is the why.
 #
 # What goes in
@@ -17,10 +19,15 @@
 # (scripts/build-static.sh), which runs on this base's glibc, and building it
 # again here would be the forty-minute, many-gigabyte V8 link that
 # scripts/static-build.Dockerfile already does, kept in step with it by hand.
-# The object has no version in its name yet, so a rebuild picks up the latest
-# release only when the download is not cached:
 #
-#   docker build --pull --no-cache-filter fetch -t feldspar deploy/docker
+# Which release: the one RELEASE_VERSION names below, by its versioned object,
+# which is never replaced. `scripts/build-static.sh --release X.Y.Z` writes X.Y.Z
+# there in its "Release X.Y.Z" commit, so the Dockerfile at tag vX.Y.Z builds
+# X.Y.Z, and the one on the branch builds the newest release. That same run then
+# builds this file, at the tag, and pushes it to Docker Hub as saltcorn/feldspar
+# (scripts/lib/docker-release.sh). A literal, not a build argument: the file at
+# a commit is the whole recipe, and a new release is a new line, so Docker's
+# cache never serves an older download.
 #
 # The base: `dhi.io/debian-base`, Docker Hardened Images' Debian 13. Its `-dev`
 # variant, because the server needs things at run time that only a package
@@ -66,14 +73,15 @@ RUN apt-get update \
         ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-# The bucket scripts/build-static.sh --release publishes to, the object the
-# x86_64 release is published as, and the prefix `crates/sc-cli/build.rs`
+# The bucket scripts/build-static.sh --release publishes to, the release, the
+# name its x86_64 tarball is published under for good, and the prefix `crates/sc-cli/build.rs`
 # compiled the UI bundle paths into the binary with (`SC_BUNDLE_PREFIX`): the
 # tree has to be unpacked exactly there.
 WORKDIR /fetch
 RUN set -eu; \
     RELEASE_URL=https://feldspar-latest-static.saltcorn.com; \
-    RELEASE_OBJECT=feldspar-linux-x86_64.tar.gz; \
+    RELEASE_VERSION=0.1.8; \
+    RELEASE_OBJECT="feldspar-${RELEASE_VERSION}-linux-x86_64.tar.gz"; \
     PREFIX=/opt/feldspar; \
     curl -fsSLO "${RELEASE_URL}/${RELEASE_OBJECT}"; \
     curl -fsSLO "${RELEASE_URL}/${RELEASE_OBJECT}.sha256"; \

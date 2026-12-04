@@ -2,6 +2,28 @@
 
 Changes in reverse chronological order.
 
+## Releases push the Docker image to Docker Hub
+
+- `scripts/build-static.sh --release X.Y.Z` now ends, on its x86_64 run to the public bucket, by building the
+  production image and pushing it as `saltcorn/feldspar:X.Y.Z`, and as `saltcorn/feldspar:latest` when X.Y.Z is
+  the newest release. It builds `deploy/docker` as tagged `vX.Y.Z`, checks that `feldspar --version` in the image
+  is X.Y.Z, and only then pushes. docker with buildx is checked before the build. `--no-docker-image` skips the
+  step. An aarch64 run, or a `--bucket` elsewhere, pushes no image.
+- `deploy/docker/Dockerfile` names the release it installs (`RELEASE_VERSION=0.1.8`) and downloads that version's
+  tarball by its versioned name, not the version-less latest one. The release commit writes the new version
+  there along with `Cargo.toml` and `Cargo.lock` (`release_set_dockerfile_version` in `scripts/lib/release.sh`).
+  So the Dockerfile at a tag builds that release, and a rebuild after `git pull` picks up a new release without
+  `--no-cache`.
+- If only the image step fails (no `docker login`, a refused push), the run says so and names
+  `scripts/docker-release.sh X.Y.Z`, a new script that builds and pushes a published release's image on its own.
+  Running the release again would be refused, because the version is published by then.
+- Docs: OPERATIONS §12 (where the image is, updating) and §13.1 (the image step, `--no-docker-image`, revoking),
+  README §2.9.
+- Tests: `the_docker_image_is_pushed_only_for_the_public_x86_64_release_and_a_failed_push_says_how_to_finish`,
+  and the release fixture stubs `docker`. The existing tests now also check that the release commit carries the
+  Dockerfile, which images are pushed (`:latest` only for the newest), and that a resumed older release pushes
+  only its version. `docker_image.rs` checks the pinned version.
+
 ## The marketing module is no longer bundled (MK1.8)
 
 - The Marketing module now lives in its own repository, `github.com/saltcorn/feldspar-marketing`, and is installed

@@ -10,7 +10,8 @@
 #   release_version_preflight   before the build: is VERSION one that may be
 #                               published, from this checkout, to this bucket?
 #   release_prepare             still before the build: set the workspace
-#                               version, commit it and tag the commit vX.Y.Z
+#                               version (and the version the Docker image
+#                               installs), commit it and tag the commit vX.Y.Z
 #   (the caller builds and checks the tarball, then release_checksum)
 #   release_push                commit the next version, X.Y.(Z+1)-dev, on
 #                               the branch; push the branch and the tag
@@ -338,6 +339,28 @@ release_set_workspace_version() {
     mv "${lock}.new" "${lock}"
 }
 
+# The production image's Dockerfile, which names the release it installs on a
+# line of its own, `    RELEASE_VERSION=X.Y.Z; \`: set by the release commit
+# with the workspace version (release_prepare), and never by the -dev commit
+# after it, as it must name a version that is published.
+readonly RELEASE_DOCKERFILE="deploy/docker/Dockerfile"
+
+# release_dockerfile_version: the release the Dockerfile on stdin installs.
+release_dockerfile_version() {
+    sed -n 's/^ *RELEASE_VERSION=\([^;[:space:]]*\);.*/\1/p' | head -n 1
+}
+
+# release_set_dockerfile_version NEW: make the checkout's Dockerfile install NEW.
+# Nothing to do when the checkout has no Dockerfile (a build script's own test
+# checkout); one that has no such line is an error, not something to skip.
+release_set_dockerfile_version() {
+    local new="$1" file="${REPO_ROOT}/${RELEASE_DOCKERFILE}"
+    [[ -f "${file}" ]] || return 0
+    sed -i "s/^\( *RELEASE_VERSION=\)[^;[:space:]]*;/\1${new};/" "${file}"
+    [[ "$(release_dockerfile_version < "${file}")" == "${new}" ]] ||
+        release_die "could not set the version in ${RELEASE_DOCKERFILE} (no RELEASE_VERSION= line)"
+}
+
 # release_r2_get KEY FILE: download KEY from the bucket to FILE. Returns 0 when
 # it is there and 1 when it is not. Any other failure — no login, no network —
 # ends the run: "not there" is what lets a version be published, or the list
@@ -505,7 +528,7 @@ release_is_finished() {
 # build; a build that fails leaves a local commit and tag, and the same
 # command run again builds at them.
 release_prepare() {
-    local version="$1" current
+    local version="$1" current committed=0
     [[ ${RELEASE_NEEDS_TAG} -eq 1 ]] || return 0
     current="$(release_workspace_version)"
     if [[ "${current}" != "${version}" ]]; then
@@ -513,11 +536,19 @@ release_prepare() {
         release_set_workspace_version "${current}" "${version}"
         git -C "${REPO_ROOT}" add Cargo.toml
         [[ -f "${REPO_ROOT}/Cargo.lock" ]] && git -C "${REPO_ROOT}" add Cargo.lock
+    fi
+    # The Docker image of this release installs this release.
+    if [[ -f "${REPO_ROOT}/${RELEASE_DOCKERFILE}" ]]; then
+        release_set_dockerfile_version "${version}"
+        git -C "${REPO_ROOT}" add "${RELEASE_DOCKERFILE}"
+    fi
+    if ! git -C "${REPO_ROOT}" diff --cached --quiet; then
         git -C "${REPO_ROOT}" commit --quiet -m "Release ${version}"
+        committed=1
     fi
     git -C "${REPO_ROOT}" tag -a "v${version}" -m "feldspar ${version}"
     log "tagged v${version} (pushed once the build has passed). To abandon it instead:"
-    log "  git tag -d v${version}$([[ "${current}" != "${version}" ]] && echo " && git reset --hard HEAD~1")"
+    log "  git tag -d v${version}$([[ ${committed} -eq 1 ]] && echo " && git reset --hard HEAD~1")"
 }
 
 # release_push VERSION: after the build. When the run moves the branch on,

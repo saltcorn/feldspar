@@ -2587,9 +2587,14 @@ Without it those tests print `skipped: this test needs pgvector…` and pass.
 runs under. It is for a host that runs containers rather than services; it is not a
 fourth way to get the executable onto a host, and nothing in §2–§3 needs it.
 
-- **What is in it.** The released x86_64 tarball from the bucket
-  (`feldspar-linux-x86_64.tar.gz`, the one §2.2 downloads), checked against its
-  `.sha256` and unpacked at `/opt/feldspar`. It is not built from source. Chromium for
+- **Where it is.** Each release is on Docker Hub as `saltcorn/feldspar:X.Y.Z`, and
+  the newest as `saltcorn/feldspar:latest` (§13.1). Building it yourself from
+  `deploy/docker`, as below, gives the same image.
+- **What is in it.** One released x86_64 tarball from the bucket, the one the
+  Dockerfile's `RELEASE_VERSION=` names (`feldspar-X.Y.Z-linux-x86_64.tar.gz`), checked
+  against its `.sha256` and unpacked at `/opt/feldspar`. It is not built from source.
+  Each release writes its own version there, so the Dockerfile at tag `vX.Y.Z` builds
+  `X.Y.Z` and the one on `main` builds the newest release. Chromium for
   `view_app`, Node and npm from NodeSource, git and `tini` are installed with it.
 - **The base** is Docker Hardened Images' Debian 13 (`dhi.io/debian-base`, the `-dev`
   variant, which has apt). Pulling it needs a free Docker account: run
@@ -2643,12 +2648,15 @@ the applications it builds. On an Ubuntu 23.10+ host with AppArmor's restriction
 unprivileged user namespaces switched on, `--security-opt apparmor=unconfined` may also
 be needed. This has not been tested.
 
-**Updating.** The bucket holds only the latest release, and Docker caches the download.
-Take a `pg_dump` first (§3.1), rebuild without that cache, then recreate the
-container; the volume and the database survive:
+**Updating.** Take a `pg_dump` first (§3.1). Then either pull the new release's image
+(`docker pull saltcorn/feldspar:X.Y.Z`) and recreate the container from it, or pull the
+repository and rebuild: a new release changes the Dockerfile's `RELEASE_VERSION=`
+line, so the build downloads it. `--pull` also takes the base image's security
+updates. The volume and the database survive either way:
 
 ```bash
-docker compose -f deploy/docker/compose.yml build --pull --no-cache
+git pull
+docker compose -f deploy/docker/compose.yml build --pull
 docker compose -f deploy/docker/compose.yml up -d
 ```
 
@@ -2680,6 +2688,7 @@ binary. It is now the one dynamically linked artifact with its own CPython and g
 | `--no-ui` | skip the five front-end bundles (`SC_BUILD_ADMIN=0`), so no Node toolchain is needed — and the artifact has no admin UI, no IDE, **no Saltcorn UI**, no builder and no Analytics UI (§5.3) |
 | `-j N` | lower cargo's parallelism if the linker runs the machine out of memory. This workspace links V8 |
 | `--no-verify` | skip the post-build checks: the binary links `libpython3.13.so.1.0` from `$ORIGIN/../python/lib`, the `.glibc` copies have the bundled loader and `DT_RPATH`, and the smoke test of §13.3 |
+| `--no-docker-image` | publish without building or pushing the Docker image (below) |
 
 **The version between releases.** After releasing `X.Y.Z`, the workspace version is
 `X.Y.(Z+1)-dev`: after 0.1.1, `Cargo.toml` says `0.1.2-dev`. That is a SemVer pre-release
@@ -2715,10 +2724,11 @@ already listed, the resumed one goes up under its versioned name only: the lates
 
 **A new version** is released from a branch (normally `main`) that is level with or ahead
 of its upstream. Before the build, the script sets `X.Y.Z` in `Cargo.toml` and in
-`Cargo.lock`'s workspace packages, commits the two files as `Release X.Y.Z`, and tags that
-commit `vX.Y.Z` (an annotated tag). When `Cargo.toml` already says `X.Y.Z` exactly (a
-checkout that has never had a `-dev` version), there is nothing to commit and the tag goes
-on `HEAD`. After the build and its checks pass, the script commits the next development
+`Cargo.lock`'s workspace packages, sets `X.Y.Z` as the release `deploy/docker/Dockerfile` installs (its
+`RELEASE_VERSION=` line), commits the three files as `Release X.Y.Z`, and tags that
+commit `vX.Y.Z` (an annotated tag). When all three already say `X.Y.Z`, there is nothing
+to commit and the tag goes on `HEAD`. The `-dev` commit leaves the Dockerfile at `X.Y.Z`:
+it must name a published release. After the build and its checks pass, the script commits the next development
 version as `Start X.Y.(Z+1)-dev`, and pushes the branch (now at that commit) and the tag
 (at the release commit) in one atomic `git push`, **before** any upload: a tag whose
 tarball is not up yet is put right by running the command again, while a published
@@ -2778,6 +2788,25 @@ fetches it; delete it from the bucket once no host does (`npx wrangler r2 object
 delete feldspar-latest-static/feldspar-debian13-python.tar.gz --remote`, and the
 same for its `.sha256`).
 
+**The Docker image** goes out last, from the x86_64 run only, and only to the public
+bucket: the image installs the x86_64 tarball from there. The script builds
+`deploy/docker` as it is at tag `vX.Y.Z` (whose Dockerfile installs `X.Y.Z`), runs
+`feldspar --version` in the image to check that it is `X.Y.Z`, and pushes it to Docker
+Hub as `saltcorn/feldspar:X.Y.Z`. If `X.Y.Z` is the newest release, it also pushes it as
+`saltcorn/feldspar:latest` (`scripts/lib/docker-release.sh`). So the x86_64 machine
+needs docker with buildx (checked before the build), `docker login` with push access to
+the `saltcorn` organisation, and `docker login dhi.io` for the base image.
+`--no-docker-image` skips the image. A run where only the image failed is not finished
+by running it again, because the release is published by then and a published version
+is never published again. Run the image step on its own instead:
+
+```bash
+scripts/docker-release.sh 0.1.9      # build v0.1.9's image and push it; :latest if 0.1.9 is the newest
+```
+
+It works only for a tag whose Dockerfile names the version, which means releases from
+0.1.9 on.
+
 #### 13.1.1 Revoking a release
 
 `scripts/revoke-release.sh X.Y.Z` takes a published version back out of the bucket. It
@@ -2798,7 +2827,9 @@ scripts/revoke-release.sh 0.1.1 --yes     # without asking; --bucket NAME as for
 Running it again is safe, and finishes a revoke that stopped half-way. Git is not
 touched: `vX.Y.Z` stays tagged, and `scripts/build-static.sh --release X.Y.Z` would publish
 that tag again. To retire the version for good, delete the tag too
-(`git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`).
+(`git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`). Docker Hub is not touched
+either. Delete `saltcorn/feldspar:X.Y.Z` there by hand. If it was `:latest`, push the
+release before it again with `scripts/docker-release.sh`.
 
 ### 13.2 The CPython pin
 

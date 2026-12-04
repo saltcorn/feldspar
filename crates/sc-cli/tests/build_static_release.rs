@@ -108,7 +108,12 @@ fn fixture(name: &str, npx_status: i32) -> Fixture {
     // And the bundle step, the tree installer the artifact ships as its
     // install.sh, and the upload half of --release.
     fs::create_dir_all(repo.join("scripts/lib")).unwrap();
-    for lib in ["python-bundle.sh", "install-tree.sh", "release.sh"] {
+    for lib in [
+        "python-bundle.sh",
+        "install-tree.sh",
+        "release.sh",
+        "docker-release.sh",
+    ] {
         fs::copy(
             root.join("scripts/lib").join(lib),
             repo.join("scripts/lib").join(lib),
@@ -128,6 +133,21 @@ fn fixture(name: &str, npx_status: i32) -> Fixture {
     )
     .unwrap();
     fs::write(repo.join("Cargo.lock"), LOCK).unwrap();
+    // The production image's Dockerfile, which a release sets to install it:
+    // here at the checkout's own version, as it is after that version's
+    // release.
+    fs::create_dir_all(repo.join("deploy/docker")).unwrap();
+    let dockerfile = fs::read_to_string(root.join("deploy/docker/Dockerfile")).unwrap();
+    let pinned: Vec<&str> = dockerfile
+        .lines()
+        .filter(|l| l.trim_start().starts_with("RELEASE_VERSION="))
+        .collect();
+    assert_eq!(pinned.len(), 1, "one RELEASE_VERSION= in the Dockerfile");
+    fs::write(
+        repo.join("deploy/docker/Dockerfile"),
+        dockerfile.replace(pinned[0], &format!("    RELEASE_VERSION={VERSION}; \\")),
+    )
+    .unwrap();
     // And the bundled modules, which the packaging step also puts in the
     // artifact.
     let plugins = repo.join("plugins/rss");
@@ -188,6 +208,34 @@ fn fixture(name: &str, npx_status: i32) -> Fixture {
              esac\n",
             log = log.display(),
             uploads = uploads.display(),
+            dir = dir.display(),
+        ),
+    );
+
+    // `docker`: records its argv, keeps the Dockerfile of each build's context
+    // (as `built-<n>.Dockerfile`), answers `run … feldspar:<v> --version` as
+    // that version's binary would, and refuses a push while `fail-docker-push`
+    // exists.
+    write_executable(
+        &bin.join("docker"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> '{dir}/docker.log'
+case "$1" in
+buildx)
+    [ "$2" = version ] && exit 0
+    for last; do :; done
+    n="$(ls '{dir}' | grep -c '^built-' || true)"
+    cp "$last/Dockerfile" '{dir}'/built-"$n".Dockerfile ;;
+run)
+    for a; do case "$a" in *:*) img="$a" ;; esac; done
+    echo "feldspar ${{img##*:}} · abc · built now" ;;
+push)
+    [ ! -f '{dir}/fail-docker-push' ] ||
+        {{ echo 'denied: requested access to the resource is denied' >&2; exit 1; }} ;;
+esac
+"#,
             dir = dir.display(),
         ),
     );
@@ -320,6 +368,23 @@ impl Fixture {
                 "#!/bin/sh\n[ \"$*\" = -m ] && {{ echo {arch}; exit 0; }}\nexec {real} \"$@\"\n"
             ),
         );
+    }
+
+    /// What the docker stub was asked to do, one argv per line.
+    fn docker_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.dir.join("docker.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The images the docker stub pushed, in order.
+    fn pushed_images(&self) -> Vec<String> {
+        self.docker_calls()
+            .iter()
+            .filter_map(|c| c.strip_prefix("push ").map(str::to_owned))
+            .collect()
     }
 
     /// The bucket keys the npx stub was asked to upload, in order.
@@ -984,6 +1049,9 @@ fn an_aarch64_release_publishes_only_its_own_name() {
         "{}",
         f.tool_calls()
     );
+    // The image is x86_64's: an aarch64 run neither checks for docker nor
+    // builds one.
+    assert!(f.docker_calls().is_empty(), "{:?}", f.docker_calls());
     fs::remove_dir_all(&f.dir).ok();
 }
 
@@ -1014,7 +1082,19 @@ fn a_new_version_is_committed_tagged_pushed_and_listed() {
             "repo",
             &["show", "--name-only", "--format=", "v0.4.1^{commit}"]
         ),
-        "Cargo.lock\nCargo.toml"
+        "Cargo.lock\nCargo.toml\ndeploy/docker/Dockerfile"
+    );
+    // The Dockerfile at the tag installs this release; the -dev commit leaves
+    // it there, as the newest release there is.
+    let dockerfile = f.git("repo", &["show", "v0.4.1:deploy/docker/Dockerfile"]);
+    assert!(
+        dockerfile.contains("    RELEASE_VERSION=0.4.1; \\\n"),
+        "{dockerfile}"
+    );
+    assert!(
+        fs::read_to_string(f.repo.join("deploy/docker/Dockerfile"))
+            .unwrap()
+            .contains("    RELEASE_VERSION=0.4.1; \\\n")
     );
     let manifest = f.git("repo", &["show", "v0.4.1:Cargo.toml"]);
     let workspace = manifest
@@ -1083,6 +1163,38 @@ fn a_new_version_is_committed_tagged_pushed_and_listed() {
     assert_eq!(f.bucket("versions.txt"), "0.3.9\n0.4.0\n0.4.1\n");
     assert_eq!(f.bucket("latest.txt"), "0.4.1\n");
 
+    // Last, the Docker image: built from the tag's deploy/docker, whose
+    // Dockerfile installs 0.4.1, checked to hold 0.4.1, and pushed as 0.4.1
+    // and, being the newest, as latest.
+    let built = fs::read_to_string(f.dir.join("built-0.Dockerfile")).unwrap();
+    assert!(built.contains("    RELEASE_VERSION=0.4.1; \\\n"), "{built}");
+    let calls = f.docker_calls();
+    let build = calls
+        .iter()
+        .find(|c| c.starts_with("buildx build"))
+        .expect("an image build");
+    assert!(
+        build.contains("--platform linux/amd64")
+            && build.contains("--tag saltcorn/feldspar:0.4.1")
+            && build.contains("--tag saltcorn/feldspar:latest"),
+        "{build}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("--entrypoint feldspar saltcorn/feldspar:0.4.1 --version")),
+        "{calls:?}"
+    );
+    assert_eq!(
+        f.pushed_images(),
+        ["saltcorn/feldspar:0.4.1", "saltcorn/feldspar:latest"]
+    );
+    let installer = stdout
+        .find("uploading r2://feldspar-latest-static/install.sh")
+        .expect(&stdout);
+    let image = stdout.find("building the Docker image").expect(&stdout);
+    assert!(installer < image, "{stdout}");
+
     // The next release from there: 0.4.1 again is published and finished, so
     // there is nothing to resume; a minor release, 0.5.0, is fine from it.
     let (output, _stdout, stderr) = f.release_as("0.4.1", &[]);
@@ -1098,6 +1210,10 @@ fn a_new_version_is_committed_tagged_pushed_and_listed() {
     );
     assert_eq!(f.version(), "0.5.1-dev");
     assert_eq!(f.bucket("versions.txt"), "0.3.9\n0.4.0\n0.4.1\n0.5.0\n");
+    assert_eq!(
+        f.pushed_images()[2..],
+        ["saltcorn/feldspar:0.5.0", "saltcorn/feldspar:latest"]
+    );
     fs::remove_dir_all(&f.dir).ok();
 }
 
@@ -1762,6 +1878,8 @@ fn a_resumed_release_is_built_at_its_tag_and_does_not_replace_a_newer_one() {
     assert_eq!(f.bucket("latest.txt"), "0.5.0\n");
     assert_eq!(f.bucket("feldspar-linux-x86_64.tar.gz"), "0.5.0's");
     assert!(stdout.contains("A newer release is the latest"), "{stdout}");
+    // Its image too goes out as its version alone: latest is 0.5.0's.
+    assert_eq!(f.pushed_images(), ["saltcorn/feldspar:0.4.1"]);
     // The checkout of the tag is gone again.
     assert_eq!(f.git("repo", &["worktree", "list"]).lines().count(), 1);
     assert!(!f.repo.join("target/release-src-v0.4.1").exists());
@@ -1913,5 +2031,74 @@ fn revoking_an_older_release_leaves_the_latest_names_alone() {
     let (output, _stdout, stderr) = f.revoke(&["v0.1.2", "--yes"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr.contains("X.Y.Z"), "{stderr}");
+    fs::remove_dir_all(&f.dir).ok();
+}
+
+/// The image is pushed only where it would install what was just published (the
+/// x86_64 tarball, in the public bucket), and not with `--no-docker-image`. A
+/// push that fails fails the run, after the release is published, and says
+/// how to finish: the release itself is not run again.
+#[test]
+fn the_docker_image_is_pushed_only_for_the_public_x86_64_release_and_a_failed_push_says_how_to_finish()
+ {
+    let f = fixture("docker-image", 0);
+    f.fake_python_build_standalone(true);
+    let (output, stdout, stderr) = f.release(&["--bucket", "feldspar-staging"]);
+    assert!(
+        output.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(f.docker_calls().is_empty(), "{:?}", f.docker_calls());
+    assert!(
+        stdout.contains("no Docker image: it installs from the public bucket"),
+        "{stdout}"
+    );
+
+    fs::remove_dir_all(&f.dir).ok();
+    let f = fixture("docker-image-skip", 0);
+    f.fake_python_build_standalone(true);
+    let (output, stdout, stderr) = f.release(&["--no-docker-image"]);
+    assert!(
+        output.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(f.docker_calls().is_empty(), "{:?}", f.docker_calls());
+    assert!(
+        stdout.contains("scripts/docker-release.sh 0.4.0 pushes it"),
+        "{stdout}"
+    );
+
+    fs::remove_dir_all(&f.dir).ok();
+    let f = fixture("docker-image-denied", 0);
+    f.fake_python_build_standalone(true);
+    fs::write(f.dir.join("fail-docker-push"), "").unwrap();
+    let (output, stdout, stderr) = f.release(&[]);
+    assert!(!output.status.success(), "{stdout}");
+    assert!(
+        stderr.contains("could not push saltcorn/feldspar:0.4.0"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("0.4.0 is published, but its Docker image is not")
+            && stderr.contains("scripts/docker-release.sh 0.4.0"),
+        "{stderr}"
+    );
+    // The release itself is finished: the versioned checksum went up last.
+    assert!(
+        f.objects().contains(
+            &"feldspar-latest-static/feldspar-0.4.0-linux-x86_64.tar.gz.sha256".to_owned()
+        )
+    );
+
+    // A machine with no docker is refused before the build, not after it.
+    fs::remove_dir_all(&f.dir).ok();
+    let f = fixture("docker-image-missing", 0);
+    f.fake_python_build_standalone(true);
+    write_executable(&f.bin.join("docker"), "#!/bin/sh\nexit 1\n");
+    let (output, _stdout, stderr) = f.release(&[]);
+    assert!(!output.status.success());
+    assert!(stderr.contains("docker buildx"), "{stderr}");
+    assert_eq!(f.builds(), 0);
+    assert!(f.objects().is_empty());
     fs::remove_dir_all(&f.dir).ok();
 }

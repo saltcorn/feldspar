@@ -54,15 +54,45 @@ fn the_image_installs_the_published_python_artifact_at_its_prefix() {
 
     let url = shell_value(&read("scripts/lib/release.sh"), "R2_PUBLIC_BASE");
     assert_eq!(shell_value(&dockerfile, "RELEASE_URL"), url);
-    // The x86_64 release's own name, which the build publishes from
-    // `feldspar-linux-${TARGET_ARCH}.tar.gz`.
+    // The x86_64 tarball of one release, by the name it keeps for good, which
+    // the build publishes as `feldspar-${RELEASE_VERSION}-linux-${TARGET_ARCH}`.
     assert_eq!(
-        shell_value(&dockerfile, "RELEASE_OBJECT"),
-        "feldspar-linux-x86_64.tar.gz"
+        shell_value(&dockerfile, "RELEASE_OBJECT").trim_matches('"'),
+        "feldspar-${RELEASE_VERSION}-linux-x86_64.tar.gz"
     );
-    // (`release_latest_objects linux-<arch>`, in scripts/lib/release.sh.)
-    assert!(build.contains(r#"release_latest_objects "linux-${TARGET_ARCH}""#));
-    assert!(read("scripts/lib/release.sh").contains(r#"echo "feldspar-$1.tar.gz""#));
+    // (`release_versioned_object VERSION linux-<arch>`, in scripts/lib/release.sh.)
+    assert!(
+        build.contains(
+            r#"VERSIONED_OBJECT="feldspar-${RELEASE_VERSION}-linux-${TARGET_ARCH}.tar.gz""#
+        )
+    );
+    assert!(read("scripts/lib/release.sh").contains(r#"echo "feldspar-$1-$2.tar.gz""#));
+    // Which release is a literal X.Y.Z, as the release commit writes it
+    // (`release_set_dockerfile_version`), and one already released: no newer
+    // than the version this checkout is on its way to.
+    let pinned = shell_value(&dockerfile, "RELEASE_VERSION");
+    let parse = |v: &str| -> Vec<u64> {
+        v.split('-')
+            .next()
+            .unwrap()
+            .split('.')
+            .map(|n| n.parse().unwrap_or_else(|_| panic!("{v} is not X.Y.Z")))
+            .collect()
+    };
+    assert_eq!(parse(&pinned).len(), 3, "{pinned}");
+    assert!(
+        parse(&pinned) <= parse(env!("CARGO_PKG_VERSION")),
+        "the Dockerfile installs {pinned}, newer than this checkout"
+    );
+    let read_back = Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            "REPO_ROOT='{}'; source \"$REPO_ROOT/scripts/lib/release.sh\"; release_dockerfile_version < \"$REPO_ROOT/$RELEASE_DOCKERFILE\"",
+            repo().display()
+        ))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&read_back.stdout).trim(), pinned);
     assert_eq!(
         shell_value(&dockerfile, "PREFIX"),
         shell_value(&build, "PREFIX")

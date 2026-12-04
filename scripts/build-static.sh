@@ -41,6 +41,9 @@
 #   versions.txt, latest.txt            every published version, one per line;
 #                                       the newest
 #
+# and from x86_64, the Docker image of deploy/docker, pushed to Docker Hub as
+# saltcorn/feldspar:X.Y.Z (and :latest), last (scripts/lib/docker-release.sh).
+#
 # The first run of a version sets it in Cargo.toml and Cargo.lock, commits that
 # as "Release X.Y.Z" and tags it vX.Y.Z; after the build has passed it commits
 # the next development version, X.Y.(Z+1)-dev, as "Start X.Y.(Z+1)-dev", and
@@ -93,6 +96,9 @@ readonly REPO_ROOT
 # the bucket, checksums and the uploads (TODO-portable-release D15).
 # shellcheck source-path=SCRIPTDIR source=lib/release.sh
 source "${REPO_ROOT}/scripts/lib/release.sh"
+# And the Docker image a release pushes to Docker Hub.
+# shellcheck source-path=SCRIPTDIR source=lib/docker-release.sh
+source "${REPO_ROOT}/scripts/lib/docker-release.sh"
 
 log() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 
@@ -138,6 +144,9 @@ RELEASE=0
 RELEASE_VERSION=""
 RELEASE_AT_TAG=0
 RELEASE_IS_LATEST=1
+# Whether a release pushes its Docker image (x86_64, to the public bucket only).
+DOCKER_IMAGE=1
+DOCKER_PUSH=0
 # The bucket the published artifact lives in (scripts/lib/release.sh).
 R2_BUCKET="${DEFAULT_R2_BUCKET}"
 # The name the first releases were published under (scripts/lib/release.sh).
@@ -233,7 +242,18 @@ Publishing
                         ${R2_PUBLIC_BASE}/install.sh. Runs \`npx wrangler r2\`,
                         so it needs npx on PATH and a wrangler login with access
                         to the bucket.
+                        Last, from an x86_64 build to that bucket, it builds
+                        the Docker image (deploy/docker at the tag, which
+                        installs X.Y.Z) and pushes it to Docker Hub as
+                        ${DOCKER_REPOSITORY}:X.Y.Z and, when X.Y.Z is the
+                        newest, :latest. Needs docker with buildx, docker
+                        login (Docker Hub) and docker login dhi.io. If only
+                        that step fails, scripts/docker-release.sh X.Y.Z
+                        finishes it.
       --bucket NAME     Upload to this bucket instead (default ${R2_BUCKET}).
+                        No Docker image is pushed: it would install from the
+                        public bucket, not this one.
+      --no-docker-image Publish without building or pushing the Docker image.
   -h, --help            This message.
 EOF
 }
@@ -270,6 +290,7 @@ while [[ $# -gt 0 ]]; do
                 { echo "error: --release takes the version to publish, e.g. --release 0.1.1" >&2; exit 2; }
             RELEASE=1; RELEASE_VERSION="$2"; shift 2 ;;
         --bucket)          need_value "$@"; R2_BUCKET="$2"; shift 2 ;;
+        --no-docker-image) DOCKER_IMAGE=0; shift ;;
         -h|--help)         usage; exit 0 ;;
         *)                 echo "error: unknown option $1" >&2; echo >&2; usage >&2; exit 2 ;;
     esac
@@ -338,6 +359,12 @@ VERSIONED_OBJECT="feldspar-${RELEASE_VERSION}-linux-${TARGET_ARCH}.tar.gz"
 # what is built below carries it.
 if [[ ${RELEASE} -eq 1 ]]; then
     release_preflight
+    # The image installs the x86_64 tarball from the public bucket, so only that
+    # build to that bucket pushes one (scripts/lib/docker-release.sh).
+    if [[ ${DOCKER_IMAGE} -eq 1 && "${TARGET_ARCH}" == x86_64 ]] && release_is_public; then
+        docker_release_preflight
+        DOCKER_PUSH=1
+    fi
     RELEASE_WORK="$(mktemp -d "${TMPDIR:-/tmp}/feldspar-release.XXXXXX")"
     release_version_preflight "${RELEASE_VERSION}" "${VERSIONED_OBJECT}" "${RELEASE_WORK}"
     release_prepare "${RELEASE_VERSION}"
@@ -995,6 +1022,18 @@ EOF
         else
             release_upload_installer
         fi
+    fi
+    # The Docker image, last: its build downloads the tarball just published.
+    # A failure here leaves the release published, and running it again would
+    # be refused as published, so the way to finish is a script of its own.
+    if [[ ${DOCKER_PUSH} -eq 1 ]]; then
+        docker_release "${RELEASE_VERSION}" "${RELEASE_IS_LATEST}" "${RELEASE_WORK}" ||
+            release_die "${RELEASE_VERSION} is published, but its Docker image is not. Once the cause above is fixed:
+  scripts/docker-release.sh ${RELEASE_VERSION}"
+    elif [[ ${DOCKER_IMAGE} -eq 0 ]]; then
+        log "no Docker image (--no-docker-image); scripts/docker-release.sh ${RELEASE_VERSION} pushes it"
+    elif [[ "${TARGET_ARCH}" == x86_64 ]]; then
+        log "no Docker image: it installs from the public bucket, and this release went to ${R2_BUCKET}"
     fi
 else
     cat <<EOF
