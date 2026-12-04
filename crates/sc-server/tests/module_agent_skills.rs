@@ -330,7 +330,9 @@ async fn a_module_supplies_an_agent_skill_whose_tools_run_as_the_caller() -> Res
     let mut state = Json::Null;
     let mut cx = context(&catalog, &admin, RunMode::Act, &mut state);
     cx.run = started.id;
-    let seen = notes.call(&config, "which_run", &json!({}), &mut cx).await?;
+    let seen = notes
+        .call(&config, "which_run", &json!({}), &mut cx)
+        .await?;
     assert_eq!(
         seen,
         json!({ "id": started.id.to_string(), "context": { "note": 7 } })
@@ -346,7 +348,9 @@ async fn a_module_supplies_an_agent_skill_whose_tools_run_as_the_caller() -> Res
     let mut state = Json::Null;
     let mut cx = context(&catalog, &admin, RunMode::Act, &mut state);
     cx.run = other.id;
-    let seen = notes.call(&config, "which_run", &json!({}), &mut cx).await?;
+    let seen = notes
+        .call(&config, "which_run", &json!({}), &mut cx)
+        .await?;
     assert_eq!(seen["context"], Json::Null, "{seen}");
 
     // Removing the module takes the skill away; the agent then names a trait

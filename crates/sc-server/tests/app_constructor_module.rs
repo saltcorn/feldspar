@@ -23,8 +23,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_agent::testing::{FakeProvider, Reply};
 use sc_agent::Agent;
+use sc_agent::testing::{FakeProvider, Reply};
 use sc_app::{ApiConfig, Application, FrameworkRef};
 use sc_catalog::{Catalog, FileStoreId, Principal};
 use sc_db::DatabaseDriver;
@@ -135,7 +135,10 @@ fn green_build(project: &Path) {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines, reason = "one construction, from creation to deletion")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one construction, from creation to deletion"
+)]
 async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Result<()> {
     if !have_npm() {
         eprintln!("skipping: npm is not on the PATH");
@@ -248,7 +251,12 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
         &Agent::new(sc_app::builder_agent_name(&app), "house"),
     )
     .await?;
-    sc_agent::save_agent(&catalog, &agents.registry(), &Agent::new("planner", "house")).await?;
+    sc_agent::save_agent(
+        &catalog,
+        &agents.registry(),
+        &Agent::new("planner", "house"),
+    )
+    .await?;
 
     let admin =
         sc_auth::create_user(&catalog, "admin@example.com", "hunter2pass", Role::ADMIN).await?;
@@ -332,8 +340,14 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     assert_eq!(status, 200);
 
     // The chosen agent lacks the tools: refused, until Settings adds them.
-    let (status, lacking) =
-        call(&modules, &as_admin, "POST", &format!("{path}/plan"), json!({})).await;
+    let (status, lacking) = call(
+        &modules,
+        &as_admin,
+        "POST",
+        &format!("{path}/plan"),
+        json!({}),
+    )
+    .await;
     assert_eq!(status, 400, "{lacking}");
     assert!(
         lacking["error"]
@@ -342,34 +356,64 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
             .contains("agent `planner` lacks the Plan & build tools"),
         "{lacking}"
     );
-    let (status, settings) =
-        call(&modules, &as_admin, "GET", &format!("{path}/agent"), json!({})).await;
+    let (status, settings) = call(
+        &modules,
+        &as_admin,
+        "GET",
+        &format!("{path}/agent"),
+        json!({}),
+    )
+    .await;
     assert_eq!(status, 200, "{settings}");
     assert_eq!(settings["agent"], json!("planner"));
-    let (status, settings) =
-        call(&modules, &as_admin, "POST", &format!("{path}/agent/tools"), json!({})).await;
+    let (status, settings) = call(
+        &modules,
+        &as_admin,
+        "POST",
+        &format!("{path}/agent/tools"),
+        json!({}),
+    )
+    .await;
     assert_eq!(status, 200, "{settings}");
     let agent = sc_agent::load_agent_by_name(&catalog, "planner")
         .await?
         .expect("the admin's agent");
     assert_eq!(
-        agent.traits.iter().map(|t| t.trait_.as_str()).collect::<Vec<_>>(),
+        agent
+            .traits
+            .iter()
+            .map(|t| t.trait_.as_str())
+            .collect::<Vec<_>>(),
         ["constructor", "data_model"]
     );
 
     // Planned by a run the service follows.
-    let (status, planning) =
-        call(&modules, &as_admin, "POST", &format!("{path}/plan"), json!({})).await;
+    let (status, planning) = call(
+        &modules,
+        &as_admin,
+        "POST",
+        &format!("{path}/plan"),
+        json!({}),
+    )
+    .await;
     assert_eq!(status, 202, "{planning}");
     assert_eq!(planning["planning"], json!(true));
-    let planned = until(&modules, &as_admin, &path, |c| c["planning"] == json!(false)).await;
+    let planned = until(&modules, &as_admin, &path, |c| {
+        c["planning"] == json!(false)
+    })
+    .await;
     assert_eq!(planned["status"], json!("planned"), "{planned}");
     assert!(planned["error"].is_null(), "{planned}");
     let phases: Vec<(i64, String)> = planned["phases"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|p| (p["id"].as_i64().unwrap(), p["title"].as_str().unwrap().to_owned()))
+        .map(|p| {
+            (
+                p["id"].as_i64().unwrap(),
+                p["title"].as_str().unwrap().to_owned(),
+            )
+        })
         .collect();
     assert_eq!(
         phases,
@@ -377,11 +421,20 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     );
 
     // Run: each phase planned when reached, its tasks run, the feature built.
-    let (status, started) =
-        call(&modules, &as_admin, "POST", &format!("{path}/run"), json!({})).await;
+    let (status, started) = call(
+        &modules,
+        &as_admin,
+        "POST",
+        &format!("{path}/run"),
+        json!({}),
+    )
+    .await;
     assert_eq!(status, 202, "{started}");
     assert_eq!(started["status"], json!("running"));
-    let done = until(&modules, &as_admin, &path, |c| c["status"] != json!("running")).await;
+    let done = until(&modules, &as_admin, &path, |c| {
+        c["status"] != json!("running")
+    })
+    .await;
     assert_eq!(done["status"], json!("done"), "{done}");
     assert!(done["error"].is_null(), "{done}");
     let tasks: Vec<(String, String, String)> = done["phases"]
@@ -400,7 +453,11 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     assert_eq!(
         tasks,
         [
-            ("Tables".to_owned(), "done".to_owned(), "Made the contacts table.".to_owned()),
+            (
+                "Tables".to_owned(),
+                "done".to_owned(),
+                "Made the contacts table.".to_owned()
+            ),
             (
                 "List contacts".to_owned(),
                 "done".to_owned(),
@@ -408,7 +465,10 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
             ),
         ]
     );
-    assert!(project.join("dist/index.html").is_file(), "the feature was built");
+    assert!(
+        project.join("dist/index.html").is_file(),
+        "the feature was built"
+    );
     // The feature task was the builder agent's, the rest the chosen agent's, every
     // one for the admin at the console.
     let feature_run = done["phases"][1]["tasks"][0]["runs"][0].as_str().unwrap();
@@ -439,7 +499,13 @@ async fn the_bundled_constructor_plans_runs_and_builds_an_application() -> Resul
     sc_app::delete_application(&catalog, app.id).await?;
     modules.application_deleted(&app).await;
     let client = db.client().await.unwrap();
-    for table in ["ac_constructions", "ac_phases", "ac_tasks", "ac_runs", "ac_errors"] {
+    for table in [
+        "ac_constructions",
+        "ac_phases",
+        "ac_tasks",
+        "ac_runs",
+        "ac_errors",
+    ] {
         let count: i64 = client
             .query_one(&format!("SELECT count(*) FROM {table}"), &[])
             .await

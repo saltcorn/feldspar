@@ -925,7 +925,10 @@ async fn an_application_token_does_not_reach_the_mcp_server() -> sc_error::Resul
         .await
         .unwrap();
     let said = String::from_utf8_lossy(&bytes);
-    assert!(said.contains("application"), "refused as an application's: {said}");
+    assert!(
+        said.contains("application"),
+        "refused as an application's: {said}"
+    );
 
     // Expired.
     let (id, lapsing) = server.token(server.notes, ANN).await;

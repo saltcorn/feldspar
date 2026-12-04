@@ -55,8 +55,16 @@ const EXPECTED: &[(&str, &[&str], RouteAuth)] = &[
     ("/build-agent/jobs/{id}/log", &["POST"], BuildHostToken),
     ("/build-agent/jobs/{id}/artifact", &["POST"], BuildHostToken),
     ("/build-agent/jobs/{id}/failed", &["POST"], BuildHostToken),
-    ("/_feldspar/marketing/v1/status", &["GET"], MarketingLinkToken),
-    ("/_feldspar/marketing/v1/briefs", &["GET"], MarketingLinkToken),
+    (
+        "/_feldspar/marketing/v1/status",
+        &["GET"],
+        MarketingLinkToken,
+    ),
+    (
+        "/_feldspar/marketing/v1/briefs",
+        &["GET"],
+        MarketingLinkToken,
+    ),
     (
         "/_feldspar/marketing/v1/briefs/{id}",
         &["GET", "PUT"],

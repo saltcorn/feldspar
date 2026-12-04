@@ -2,6 +2,15 @@
 
 Changes in reverse chronological order.
 
+## Formatting: `cargo fmt` over files that had drifted
+
+No change in behaviour. `cargo fmt --check` failed on `sc-api`, `sc-catalog` and `sc-server`: modules
+and `pub use` lines out of order (`marketing`, `visitor_host`, `module_agents`, `module_apps`,
+`visitor`, `visits`, `VisitorLocator`, `SHARED_VISITOR_COOKIE`), test modules out of order in
+`sc-server/tests/it.rs`, and lines wrapped as rustfmt would not in `router.rs`,
+`handlers/applications.rs` and five `sc-server` tests. Formatted with the workspace's
+`rustfmt.toml`; those three crates now pass `cargo fmt --check`.
+
 ## Formulas: a relation anchored at the row a key leads to
 
 Additive: the new spelling was refused before, so no formula that worked changes meaning, and
