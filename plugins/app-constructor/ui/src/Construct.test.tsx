@@ -969,56 +969,81 @@ describe("the feedback", () => {
 });
 
 describe("Settings", () => {
-  const planner = { id: "7", name: "planner", description: "Plans", provider: "house", model: "big", missing: [] as string[] };
-  const helper = { ...planner, id: "8", name: "helper", description: "", missing: ["constructor", "data_model"] };
-  const card = (agent: string | null) =>
+  const base = { description: "", provider: "house", model: "big", missing: [] as string[], has_coding: false, coding: null as string | null };
+  const planner = { ...base, id: "7", name: "planner", description: "Plans" };
+  const helper = { ...base, id: "8", name: "helper", missing: ["constructor", "data_model"] };
+  const coder = { ...base, id: "9", name: "coder", missing: ["constructor", "data_model"], has_coding: true, coding: "crm" };
+  const shop = { ...coder, id: "10", name: "shop-coder", coding: "shop" };
+  const card = (agent: string | null, task_agent: string | null = "coder") =>
     render(
       <AgentSettingsCard
-        settings={{ agent, agents: [helper, planner] }}
+        settings={{ agent, task_agent, coding: "crm", agents: [coder, helper, planner, shop] }}
         busy={false}
         onChoose={() => {}}
         onAddTools={() => {}}
+        onCreateTask={() => {}}
       />,
     );
 
-  it("shows the agent chosen, its provider and model, and a link to its page", () => {
+  it("shows both agents, the chosen one's provider and model, and a link to its page", () => {
     const html = card("planner");
+    expect(html).toContain("Plan &amp; build agent");
+    expect(html).toContain("Task agent");
     expect(html).toContain("Provider house, model big.");
     expect(html).toContain('href="#/agents/7/edit"');
-    expect(html).toContain("The agent has the Plan &amp; build tools.");
+    expect(html).toContain('href="#/agents/9/edit"');
+    expect(html).toContain("The agent has the tools it needs.");
     expect(html).toContain("helper (lacks the tools)");
+    expect(html).toContain("shop-coder (edits another application)");
+    expect(html).toContain("Create a Task agent");
   });
 
   it("offers to add the tools an agent lacks, saying what they are", () => {
     const html = card("helper");
-    expect(html).toContain("helper lacks constructor, data_model.");
-    expect(html).toContain("Add the Plan &amp; build tools");
+    expect(html).toContain("The Plan &amp; build agent helper lacks constructor, data_model.");
+    expect(html).toContain("Add the tools");
+  });
+
+  it("says when the Task agent edits another application's code", () => {
+    const html = card("planner", "shop-coder");
+    expect(html).toContain("The Task agent shop-coder edits the code of shop, not of this application");
+    expect(html).not.toContain("Add the tools");
   });
 
   it("asks for an agent when none is chosen", () => {
-    expect(card(null)).toContain("Choose an agent to plan and build this application.");
+    expect(card(null)).toContain("Choose an agent to plan this application.");
   });
 
   it("is pointed to from every tab while no usable agent is chosen", () => {
     const html = render(
-      <AgentProblemAlert problem={{ kind: "none" }} busy={false} onOpen={() => {}} onAddTools={() => {}} />
+      <AgentProblemAlert problem={{ kind: "none", role: "agent" }} busy={false} onOpen={() => {}} onAddTools={() => {}} onCreateTask={() => {}} />
     );
-    expect(html).toContain("No agent is chosen to plan and build this application.");
+    expect(html).toContain("No Plan &amp; build agent is chosen for this application.");
     expect(html).toContain("Open Settings");
-    expect(html).not.toContain("Add the Plan &amp; build tools");
+    expect(html).not.toContain("Add the tools");
+    expect(html).not.toContain("Create a Task agent");
+  });
+
+  it("creates a Task agent right there when none is chosen", () => {
+    const html = render(
+      <AgentProblemAlert problem={{ kind: "none", role: "task_agent" }} busy={false} onOpen={() => {}} onAddTools={() => {}} onCreateTask={() => {}} />
+    );
+    expect(html).toContain("No Task agent is chosen for this application.");
+    expect(html).toContain("Create a Task agent");
   });
 
   it("adds the tools right there when the agent only lacks them", () => {
     const html = render(
       <AgentProblemAlert
-        problem={{ kind: "tools", agent: "helper", missing: ["constructor"] }}
+        problem={{ kind: "tools", role: "task_agent", agent: "helper", missing: ["coding"] }}
         busy={false}
         onOpen={() => {}}
         onAddTools={() => {}}
+        onCreateTask={() => {}}
       />
     );
-    expect(html).toContain("helper lacks the Plan &amp; build tools.");
-    expect(html).toContain("Add the Plan &amp; build tools");
+    expect(html).toContain("The Task agent helper lacks coding.");
+    expect(html).toContain("Add the tools");
   });
 
   it("is a tab beside the steps", () => {

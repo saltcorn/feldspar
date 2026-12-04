@@ -751,15 +751,22 @@ and the runner plans each phase's tasks and builds them one by one with the cons
 and the application's builder agent, building the application after each feature. Stop, retry,
 skip, planning one phase and feedback on a built phase work as before, and a construction that
 was running when the server stopped carries on when it starts. Its screen is in the
-application's sidebar. You choose the agent that plans and builds, on the application's
-Development tab or in Plan & build's new Settings tab, so its provider and its model for each use
-are the agent's own. The Development tab offers only agents with the Plan & build tools; Settings
-lists every agent, shows which tools it lacks and adds them at the press of a button, and Plan &
-build never makes or deletes an agent itself. Until a usable agent is chosen, the buttons that
-start it are disabled and a warning says why, with the button to add the tools where that is all
-that is missing. A phase that is already built has its Run disabled, since nothing finished runs
-again. One agent can plan and build any
-number of applications. Deleting an application deletes its construction. Installing it grants
+application's sidebar. You choose two agents, on the application's Development tab or in Plan &
+build's new Settings tab, so their providers and their models for each use are the agents' own.
+The **Plan & build agent** asks the questions, plans the phases and tasks and builds the data
+model; it needs the `constructor` skill and the `data_model` trait, and one can serve every
+application. The **Task agent** builds the feature tasks and needs a `coding` trait that edits
+this application's code; one set up for another application is refused. You can set up a Task
+agent by hand, or press **Create a Task agent** in Settings or **Create an agent** beside the
+setting on the Development tab, which creates the agent the application's framework declares,
+on the default provider and model, and chooses it. The agent created with the application,
+`build-<subdomain>`, is a fitting Task agent too, but is never chosen for you. Both places mark
+an agent that edits another application. The Development tab offers only agents with the right
+traits; Settings lists every agent, shows which tools it lacks and adds them at the
+press of a button. Plan & build deletes no agent and creates none unasked. Until usable agents
+are chosen, the buttons that start them are disabled and a warning says why, with the button to
+add the tools or create the Task agent where that is all that is missing. A phase that is
+already built has its Run disabled, since nothing finished runs again. Deleting an application deletes its construction. Installing it grants
 the module the right to run agents with the admin's console tools and to build applications.
 
 The built-in Plan & build is gone, so Plan & build needs the module. Creating an application

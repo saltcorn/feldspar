@@ -6667,19 +6667,34 @@ removed before it shipped.)
 generate builder layouts and untyped view configurations, so most of its code repaired and
 validated what the model wrote. Feldspar already has typed tools for every part: the built-in
 `data_model` trait (the schema, queries and code libraries, an admin's at the console only) for
-the data model, and the builder agent with its plan, check and commit loop for the code. The
+the data model, and the `coding` trait with its plan, check and commit loop for the code. The
 constructor decides **what** to build and in what order, and leaves the **how** to the agents
 that already build. Its own trait, `constructor`, holds the planning tools, so planning is an
 ordinary agent run with a transcript.
 
-**The admin's agent, chosen, never made.** The agent that plans and builds the data model is one
-the admin chooses: the application's setting `constructor_agent`, on its Development tab and in
-Plan & build's Settings, which show and change the same value. It needs both traits,
-`constructor` and `data_model`. The Development tab offers only agents with both (the setting's
-`traits`, §15.1j); Settings lists every agent, says which traits it lacks and adds them when the
-admin asks (`agents.add_traits`). The module never creates, renames or deletes an agent, so nothing appears
-that the admin did not choose, and the agent's provider and its model for each use are set on the
-agent, in one place. Every run is checked when it starts: no agent chosen, one that is gone, or
+**The admin's agents, chosen, and made only on request.** Plan & build uses two agents, both
+chosen by the admin in the application's settings, on its Development tab and in Plan & build's
+Settings, which show and change the same values. The **Plan & build agent**
+(`constructor_agent`) asks the questions, plans the phases and tasks and builds the data model.
+It needs the `constructor` skill and the `data_model` trait, and nothing in it names an
+application, so one Plan & build agent serves every application. The **Task agent**
+(`constructor_task_agent`) builds the feature tasks and needs a `coding` trait, whose config names
+the one application whose project it edits, so a Task agent belongs to one application. A module
+reads the `coding` trait that edits an application from the application itself (`app.coding`,
+the one its framework declares, with `may_view_app` off on a server without a browser) and
+compares the Task agent's `coding` config with it, so an agent set up for another application is
+refused rather than editing the wrong project. No agent is found by a name derived from the
+application. The Task agent can be set up by hand on the Agents page, given the `coding` trait in
+Settings, or created: **Create a Task agent** in Settings, and **Create an agent** beside the
+setting on the Development tab (the setting's `create`, §15.1j), make the agent the application's
+framework declares, as the application was created with, under a free name, and choose it. The
+Development tab offers only agents with the traits (the settings' `traits`), and for a setting
+that asks for `coding` marks an agent whose `coding` edits another application, or none, as
+Settings does; the agent created with the application (`build-<subdomain>`) is a fitting Task
+agent as it is, but chosen only by the admin. Settings lists every
+agent, says which tools it lacks and adds them when the admin asks (`agents.add_traits`, with
+`app.coding` as the `coding` trait). The module deletes no agent and creates none unasked, and
+an agent's provider and its model for each use are set on the agent, in one place. Every run is checked when it starts: no agent chosen, one that is gone, or
 one without the tools is refused with the way to fix it. The screen says so above every tab and
 phase page and disables every button that would start the agent. A phase's Run is disabled too
 when the phase and every phase before it are done, since the runner reruns no finished task.
@@ -6714,9 +6729,9 @@ the feature tasks to match. Asking again discards the mockups drawn before the a
 **Feedback on a built phase** is recorded first and planned only when the admin approves it,
 into requirements and follow-up tasks appended to that phase.
 
-**Two kinds of task, two agents.** A `data_model` task runs the chosen agent, read from the
-application's setting at each step; a `feature` task runs the application's builder agent, and a green build — not the model saying so — decides
-that it is done.
+**Two kinds of task, two agents.** A `data_model` task runs the Plan & build agent, and a
+`feature` task runs the Task agent. Both are read from the application's settings at each step,
+and a green build — not the model saying so — decides that a feature is done.
 
 **A runner, as the module's service.** A construction runs far longer than anyone watches it,
 so a service drives it until it is done, failed or stopped: it writes its state after every task,
@@ -15686,7 +15701,10 @@ none until the next. Starting one while one is running answers the running one.
 fields stored as the application's attributes, each a text, a switch, a choice of LLM provider or
 a choice of agent (stored by name), optionally only for some frameworks. An agent setting may name
 the `traits` an agent needs, and the form then offers only agents with all of them; a stored agent
-without them stays shown, marked as lacking them, so opening the form changes nothing. The module card carries
+without them stays shown, marked as lacking them, so opening the form changes nothing. An agent
+setting with `create` gets a button beside it, once the application is saved, that creates the
+agent the application's framework declares (`createApplicationAgent`, which a module reaches as
+`agents.createForApplication`, at a route, for an administrator) and chooses it. The module card carries
 them and the application form shows them beside its own, so a setting a module needs per
 application (which agent plans it) is edited where the application is. The form writes its own
 attributes after the modules', so a module cannot overwrite one of the form's. A module changes

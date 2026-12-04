@@ -32,7 +32,7 @@ const CONSTRUCTION_STATUSES = [
   "failed",
 ];
 /** The kind of artefact a task makes, which decides the agent that runs it: `data_model` the
- * construction's own agent, `feature` the application's builder agent. */
+ * Plan & build agent, `feature` the Task agent. */
 const TASK_KINDS = ["data_model", "feature"];
 const TASK_STATUSES = ["todo", "running", "done", "failed", "skipped"];
 /** A phase's status. Not stored: it follows from the phase's tasks (`phaseStatus`). */

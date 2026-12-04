@@ -766,6 +766,11 @@ pub struct AppSettingManifest {
     /// form lists only agents with every one of them. Empty for any agent.
     #[serde(default)]
     pub traits: Vec<String>,
+    /// For an `agent` setting, whether the form offers a button beside it that
+    /// creates an agent that builds the application (the one its framework
+    /// declares, under a free name) and chooses it.
+    #[serde(default)]
+    pub create: bool,
 }
 
 /// One screen a module adds to the admin (TODO-app-constructor AC12.4): the

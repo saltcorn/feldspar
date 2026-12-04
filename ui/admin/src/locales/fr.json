@@ -1927,6 +1927,8 @@
   "Its tasks are planned when the phase is reached.": "Ses tâches sont planifiées lorsque la phase est atteinte.",
   "Agent for Plan & build": "Agent pour Planifier et construire",
   "{agent} (lacks the traits this needs)": "{agent} (il lui manque les traits requis)",
+  "{agent} (edits another application)": "{agent} (modifie une autre application)",
+  "{agent} (edits no application)": "{agent} (ne modifie aucune application)",
   "The agents could not be loaded.": "Les agents n’ont pas pu être chargés.",
   "Choose later, in Plan & build's Settings": "Choisir plus tard, dans les Paramètres de Planifier et construire",
   "The agent that plans the application and builds its data model. Plan & build's Settings can add the tools it needs.": "L’agent qui planifie l’application et construit son modèle de données. Les Paramètres de Planifier et construire peuvent lui ajouter les outils nécessaires.",
@@ -2212,5 +2214,8 @@
   "Page scripts": "Scripts de page",
   "Supplies scripts for an application's pages, which run only where an admin switches them on": "Fournit des scripts pour les pages d’une application, qui ne s’exécutent que là où un administrateur les active",
   "Added to every page of an application whose Security tab switches it on, and nowhere else.": "Ajouté à chaque page d’une application dont l’onglet Sécurité l’active, et nulle part ailleurs.",
-  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "Exécuter le script d’un module sur chaque page de cette application (p. ex. le comptage des visites ou une bannière de consentement). Il est servi par ce serveur, donc la politique de contenu n’a pas besoin d’être modifiée."
+  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "Exécuter le script d’un module sur chaque page de cette application (p. ex. le comptage des visites ou une bannière de consentement). Il est servi par ce serveur, donc la politique de contenu n’a pas besoin d’être modifiée.",
+  "Create an agent": "Créer un agent",
+  "Could not create the agent.": "Impossible de créer l’agent.",
+  "Created {agent}, which builds this application. Save to keep it chosen.": "{agent} a été créé et construit cette application. Enregistrez pour le garder sélectionné."
 }

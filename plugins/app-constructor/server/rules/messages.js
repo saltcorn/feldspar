@@ -3,7 +3,7 @@
 // the constructor starts, and what a task made, read back from its runs' transcripts.
 //
 // Pure functions over the shapes `store.js` reads, and the application as `apps.get` answers it
-// (`{ id, name, subdomain, description, framework, builder_agent }`), so the texts are tested
+// (`{ id, name, subdomain, description, framework, coding }`), so the texts are tested
 // without a server and the routes and the runner share them.
 //
 // One thing the Rust told and this cannot: the names of the tables the catalog has. A module
@@ -195,7 +195,7 @@ function existsAlready(phases) {
 function planTasksMessage(app, phase, phases, note, mockup) {
   const noted = note ? `${note.replace(/\s+$/, "")}\n\n` : "";
   const chosen = mockup
-    ? `The application follows the mockup the admin chose. A \`data_model\` task makes the fields its screens show; a \`feature\` task's brief names the screens it builds by their files under \`mockups/\`, which the builder agent can read.\n\n${model.mockupText(
+    ? `The application follows the mockup the admin chose. A \`data_model\` task makes the fields its screens show; a \`feature\` task's brief names the screens it builds by their files under \`mockups/\`, which the Task agent can read.\n\n${model.mockupText(
         mockup
       )}\n`
     : "";

@@ -1875,6 +1875,8 @@
   "Its tasks are planned when the phase is reached.": "到达该阶段时才会规划其任务。",
   "Agent for Plan & build": "“规划与构建”使用的智能体",
   "{agent} (lacks the traits this needs)": "{agent}（缺少所需的特性）",
+  "{agent} (edits another application)": "{agent}（编辑的是另一个应用）",
+  "{agent} (edits no application)": "{agent}（不编辑任何应用）",
   "The agents could not be loaded.": "无法加载智能体。",
   "Choose later, in Plan & build's Settings": "稍后在“规划与构建”的设置中选择",
   "The agent that plans the application and builds its data model. Plan & build's Settings can add the tools it needs.": "负责规划应用并构建其数据模型的智能体。“规划与构建”的设置可以为它添加所需的工具。",
@@ -2160,5 +2162,8 @@
   "Page scripts": "页面脚本",
   "Supplies scripts for an application's pages, which run only where an admin switches them on": "为应用的页面提供脚本，仅在管理员启用的地方运行",
   "Added to every page of an application whose Security tab switches it on, and nowhere else.": "添加到在“安全”选项卡中启用它的应用的每个页面，其他地方不会添加。",
-  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "在此应用的每个页面上运行模块的脚本（例如访问统计或同意横幅）。它由本服务器提供，因此无需更改内容策略。"
+  "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "在此应用的每个页面上运行模块的脚本（例如访问统计或同意横幅）。它由本服务器提供，因此无需更改内容策略。",
+  "Create an agent": "创建代理",
+  "Could not create the agent.": "无法创建代理。",
+  "Created {agent}, which builds this application. Save to keep it chosen.": "已创建 {agent}，它将构建此应用。保存以保留此选择。"
 }

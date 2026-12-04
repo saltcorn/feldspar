@@ -24,6 +24,7 @@ import {
   blankConstruction,
   constructRoute,
   agentProblem,
+  agentProblems,
   agentHref,
   settingsPath,
   type AgentSettings,
@@ -1297,28 +1298,61 @@ describe("the module's row ids", () => {
 });
 
 describe("the agent that plans and builds", () => {
-  const agent = (name: string, missing: string[] = []) => ({
+  const agent = (name: string, missing: string[] = [], coding: string | null = null) => ({
     id: `id-${name}`,
     name,
     description: "",
     provider: "house",
     model: null,
     missing,
+    has_coding: coding !== null,
+    coding,
   });
-  const settings = (chosen: string | null, ...agents: ReturnType<typeof agent>[]): AgentSettings => ({
-    agent: chosen,
-    agents,
-  });
+  const settings = (
+    chosen: string | null,
+    task: string | null,
+    ...agents: ReturnType<typeof agent>[]
+  ): AgentSettings => ({ agent: chosen, task_agent: task, coding: "crm", agents });
 
-  it("is usable once one with the tools is chosen, and says what stops it otherwise", () => {
-    expect(agentProblem(settings(null, agent("planner")))).toEqual({ kind: "none" });
-    expect(agentProblem(settings("gone", agent("planner")))).toEqual({ kind: "gone", agent: "gone" });
-    expect(agentProblem(settings("helper", agent("helper", ["constructor"])))).toEqual({
+  it("finds what stops each agent, the Plan & build agent's first", () => {
+    const planner = agent("planner");
+    const coder = agent("coder", ["constructor", "data_model"], "crm");
+    expect(agentProblems(settings("planner", "coder", planner, coder))).toEqual([]);
+    expect(agentProblem(settings("planner", "coder", planner, coder))).toBeNull();
+    expect(agentProblems(settings(null, null, planner))).toEqual([
+      { kind: "none", role: "agent" },
+      { kind: "none", role: "task_agent" },
+    ]);
+    expect(agentProblems(settings("gone", "coder", coder))).toEqual([
+      { kind: "gone", role: "agent", agent: "gone" },
+    ]);
+    expect(agentProblem(settings("helper", "coder", agent("helper", ["constructor"]), coder))).toEqual({
       kind: "tools",
+      role: "agent",
       agent: "helper",
       missing: ["constructor"],
     });
-    expect(agentProblem(settings("planner", agent("planner")))).toBeNull();
+  });
+
+  it("needs a Task agent whose `coding` trait edits this application", () => {
+    const planner = agent("planner");
+    expect(agentProblem(settings("planner", "helper", planner, agent("helper")))).toEqual({
+      kind: "tools",
+      role: "task_agent",
+      agent: "helper",
+      missing: ["coding"],
+    });
+    expect(agentProblem(settings("planner", "shop", planner, agent("shop", [], "shop")))).toEqual({
+      kind: "coding",
+      role: "task_agent",
+      agent: "shop",
+      edits: "shop",
+    });
+    expect(agentProblem(settings("planner", "nobody", planner))).toEqual({
+      kind: "gone",
+      role: "task_agent",
+      agent: "nobody",
+    });
   });
 
   it("is opened on the admin's agent page, by id", () => {
@@ -1327,15 +1361,19 @@ describe("the agent that plans and builds", () => {
   });
 
   it("is read, chosen and given its tools through the module's routes", async () => {
-    const request = vi.fn(async (_path: string, _init?: RequestInit) => settings(null));
+    const request = vi.fn(async (_path: string, _init?: RequestInit) => settings(null, null));
     const calls = constructionCalls(request, "a1");
     await calls.agentSettings();
-    await calls.chooseAgent("planner");
-    await calls.addAgentTools();
+    await calls.chooseAgent("agent", "planner");
+    await calls.chooseAgent("task_agent", null);
+    await calls.addAgentTools("task_agent");
+    await calls.createTaskAgent();
     expect(request.mock.calls.map(([path, init]) => [path, init?.body ?? null])).toEqual([
       ["/applications/a1/construction/agent", null],
       ["/applications/a1/construction/agent", JSON.stringify({ agent: "planner" })],
-      ["/applications/a1/construction/agent/tools", "{}"],
+      ["/applications/a1/construction/agent", JSON.stringify({ task_agent: null })],
+      ["/applications/a1/construction/agent/tools", JSON.stringify({ which: "task_agent" })],
+      ["/applications/a1/construction/agent/task", "{}"],
     ]);
   });
 });

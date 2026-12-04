@@ -112,7 +112,10 @@ import {
   type Tab,
   agentHref,
   agentProblem,
+  agentProblems,
+  type AgentChoice,
   type AgentProblem,
+  type AgentRole,
   type AgentSettings,
   type Construction,
   type CurrentWork,
@@ -678,7 +681,10 @@ export function Construct({
               problem={problem}
               busy={busy}
               openHref={href(settingsPath())}
-              onAddTools={() => void changeAgent(calls.addAgentTools)}
+              onAddTools={(role) =>
+                void changeAgent(() => calls.addAgentTools(role))
+              }
+              onCreateTask={() => void changeAgent(calls.createTaskAgent)}
             />
           )}
           {construction !== undefined && !phase && (
@@ -761,17 +767,23 @@ export function Construct({
                 problem={problem}
                 busy={busy}
                 onOpen={() => setPicked("settings")}
-                onAddTools={() => void changeAgent(calls.addAgentTools)}
+                onAddTools={(role) =>
+                  void changeAgent(() => calls.addAgentTools(role))
+                }
+                onCreateTask={() => void changeAgent(calls.createTaskAgent)}
               />
             )}
             {tab === "settings" && (
               <AgentSettingsCard
                 settings={agentSettings}
                 busy={busy}
-                onChoose={(agent) =>
-                  void changeAgent(() => calls.chooseAgent(agent))
+                onChoose={(role, agent) =>
+                  void changeAgent(() => calls.chooseAgent(role, agent))
                 }
-                onAddTools={() => void changeAgent(calls.addAgentTools)}
+                onAddTools={(role) =>
+                  void changeAgent(() => calls.addAgentTools(role))
+                }
+                onCreateTask={() => void changeAgent(calls.createTaskAgent)}
               />
             )}
             {tab === "specification" && (
@@ -947,55 +959,115 @@ function AgentButton(props: ButtonProps) {
       title={
         ready
           ? props.title
-          : t("Choose an agent with the Plan & build tools in Settings first.")
+          : t("Choose agents with the tools they need in Settings first.")
       }
     />
   );
 }
 
+/** The name of a setting, as Settings shows it. */
+function roleLabel(role: AgentRole): string {
+  return role === "agent" ? "Plan & build agent" : "Task agent";
+}
+
+/** What stops an agent, in one sentence. */
+function problemText(problem: AgentProblem, t: Translate): string {
+  if (problem.kind === "none")
+    return problem.role === "agent"
+      ? t("No Plan & build agent is chosen for this application.")
+      : t("No Task agent is chosen for this application.");
+  const args = { agent: problem.agent, role: t(roleLabel(problem.role)) };
+  if (problem.kind === "gone")
+    return t("The {role} {agent} does not exist any more.", args);
+  if (problem.kind === "tools")
+    return t("The {role} {agent} lacks {tools}.", {
+      ...args,
+      tools: problem.missing.join(", "),
+    });
+  return problem.edits
+    ? t(
+        "The {role} {agent} edits the code of {other}, not of this application, so it cannot build the tasks.",
+        { ...args, other: problem.edits }
+      )
+    : t(
+        "The {role} {agent} edits no application's code, so it cannot build the tasks.",
+        args
+      );
+}
+
+/** The button that gives an agent the tools it lacks. */
+function AddToolsButton({
+  busy,
+  onClick,
+}: {
+  busy: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      size="sm"
+      className="flex-shrink-0 text-nowrap"
+      disabled={busy}
+      onClick={onClick}
+    >
+      <IconPlus className="icon-2" />
+      <T text="Add the tools" />
+    </Button>
+  );
+}
+
+/** The button that creates a Task agent for this application and chooses it. */
+function CreateTaskAgentButton({
+  busy,
+  onClick,
+  variant = "primary",
+}: {
+  busy: boolean;
+  onClick: () => void;
+  variant?: string;
+}) {
+  return (
+    <Button
+      size="sm"
+      variant={variant}
+      className="flex-shrink-0 text-nowrap"
+      disabled={busy}
+      onClick={onClick}
+    >
+      <IconPlus className="icon-2" />
+      <T text="Create a Task agent" />
+    </Button>
+  );
+}
+
 /** Why runs cannot start yet, above every tab but Settings. An agent that
- * only lacks the tools gets them here; otherwise the way to Settings. */
+ * only lacks tools gets them here, and a missing Task agent is created here;
+ * otherwise the way to Settings. */
 export function AgentProblemAlert({
   problem,
   busy,
   onOpen,
   openHref,
   onAddTools,
+  onCreateTask,
 }: {
   problem: AgentProblem;
   busy: boolean;
   /** Opens Settings: a tab switch, or `openHref` on a phase's own page. */
   onOpen?: () => void;
   openHref?: string;
-  onAddTools: () => void;
+  onAddTools: (role: AgentRole) => void;
+  onCreateTask: () => void;
 }) {
   const { t } = useT();
-  const text =
-    problem.kind === "none"
-      ? t("No agent is chosen to plan and build this application.")
-      : problem.kind === "gone"
-        ? t(
-            "The agent {agent} chosen to plan and build this application does not exist any more.",
-            {
-              agent: problem.agent,
-            }
-          )
-        : t("The agent {agent} lacks the Plan & build tools.", {
-            agent: problem.agent,
-          });
   return (
     <Alert variant="warning" className="d-flex align-items-center gap-2">
-      <div className="flex-fill">{text}</div>
+      <div className="flex-fill">{problemText(problem, t)}</div>
       {problem.kind === "tools" && (
-        <Button
-          size="sm"
-          className="flex-shrink-0 text-nowrap"
-          disabled={busy}
-          onClick={onAddTools}
-        >
-          <IconPlus className="icon-2" />
-          <T text="Add the Plan & build tools" />
-        </Button>
+        <AddToolsButton busy={busy} onClick={() => onAddTools(problem.role)} />
+      )}
+      {problem.kind === "none" && problem.role === "task_agent" && (
+        <CreateTaskAgentButton busy={busy} onClick={onCreateTask} />
       )}
       <Button
         variant="outline-secondary"
@@ -1011,19 +1083,149 @@ export function AgentProblemAlert({
   );
 }
 
-/** Settings: the agent that plans the application and builds its data
- * model, chosen from every agent, with the tools it lacks and a button that
- * adds them. Its provider and models are the agent's own, set on its page. */
+/** One of the two agent settings: the agent chosen, from every agent, with
+ * its provider and model, a link to its page, and what stops it. The Task
+ * agent's also has the button that creates one. */
+function AgentPicker({
+  role,
+  settings,
+  problem,
+  busy,
+  onChoose,
+  onAddTools,
+  onCreateTask,
+}: {
+  role: AgentRole;
+  settings: AgentSettings;
+  /** The problem with this setting, if there is one. */
+  problem: AgentProblem | null;
+  busy: boolean;
+  onChoose: (agent: string | null) => void;
+  onAddTools: () => void;
+  onCreateTask: () => void;
+}) {
+  const { t } = useT();
+  const task = role === "task_agent";
+  const value = task ? settings.task_agent : settings.agent;
+  const chosen = settings.agents.find((a) => a.name === value) ?? null;
+  const usable = (a: AgentChoice) =>
+    task
+      ? a.has_coding && a.coding === settings.coding
+      : a.missing.length === 0;
+  return (
+    <Form.Group className="mb-4" controlId={`construct-${role}`}>
+      <Form.Label>{t(roleLabel(role))}</Form.Label>
+      <div className="d-flex align-items-center gap-2">
+        <Form.Select
+          value={value ?? ""}
+          disabled={busy}
+          onChange={(e) => onChoose(e.target.value || null)}
+        >
+          <option value="">{t("None chosen")}</option>
+          {value && !chosen && <option value={value}>{value}</option>}
+          {settings.agents.map((a) => (
+            <option key={a.name} value={a.name}>
+              {usable(a)
+                ? a.name
+                : task && a.has_coding
+                  ? t("{name} (edits another application)", { name: a.name })
+                  : t("{name} (lacks the tools)", { name: a.name })}
+            </option>
+          ))}
+        </Form.Select>
+        {task && (
+          <CreateTaskAgentButton
+            busy={busy}
+            onClick={onCreateTask}
+            variant="outline-primary"
+          />
+        )}
+      </div>
+      <Form.Text muted>
+        {task ? (
+          <T text="Builds the feature tasks by editing this application's code, so it needs a coding trait that edits this application. Set one up by hand on the Agents page, or create one: it gets the coding trait, a prompt about this application and the installation's default model." />
+        ) : (
+          <T text="Asks the questions, plans the phases and tasks, and builds the data model. It needs the constructor skill and the data_model trait, and works for any application, so one agent can do this for all of them." />
+        )}
+      </Form.Text>
+      {chosen && (
+        <div className="mt-2 small">
+          {chosen.description && (
+            <span className="d-block text-secondary">{chosen.description}</span>
+          )}
+          <span className="text-secondary">
+            {t("Provider {provider}, model {model}.", {
+              provider: chosen.provider,
+              model: chosen.model ?? t("the provider's default"),
+            })}
+          </span>{" "}
+          <a href={agentHref(chosen)} target="_top">
+            <T text="Open the agent" />
+          </a>
+        </div>
+      )}
+      {problem?.kind === "none" && !task && (
+        <Alert variant="secondary" className="mt-2 mb-0">
+          <T text="Choose an agent to plan this application. One you use only for Plan & build keeps its tools and its prompt out of your other work; make one on the Agents page." />{" "}
+          <a href="#/agents/new" target="_top">
+            <T text="New agent" />
+          </a>
+        </Alert>
+      )}
+      {problem && problem.kind !== "none" && (
+        <Alert
+          variant={problem.kind === "gone" ? "danger" : "warning"}
+          className="mt-2 mb-0 d-flex align-items-center gap-3"
+        >
+          <div className="flex-fill">
+            {problemText(problem, t)}
+            {problem.kind === "tools" && (
+              <>
+                {" "}
+                {task ? (
+                  <T text="Adding it gives the agent the coding trait that edits this application's code." />
+                ) : (
+                  <T text="Adding them gives the agent the planning tools (the skill constructor) and the tools that make tables, fields and queries (the trait data_model). Outside Plan & build the planning tools refuse to work." />
+                )}
+              </>
+            )}
+            {problem.kind === "coding" && (
+              <>
+                {" "}
+                <T text="Choose or create another Task agent, or change the agent's coding trait on its page." />
+              </>
+            )}
+          </div>
+          {problem.kind === "tools" && (
+            <AddToolsButton busy={busy} onClick={onAddTools} />
+          )}
+        </Alert>
+      )}
+      {chosen && !problem && (
+        <p className="text-success small mt-2 mb-0">
+          <IconCheck className="icon-2 me-1" />
+          <T text="The agent has the tools it needs." />
+        </p>
+      )}
+    </Form.Group>
+  );
+}
+
+/** Settings: the Plan & build agent and the Task agent, the same two settings
+ * as the application's Development tab. Their providers and models are the
+ * agents' own, set on their pages. */
 export function AgentSettingsCard({
   settings,
   busy,
   onChoose,
   onAddTools,
+  onCreateTask,
 }: {
   settings: AgentSettings | null;
   busy: boolean;
-  onChoose: (agent: string | null) => void;
-  onAddTools: () => void;
+  onChoose: (role: AgentRole, agent: string | null) => void;
+  onAddTools: (role: AgentRole) => void;
+  onCreateTask: () => void;
 }) {
   const { t } = useT();
   if (!settings) {
@@ -1035,102 +1237,26 @@ export function AgentSettingsCard({
       </Card>
     );
   }
-  const chosen = settings.agents.find((a) => a.name === settings.agent) ?? null;
-  const problem = agentProblem(settings);
+  const problems = agentProblems(settings);
   return (
     <Card>
-      <StepHeader title={t("Agent")} />
+      <StepHeader title={t("Agents")} />
       <Card.Body>
         <p className="text-secondary">
-          <T text="The agent that plans this application and builds its data model. Its provider and the model for each use are set on the agent's page. The code is built by the application's builder agent. The same setting is on the application's Development tab." />
+          <T text="The agents that plan and build this application. Their providers and the model for each use are set on the agents' pages. The same settings are on the application's Development tab." />
         </p>
-        <Form.Group className="mb-3" controlId="constructAgent">
-          <Form.Label>
-            <T text="Agent for Plan & build" />
-          </Form.Label>
-          <Form.Select
-            value={settings.agent ?? ""}
-            disabled={busy}
-            onChange={(e) => onChoose(e.target.value || null)}
-          >
-            <option value="">{t("None chosen")}</option>
-            {settings.agent && !chosen && (
-              <option value={settings.agent}>{settings.agent}</option>
-            )}
-            {settings.agents.map((a) => (
-              <option key={a.name} value={a.name}>
-                {a.missing.length
-                  ? t("{name} (lacks the tools)", { name: a.name })
-                  : a.name}
-              </option>
-            ))}
-          </Form.Select>
-        </Form.Group>
-        {chosen && (
-          <p className="mb-3">
-            {chosen.description && (
-              <span className="d-block text-secondary">
-                {chosen.description}
-              </span>
-            )}
-            <span className="text-secondary">
-              {t("Provider {provider}, model {model}.", {
-                provider: chosen.provider,
-                model: chosen.model ?? t("the provider's default"),
-              })}
-            </span>{" "}
-            <a href={agentHref(chosen)} target="_top">
-              <T text="Open the agent" />
-            </a>
-          </p>
-        )}
-        {problem?.kind === "none" && (
-          <Alert variant="secondary" className="mb-0">
-            <T text="Choose an agent to plan and build this application. One you use only for Plan & build keeps its tools and its prompt out of your other work; make one on the Agents page." />{" "}
-            <a href="#/agents/new" target="_top">
-              <T text="New agent" />
-            </a>
-          </Alert>
-        )}
-        {problem?.kind === "gone" && (
-          <Alert variant="danger" className="mb-0">
-            <T
-              text="There is no agent {agent} any more. Choose another."
-              args={{ agent: problem.agent }}
-            />
-          </Alert>
-        )}
-        {problem?.kind === "tools" && (
-          <Alert
-            variant="warning"
-            className="mb-0 d-flex align-items-center gap-3"
-          >
-            <div className="flex-fill">
-              <T
-                text="{agent} lacks {tools}. Adding them gives the agent the planning tools (the skill constructor) and the tools that make tables, fields and queries (the trait data_model). It keeps them in every run; outside Plan & build the planning tools refuse to work."
-                args={{
-                  agent: problem.agent,
-                  tools: problem.missing.join(", "),
-                }}
-              />
-            </div>
-            <Button
-              size="sm"
-              className="flex-shrink-0 text-nowrap"
-              disabled={busy}
-              onClick={onAddTools}
-            >
-              <IconPlus className="icon-2" />
-              <T text="Add the Plan & build tools" />
-            </Button>
-          </Alert>
-        )}
-        {chosen && !problem && (
-          <p className="text-success mb-0">
-            <IconCheck className="icon-2 me-1" />
-            <T text="The agent has the Plan & build tools." />
-          </p>
-        )}
+        {(["agent", "task_agent"] as const).map((role) => (
+          <AgentPicker
+            key={role}
+            role={role}
+            settings={settings}
+            problem={problems.find((p) => p.role === role) ?? null}
+            busy={busy}
+            onChoose={(agent) => onChoose(role, agent)}
+            onAddTools={() => onAddTools(role)}
+            onCreateTask={onCreateTask}
+          />
+        ))}
       </Card.Body>
     </Card>
   );

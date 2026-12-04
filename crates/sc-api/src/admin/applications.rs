@@ -131,6 +131,26 @@ pub(super) fn register(set: &mut EndpointSet) {
         .output(build_result_schema()),
     );
 
+    // Create one more agent that builds the application: the traits and prompt its
+    // framework declares, on the installation's default provider and model, under
+    // the first free name of `build-<subdomain>`, `build-<subdomain>-2`, …. What
+    // the "Create an agent" button beside a module's `agent` setting that declares
+    // `create` does (§15.1j); the form then chooses the agent by the name answered.
+    set.register(
+        Endpoint::new(
+            ids::CREATE_APPLICATION_AGENT,
+            Method::Post,
+            api()
+                .lit("applications")
+                .param("id", ValueType::Uuid)
+                .lit("agents"),
+        )
+        .output(TypeSchema::struct_of([StructField::new(
+            "name",
+            TypeSchema::text(),
+        )])),
+    );
+
     // Build one of the targets an application's framework offers beside its web
     // bundle — an Android APK. A native build is minutes long, so this **starts**
     // it and answers at once with the job, `running`; the UI then asks
