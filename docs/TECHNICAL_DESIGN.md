@@ -16470,7 +16470,7 @@ it. Conversions are sent to the ad platforms by the property itself, so they do 
 | Totals | `sc_analytics::marketing` |
 | Routes, building, publishing, previews | `sc-server/src/marketing` |
 | Admin API and page (Settings → Visitors) | `sc-api/src/admin/marketing.rs`, `ui/admin/src/screens/Marketing.tsx` |
-| The marketing instance's side | `plugins/marketing` |
+| The marketing instance's side | the module `@saltcorn/feldspar-marketing`, in its own repository (`github.com/saltcorn/feldspar-marketing`) |
 
 **The link** (`_fd_marketing_links`). A token starting with `fsmk_`, of which only the hash is stored. It has
 an end (at most 730 days), can be revoked, and has up to three permissions: `briefs`, `status` and `results`.
@@ -16568,7 +16568,8 @@ the link (`report_params`, at most 5, named as Visits names them). With `?by=par
   until each has 30 settled visitors (WA9.6), so adding an option resets it to an even split for a while. Settings
   → Visitors says so on the brief.
 
-**The module** (`plugins/marketing`) has five tables, for admins only, and one service. It sends ticked briefs,
+**The module** (`@saltcorn/feldspar-marketing`) is not bundled: it is installed from npm, and released on its own,
+since `GET status`'s `features` let either side be the older one. It has five tables, for admins only, and one service. It sends ticked briefs,
 reads their status every five minutes while something is under way, and fetches results every six hours. It may
 reach no host until an admin allows the properties'. The token is sent over https only, except to this machine.
 
@@ -16585,8 +16586,9 @@ table is created, so an installed module needs no migration. An older property l
 
 **Tests.** `marketing_link.rs` runs a property, and a marketing instance with the real module calling it: a page
 brief, a variant brief built and published, a page scheduled for the sender's time, stages and URL parameters in
-the stored results, and the same module against an older property (a proxy whose status lists no features). The
-module's own tests are in `plugins/marketing/test`.
+the stored results, and the same module against an older property (a proxy whose status lists no features). It
+installs the module from a checkout named by `FELDSPAR_MARKETING_DIR`, and is skipped, saying so, without one. The
+module's own tests are in its repository.
 
 ### 15.2 Python: one interpreter, code bodies and plugin modules (`sc-python`)
 

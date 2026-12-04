@@ -2,6 +2,19 @@
 
 Changes in reverse chronological order.
 
+## The marketing module is no longer bundled (MK1.8)
+
+- The Marketing module now lives in its own repository, `github.com/saltcorn/feldspar-marketing`, and is installed
+  from npm as `@saltcorn/feldspar-marketing`, as Meta ads is. It is released on its own: `GET status`'s `features`
+  already let either side be the older one. Its name was `@feldspar/marketing`.
+- `plugins/marketing` and the bundled-catalog test `the_marketing_module_ships_and_its_own_tests_pass` are
+  removed. The module's Node tests run in its repository's CI.
+- `a_marketing_instance_works_with_a_property` installs the module from a checkout named by
+  `FELDSPAR_MARKETING_DIR`, and is skipped, saying so, without one:
+  `FELDSPAR_MARKETING_DIR=~/feldspar-marketing cargo test -p sc-server --test it marketing_link`.
+- Docs: `tutorial-visits.md` installs it from npm, TECHNICAL_DESIGN's WA10 section says where it is, and
+  `plugins/README.md` no longer lists it.
+
 ## Marketing link: scheduled publishing, and the marketing module's new fields (MK1.5–MK1.7)
 
 These changes are additive. The new columns are nullable and the bootstrap makes them:

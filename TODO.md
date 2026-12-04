@@ -1816,6 +1816,10 @@ Decisions:
   `docs/tutorial-visits.md` (asset group tracking for Performance Max, and B2B stages), the
   module manifest's `supplies`, and the route table at the top of `routes.rs`.
   *(Done. The older property is a proxy in front of the same server whose status lists no features. Statuses are read again by restarting the module's service. In the shared fixture the visits with an asset group are too few to stand apart, so the stored `mk_param_results` rows are `other` and the empty value; `results_by_the_url_parameters_the_link_names` checks a named group on the property's side.)*
+- [x] **MK1.8** **Unbundle the marketing module.** It moves to its own repository,
+  `github.com/saltcorn/feldspar-marketing`, published on npm as `@saltcorn/feldspar-marketing` (as
+  Meta ads is), and is released on its own. The two-server test installs it from a checkout.
+  *(Done. `plugins/marketing` and its bundled-catalog test are gone. `a_marketing_instance_works_with_a_property` installs the module from `FELDSPAR_MARKETING_DIR` and is skipped, saying so, without it. Nothing was released with the bundled module in use, so no installed row needed rewriting.)*
 
 ## MK2 — Later: unpaid channels, facts, email and audiences (not scheduled)
 

@@ -460,7 +460,9 @@ landing pages and read totals. It sees no visitors.
 
 **On the marketing instance:**
 
-1. Install the bundled module **Marketing**. On its card, allow the property's host.
+1. Go to **Modules** and install **Marketing** from npm: `@saltcorn/feldspar-marketing`. On its card,
+   allow the property's host. Its README, in [its repository](https://github.com/saltcorn/feldspar-marketing),
+   describes every field.
 2. Add a row to `mk_properties`: the address of the property's admin UI, and the token.
 3. To ask for a page, add a row to `mk_briefs` and tick **Send**. Tick it again after a change.
 4. Read `mk_results` and `mk_test_results`. They arrive every six hours, and the last 35 days are fetched

@@ -1,5 +1,5 @@
 //! The marketing link (TODO-web-analytics WA10): a property's side over HTTP, and a marketing
-//! instance with the real module calling it.
+//! instance with the real module calling it (from a checkout named by `FELDSPAR_MARKETING_DIR`).
 //!
 //! The coding agent is a script ([`FakeProvider`]) behind the production loop, traits and builds.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1413,12 +1413,38 @@ async fn results_by_the_url_parameters_the_link_names() {
 
 // --- two servers ---------------------------------------------------------------
 
+/// The marketing module's name: it is not bundled, but in its own repository
+/// (`github.com/saltcorn/feldspar-marketing`).
+const MARKETING: &str = "@saltcorn/feldspar-marketing";
+
+/// A checkout of the marketing module, named by `FELDSPAR_MARKETING_DIR`, or `None` (and the test is
+/// skipped, saying so) when there is none.
+fn marketing_checkout() -> Option<PathBuf> {
+    let Some(dir) = std::env::var_os("FELDSPAR_MARKETING_DIR") else {
+        eprintln!(
+            "the marketing module against a property: skipped, set FELDSPAR_MARKETING_DIR to a \
+             checkout of github.com/saltcorn/feldspar-marketing"
+        );
+        return None;
+    };
+    let dir = PathBuf::from(dir);
+    assert!(
+        dir.join("feldspar-module.json").is_file(),
+        "FELDSPAR_MARKETING_DIR is not a checkout of the marketing module: {}",
+        dir.display()
+    );
+    Some(dir)
+}
+
 /// The marketing instance has the real module, and calls the property over HTTP.
 #[tokio::test]
 async fn a_marketing_instance_works_with_a_property() {
     if !have_npm() {
         return;
     }
+    let Some(checkout) = marketing_checkout() else {
+        return;
+    };
     let p = property(false, "two-property").await;
     write(&p.root.join("apps/web/src/pages/home.html"), HOME_TEST);
     visit_tables(&p).await;
@@ -1450,7 +1476,7 @@ async fn a_marketing_instance_works_with_a_property() {
             .admin(
                 "POST",
                 "/api/modules",
-                Some(json!({ "source": "bundled", "location": "marketing" })),
+                Some(json!({ "source": "local", "location": checkout.display().to_string() })),
             )
             .await;
         assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
@@ -1470,7 +1496,7 @@ async fn a_marketing_instance_works_with_a_property() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|x| x["name"] == "@feldspar/marketing")
+            .find(|x| x["name"] == MARKETING)
             .cloned()
             .unwrap();
         let allow = format!("/api/modules/{}", module["id"].as_str().unwrap());
@@ -1719,7 +1745,7 @@ async fn briefs_of_both_kinds(
         .as_array()
         .unwrap()
         .iter()
-        .find(|x| x["name"] == "@feldspar/marketing")
+        .find(|x| x["name"] == MARKETING)
         .cloned()
         .unwrap();
     let path = format!("/api/modules/{}", module["id"].as_str().unwrap());
