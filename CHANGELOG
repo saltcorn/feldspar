@@ -2,6 +2,35 @@
 
 Changes in reverse chronological order.
 
+## Formulas: a relation anchored at the row a key leads to
+
+Additive: the new spelling was refused before, so no formula that worked changes meaning, and
+nothing stored is rewritten. The Meta ads module (`@saltcorn/feldspar-meta-ads`) needs it for the
+read rules of its client portal.
+
+- **`pathⱵchildↃkey`.** An Ↄ-relation may start from a row the formula's row reaches through its
+  Key fields: on `ma_launches`, `clientⱵma_client_usersↃclient.some(u => u.user === user.id)` is
+  "a user of this launch's client", and on an ad, `launchⱵclientⱵma_client_usersↃclient…` goes
+  through the launch. Until now a relation could only be the rows pointing at the formula's own
+  row, so a membership table could grant the client's row but not the rows that point at the
+  client. The child key must point at the table the path ends at (at the field its last link
+  points at); anything else is refused naming both.
+- **Both evaluators, RLS and the rest.** The SQL is the existing correlated subquery, compared with
+  the row's own column (one link) or with the Ⱶ-path's value (`AggregateSpec::parent_value`, a new
+  optional field; `correlation_to`). The analysis records the path as a field or a join path beside
+  the relation, so prefetch (`AggUse::anchor`, `AggUse::relation_ident`), the code-body plan's
+  guard, live-row dependencies and the RLS cycle check cover it unchanged. Renaming the child table
+  renames it in an anchored relation (`rename_relation_table`); dataset type inference reads its
+  child table.
+- **Tests.** `sc-expr`: resolution, the anchor recorded, each refusal, the SQL for one and two links
+  and in an ordered pick and a membership, renames. `ownership_enforcement.rs`: a read rule through
+  `projectⱵmembersↃproject` on posts, translated (reads, updates, an insert into another project
+  refused) and reified (updates and inserts over the prefetched members). `rls_policies.rs`: the
+  same as Postgres policies, one and two links from the client.
+- **Not changed:** a list read under a formula that does not translate fetches Ⱶ-values but not
+  Ↄ-rows (for any relation, as before), so such a read rule denies; the docs say to keep an
+  aggregation in a read rule translatable.
+
 ## Module files: a part of a file (`files.read` with `offset` and `length`)
 
 A module's `files.read(store, path, { offset, length })` (TECHNICAL_DESIGN §15.1d) reads only that

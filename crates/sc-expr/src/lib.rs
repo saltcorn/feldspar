@@ -92,7 +92,9 @@ pub use request::{
 };
 pub use rewrite::{Replacement, object_literal_entries, rename_relation_table, rewrite_free_refs};
 pub use shape::{FieldKind, FieldShape, KeyShape, RowsOf, SchemaShape, TableShape};
-pub use subquery::{AggFunc, AggregateSpec, aggregate_expr, correlated_aggregate, correlation};
+pub use subquery::{
+    AggFunc, AggregateSpec, aggregate_expr, correlated_aggregate, correlation, correlation_to,
+};
 pub use template::{Escape, MAX_PASSES, RenderMode, Template, Token};
 pub use translate::{
     AmbientValues, CalcFields, Env, NOW_GUC, Operation, SESSION_GUC, TranslateError, USER_GUC,

@@ -170,6 +170,7 @@ pub fn child_projections(
             key_field: rel.key_field.to_owned(),
             parent: rel.parent.to_owned(),
             parent_field: rel.parent_field.to_owned(),
+            parent_value: None,
             func: s.func.clone(),
             distinct: s.distinct,
             value: s

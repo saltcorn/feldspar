@@ -93,6 +93,12 @@ pub struct AggregateSpec {
     pub parent: String,
     /// The parent column the child key references.
     pub parent_field: String,
+    /// What the child key is compared with instead of
+    /// `<parent>.<parent_field>`, when that is not a column: a formula's
+    /// relation anchored at a row it reaches by a Ⱶ-path
+    /// (`launchⱵclientⱵma_client_usersↃclient`) compares it with the path's
+    /// value. `None` for every other caller.
+    pub parent_value: Option<Expr>,
     /// The alias given to the child table inside the subquery. The caller owns
     /// uniqueness: two aggregates in one statement need two aliases.
     pub alias: String,
@@ -117,10 +123,20 @@ pub struct AggregateSpec {
 /// table without aggregating it (a membership test, an ordered pick of one row)
 /// must correlate identically.
 pub fn correlation(alias: &str, key_field: &str, parent: &str, parent_field: &str) -> Expr {
+    correlation_to(
+        alias,
+        key_field,
+        Expr::qcol(parent.to_string(), parent_field.to_string()),
+    )
+}
+
+/// The same, comparing the child key with any value: `<alias>.<key_field> =
+/// <value>`.
+pub fn correlation_to(alias: &str, key_field: &str, value: Expr) -> Expr {
     Expr::binary(
         BinOp::Eq,
         Expr::qcol(alias.to_string(), key_field.to_string()),
-        Expr::qcol(parent.to_string(), parent_field.to_string()),
+        value,
     )
 }
 
@@ -136,6 +152,7 @@ pub fn correlated_aggregate(spec: AggregateSpec) -> Result<Expr> {
         key_field,
         parent,
         parent_field,
+        parent_value,
         alias,
         func,
         distinct,
@@ -143,7 +160,10 @@ pub fn correlated_aggregate(spec: AggregateSpec) -> Result<Expr> {
         filter,
     } = spec;
 
-    let mut where_clause = correlation(&alias, &key_field, &parent, &parent_field);
+    let mut where_clause = match parent_value {
+        Some(value) => correlation_to(&alias, &key_field, value),
+        None => correlation(&alias, &key_field, &parent, &parent_field),
+    };
     if let Some(p) = filter {
         where_clause = where_clause.and(p);
     }
@@ -269,6 +289,7 @@ mod tests {
             key_field: "department".into(),
             parent: "departments".into(),
             parent_field: "id".into(),
+            parent_value: None,
             alias: "_fd_a1".into(),
             func,
             distinct: false,

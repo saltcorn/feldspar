@@ -296,6 +296,79 @@ async fn enabling_rls_refuses_an_untranslatable_calc_definition() -> Result<()> 
     Ok(())
 }
 
+/// A relation anchored at the row a key leads to (`clientⱵmembersↃclient`)
+/// becomes a policy Postgres enforces: a launch, and an ad two links away from
+/// its client, are visible to that client's members and to nobody else.
+#[tokio::test]
+async fn an_anchored_relation_becomes_a_policy() -> Result<()> {
+    let db = TestDb::new().await?;
+    db.client()
+        .await?
+        .batch_execute(
+            "CREATE TABLE clients (id bigint primary key); \
+             CREATE TABLE members (id bigint primary key, \
+                 client bigint references clients(id), email text); \
+             CREATE TABLE launches (id bigint primary key, \
+                 client bigint references clients(id)); \
+             CREATE TABLE ads (id bigint primary key, \
+                 launch bigint references launches(id)); \
+             INSERT INTO clients VALUES (1), (2); \
+             INSERT INTO members VALUES (1, 1, 'alice@example.com'), (2, 2, 'bob@example.com'); \
+             INSERT INTO launches VALUES (10, 1), (20, 2); \
+             INSERT INTO ads VALUES (100, 10), (200, 20), (201, 20)",
+        )
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    let catalog = catalog(&db).await?;
+    catalog.reload().await?;
+    configure_formula(
+        &catalog,
+        "launches",
+        "clientⱵmembersↃclient.some(m => m.email === user.email)",
+    )
+    .await?;
+    configure_formula(
+        &catalog,
+        "ads",
+        "launchⱵclientⱵmembersↃclient.some(m => m.email === user.email)",
+    )
+    .await?;
+    catalog.reload().await?;
+    enable_rls(&catalog, &catalog.require("launches")?).await?;
+    enable_rls(&catalog, &catalog.require("ads")?).await?;
+
+    let ids = |table: &str| {
+        Statement::Select(Box::new(
+            Select::from(Source::table(table.to_owned())).columns(vec![Projection::all()]),
+        ))
+    };
+    let as_user = |email: &str| {
+        Principal::recorded(Role::of(80), Some(serde_json::json!({ "email": email })))
+    };
+    for (email, launches, ads) in [
+        ("alice@example.com", 1, 1),
+        ("bob@example.com", 1, 2),
+        ("carol@example.com", 0, 0),
+    ] {
+        let who = as_user(email);
+        let seen = run_in_context(
+            &catalog,
+            sc_catalog::Unchecked::vouched(&who, "test"),
+            &ids("launches"),
+        )
+        .await?;
+        assert_eq!(seen.len(), launches, "{email} launches");
+        let seen = run_in_context(
+            &catalog,
+            sc_catalog::Unchecked::vouched(&who, "test"),
+            &ids("ads"),
+        )
+        .await?;
+        assert_eq!(seen.len(), ads, "{email} ads");
+    }
+    Ok(())
+}
+
 /// A Ↄ-aggregation policy that queries a child table whose own policy queries
 /// back is refused at enablement, naming the cycle (Phase 7) — Postgres would
 /// otherwise raise "infinite recursion detected in policy" at query time.
