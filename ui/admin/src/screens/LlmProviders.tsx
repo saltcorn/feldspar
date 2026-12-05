@@ -27,9 +27,10 @@ import Button from "react-bootstrap/Button";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
+import { EmptyRow } from "../EmptyState";
 import type { ListLlmProvidersResponse } from "../client";
 import { navigate } from "../App";
-import { IconPlus } from "../icons";
+import { IconPlus, IconSparkles } from "../icons";
 import { PageBody } from "../layout";
 import { AgentAreaHeader, AgentAreaTabs } from "./AgentHeader";
 import { asString } from "../settings";
@@ -128,11 +129,14 @@ export function LlmProviders() {
             </thead>
             <tbody>
               {providers?.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="text-muted">
-                    <T text="No LLM providers yet. Add one to give an agent a model to talk to." />
-                  </td>
-                </tr>
+                <EmptyRow
+                  columns={4}
+                  icon={<IconSparkles />}
+                  title={t("No LLM providers yet")}
+                  actions={[{ label: t("New provider"), onClick: () => navigate("/llm-providers/new") }]}
+                >
+                  {t("An LLM provider connects Feldspar to a model, hosted or running on your own machine. Agents, and building an application from a description, need one.")}
+                </EmptyRow>
               )}
               {providers?.map((provider) => (
                 <tr key={provider.id}>

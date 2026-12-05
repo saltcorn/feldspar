@@ -80,6 +80,11 @@ import { unsavedNames } from "../settingsSaving";
 import { T, useT } from "../i18n";
 import { moduleScreenPath } from "../moduleScreens";
 
+/** The element ids of a module's card and of a bundled module's, which a
+ * Settings search result scrolls to. */
+export const moduleCardId = (id: string) => `module-card-${id}`;
+export const bundledCardId = (id: string) => `bundled-module-${id}`;
+
 export function ModulesTab() {
   const { t } = useT();
   const [modules, setModules] = useState<Module[] | null>(null);
@@ -468,7 +473,7 @@ function BundledCard({
   const danger = unsafeSentence(entry);
   return (
     <div className="col-md-6">
-      <div className="card h-100">
+      <div className="card h-100" id={bundledCardId(entry.id)}>
         <div className="card-body">
           <h4 className="card-title mb-1">
             {entry.title}{" "}
@@ -612,7 +617,7 @@ function ModuleCard({
   const permissions = modulePermissions(module);
 
   return (
-    <div className="card mb-3">
+    <div className="card mb-3" id={moduleCardId(module.id)}>
       <div className="card-header">
         <div>
           <h3 className="card-title">
