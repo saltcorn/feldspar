@@ -13,10 +13,11 @@ import Button from "react-bootstrap/Button";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
+import { EmptyRow } from "../EmptyState";
 import { noteApplicationsChanged } from "../appActions";
 import type { ListAgentsResponse } from "../client";
 import { navigate } from "../App";
-import { IconPlus } from "../icons";
+import { IconPlus, IconRobot } from "../icons";
 import { PageBody, StatusBadge } from "../layout";
 import { AgentAreaHeader, AgentAreaTabs } from "./AgentHeader";
 import { roleLabel, useRoles } from "../roles";
@@ -47,10 +48,15 @@ export function Agents() {
   const [agents, setAgents] = useState<AgentItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const roles = useRoles();
+  // Whether any LLM provider is connected: with none, the empty list points
+  // there first, since an agent could not talk to anything.
+  const [hasProvider, setHasProvider] = useState<boolean | null>(null);
 
   const load = async () => {
     try {
-      setAgents(await api.listAgents());
+      const list = await api.listAgents();
+      setAgents(list);
+      if (list.length === 0) setHasProvider((await api.listLlmProviders().catch(() => null))?.length !== 0);
     } catch (err) {
       setError(errorMessage(err, "Could not load the agents."));
     }
@@ -110,11 +116,20 @@ export function Agents() {
             </thead>
             <tbody>
               {agents?.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="text-muted">
-                    <T text="No agents yet. Connect an LLM provider, then add an agent to talk to it." />
-                  </td>
-                </tr>
+                <EmptyRow
+                  columns={5}
+                  icon={<IconRobot />}
+                  title={t("No agents yet")}
+                  actions={
+                    hasProvider === false
+                      ? [{ label: t("Add an LLM provider"), onClick: () => navigate("/llm-providers/new") }]
+                      : [{ label: t("New agent"), onClick: () => navigate("/agents/new") }]
+                  }
+                >
+                  {hasProvider === false
+                    ? t("An agent is an assistant that talks to a model and uses the tools you give it. It needs an LLM provider first, and none is connected yet.")
+                    : t("An agent is an assistant that talks to a model and uses the tools you give it, such as reading your tables or editing an application's code.")}
+                </EmptyRow>
               )}
               {agents?.map((agent) => (
                 <tr key={agent.id}>

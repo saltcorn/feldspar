@@ -23,6 +23,16 @@ import { type ClearAllStore, clearAllBody, toggleKept } from "../clearAll";
 import type { ClearAllResponse } from "../client";
 import { AlertBody } from "../layout";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
+
+/** This panel's heading (`panelHeading.ts`). */
+export const CLEAR_ALL_HEADING: PanelHeading = {
+  title: (t) => t("Clear all"),
+  subtitle: (t) =>
+    t(
+      "Reset to empty: drop every table in the primary database and delete everything else, including all user accounts.",
+    ),
+};
 
 export function ClearAllPanel() {
   const { t } = useT();
@@ -70,12 +80,8 @@ export function ClearAllPanel() {
     <div className="card mb-4 border-danger">
       <div className="card-header">
         <div>
-          <h3 className="card-title">
-            <T text="Clear all" />
-          </h3>
-          <p className="card-subtitle text-secondary mb-0">
-            <T text="Reset to empty: drop every table in the primary database and delete everything else, including all user accounts." />
-          </p>
+          <h3 className="card-title">{CLEAR_ALL_HEADING.title(t)}</h3>
+          <p className="card-subtitle text-secondary mb-0">{CLEAR_ALL_HEADING.subtitle?.(t)}</p>
         </div>
       </div>
       <div className="card-body">

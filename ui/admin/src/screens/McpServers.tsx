@@ -16,7 +16,8 @@ import Modal from "react-bootstrap/Modal";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
-import { IconPlus, IconTrash } from "../icons";
+import { EmptyRow } from "../EmptyState";
+import { IconPlus, IconTool, IconTrash } from "../icons";
 import { PageBody } from "../layout";
 import { AgentAreaHeader, AgentAreaTabs } from "./AgentHeader";
 import {
@@ -187,11 +188,14 @@ export function McpServers() {
             </thead>
             <tbody>
               {servers?.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="text-muted">
-                    <T text="No MCP servers yet. Add one to give an agent its tools." />
-                  </td>
-                </tr>
+                <EmptyRow
+                  columns={4}
+                  icon={<IconTool />}
+                  title={t("No MCP servers yet")}
+                  actions={[{ label: t("New MCP server"), onClick: () => open(emptyForm()) }]}
+                >
+                  {t("An MCP server is another program that offers tools over the Model Context Protocol. Add one, and an agent with the MCP trait can call its tools.")}
+                </EmptyRow>
               )}
               {servers?.map((server) => (
                 <tr key={server.id}>

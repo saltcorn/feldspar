@@ -78,7 +78,20 @@ import {
 import { SettingsFields, buildConfig, initialValues, type FieldSpec } from "../settings";
 import { unsavedNames } from "../settingsSaving";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 import { moduleScreenPath } from "../moduleScreens";
+
+/** The element ids of a module's card and of a bundled module's, which a
+ * Settings search result scrolls to. */
+export const moduleCardId = (id: string) => `module-card-${id}`;
+export const bundledCardId = (id: string) => `bundled-module-${id}`;
+
+const INSTALL_HEADING: PanelHeading = { title: (t) => t("Install a module") };
+const BUNDLED_HEADING: PanelHeading = { title: (t) => t("Bundled modules") };
+
+/** The Modules tab's own panels (`panelHeading.ts`); the modules themselves are
+ * found one by one (`modulePlaces` in `Settings.tsx`). */
+export const MODULES_TAB_HEADINGS: PanelHeading[] = [INSTALL_HEADING, BUNDLED_HEADING];
 
 export function ModulesTab() {
   const { t } = useT();
@@ -281,7 +294,7 @@ export function ModulesTab() {
 
       <div className="card mb-3">
         <div className="card-header">
-          <h3 className="card-title"><T text="Install a module" /></h3>
+          <h3 className="card-title">{INSTALL_HEADING.title(t)}</h3>
           <div className="card-actions">
             <Button variant="outline-secondary" size="sm" disabled={!!busy} onClick={() => void reload()}>
               <T text="Reload modules" />
@@ -356,7 +369,7 @@ export function ModulesTab() {
       {bundled.length > 0 && (
         <div className="card mb-3">
           <div className="card-header">
-            <h3 className="card-title"><T text="Bundled modules" /></h3>
+            <h3 className="card-title">{BUNDLED_HEADING.title(t)}</h3>
           </div>
           <div className="card-body">
             <p className="text-secondary">
@@ -468,7 +481,7 @@ function BundledCard({
   const danger = unsafeSentence(entry);
   return (
     <div className="col-md-6">
-      <div className="card h-100">
+      <div className="card h-100" id={bundledCardId(entry.id)}>
         <div className="card-body">
           <h4 className="card-title mb-1">
             {entry.title}{" "}
@@ -612,7 +625,7 @@ function ModuleCard({
   const permissions = modulePermissions(module);
 
   return (
-    <div className="card mb-3">
+    <div className="card mb-3" id={moduleCardId(module.id)}>
       <div className="card-header">
         <div>
           <h3 className="card-title">

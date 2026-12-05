@@ -14,11 +14,12 @@ import Button from "react-bootstrap/Button";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
+import { EmptyRow } from "../EmptyState";
 import type { ListApplicationsResponse } from "../client";
 import { claudeUrl, ideUrl, navigate } from "../App";
 import { appUrl } from "../appNav";
 import { graphqlMount } from "../graphqlExplorer";
-import { IconPlus } from "../icons";
+import { IconApps, IconPlus } from "../icons";
 import { AlertBody, PageBody, PageHeader, StatusBadge } from "../layout";
 import {
   buildApplication,
@@ -154,11 +155,14 @@ export function Applications() {
             </thead>
             <tbody>
               {apps?.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="text-muted">
-                    <T text="No applications yet." />
-                  </td>
-                </tr>
+                <EmptyRow
+                  columns={5}
+                  icon={<IconApps />}
+                  title={t("No applications yet")}
+                  actions={[{ label: t("New application"), onClick: () => navigate("/applications/new") }]}
+                >
+                  {t("An application is a site or app served on its own subdomain, using your tables. Choose a framework and Feldspar sets up its project.")}
+                </EmptyRow>
               )}
               {apps?.map((app) => {
                 const state = buildStatus(actions, app.id);

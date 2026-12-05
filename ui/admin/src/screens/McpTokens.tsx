@@ -44,6 +44,16 @@ import {
 } from "../mcpTokens";
 import type { FieldSpec } from "../settings";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
+
+/** This panel's heading (`panelHeading.ts`): the subtitle's first sentence; the second has an element in it and stays in the panel. */
+export const MCP_TOKENS_HEADING: PanelHeading = {
+  title: (t) => t("Administration MCP tokens"),
+  subtitle: (t) =>
+    t(
+      "Bearer credentials for the MCP server above, so a coding agent can read and change this installation’s schema, triggers and applications.",
+    ),
+};
 
 export function McpTokensPanel({ enabled }: { enabled: boolean }) {
   const { t } = useT();
@@ -118,9 +128,9 @@ export function McpTokensPanel({ enabled }: { enabled: boolean }) {
     <div className="card mb-4">
       <div className="card-header">
         <div>
-          <h3 className="card-title"><T text="Administration MCP tokens" /></h3>
+          <h3 className="card-title">{MCP_TOKENS_HEADING.title(t)}</h3>
           <p className="card-subtitle text-secondary mb-0">
-            <T text="Bearer credentials for the MCP server above, so a coding agent can read and change this installation’s schema, triggers and applications." />{" "}
+            {MCP_TOKENS_HEADING.subtitle?.(t)}{" "}
             <T
               text="Each one runs with {whose} authority, bounded by the boxes ticked when it is generated."
               values={{

@@ -32,6 +32,16 @@ import {
 import { AlertBody } from "../layout";
 import { when } from "../mcpTokens";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
+
+/** This panel's heading (`panelHeading.ts`). */
+export const BUILD_HOSTS_HEADING: PanelHeading = {
+  title: (t) => t("Build hosts"),
+  subtitle: (t) =>
+    t(
+      "Machines that build native apps for this server, e.g. a Mac for iOS. They poll this server, so they need no open port.",
+    ),
+};
 
 export function BuildHostsPanel() {
   const { t } = useT();
@@ -113,10 +123,8 @@ export function BuildHostsPanel() {
     <div className="card mb-4">
       <div className="card-header">
         <div>
-          <h3 className="card-title"><T text="Build hosts" /></h3>
-          <p className="card-subtitle text-secondary mb-0">
-            <T text="Machines that build native apps for this server, e.g. a Mac for iOS. They poll this server, so they need no open port." />
-          </p>
+          <h3 className="card-title">{BUILD_HOSTS_HEADING.title(t)}</h3>
+          <p className="card-subtitle text-secondary mb-0">{BUILD_HOSTS_HEADING.subtitle?.(t)}</p>
         </div>
       </div>
       <div className="card-body">
