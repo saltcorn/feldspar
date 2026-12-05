@@ -20,8 +20,9 @@ import Button from "react-bootstrap/Button";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
+import { EmptyRow } from "../EmptyState";
 import { navigate } from "../App";
-import { IconPlus } from "../icons";
+import { IconBroadcast, IconPlus } from "../icons";
 import { PageBody, PageHeader, StatusBadge } from "../layout";
 import {
   changeNotes,
@@ -187,11 +188,14 @@ export function Streams() {
             </thead>
             <tbody>
               {streams?.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="text-muted">
-                    <T text="No streams yet. A stream is a provider (e.g. an MQTT broker or a polled feed) with its settings filled in." />
-                  </td>
-                </tr>
+                <EmptyRow
+                  columns={7}
+                  icon={<IconBroadcast />}
+                  title={t("No streams yet")}
+                  actions={[{ label: t("New stream"), onClick: () => navigate("/streams/new") }]}
+                >
+                  {t("A stream brings in messages from a source such as an MQTT broker or a polled feed: a provider with its settings filled in.")}
+                </EmptyRow>
               )}
               {streams?.map((stream) => {
                 const seen = live[stream.id];

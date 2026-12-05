@@ -32,6 +32,7 @@ import Modal from "react-bootstrap/Modal";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
+import { EmptyRow } from "../EmptyState";
 import type { BrowseFilesResponse, ListDatabaseConnectionsResponse } from "../client";
 import {
   EMPTY_DB_CONNECTION_FORM,
@@ -42,7 +43,7 @@ import {
   formFromConnection,
   type DbConnectionForm,
 } from "../dbConnection";
-import { IconPlus } from "../icons";
+import { IconPlus, IconTable } from "../icons";
 import { PageBody, PageHeader, StatusBadge } from "../layout";
 import { T, useT } from "../i18n";
 import { TablesTabs } from "./TablesTabs";
@@ -137,11 +138,14 @@ export function DbConnections() {
             </thead>
             <tbody>
               {connections?.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="text-muted">
-                    <T text="No external database connections." />
-                  </td>
-                </tr>
+                <EmptyRow
+                  columns={4}
+                  icon={<IconTable />}
+                  title={t("No database connections yet")}
+                  actions={[{ label: t("New connection"), onClick: () => setEditing({ ...EMPTY_DB_CONNECTION_FORM }) }]}
+                >
+                  {t("Connect another PostgreSQL server or SQLite file, and its tables are listed and used beside your own.")}
+                </EmptyRow>
               )}
               {connections?.map((connection) => (
                 <tr key={connection.id}>

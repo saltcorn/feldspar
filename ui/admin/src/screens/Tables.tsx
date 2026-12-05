@@ -25,6 +25,8 @@ import Modal from "react-bootstrap/Modal";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
+import { EmptyRow } from "../EmptyState";
+import { IconTable } from "../icons";
 import type {
   ListDatabaseConnectionsResponse,
   ListOrphanTableSettingsResponse,
@@ -250,11 +252,17 @@ export function Tables() {
             </thead>
             <tbody>
               {tables?.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="text-muted">
-                    <T text="No tables yet." />
-                  </td>
-                </tr>
+                <EmptyRow
+                  columns={4}
+                  icon={<IconTable />}
+                  title={t("No tables yet")}
+                  actions={[
+                    { label: t("New table"), onClick: () => setCreating({ ...EMPTY_NEW_TABLE_FORM }) },
+                    { label: t("Import a CSV file"), onClick: () => setCreating({ ...EMPTY_NEW_TABLE_FORM, source: "csv" }) },
+                  ]}
+                >
+                  {t("Tables hold your data. Start with an empty table and add its fields, or import a CSV file to get its columns and rows at once.")}
+                </EmptyRow>
               )}
               {tables?.map((table) => (
                 <tr key={table.name}>
