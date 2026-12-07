@@ -1,6 +1,8 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: not started. GA0 (what access Google gives a new project) comes first and may change the rest.**
+**Status: GA0 and GA1 done. Campaign management is open to a new Google Cloud project: the plan goes
+on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
+account and `validateOnly`. The empty module is in `plugins/google-ads`. GA2 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -75,11 +77,14 @@ be checked against Google's documentation when its milestone starts, and the fin
    Max and Demand Gen (GA10). Video (YouTube in-stream) campaigns are later. **App campaigns are
    refused**: every ad goes to a landing page, as in MA6.1. Shopping and Performance Max with a
    Merchant Center feed are later.
-4. **The agency brings its own Google credentials**: a Google Cloud project, the Google Ads API
-   enabled, an OAuth client or a service account (GA0 decides which), the agency's manager account,
-   and whatever replaced the developer token (GA0). They are separate from Visits' Data Manager
-   service account: the `adwords` scope can spend money, and Visits' credentials must not (decision
-   6a). The card says so.
+4. **The agency brings its own Google credentials** (GA0): a Google Cloud project with the Google
+   Ads API enabled and given an access level (there is no developer token any more: access belongs
+   to the project that owns the credentials), a **service account** of that project with a JSON key,
+   added as a user of the agency's manager account (Standard access, not Admin), and the manager
+   account's customer id. A single-user OAuth sign-in (refresh token) is the fallback for an
+   organisation whose policy forbids service account keys. They are separate from Visits' Data Manager
+   service account, ideally in a separate Cloud project: the `adwords` scope can spend money, and
+   Visits' credentials must not (decision 6a). The card says so.
 5. **Nothing spends money without a person.** Everything is created `PAUSED`. Approving a launch and
    turning it on are separate steps, each by a named user. Budgets above a client's limits are refused
    by the module, before Google is called. A policy exemption request is a person's step, with the
@@ -116,9 +121,11 @@ be checked against Google's documentation when its milestone starts, and the fin
     recommendations on raises an alert, because it changes campaigns without a person here. The
     module does not change that setting; a person does.
 14. **One Google Ads API version, pinned in one place**, with its end date in a comment and the
-    README. Google releases a major version about every few months and keeps each for about a year
-    (*unchecked*), so the README says how to move to the next one, and a guidance alert warns when the
-    pinned version is within three months of its end.
+    README. Google releases about four major versions a year (with minor ones between) and keeps
+    each for about twelve months, at most five at once (GA0.5), so the README says how to move to the
+    next one, and a guidance alert warns when the pinned version is within three months of its end.
+    The first pinned version is **v26** (released 14 October 2026, sunset November 2027); if v27 is
+    out (projected January 2027) when GA2 starts, GA2.6 pins that instead.
 
 ## Ground rules
 
@@ -130,17 +137,21 @@ be checked against Google's documentation when its milestone starts, and the fin
   added only for a core change, and registers its catalog teardown (CLAUDE.md).
 - No migration and no change to core tables. Both databases (the module's tables are created by
   `sc-module::tables` on Postgres and SQLite).
-- The OAuth client secret, refresh tokens, a service account's key and the developer token are
-  `secret: true` fields. They are never logged, never in an error, and never in an agent's context.
+- The OAuth client secret, refresh tokens and a service account's key are `secret: true` fields.
+  They are never logged, never in an error, and never in an agent's context.
 - Money as Google gives it: **micros** (millionths of the currency unit) as integers, each row with its
   currency. Never added across currencies.
 - Every mutate sent to Google is a row in `ga_changes` before it is sent and updated after, so a crash
   in the middle leaves a record of what may have been created. A partly failed mutate
   (`partialFailure`) records each operation's outcome on its own row.
-- Limits are Google's quota per developer token (operations a day, by access level) and its
-  `RESOURCE_EXHAUSTED` answers (*unchecked*: how the retry delay is given). Operations are counted
-  per day in the module, shared by every service, and the services slow down before the quota is
-  used, not after.
+- Limits are Google's quota per Cloud project (operations in a sliding 24 hours, by access level:
+  Explorer 2,880 against production accounts, Basic 15,000, Standard unlimited; GA0.1), rate limits
+  per customer and per project (Keyword Planner's idea and metric calls 1 a second per customer), and
+  `QuotaError` answers (`RESOURCE_TEMPORARILY_EXHAUSTED`, `RESOURCE_EXHAUSTED`) whose
+  `quotaErrorDetails` carry a `retryDelay` (GA0.3); without one, back off exponentially with jitter.
+  Each search request is one operation (its next pages are free); each mutate operation is one.
+  Operations are counted in the module, shared by every service, and the services slow down before
+  the quota is used, not after. The access level is a setting, so the count knows its limit.
 - The module's network permission names only Google's hosts (`googleads.googleapis.com`,
   `oauth2.googleapis.com`, and the hosts preview images and YouTube thumbnails come from; checked in
   GA2).
@@ -153,50 +164,155 @@ be checked against Google's documentation when its milestone starts, and the fin
 
 Research and hand checks only; no code. The findings are written here, and the decisions above are
 changed if they need to be. **If campaign management through the Google Ads API is not open to a new
-project, stop here** and agree a new plan before GA1.
+project, stop here** and agree a new plan before GA1. *It is open; the plan goes on.*
 
-- [ ] GA0.1 Developer tokens. TODO-web-analytics decision 5 records that Google ended developer
+Sources (read 7 December 2026): Google Ads API docs `api-policy/developer-token`,
+`api-policy/access-levels`, `deprecations`, `sunset-dates`, `best-practices/test-accounts`,
+`best-practices/quotas`, `best-practices/rate-limits`, `oauth/overview`, `oauth/service-accounts`,
+`oauth/single-user-authentication`, `rest/auth`, `rest/examples`, `change-event`, `change-status`;
+Google Identity `oauth2#expiration`; and the v26 REST discovery document
+(`https://googleads.googleapis.com/$discovery/rest?version=v26`, revision 20261118).
+
+- [x] GA0.1 Developer tokens. TODO-web-analytics decision 5 records that Google ended developer
   tokens on 9 September 2026 and closed `UploadClickConversions` to new projects. Find out what
   replaced the developer token for the Google Ads API (campaign management, reporting, Keyword
   Planner), what access level a new project gets (test, basic, standard), what each allows (daily
   operations, accounts not under the token's manager, Keyword Planner), and what review is needed and
   how long it takes.
-- [ ] GA0.2 Authentication: an OAuth user (a person of the agency, refresh token) or a service account
+  **Found:** developer tokens were sunset on 9 September 2026. **API access now belongs to the Google
+  Cloud project** that owns the OAuth client or the service account. The `developer-token` header is
+  optional and ignored, and "a future major version" will reject it (no date): the module never sends
+  it. A manager account is no longer needed to use the API, only to reach many accounts. Levels:
+  - *Test*: given when the API is enabled; test accounts only, 15,000 operations a day. A production
+    account answers `AuthorizationError.CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` (v25 on).
+  - *Explorer*: applied for on the Cloud Console's Google Ads API overview page; automated review,
+    approved in most cases. Production accounts at 2,880 operations a day (test 15,000). Blocks
+    Keyword Planner (`KeywordPlanIdeaService` and the plan services), `ReachPlanService`,
+    `AudienceInsightsService`, account creation and linking, user management and billing.
+  - *Basic*: needs **brand verification** of the project first, then an automated review in minutes;
+    15,000 operations a day, Keyword Planner allowed.
+  - *Standard*: a manual audit (about 10 business days); unlimited operations, per-feature rate
+    limits remain.
+  No restriction on accounts outside a manager is stated. Known issues on the access page: a project on
+  the free trial or with billing suspended may be refused Explorer or Basic; a project upgraded after
+  9 September may get `AUTHORIZATION_ERROR` on production calls (Google's workaround: a new project).
+  Closed to new projects, and not needed here: Customer Match and offline click conversions (both
+  moved to the Data Manager API, which Visits uses), and new Smart campaigns (from 23 September 2026).
+  **For this plan:** the agency needs at least Explorer for a client's real account, and Basic for
+  Keyword Planner (GA14) and to manage more than a few accounts (2,880 operations a day is a few
+  thousand rows of mirror reads and writes). The module stores the project's access level as a
+  setting and says plainly when a call is refused for it.
+- [x] GA0.2 Authentication: an OAuth user (a person of the agency, refresh token) or a service account
   (added as a user of the manager account, no consent screen). Which works against a manager account
   and its clients, which needs app verification for the `adwords` scope, and how long refresh tokens
   last for an unverified or "testing" app. The module prefers whichever needs no person to sign in
   again.
-- [ ] GA0.3 Which API surface: the REST interface (`googleads.googleapis.com/vNN/customers/…`,
+  **Found: a service account, which Google recommends** for an application managing accounts its
+  owner already has access to. It is added in Google Ads (Admin › Access and security › Users) by its
+  email, at any level but *Email only*; Admin is not given by default and is not needed. Added to the
+  manager account, it reaches every client under it (roles are inherited down the hierarchy), with
+  `login-customer-id` set to the manager's id. One email can be added to at most 20 accounts directly,
+  so the agency adds it to its manager only. No domain-wide delegation and no `sub` claim: the JWT is
+  signed as Visits' `google.js` signs its own (RS256, `iss` = the account's email, scope
+  `https://www.googleapis.com/auth/adwords`, the only scope the API has, read and write alike).
+  The OAuth fallback: a refresh token for one person of the agency. Generating it now needs a passkey
+  (and "a 7-day security delay may apply" to a new one). An app left in *Testing* status gets refresh
+  tokens that expire in 7 days, so the fallback needs the OAuth consent screen published; whether
+  `adwords` is a sensitive scope needing Google's review was not stated in the pages read and is
+  checked on the consent screen when someone uses the fallback. Refresh tokens also end after six
+  months unused. The module prefers the service account; the card says so.
+- [x] GA0.3 Which API surface: the REST interface (`googleads.googleapis.com/vNN/customers/…`,
   `googleAds:searchStream`, `…:mutate`) is what a JavaScript module without gRPC can use. Check that
   every service this plan needs has a REST form: GAQL search, mutates with `validateOnly` and
   `partialFailure`, the batch job service, `listAccessibleCustomers`, Keyword Planner, change events,
   recommendations, policy exemptions.
-- [ ] GA0.4 A test account: Google's test manager accounts (no serving, no spend) as the place for
-  every hand check in this plan. Make one, with a client test account under it.
-- [ ] GA0.5 The newest API version and its end date, for decision 14.
-- [ ] GA0.6 Write the findings into this file (decisions 4 and 14, GA2, the ground rules), and into
+  **Found: all of them have a REST form** (v26 discovery document): `POST customers/{id}/googleAds:search`
+  (pages of 10,000) and `:searchStream`; `POST customers/{id}/googleAds:mutate` (`mutateOperations`,
+  several resources) and per resource `…/{resource}:mutate`, whose bodies take `validateOnly` and
+  `partialFailure` (the error comes back in `partialFailureError`); `GET customers:listAccessibleCustomers`;
+  `batchJobs:mutate`, `:addOperations`, `:run`, `:listResults`; `customers/{id}:generateKeywordIdeas`,
+  `:generateKeywordHistoricalMetrics`, `:generateKeywordForecastMetrics`; `recommendations:apply`,
+  `:dismiss`, `:generate` (this module uses none of them, decision 13) and the
+  `recommendation_subscription` resource (auto-apply, read by GAQL: GA4.5); policy exemptions as
+  `policyValidationParameter.exemptPolicyViolationKeys` on an ad group ad operation and
+  `exemptPolicyViolationKeys` on an ad group criterion operation. `change_status` reaches back 90 days
+  and `change_event` 30, each query with a `LIMIT` of at most 10,000 and a change taking up to three
+  minutes to show; `change_event` misses changes made in Google Ads Editor. `customer` has
+  `testAccount`, `autoTaggingEnabled`, `finalUrlSuffix`, `trackingUrlTemplate`, `timeZone`,
+  `currencyCode` and `manager`. Base URL `https://googleads.googleapis.com/v26/`; headers
+  `Authorization: Bearer …` and `login-customer-id` (digits only) when reaching a client through a
+  manager. Google recommends its client libraries, all gRPC but Perl's; REST is fully supported.
+- [x] GA0.4 Where hand checks run. **Decided (7 December 2026): no test accounts; hand checks run
+  on a real client account, with `validateOnly` for changes.**
+  **Found:** Google's test manager sign-up (`ads.google.com/nav/selectaccount?sf=mt`, from
+  `best-practices/test-accounts`, and the older `ads.google.com/um/Welcome/?sf=mt`) did not show the
+  red "Test account" label on *Confirm your business information*, on a first try or when opened
+  again. Google's API team (forum, 2022): no
+  label means a production account, so nothing was submitted. Test accounts would not have shown
+  metrics, recommendations or Keyword Planner answers anyway.
+  **So:** the Cloud project applies for **Explorer** before the first hand check against Google (Test
+  access reaches only test accounts), and GA1.2's access-level setting starts at explorer. Hand
+  checks use one real client account of the agency's, chosen for the purpose:
+  - reading (mirror, reports, change history, recommendations): that account as it is;
+  - every change: first with `validateOnly: true`, which Google checks fully (policy too) and creates
+    nothing; the module's *Check with Google* (GA8.6) is that call;
+  - a real launch (GA9), only when a check needs one: created **paused**, as everything is (decision
+    5), so it spends nothing, then removed. Never enabled in a hand check;
+  - Keyword Planner (GA14): needs Basic; checked when the project has it.
+  **Set up (7 December 2026):** a new Cloud project, Google Ads API enabled, **Explorer** granted
+  (shown on the Cloud Console's Google Ads API overview page); a service account with a JSON key,
+  added to the hand-check account with Standard access. The account's customer id is kept out of the
+  repository, with whoever runs the hand checks; the key never leaves that person's machine except
+  into the module's secret setting.
+- [x] GA0.5 The newest API version and its end date, for decision 14.
+  **Found:** v26, released 14 October 2026, sunset November 2027 (v26.2 of 11 November 2026 the latest
+  minor). v23 ends February 2027, v24 May 2027, v25 August 2027. v27 is projected for January 2027
+  (sunset February 2028). Sunset months are tentative: the sunset can come any day in the month.
+- [x] GA0.6 Write the findings into this file (decisions 4 and 14, GA2, the ground rules), and into
   `~/MARKETING_APP_PROPOSAL.md` §10.0, which asks this question.
 
 # GA1 — The module, empty
 
-- [ ] GA1.1 `plugins/google-ads` with `package.json` (`@saltcorn/feldspar-google-ads`, private while
+- [x] GA1.1 `plugins/google-ads` with `package.json` (`@saltcorn/feldspar-google-ads`, private while
   bundled), `feldspar-module.json` (title, description, supplies, permission `net` for Google's
   hosts), `index.js`, `README.md`, `test/`. A line in `plugins/README.md`. `bundled_catalog.rs`
   passes with the new manifest.
-- [ ] GA1.2 Module settings: the API base URL and OAuth token URL (for tests), API version, the OAuth
-  client id and secret (or nothing, for a service account), the developer token or its successor
-  (GA0.1), the manager account's customer id (`login-customer-id`), the spend approver roles
+  *Done.* The hosts are `googleads.googleapis.com` and `oauth2.googleapis.com`; GA2.6 adds any
+  others (preview images, YouTube thumbnails). No core change: `bundled_catalog.rs` passes as it is.
+- [x] GA1.2 Module settings: the API base URL and OAuth token URL (for tests), API version, the OAuth
+  client id and secret (only for the OAuth fallback; nothing for a service account), the Cloud
+  project's access level (test, explorer, basic, standard: GA0.1), the manager account's customer id
+  (`login-customer-id`), the spend approver roles
   (decision 6), and the names of the marketing module's tables it reads (`mk_results`,
   `mk_param_results`, `mk_briefs`, `mk_properties`) as `reads`.
-- [ ] GA1.3 Installs on a scratch instance next to the Marketing module; the card shows what it reads.
+  *Done,* in `settings.js`. Choices made here:
+  - The access level is a select and defaults to explorer. `settingsOf` gives its daily operations
+    too (`ACCESS_LEVELS`), for GA2.4.
+  - The customer id is taken with or without dashes and kept as ten digits.
+  - Spend approver roles are **role ids**, with commas between. Role 1 is dropped, since admins
+    approve anyway. GA11.2 checks that the ids are roles.
+  - The OAuth client id must end in `.apps.googleusercontent.com`.
+  - The token address may have a path. The API address is a host only.
+  - The service account's key is not a setting. It belongs to a connection (`ga_connections`,
+    GA3), as Visits keeps its key on a destination.
+- [x] GA1.3 Installs on a scratch instance next to the Marketing module; the card shows what it reads.
   A hand check, as MA0.3.
+  *Done by hand (7 December 2026)* with the checkout's binary of 4 December, which predates only the
+  permission-request change. Steps:
+  - Marketing installed from npm (`@saltcorn/feldspar-marketing` 0.1.1, which has
+    `mk_param_results`).
+  - Google ads installed from the bundled catalog. It loads with no issues and with its two hosts
+    granted. It reads no tables until its settings are saved.
+  - After saving the settings, `reads` lists `mk_results`, `mk_param_results`, `mk_briefs` and
+    `mk_properties`, and the saved client secret comes back as `••••••••`.
 
 # GA2 — The Google Ads API client
 
 - [ ] GA2.1 `gads.js`: a connection is `connection(settingsOf(config), credentials)`. Access tokens
   from a refresh token, or from a service account's signed JWT (as Visits' `google.js` signs its own,
-  copied), cached until a minute before they end. The headers `developer-token` (or its successor)
-  and `login-customer-id`. The token is never in a URL or a message.
+  copied), cached until a minute before they end. The header `login-customer-id` when the account is
+  reached through the manager; no `developer-token` header (GA0.1). The token is never in a URL or a
+  message.
 - [ ] GA2.2 Reading: GAQL through `searchStream`, with the fields a query needs built from a list
   per resource (so a test can check the query), dates in the account's time zone, and results as
   plain objects with micros kept as integers (Google gives `int64` as strings).
@@ -205,14 +321,17 @@ project, stop here** and agree a new plan before GA1.
   first; the token never in it. Transient errors (`INTERNAL_ERROR`, `TRANSIENT_ERROR`,
   `RESOURCE_TEMPORARILY_EXHAUSTED`, HTTP 503) retried with backoff; the rest are not. Writes are
   retried only where Google says nothing was done.
-- [ ] GA2.4 Quota (ground rules): operations counted per day, shared by every call on the worker;
-  `RESOURCE_EXHAUSTED` closes calls until its retry time; a wait of more than a minute throws
+- [ ] GA2.4 Quota (ground rules): operations counted over a sliding 24 hours against the access
+  level's limit, shared by every call on the worker; a quota error closes calls until
+  `quotaErrorDetails.retryDelay` (or a backoff without one); `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`
+  and a service refused at the access level said plainly, not retried; a wait of more than a minute throws
   `RateLimited` with `retry_at`, so a service moves on, as MA1.3.
 - [ ] GA2.5 Writes: `mutate` per service and `googleAds:mutate` for several resources in one request
   with temporary resource names (negative ids), so a campaign, its budget and its ad groups are made
   together; `validateOnly`; `partialFailure` with each operation's error matched back to it. Logged
   through `ga_changes` (GA11.1); the client refuses a write without the change log, as MA1.5.
-- [ ] GA2.6 The API version pinned (GA0.5); the network permission's hosts checked (preview images,
+- [ ] GA2.6 The API version pinned (GA0.5: v26, or v27 if out); the network permission's hosts checked
+  (preview images,
   YouTube thumbnails). v1's plugin looked at for anything worth carrying over (decision 1).
 - [ ] GA2.7 Tests against the fake server: paging and streaming, an expired access token renewed, each
   error kind, a quota answer, a partly failed mutate, a token never in an error.
@@ -233,8 +352,9 @@ project, stop here** and agree a new plan before GA1.
   a service account removed), each account's status (suspended, cancelled), billing set up, and
   accounts no longer reached. Each problem written to its row and raised as an alert (GA13).
 - [ ] GA3.4 The card and README explain the agency's Google setup: a manager account, each client's
-  account linked under it, a Cloud project with the API, the credentials of GA0.2, the API access
-  level of GA0.1, and why the credentials are not Visits'.
+  account linked under it, a Cloud project with the API and its access level applied for (Explorer
+  at least, Basic for Keyword Planner and more than a few accounts; brand verification first), a
+  service account added to the manager, and why the credentials are not Visits' (GA0.1, GA0.2).
 - [ ] GA3.5 Tests: discovery of a two-level manager tree, credentials refused, a suspended account, an
   account no longer reached.
 
@@ -250,16 +370,19 @@ project, stop here** and agree a new plan before GA1.
   negative lists with their members), `ga_conversion_actions`, `ga_labels`. Each with the plain fields
   a report groups by, the whole object as JSON, and whether Google still has it.
 - [ ] GA4.2 A `sync` service: per account, what changed since the last read, from `change_status`
-  (*unchecked*: whether it covers every resource above, and its 90-day and row limits); a whole read
+  (90 days back, at most 10,000 rows a query, latest change per resource only, GA0.3; *unchecked*:
+  whether it covers every resource above); a whole read
   once a day to notice what has gone. Accounts are spread over the interval so a large one does not
   starve the others; a stopped read goes on from where it was.
-- [ ] GA4.3 Google's change history (`change_event`) read too: a change made in the Google Ads web
+- [ ] GA4.3 Google's change history (`change_event`, 30 days back, not Google Ads Editor's changes)
+  read too: a change made in the Google Ads web
   interface, by Google's auto-applied recommendations, or by another tool appears in `ga_changes`,
   marked as made outside, with who made it as Google says.
 - [ ] GA4.4 Ads' policy state kept: approval status, review status, each policy topic with its
   evidence, in words in `refused_because`, so a disapproved or limited ad says why.
 - [ ] GA4.5 Recommendations (`recommendation`) mirrored into `ga_recommendations`, read-only
-  (decision 13), and the account's auto-apply subscriptions (*unchecked*: how they are read).
+  (decision 13), and the account's auto-apply subscriptions (the `recommendation_subscription`
+  resource, by GAQL; GA0.3).
 - [ ] GA4.6 Tests: a first read, a change, a deletion, a change made outside, an account that hits its
   quota midway.
 
@@ -444,7 +567,8 @@ project, stop here** and agree a new plan before GA1.
 # GA14 — Help for planning
 
 - [ ] GA14.1 Keyword ideas and forecasts (Keyword Planner's `generateKeywordIdeas` and forecasts;
-  *unchecked*: the access level they need, GA0.1), from seed keywords or a landing page, for locations
+  Basic or Standard access needed, Explorer is refused; 1 request a second per customer; GA0.1),
+  from seed keywords or a landing page, for locations
   and languages, stored per client in `ga_keyword_ideas` so the same demand data guides paid and
   organic.
 - [ ] GA14.2 Audience size and reach for a Display or Demand Gen launch, where Google gives it

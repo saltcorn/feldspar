@@ -1,0 +1,18 @@
+{
+  "name": "@saltcorn/feldspar-google-ads",
+  "language": "javascript",
+  "title": "Google ads",
+  "description": "For an agency running Google Search and Display ads for its clients, from the instance it runs its ads from. Being built: it does nothing yet.",
+  "supplies": [
+    "Settings for the Google Ads API: the version every call uses (v26), the access level of the agency's Google Cloud project, the agency's manager account, an OAuth client for agencies that cannot use a service account key (its secret kept secret), and the roles whose users may approve spending.",
+    "Read-only access to four tables of the Marketing module, named in its settings (mk_results, mk_param_results, mk_briefs and mk_properties), so that an ad's cost can later be put beside the visits and sales it brought. Install Marketing first, and save this module's settings once so it may read them.",
+    "Nothing else yet: no tables, no services and no calls to Google. They come in later versions."
+  ],
+  "installs": [],
+  "permissions": {
+    "net": [
+      "googleads.googleapis.com",
+      "oauth2.googleapis.com"
+    ]
+  }
+}

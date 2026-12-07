@@ -2,6 +2,35 @@
 
 Changes in reverse chronological order.
 
+## Google ads, the empty module (TODO-google-ads GA1)
+
+This is on the `google-ads` branch only. The module moves to its own repository before anything is
+merged, so this entry goes with it. There is no core change: nothing stored changes, and no API
+changes.
+
+- **The module (GA1.1).** `plugins/google-ads`, `@saltcorn/feldspar-google-ads`, card title "Google
+  ads". It is named for npm from the start, so that GA18 can install the published package over a
+  bundled copy as an upgrade. It asks to reach `googleads.googleapis.com` and
+  `oauth2.googleapis.com` and nothing else. It has a README, a row in `plugins/README.md`, and its
+  own tests (`node --test test/*.test.mjs`).
+- **Settings (GA1.2).** In `settings.js`:
+  - The Cloud project's access level: test, explorer (the default), basic or standard. Its daily
+    operations are worked out for the quota count to come.
+  - The manager account's customer id, taken with or without dashes.
+  - The roles whose users may approve spending, as role ids.
+  - An OAuth client id and secret, for agencies that cannot use a service account key. The secret
+    is a password field, so it is kept secret and shown redacted.
+  - The Google Ads API version, pinned once as `API_VERSION` at `v26`.
+  - The API and token addresses, for tests: `https://`, or `http://` to this machine only.
+  - The names of the four Marketing tables it reads. `reads` asks only for the names saved in the
+    settings.
+
+  A service account's key is not a setting. It goes on a connection (GA3).
+- **On a scratch instance (GA1.3).** It was installed beside `@saltcorn/feldspar-marketing` 0.1.1
+  from npm, and loads with no issues. Once the settings are saved, the card lists `mk_results`,
+  `mk_param_results`, `mk_briefs` and `mk_properties` under Reads, and none before. The saved secret
+  comes back as `••••••••`.
+
 ## File store list: an actions menu, a Source control screen, and "Initialise git"
 
 Each saved store's row in the file store list had four buttons. Now **Browse** and **Edit code**

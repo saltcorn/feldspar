@@ -1,0 +1,11 @@
+{
+  "name": "@saltcorn/feldspar-google-ads",
+  "version": "0.1.0",
+  "description": "Google ads: runs Search and Display ads for an agency's clients, from drafts a person approves to results next to spend.",
+  "main": "index.js",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
