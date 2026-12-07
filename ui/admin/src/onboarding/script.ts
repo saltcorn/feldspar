@@ -339,7 +339,7 @@ export const ONBOARDING = flow<OnboardingFx>({
     }),
     "ai-claude-install": say({
       title: t("Install Claude Code on the server"),
-      text: t("{app} is created and selected in the sidebar, and Claude Code is switched on, but this server has no claude program to run. Install Claude Code on the server, as the user Saltcorn runs as (for example: npm install -g @anthropic-ai/claude-code), or give the path of an installed one under Settings → Development → Claude Code executable. Then the application's Coding agent link opens it in the IDE."),
+      text: t("{app} is created and selected in the sidebar, and Claude Code is switched on, but this server has no claude program to run. Install it on the server as the user Saltcorn runs as, with Claude Code's native installer: curl -fsSL https://claude.ai/install.sh | bash. In the Docker image, run that inside the container with docker exec (see the operations guide, Docker image). It goes into the home directory, where Saltcorn finds it with no setting. Otherwise give the path of an installed claude under Settings → Development → Claude Code executable. Then the application's Coding agent link opens it in the IDE."),
       buttons: [
         { label: t("Open the Development settings"), go: finish({ to: "/settings/development" }) },
         { label: t("Close"), variant: "secondary", go: finish() },

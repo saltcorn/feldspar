@@ -17,13 +17,27 @@ Changes in reverse chronological order.
     selects it in the sidebar.
   - ends on "Open Claude Code", which opens the IDE with Claude Code running in the application's folder. If
     the server finds no working `claude`, the application is still created and the last dialog says how to
-    install it, with a link to the Development settings.
+    install it with Claude Code's native installer (`curl -fsSL https://claude.ai/install.sh | bash`, inside
+    the container with `docker exec` in the Docker image), with a link to the Development settings. It does
+    not suggest `npm install -g`, which needs root and fails in the image.
 - The dialog language (`ui/admin/src/onboarding/flow.ts`) has a new `toggle` on a step: a switch between
   branches. Flipping it replaces the dialog and leaves Back as it was. `checkFlow` counts the branches as
   reached.
 - New onboarding effects: `sourceFrameworks`, `enableClaudeCode` and `claudeCodeInstalled`.
   `createApplication` takes an optional coding agent and also returns the Claude Code URL.
-- Docs: TECHNICAL_DESIGN §12.1, "Getting started from the onboarding".
+- The Docker image still does not ship Claude Code. Shipping it would redistribute Anthropic's proprietary
+  program, and as a root-owned file it could not update itself.
+- Docs: TECHNICAL_DESIGN §12.1, "Getting started from the onboarding". OPERATIONS §12.3, "Claude Code in the
+  IDE": installing it into a running container with `docker exec` and the native installer. The image's home
+  directory is the volume, so `claude` lands in `~/.local/bin`, where the server looks with no setting, and it
+  survives image updates.
+- Checked by hand against an image built from `deploy/docker`, with the base swapped to `debian:trixie`
+  because building the real one needs a `docker login dhi.io`. It ran with the §12.1 flags (`--read-only`,
+  `--cap-drop ALL`, the seccomp profile). The documented `docker exec` install worked. The Claude Code
+  status reported it Ready (`source: usual`), and still did after the container was recreated on the same
+  volume. The onboarding's settings save turned the terminal on. A terminal opened for a "none" application
+  with a new store started Claude Code 2.1.337 at its first-run screen. Its per-admin config went under
+  `/var/lib/feldspar/claude/<user id>`.
 - Tests: `script.test.ts` covers the switch on both first dialogs, the Claude Code branch with and without
   `claude` installed, the React default, and switching back. `flow.test.ts` covers `flip` and `checkFlow` with
   toggles.

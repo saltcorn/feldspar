@@ -2737,6 +2737,23 @@ the applications it builds. On an Ubuntu 23.10+ host with AppArmor's restriction
 unprivileged user namespaces switched on, `--security-opt apparmor=unconfined` may also
 be needed. This has not been tested.
 
+**Claude Code in the IDE** (Settings → Development, or the onboarding's Generative AI →
+Claude Code) runs a `claude` program on the server, which the image does not ship. Install it into
+the running container with Claude Code's native installer:
+
+```bash
+docker exec -it feldspar sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
+docker exec feldspar /var/lib/feldspar/.local/bin/claude --version   # check it runs
+```
+
+The image's home directory is the `/var/lib/feldspar` volume, so the installer puts `claude` in
+`/var/lib/feldspar/.local/bin`. The installer warns that this directory is not on `PATH`; that
+does not matter. The server looks there without any setting, so Settings →
+Development → Claude Code should show it as Ready. Because it is on the volume, it survives pulling
+a new image and recreating the container, and its own updater can replace it. Sign-ins made with
+`/login` in the IDE are kept on the volume too. `npm install -g` does not work here: it writes to
+`/usr`, and the server does not run as root.
+
 **The other flags** in §12.1 are the hardening the image is built for:
 `--cap-drop ALL`, `no-new-privileges`, and `--read-only` with `--tmpfs /tmp` (the volume
 is the only writable path). `--shm-size 512m` is there because Chromium keeps its shared

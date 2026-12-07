@@ -236,7 +236,7 @@ describe("the onboarding script", () => {
       expect(at(state)).toBe("ai-claude-install");
       expect(calls).toContain(`app Shop ${REACT} coding agent claude`);
       const step = ONBOARDING.steps["ai-claude-install"];
-      expect(step.kind === "say" && step.text).toMatch(/npm install -g @anthropic-ai\/claude-code/);
+      expect(step.kind === "say" && step.text).toMatch(/curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash/);
       expect(pick(state, "Open the Development settings")).toMatchObject({
         done: { to: "/settings/development" },
       });
