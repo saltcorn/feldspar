@@ -69,6 +69,7 @@ import { configureWorkers } from "./workers";
 import { registerStoreSearch } from "./searchProvider";
 import { toUriPath } from "./storeFiles";
 import { claudeRequest, withoutClaudeRequest } from "./terminal";
+import { routeTerminalClipboard } from "./terminalClipboard";
 import { registerStoreFilesystem, storeFolderUri } from "./workspace";
 
 /**
@@ -314,6 +315,9 @@ export async function bootWorkbench(
   // then: find-in-files stops walking the tree a directory at a time and asks
   // the store instead (§12.1).
   await registerStoreSearch(store, api);
+  // A terminal program's copy (OSC 52) reaches the system clipboard, which the
+  // web workbench does not do on its own (`terminalClipboard.ts`).
+  await routeTerminalClipboard();
   const saltcorn = await activateSaltcornExtension(
     extension,
     files,

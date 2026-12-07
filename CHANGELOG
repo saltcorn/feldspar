@@ -2,6 +2,35 @@
 
 Changes in reverse chronological order.
 
+## IDE: copying from Claude Code's terminal reaches the clipboard
+
+Selecting text in Claude Code's fullscreen mode in the IDE's terminal cleared the selection and
+copied nothing (`/tui default` worked around it). Claude Code draws its own selection there and
+copies with an OSC 52 escape sequence. VS Code's xterm passes that on as
+`clipboardService.writeText(text, "clipboard")`, and the web workbench's `BrowserClipboardService`
+stores any write that has a type in a map inside the page rather than on the system clipboard.
+Desktop VS Code doesn't have the problem, because Electron handles the type. The new
+`ui/ide/src/terminalClipboard.ts`, applied by `bootWorkbench` after `initialize`, also sends
+`"clipboard"` writes to the system clipboard. The map is still written, so an OSC 52 read answers from
+it and never reads the system clipboard. `"selection"` writes stay in the page. This fixes copying for
+any terminal program that uses OSC 52 (tmux, vim), not just Claude Code.
+
+The copy arrives over the terminal's socket after the mouse is released, and a browser may refuse
+it. So the system write is done in `terminalClipboard.ts`, not by the service, whose untyped
+`writeText` swallows every failure: `navigator.clipboard.writeText` where the page is a secure
+context, else `execCommand("copy")`. A write that fails, or is still pending after 2 seconds, counts as
+refused. The first refused copy on a page shows a warning with other ways to copy: Shift-select and
+Ctrl+Shift+C (not offered on macOS, where xterm needs Option and a setting), or `/tui default`, plus
+HTTPS when the page is plain http. On WebKit (Safari) the copy still goes through the service: its
+workaround keeps a clipboard write open from each click, which is how Safari accepts a late write, so
+refusals there are not reported.
+
+Checked in Chrome 141 (headed, driven by Playwright) on a page served over plain http on a LAN
+address: with no `navigator.clipboard`, `execCommand("copy")` succeeds up to a few seconds after the
+mouse is released, even after a 6-second drag, and fails 6 seconds after it. On a secure page, a
+`navigator.clipboard` write 6 seconds after the gesture never settled, which is why there is a timeout.
+Tests: `ui/ide/src/terminalClipboard.test.ts`.
+
 ## IDE: a Claude Code link no longer opens a broken tab
 
 On some servers, the first visit through an application's Coding agent link (`claude=1`) showed
