@@ -157,6 +157,11 @@ RUN set -eu; \
 # `tests/build_script.rs` holds this list to that one). When the UI build is on
 # each must be there: the binary carries its path under the prefix, and one left
 # behind is a route answering "not built" on the installed server.
+#
+# The IDE's language server goes with them: `typescript-language-server` and the
+# `typescript` it runs, from `ui/ide/node_modules` (installed by the build's `npm
+# ci`), at the path `build.rs` compiles in as the default (its LANGUAGE_SERVER;
+# `scripts/build-static.sh` says why).
 RUN set -eu; \
     case "${SC_BUILD_ADMIN}" in 0|false|False|FALSE) ui=0 ;; *) ui=1 ;; esac; \
     for bundle in admin ide saltcorn-ui builder analytics; do \
@@ -166,6 +171,16 @@ RUN set -eu; \
             echo "ui/${bundle}/dist was not built" >&2; exit 1; \
         fi; \
     done; \
+    for package in typescript typescript-language-server; do \
+        if [ -d "ui/ide/node_modules/${package}" ]; then \
+            mkdir -p /out/ui/ide/node_modules && cp -r "ui/ide/node_modules/${package}" /out/ui/ide/node_modules/; \
+        elif [ "${ui}" = 1 ]; then \
+            echo "ui/ide/node_modules/${package} was not installed" >&2; exit 1; \
+        fi; \
+    done; \
+    if [ "${ui}" = 1 ] && [ ! -x /out/ui/ide/node_modules/typescript-language-server/lib/cli.mjs ]; then \
+        echo "typescript-language-server/lib/cli.mjs is not an executable file" >&2; exit 1; \
+    fi; \
     if [ ! -d plugins ]; then echo "plugins/ is missing; it belongs in the artifact" >&2; exit 1; fi; \
     mkdir -p /out/plugins; \
     cp -r plugins/. /out/plugins/; \

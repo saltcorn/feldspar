@@ -36,9 +36,17 @@ import {
   type LanguageClientOptions,
   type MessageTransports,
 } from "vscode-languageclient";
-import { toSocket, WebSocketMessageReader, WebSocketMessageWriter } from "vscode-ws-jsonrpc";
+import {
+  toSocket,
+  WebSocketMessageReader,
+  WebSocketMessageWriter,
+} from "vscode-ws-jsonrpc";
 
-import { languageServerUrl, noSemanticsMessage } from "./languageServer";
+import {
+  closeMessage,
+  languageServerUrl,
+  registersFeature,
+} from "./languageServer";
 import { storeFolderUri } from "./workspace";
 
 /**
@@ -46,7 +54,12 @@ import { storeFolderUri } from "./workspace";
  * VS Code's own JSON language service is already in the workbench, and a second
  * provider would only duplicate its diagnostics.
  */
-const LANGUAGES = ["typescript", "typescriptreact", "javascript", "javascriptreact"];
+const LANGUAGES = [
+  "typescript",
+  "typescriptreact",
+  "javascript",
+  "javascriptreact",
+];
 
 /**
  * A language client whose connection is already open.
@@ -56,6 +69,13 @@ const LANGUAGES = ["typescript", "typescriptreact", "javascript", "javascriptrea
  * the provider registration, the diagnostics) is the real client's own code.
  */
 class SocketLanguageClient extends BaseLanguageClient {
+  /**
+   * Whether the `initialize` handshake has completed. Until it has, a failure
+   * is the server refusing (or the socket going), and `registerLanguageClient`
+   * tells the admin that once, in the server's own words.
+   */
+  initialized = false;
+
   constructor(
     id: string,
     name: string,
@@ -65,8 +85,39 @@ class SocketLanguageClient extends BaseLanguageClient {
     super(id, name, options);
   }
 
+  /**
+   * Register every client feature but formatting, which is prettier's
+   * (`registersFeature`). `BaseLanguageClient` registers its built-in features
+   * through this from its own constructor, so it must not read this class's
+   * fields: they are not assigned yet.
+   */
+  override registerFeature(
+    feature: Parameters<BaseLanguageClient["registerFeature"]>[0],
+  ): void {
+    if (
+      registersFeature(feature as { registrationType?: { method: string } })
+    ) {
+      super.registerFeature(feature);
+    }
+  }
+
   protected createMessageTransports(): Promise<MessageTransports> {
     return Promise.resolve(this.transports);
+  }
+
+  /**
+   * Log the client's own errors, but before initialization never as a
+   * notification. A refused socket would otherwise surface as three of them —
+   * "connection to server is erroring", "Server initialization failed", "couldn't
+   * create connection" — each forced past `revealOutputChannelOn`, and none
+   * saying what the server said. They stay in the output channel.
+   */
+  override error(
+    message: string,
+    data?: unknown,
+    showNotification: boolean | "force" = true,
+  ): void {
+    super.error(message, data, this.initialized ? showNotification : false);
   }
 }
 
@@ -86,12 +137,20 @@ export function registerLanguageClient(store: string): vscode.Disposable {
   // channel would drop the levels on the floor. Created here rather than in
   // `clientOptions` so that stopping the client takes its channel with it — a
   // restart (a branch switch) would otherwise leave one behind per switch.
-  const output = vscode.window.createOutputChannel("TypeScript (Saltcorn)", { log: true });
+  const output = vscode.window.createOutputChannel("TypeScript (Saltcorn)", {
+    log: true,
+  });
   let client: SocketLanguageClient | null = null;
-  let started = false;
+  // One notification per socket, whichever of the close frame and the failed
+  // start arrives first.
+  let told = false;
+  const tell = (message: string): void => {
+    if (told) return;
+    told = true;
+    void vscode.window.showWarningMessage(message);
+  };
 
   socket.addEventListener("open", () => {
-    started = true;
     const connection = toSocket(socket);
     client = new SocketLanguageClient(
       "saltcorn-typescript",
@@ -102,25 +161,41 @@ export function registerLanguageClient(store: string): vscode.Disposable {
         writer: new WebSocketMessageWriter(connection),
       },
     );
-    client.start().catch((err: unknown) => {
-      void vscode.window.showWarningMessage(
-        `No TypeScript semantics: the language server would not start (${describe(err)}).`,
-      );
-    });
+    const started = client;
+    client.start().then(
+      () => {
+        started.initialized = true;
+      },
+      (err: unknown) => {
+        // A socket that is closing has a reason on its way in the close frame,
+        // and that reason is the better sentence: the close handler tells it.
+        if (socket.readyState !== WebSocket.OPEN) return;
+        tell(
+          `No TypeScript semantics: the language server would not start (${describe(err)}).`,
+        );
+      },
+    );
   });
 
   // The server's refusals arrive here, in the close frame's reason: a store with
-  // no local path, a project whose dependencies have never been installed, a
-  // machine already running its maximum. Each is a sentence written for an admin
-  // to read, so it is shown as it was sent — once, and not as an error, because
-  // nothing is broken: this store simply has editing, formatting and grammars
-  // without semantics (§12.1).
+  // no local path, a project whose dependencies have never been installed, no
+  // language server installed, a machine already running its maximum. Each is a
+  // sentence written for an admin to read, so it is shown as it was sent — once,
+  // and not as an error, because nothing is broken: this store simply has
+  // editing, formatting and grammars without semantics (§12.1).
+  //
+  // A refusal upgrades the socket first (a browser cannot read a failed
+  // handshake), so `open` has fired and the client has begun `initialize` by the
+  // time the frame arrives: "before initialization", not "before open", is what
+  // makes a close a refusal.
   socket.addEventListener("close", (event) => {
-    if (!started) {
-      void vscode.window.showWarningMessage(noSemanticsMessage(store, event.reason));
-      return;
-    }
-    void client?.stop();
+    const message = closeMessage(
+      client?.initialized ?? false,
+      store,
+      event.reason,
+    );
+    if (message !== null) tell(message);
+    void client?.stop().catch(() => undefined);
     client = null;
   });
 
@@ -159,7 +234,10 @@ export function restartLanguageClient(store: string): void {
 }
 
 /** What the client tells the server about the workspace it is opening. */
-function clientOptions(store: string, output: vscode.LogOutputChannel): LanguageClientOptions {
+function clientOptions(
+  store: string,
+  output: vscode.LogOutputChannel,
+): LanguageClientOptions {
   return {
     // Scheme-qualified: the store's files are `file:` URIs served by the
     // filesystem provider (§12.1), and nothing else in the workbench — VS Code's
@@ -182,6 +260,10 @@ function clientOptions(store: string, output: vscode.LogOutputChannel): Language
       error: (): ErrorHandlerResult => ({ action: ErrorAction.Shutdown }),
       closed: (): CloseHandlerResult => ({ action: CloseAction.DoNotRestart }),
     },
+    // Without this the client shows the failed `initialize` request's own
+    // message ("Pending response rejected since connection got disposed") as an
+    // error notification of its own; the close handler has the real reason.
+    initializationFailedHandler: () => false,
     initializationOptions: {
       hostInfo: "saltcorn",
     },

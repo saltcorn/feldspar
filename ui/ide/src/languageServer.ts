@@ -45,3 +45,41 @@ export function noSemanticsMessage(store: string, reason: string): string {
     ? `No TypeScript semantics for ${store}: the language server is not available.`
     : given;
 }
+
+/**
+ * What to tell the admin when the socket closes, or `null` for nothing.
+ *
+ * A refusal upgrades the socket and then closes it (a browser cannot read the
+ * body of a failed handshake), so by the time the frame arrives the socket has
+ * opened and the language client has begun its `initialize` request. What makes
+ * a close a refusal is therefore that the client had not *finished*
+ * initializing — not that the socket never opened. A close after that is the
+ * client's own to report, through its error handler.
+ */
+export function closeMessage(initialized: boolean, store: string, reason: string): string | null {
+  return initialized ? null : noSemanticsMessage(store, reason);
+}
+
+/**
+ * The LSP methods whose client features the IDE does not register: formatting,
+ * in all three forms.
+ *
+ * Prettier is this workspace's formatter (`formatter.ts`), and it is the
+ * project's own configuration that it follows. `typescript-language-server`
+ * advertises formatting too, with tsserver's different rules, and two formatters
+ * for one language is not a choice VS Code makes quietly: Format Document opens
+ * a "Configure Default Formatter" dialog, and format-on-save does nothing but
+ * post a notification. Not registering the features keeps Prettier the only
+ * formatter, whether or not the store has a language server.
+ */
+export const UNREGISTERED_METHODS: ReadonlySet<string> = new Set([
+  "textDocument/formatting",
+  "textDocument/rangeFormatting",
+  "textDocument/onTypeFormatting",
+]);
+
+/** Whether the language client should register `feature` (a client feature). */
+export function registersFeature(feature: { registrationType?: { method: string } }): boolean {
+  const method = feature.registrationType?.method;
+  return method === undefined || !UNREGISTERED_METHODS.has(method);
+}

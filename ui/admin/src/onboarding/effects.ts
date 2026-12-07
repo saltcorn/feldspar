@@ -5,13 +5,15 @@
 // and `LlmModels` make them, an application as `ApplicationForm` does.
 
 import { api } from "../api";
-import { ideUrl, navigate } from "../App";
+import { claudeUrl, ideUrl, navigate } from "../App";
 import { noteApplicationsChanged } from "../appActions";
+import { withCodingAgent } from "../appNav";
 import {
   constructorState,
   createConstruction,
   installConstructor,
 } from "../appConstructor";
+import { IDE_TERMINAL_ENABLED } from "../claudeStatus";
 import type { CreateApplicationRequest } from "../client";
 import { NEW_LOCAL_FILE_STORE } from "../newFileStore";
 import { buildConfig, initialValues } from "../settings";
@@ -74,7 +76,7 @@ export const onboardingEffects: OnboardingFx = {
     return created.name;
   },
 
-  async createApplication({ name, framework }) {
+  async createApplication({ name, framework, codingAgent }) {
     const [frameworks, apps] = await Promise.all([api.listFrameworks(), api.listApplications()]);
     const chosen = frameworks.find((f) => f.name === framework);
     if (!chosen) throw new Error(`This server has no ${framework} framework.`);
@@ -103,7 +105,7 @@ export const onboardingEffects: OnboardingFx = {
       uploads: [],
       agents: [],
       csp: undefined,
-      attributes: {},
+      attributes: withCodingAgent({}, codingAgent ?? null),
       min_role: 100,
       max_role: 1,
       access_if: "",
@@ -114,7 +116,28 @@ export const onboardingEffects: OnboardingFx = {
       id: created.id,
       name: created.name,
       ide: created.source ? ideUrl(created.source.store) : null,
+      claude: created.source ? claudeUrl(created.source.store, created.name) : null,
     };
+  },
+
+  async sourceFrameworks() {
+    const frameworks = await api.listFrameworks();
+    // A framework with a file store setting keeps its code in one: that is
+    // the directory Claude Code is started in.
+    return frameworks
+      .filter((f) => f.file_store_settings.length > 0)
+      .sort((a, b) => Number(b.name === REACT) - Number(a.name === REACT))
+      .map((f) => ({ name: f.name, label: f.label }));
+  },
+
+  async enableClaudeCode() {
+    // Read per request by the terminal route: a save, not a restart.
+    await api.updateSettings({ values: { [IDE_TERMINAL_ENABLED]: true } });
+  },
+
+  async claudeCodeInstalled() {
+    const status = await api.getClaudeCodeStatus();
+    return !!status.path && !!status.version;
   },
 
   async constructorInstalled() {
@@ -123,7 +146,7 @@ export const onboardingEffects: OnboardingFx = {
 
   async installConstructor() {
     await installConstructor();
-    // Its screen is a link in the sidebar from now on.
+    // Its screen is on each React application's Tools from now on.
     noteApplicationsChanged();
   },
 

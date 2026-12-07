@@ -925,7 +925,7 @@ report the provider as missing until the admin points them at another one.
 | `XDG_CONFIG_HOME` | every command | where the user configuration directory is, for the `feldspar.toml` search |
 | `XDG_DATA_HOME` | the server | where the user data directory is, when `SC_DATA_DIR` is unset |
 | `APPDATA` `PROGRAMDATA` `LOCALAPPDATA` | every command | the Windows equivalents of the two above |
-| `PATH` | the server | where `npm`, `python3` and `typescript-language-server` are found — and `make` and the C++ compiler a Stan compile runs (§9.1) |
+| `PATH` | the server | where `npm`, `python3` and `node` are found (and `typescript-language-server`, when the release's own copy is absent) — and `make` and the C++ compiler a Stan compile runs (§9.1) |
 | `CMDSTAN` | the server, `feldspar cmdstan status` | the CmdStan directory, when `--cmdstan` (or `cmdstan` in the file) is not given (§9.1) |
 | `CXX` | the server | the C++ compiler CmdStan's makefiles use. Passed through to the compile |
 | `STAN_*` | the server | CmdStan's own variables, passed through to its processes. Nothing else of the server's environment is (§9.6) |
@@ -2736,6 +2736,23 @@ Without the profile the server still starts and serves everything else. It logs
 the applications it builds. On an Ubuntu 23.10+ host with AppArmor's restriction on
 unprivileged user namespaces switched on, `--security-opt apparmor=unconfined` may also
 be needed. This has not been tested.
+
+**Claude Code in the IDE** (Settings → Development, or the onboarding's Generative AI →
+Claude Code) runs a `claude` program on the server, which the image does not ship. Install it into
+the running container with Claude Code's native installer:
+
+```bash
+docker exec -it feldspar sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
+docker exec feldspar /var/lib/feldspar/.local/bin/claude --version   # check it runs
+```
+
+The image's home directory is the `/var/lib/feldspar` volume, so the installer puts `claude` in
+`/var/lib/feldspar/.local/bin`. The installer warns that this directory is not on `PATH`; that
+does not matter. The server looks there without any setting, so Settings →
+Development → Claude Code should show it as Ready. Because it is on the volume, it survives pulling
+a new image and recreating the container, and its own updater can replace it. Sign-ins made with
+`/login` in the IDE are kept on the volume too. `npm install -g` does not work here: it writes to
+`/usr`, and the server does not run as root.
 
 **The other flags** in §12.1 are the hardening the image is built for:
 `--cap-drop ALL`, `no-new-privileges`, and `--read-only` with `--tmpfs /tmp` (the volume

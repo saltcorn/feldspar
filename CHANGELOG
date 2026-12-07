@@ -4,18 +4,20 @@ Changes in reverse chronological order.
 
 ## An application's Tools
 
-- The sidebar no longer lists everything one can do with the current application. It has its parts (Views,
-  Pages, Library, Checklists, Application settings) and one **Tools** link, which opens the application's
-  Tools screen: open it, edit its code, start its coding agent, build it and each of its build targets, and
-  the screens modules add for it (Plan & build). A line at the top says what the screen is for. Each tool
-  says in a line what it does; a build target says what it still needs, or which build host builds it.
+- The application's tools moved out of the sidebar into a new **Tools** view: the application link, Edit
+  code, the coding agent, Build, each build target, and the screens modules add (Plan & build). The sidebar
+  keeps the application's parts (Views, Pages, Library, Checklists, Application settings) and one Tools
+  link, so it stays the same length however many targets and module screens an application has. Tools
+  stays lit while a module's screen is open.
+- Tools groups them under Open and edit, Build, and From modules. A line at the top says what the view is
+  for. Each row is clickable and says in a line what it does; a build target says what it still needs, or
+  which build host builds it.
 - A module's screen can say what it is for: `admin_screens` entries take a `description`, shown under the
-  screen's label on Tools (App Constructor's Plan & build has one). A screen without one gets a general line. So the sidebar stays the same length however many
-  targets and module screens an application has. Tools stays lit while a module's screen is open.
+  screen's label on Tools (App Constructor's Plan & build has one). A screen without one gets a general line.
 - Code: `ui/admin/src/screens/ApplicationTools.tsx` (route `/applications/<id>/tools`), `toolLinks` and
   `sidebarLinks` in `appNav.ts`; the screen's `description` goes from `module-host.mjs` through
-  `AdminScreenManifest` to the modules API. Which tools an application has is still `appNavLinks`'s answer. Tests in
-  `appNav.test.ts`. New strings in all five languages.
+  `AdminScreenManifest` to the modules API. Which tools an application has is still `appNavLinks`'s answer.
+  Tests in `appNav.test.ts` and `module_apps.rs`. New strings in all five languages.
 
 ## Empty lists explain themselves
 
@@ -58,6 +60,157 @@ Changes in reverse chronological order.
   title and description, marked "Not installed". The result opens the Modules tab on the module's card.
 - Code: `ui/admin/src/settingsSearch.ts` (the matching), `settingsPlaces`, `modulePlaces` and `SearchResults` in
   `screens/Settings.tsx`. Tests: `settingsSearch.test.ts`. Strings in all five languages.
+
+## IDE: Prettier stays the only formatter when the language server runs
+
+`typescript-language-server` advertises document, range and on-type formatting. VS Code does not
+pick between two formatters for one language when no `editor.defaultFormatter` is set. So once the
+language server was running, Format Document on a TypeScript or JavaScript file opened a "Configure
+Default Formatter" dialog, and format-on-save only posted a notification. The language client now
+skips the three formatting features (`SocketLanguageClient.registerFeature`, using
+`registersFeature` in `languageServer.ts`). Prettier, with the project's own configuration, is the
+only formatter whether or not the store has a language server.
+
+Tests: "which client features are registered" in `languageServer.test.ts`. The methods it checks
+come from `vscode-languageserver-protocol` itself.
+
+## IDE: the language server ships with feldspar
+
+TypeScript semantics in the IDE needed `npm install -g typescript-language-server typescript` on
+the server, which no installation path did: not the installer, not `feldspar setup`, not the Docker
+image, and not an upgrade (which re-runs the installer, never setup). Now every path has it, with
+only Node needed on the host.
+
+- Release (`scripts/build-static.sh`, `scripts/static-build.Dockerfile`): `typescript-language-server`
+  and `typescript` are copied from `ui/ide/node_modules`, which `npm ci` installs from `ui/ide`'s
+  lockfile, to `<prefix>/ui/ide/node_modules`. The build checks that `lib/cli.mjs` is executable.
+  This adds about 26 MB unpacked. Neither package has runtime dependencies. The Docker image gets
+  them because it is built from the tarball.
+- `crates/sc-cli/build.rs` records `SC_LANGUAGE_SERVER`: `<prefix>/ui/ide/node_modules/typescript-language-server/lib/cli.mjs`
+  for a release, the checkout's for a source build (macOS dev included). It is recorded even when
+  `SC_BUILD_ADMIN=0`, like the plugins directory.
+- `ServerConfig::language_server` is now `Option<PathBuf>`. `feldspar serve` resolves `--language-server`
+  first, then the recorded copy if the file is there, then `typescript-language-server` on `PATH`.
+  Existing `--language-server` settings are unchanged. Nothing new is shown in Settings → Development.
+- The copy is root-owned under the prefix (read-only to the service under `ProtectSystem=strict`).
+  It is never the store's `node_modules` (security review #16). With no project `typescript`, it
+  runs its own bundled `typescript` (5.9.3).
+- README (IDE section), OPERATIONS.md (`PATH`), `feldspar serve --help` and the release layout
+  comments are updated.
+
+Tests: `build_script.rs`: `the_language_server_is_the_checkouts_or_the_prefixs`,
+`a_relative_prefix_is_rejected_for_the_language_server_too`,
+`the_release_packaging_stages_the_language_server` (both packaging scripts), and
+`the_ide_lockfile_pins_both_packages`. `serve.rs`: `a_bundled_language_server_is_used_only_when_it_is_there`
+and `this_build_recorded_where_its_language_server_is`. The existing `ide_language_server` tests pass
+with the optional config.
+
+## IDE: a missing language server is one notification, not three errors
+
+Opening the IDE on a server without `typescript-language-server` showed three error notifications
+from the language client ("Server initialization failed", "connection to server is erroring … code
+= 1008", "Pending response rejected since connection got disposed") instead of the server's reason.
+Every refusal of the `/ide/lsp/<store>` socket had this problem: a refusal upgrades the socket and
+then closes it, so `open` had fired and the client had started `initialize` by the time the close
+frame arrived, and the client's own errors are forced past `revealOutputChannelOn`.
+
+- Server (`lsp.rs`): `locate_language_server` looks the binary up before the upgrade (the terminal's
+  `locate_on`), refusing with "no TypeScript semantics: typescript-language-server is not installed
+  (npm install -g typescript-language-server)", or, for a configured path, "the --language-server is
+  not an executable file". The process is then spawned by absolute path.
+- Client (`languageClient.ts`): a close counts as a refusal when the client has not finished
+  initializing (`closeMessage` in `languageServer.ts`), not when the socket never opened. The
+  server's reason is shown once as a warning. Before initialization the client's errors go to its
+  output channel only, and `initializationFailedHandler` stops it from showing the failed request's
+  message.
+- The README no longer says the project's `node_modules/.bin` copy is used; that copy is refused
+  (security review #16).
+
+Tests: `a_missing_language_server_is_closed_with_the_reason` (`ide_language_server.rs`),
+`a_missing_language_server_is_a_sentence_that_fits_a_close_frame` (`lsp.rs`), and `closeMessage` in
+`languageServer.test.ts`.
+
+## IDE: copying from Claude Code's terminal reaches the clipboard
+
+Selecting text in Claude Code's fullscreen mode in the IDE's terminal cleared the selection and
+copied nothing (`/tui default` worked around it). Claude Code draws its own selection there and
+copies with an OSC 52 escape sequence. VS Code's xterm passes that on as
+`clipboardService.writeText(text, "clipboard")`, and the web workbench's `BrowserClipboardService`
+stores any write that has a type in a map inside the page rather than on the system clipboard.
+Desktop VS Code doesn't have the problem, because Electron handles the type. The new
+`ui/ide/src/terminalClipboard.ts`, applied by `bootWorkbench` after `initialize`, also sends
+`"clipboard"` writes to the system clipboard. The map is still written, so an OSC 52 read answers from
+it and never reads the system clipboard. `"selection"` writes stay in the page. This fixes copying for
+any terminal program that uses OSC 52 (tmux, vim), not just Claude Code.
+
+The copy arrives over the terminal's socket after the mouse is released, and a browser may refuse
+it. So the system write is done in `terminalClipboard.ts`, not by the service, whose untyped
+`writeText` swallows every failure: `navigator.clipboard.writeText` where the page is a secure
+context, else `execCommand("copy")`. A write that fails, or is still pending after 2 seconds, counts as
+refused. The first refused copy on a page shows a warning with other ways to copy: Shift-select and
+Ctrl+Shift+C (not offered on macOS, where xterm needs Option and a setting), or `/tui default`, plus
+HTTPS when the page is plain http. On WebKit (Safari) the copy still goes through the service: its
+workaround keeps a clipboard write open from each click, which is how Safari accepts a late write, so
+refusals there are not reported.
+
+Checked in Chrome 141 (headed, driven by Playwright) on a page served over plain http on a LAN
+address: with no `navigator.clipboard`, `execCommand("copy")` succeeds up to a few seconds after the
+mouse is released, even after a 6-second drag, and fails 6 seconds after it. On a secure page, a
+`navigator.clipboard` write 6 seconds after the gesture never settled, which is why there is a timeout.
+Tests: `ui/ide/src/terminalClipboard.test.ts`.
+
+## IDE: a Claude Code link no longer opens a broken tab
+
+On some servers, the first visit through an application's Coding agent link (`claude=1`) showed
+"The editor could not be opened due to an unexpected error" in place of Claude Code, with "Unable
+to resolve resource vscode-terminal:/…" in the log. The status-bar Claude button worked. The cause
+was a startup race: VS Code registers what opens a terminal tab (`TerminalMainContribution`) only
+once the workbench reaches its `Restored` phase, and the link opened the tab straight after
+`initialize`. That is before the phase on a page with editors from an earlier visit to restore or
+one that loads slowly, so the tab was taken for a text file. `openClaudeTerminal`
+(`ui/ide/src/claudeTerminal.ts`) now waits for `LifecyclePhase.Restored` first, for the button too.
+Test: `ui/ide/src/claudeTerminal.test.ts` checks that no terminal is created before the phase (it
+fails without the fix).
+
+## Onboarding: start building with Claude Code
+
+- The first-run onboarding's **Generative AI** branch now opens with a **Coding agent** switch at the top of
+  its first dialog: *Claude Code* or *Internal*. Internal is the branch as before (an LLM provider, then the
+  admin copilot or Plan & build) and is where it starts.
+- *Claude Code* asks for an application's name and type and skips the LLM provider. Only types with a source
+  directory are offered, React first: React, code, none, and frameworks declared by modules. Saltcorn UI is
+  not offered. The onboarding then:
+  - switches Claude Code in the IDE on (`ide_terminal_enabled`). The dialog says this is for the whole
+    installation, since every admin can then open a terminal on the server, and that it is switched off
+    under Settings → Development.
+  - creates the application with a new local file store for its code and `coding_agent: "claude"`, and
+    selects it in the sidebar.
+  - ends on "Open Claude Code", which opens the IDE with Claude Code running in the application's folder. If
+    the server finds no working `claude`, the application is still created and the last dialog says how to
+    install it with Claude Code's native installer (`curl -fsSL https://claude.ai/install.sh | bash`, inside
+    the container with `docker exec` in the Docker image), with a link to the Development settings. It does
+    not suggest `npm install -g`, which needs root and fails in the image.
+- The dialog language (`ui/admin/src/onboarding/flow.ts`) has a new `toggle` on a step: a switch between
+  branches. Flipping it replaces the dialog and leaves Back as it was. `checkFlow` counts the branches as
+  reached.
+- New onboarding effects: `sourceFrameworks`, `enableClaudeCode` and `claudeCodeInstalled`.
+  `createApplication` takes an optional coding agent and also returns the Claude Code URL.
+- The Docker image still does not ship Claude Code. Shipping it would redistribute Anthropic's proprietary
+  program, and as a root-owned file it could not update itself.
+- Docs: TECHNICAL_DESIGN §12.1, "Getting started from the onboarding". OPERATIONS §12.3, "Claude Code in the
+  IDE": installing it into a running container with `docker exec` and the native installer. The image's home
+  directory is the volume, so `claude` lands in `~/.local/bin`, where the server looks with no setting, and it
+  survives image updates.
+- Checked by hand against an image built from `deploy/docker`, with the base swapped to `debian:trixie`
+  because building the real one needs a `docker login dhi.io`. It ran with the §12.1 flags (`--read-only`,
+  `--cap-drop ALL`, the seccomp profile). The documented `docker exec` install worked. The Claude Code
+  status reported it Ready (`source: usual`), and still did after the container was recreated on the same
+  volume. The onboarding's settings save turned the terminal on. A terminal opened for a "none" application
+  with a new store started Claude Code 2.1.337 at its first-run screen. Its per-admin config went under
+  `/var/lib/feldspar/claude/<user id>`.
+- Tests: `script.test.ts` covers the switch on both first dialogs, the Claude Code branch with and without
+  `claude` installed, the React default, and switching back. `flow.test.ts` covers `flip` and `checkFlow` with
+  toggles.
 
 ## Releases push the Docker image to Docker Hub
 

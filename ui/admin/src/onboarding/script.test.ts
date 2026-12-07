@@ -4,14 +4,21 @@
 
 import { describe, expect, it } from "vitest";
 
-import { checkFlow, choose, settle, startFlow, submit, type FlowState } from "./flow";
-import { ONBOARDING, providerFields, REACT, SALTCORN_UI, type OnboardingFx } from "./script";
+import { checkFlow, choose, flip, goBack, settle, startFlow, submit, type FlowState } from "./flow";
+import {
+  claudeAppFields,
+  ONBOARDING,
+  providerFields,
+  REACT,
+  SALTCORN_UI,
+  type OnboardingFx,
+} from "./script";
 import { subdomainFor, unusedName } from "./naming";
 
 /** Fake effects that record what they were asked to do. */
 function fakes(
   providers: { name: string; is_default: boolean }[] = [],
-  { hasConstructor = true }: { hasConstructor?: boolean } = {},
+  { hasConstructor = true, hasClaude = true }: { hasConstructor?: boolean; hasClaude?: boolean } = {},
 ) {
   const calls: string[] = [];
   let installed = hasConstructor;
@@ -45,9 +52,23 @@ function fakes(
       return { id: "app-1", name: app.name };
     },
     createApplication: async (app) => {
-      calls.push(`app ${app.name} ${app.framework}`);
-      return { id: "app-1", name: app.name, ide: app.framework === REACT ? "/ide/?store=my" : null };
+      calls.push(`app ${app.name} ${app.framework}${app.codingAgent ? ` coding agent ${app.codingAgent}` : ""}`);
+      const source = app.framework !== SALTCORN_UI;
+      return {
+        id: "app-1",
+        name: app.name,
+        ide: source ? "/ide/?store=my" : null,
+        claude: source ? `/ide/?store=my&claude=1&app=${encodeURIComponent(app.name)}` : null,
+      };
     },
+    sourceFrameworks: async () => [
+      { name: REACT, label: "React" },
+      { name: "none", label: "None" },
+    ],
+    enableClaudeCode: async () => {
+      calls.push("enable Claude Code");
+    },
+    claudeCodeInstalled: async () => hasClaude,
     show: (path) => calls.push(`show ${path}`),
   };
   return { fx, calls };
@@ -156,6 +177,83 @@ describe("the onboarding script", () => {
     });
   });
 
+  describe("Generative AI with Claude Code", () => {
+    /** From the welcome to the Claude Code form, by the switch. */
+    async function toClaude(fx: OnboardingFx): Promise<FlowState> {
+      const state = await settle(ONBOARDING, pick(startFlow(ONBOARDING), "Generative AI"), fx);
+      return settle(ONBOARDING, flip(ONBOARDING, state, 0), fx);
+    }
+
+    it("puts the coding-agent switch on the first dialog, whichever it is", async () => {
+      for (const providers of [[], [{ name: "main", is_default: true }]]) {
+        const { fx } = fakes(providers);
+        const state = await settle(ONBOARDING, pick(startFlow(ONBOARDING), "Generative AI"), fx);
+        if ("done" in state) throw new Error("finished");
+        const step = ONBOARDING.steps[state.at];
+        expect(step.kind !== "run" && step.toggle?.label).toBe("Coding agent");
+        expect(step.kind !== "run" && step.toggle?.options.map((o) => o.label)).toEqual([
+          "Claude Code",
+          "Internal",
+        ]);
+      }
+    });
+
+    it("needs no LLM provider, and creates an application with Claude Code switched on", async () => {
+      const { fx, calls } = fakes();
+      let state = await toClaude(fx);
+      expect(at(state)).toBe("ai-claude-app");
+      const step = ONBOARDING.steps["ai-claude-app"];
+      // Says the switch is for the whole installation, and where it is turned off.
+      expect(step.kind === "form" && step.text).toMatch(/whole installation/);
+      expect(step.kind === "form" && step.text).toMatch(/Settings → Development/);
+      state = await submit(ONBOARDING, state, { name: " Shop ", framework: "none" }, fx);
+      expect(at(state)).toBe("ai-claude-done");
+      expect(state.ctx.vars.app).toBe("Shop");
+      expect(calls).toEqual([
+        "enable Claude Code",
+        "app Shop none coding agent claude",
+        "show /applications/app-1/edit",
+      ]);
+      expect(pick(state, "Open Claude Code")).toMatchObject({
+        done: { href: "/ide/?store=my&claude=1&app=Shop" },
+      });
+    });
+
+    it("starts on React", async () => {
+      const { fx, calls } = fakes();
+      const state = await toClaude(fx);
+      if ("done" in state) throw new Error("finished");
+      const step = ONBOARDING.steps["ai-claude-app"];
+      expect(step.kind === "form" && step.initial?.(state.ctx)).toMatchObject({ framework: REACT });
+      await submit(ONBOARDING, state, { name: "Shop", framework: "" }, fx);
+      expect(calls).toContain(`app Shop ${REACT} coding agent claude`);
+    });
+
+    it("still creates the application when claude is not installed, and says how to install it", async () => {
+      const { fx, calls } = fakes([], { hasClaude: false });
+      let state = await toClaude(fx);
+      state = await submit(ONBOARDING, state, { name: "Shop", framework: REACT }, fx);
+      expect(at(state)).toBe("ai-claude-install");
+      expect(calls).toContain(`app Shop ${REACT} coding agent claude`);
+      const step = ONBOARDING.steps["ai-claude-install"];
+      expect(step.kind === "say" && step.text).toMatch(/curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash/);
+      expect(pick(state, "Open the Development settings")).toMatchObject({
+        done: { to: "/settings/development" },
+      });
+    });
+
+    it("switches back to Internal, and Back still goes to the welcome", async () => {
+      const { fx } = fakes([{ name: "main", is_default: true }]);
+      let state = await toClaude(fx);
+      expect(at(goBack(state))).toBe("welcome");
+      state = await settle(ONBOARDING, flip(ONBOARDING, state, 1), fx);
+      expect(at(state)).toBe("ai-provider");
+      expect(at(goBack(state))).toBe("welcome");
+      // The branch already shown is no flip at all.
+      expect(flip(ONBOARDING, state, 1)).toBe(state);
+    });
+  });
+
   it("Point and click creates a Saltcorn UI application, selects it, and points at Tables", async () => {
     const { fx, calls } = fakes();
     let state = pick(startFlow(ONBOARDING), "Point and click");
@@ -204,6 +302,22 @@ describe("providerFields", () => {
     expect(names("openai_chat")).toEqual(["name", "backend", "model"]);
     // Before one is picked, the first.
     expect(names("")).toEqual(["name", "backend", "api_key", "model"]);
+  });
+});
+
+describe("claudeAppFields", () => {
+  it("offers the frameworks given, by label, starting on the first", () => {
+    const [name, framework] = claudeAppFields([
+      { name: REACT, label: "React" },
+      { name: "none", label: "None" },
+    ]);
+    expect(name.name).toBe("name");
+    expect(framework).toMatchObject({
+      name: "framework",
+      options: [REACT, "none"],
+      option_labels: ["React", "None"],
+      default: REACT,
+    });
   });
 });
 

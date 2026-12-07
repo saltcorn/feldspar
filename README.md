@@ -939,12 +939,13 @@ once per page and owns the whole viewport.
 `typescript-language-server` the server starts in the store's own directory, so they need
 two things that are the *project's*, not the IDE's: an on-disk store (an object store can
 be edited and formatted, but not type-checked), and dependencies installed — which the
-first Build does. The tool itself is found in the project's `node_modules/.bin` or on the
-server's `PATH`:
-
-```bash
-npm install -g typescript-language-server    # or add it to the project's devDependencies
-```
+first Build does. The tool itself ships with feldspar: a release carries
+`typescript-language-server` and the `typescript` it runs under
+`/opt/feldspar/ui/ide/node_modules`, and a source build uses the copy `npm ci` installed in
+`ui/ide`, so all the host needs is Node (which `feldspar setup` and the Docker image install).
+`--language-server PATH` runs a different one; a build without the UI (`--no-ui`,
+`SC_BUILD_ADMIN=0`) falls back to the one on `PATH`. The project's own `node_modules/.bin`
+copy is never run, because whoever can edit the store could have written it.
 
 Without it — or without either of the other two — the IDE says so once, in a notification,
 and everything else about the workbench goes on working.

@@ -9,6 +9,11 @@
 //   - `run`  — no dialog of its own: does something (a lookup, a create) and
 //              decides where to go from what it found.
 //
+// A dialog may carry a **toggle** at its top: a switch between branches
+// ("Coding agent: Claude Code | Internal"), each option the step that branch
+// starts on. Flipping it replaces the dialog rather than moving on from it, so
+// Back still goes to the dialog before.
+//
 // Where a step goes is a **Go**: another step's name, or `finish(…)`, which
 // closes the dialogs and optionally takes the admin somewhere. Steps share a
 // **context**: `vars`, short strings the text may name as `{provider}`, and
@@ -63,8 +68,19 @@ export type Choice = {
   variant?: "primary" | "secondary" | "link";
 };
 
+/** A switch at the top of a dialog between branches of the flow. */
+export type Toggle = {
+  label: string;
+  /** Each branch, and the step it starts on (a `run` is fine). */
+  options: { label: string; go: string }[];
+  /** The index of the branch this dialog belongs to. */
+  selected: number;
+};
+
 type Common = {
   title: string;
+  /** A switch above everything else, between this branch and others. */
+  toggle?: Toggle;
   /** The question or message, as an English template over `vars`. */
   text?: string;
   /** A note shown above everything else: how to do this without the dialogs. */
@@ -199,6 +215,16 @@ export function choose<Fx>(definition: Flow<Fx>, state: FlowState, index: number
   return choice ? follow(definition, state, choice.go) : state;
 }
 
+/** Flip the current dialog's toggle to its `index`th branch: the dialog is
+ * replaced by the step that branch starts on, and Back is left as it was. */
+export function flip<Fx>(definition: Flow<Fx>, state: FlowState, index: number): FlowState {
+  const step = currentStep(definition, state);
+  if (!step || step.kind === "run" || !step.toggle || "done" in state) return state;
+  const option = step.toggle.options[index];
+  if (!option || index === step.toggle.selected) return state;
+  return { at: option.go, ctx: state.ctx, back: state.back };
+}
+
 /** The choices an `ask` or `say` offers in this context. */
 export function offered(step: AskStep | SayStep, ctx: FlowContext): Choice[] {
   const all = step.kind === "ask" ? step.options : step.buttons;
@@ -237,7 +263,11 @@ export function canGoBack(state: FlowState): boolean {
  * reaches. Empty for a sound flow. */
 export function checkFlow<Fx>(definition: Flow<Fx>): string[] {
   const problems: string[] = [];
-  const targets = (step: Step<Fx>): string[] => {
+  const targets = (step: Step<Fx>): string[] => [
+    ...ownTargets(step),
+    ...(step.kind !== "run" && step.toggle ? step.toggle.options.map((o) => o.go) : []),
+  ];
+  const ownTargets = (step: Step<Fx>): string[] => {
     switch (step.kind) {
       case "ask":
         return step.options.flatMap((c) => (typeof c.go === "string" ? [c.go] : []));

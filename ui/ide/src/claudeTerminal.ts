@@ -31,6 +31,8 @@ import {
 import { Emitter } from "@codingame/monaco-vscode-api/vscode/vs/base/common/event";
 import type { IShellLaunchConfig } from "@codingame/monaco-vscode-api/vscode/vs/platform/terminal/common/terminal";
 import { ACTIVE_GROUP } from "@codingame/monaco-vscode-api/vscode/vs/workbench/services/editor/common/editorService";
+import { LifecyclePhase } from "@codingame/monaco-vscode-api/vscode/vs/workbench/services/lifecycle/common/lifecycle";
+import { ILifecycleService } from "@codingame/monaco-vscode-api/vscode/vs/workbench/services/lifecycle/common/lifecycle.service";
 import type * as TerminalOverride from "@codingame/monaco-vscode-terminal-service-override";
 
 import { api, errorMessage } from "./api";
@@ -250,12 +252,23 @@ function storeBackend(
  *
  * An editor tab rather than the panel: a session is the work, not a console
  * beside it, and an editor tab can be dragged beside the files it changes.
+ *
+ * **Not before the workbench has restored its editors.** VS Code registers what
+ * opens a `vscode-terminal:` tab only once the workbench reaches the `Restored`
+ * phase (`TerminalMainContribution`). A terminal tab opened before then is taken
+ * for a text file, and its tab shows "The editor could not be opened due to an
+ * unexpected error" ("Unable to resolve resource vscode-terminal:/…" in the
+ * log) — while the status-bar button, clicked later, works. A `claude=1` link
+ * reaches here straight after `initialize`, and on a page that has editors from
+ * an earlier visit to restore, or is slow to load, that is before the phase.
  */
 export async function openClaudeTerminal(
   terminal: TerminalServices,
   store: string,
   app: string | null
 ): Promise<void> {
+  const lifecycle = await getService(ILifecycleService);
+  await lifecycle.when(LifecyclePhase.Restored);
   const SocketTerminalProcess = socketProcessClass(
     terminal.override,
     terminal.changes

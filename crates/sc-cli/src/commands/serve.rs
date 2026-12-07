@@ -46,6 +46,19 @@ pub(crate) fn analytics_bundle_dir() -> Option<std::path::PathBuf> {
     path.join("index.html").exists().then_some(path)
 }
 
+/// The language server this binary was packaged with, when it is there: the
+/// release's copy under the install prefix, or a source build's under `ui/ide`
+/// (`build.rs`, `LANGUAGE_SERVER`). `None` sends the server to `PATH`.
+pub(crate) fn bundled_language_server() -> Option<std::path::PathBuf> {
+    bundled_language_server_at(option_env!("SC_LANGUAGE_SERVER")?)
+}
+
+/// [`bundled_language_server`] for a recorded `path`: a file that is there.
+fn bundled_language_server_at(path: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(path);
+    path.is_file().then_some(path)
+}
+
 /// `feldspar serve [--database-url URL | --db-host H ...] [--bind ADDR] [...]`.
 ///
 /// Database flags are consumed by [`DbConfig::extract`]; whatever is left over is
@@ -66,6 +79,12 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
         }
     }
     config.ide_dir = ide_bundle_dir();
+    // The IDE's language server: `--language-server` (or the environment's
+    // setting) when given, else the one this binary was packaged with, else
+    // the one on `PATH` (`sc_server::lsp`).
+    if config.language_server.is_none() {
+        config.language_server = bundled_language_server();
+    }
     config.analytics_dir = analytics_bundle_dir();
     // Saltcorn UI's view runtime, when this binary was built with it. Unlike the
     // IDE there is no fallback to the checkout: a build with `SC_BUILD_ADMIN=0`
@@ -609,5 +628,34 @@ pub(crate) fn set_public_origin(
 ) {
     if let Some(origin) = db.serving().public_origin(base_domain) {
         catalog.set_public_origin(origin);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bundled_language_server_is_used_only_when_it_is_there() {
+        let dir = std::env::temp_dir().join(format!("sc-bundled-lsp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = dir.join("cli.mjs");
+        assert_eq!(bundled_language_server_at(cli.to_str().unwrap()), None);
+        std::fs::write(&cli, "#!/usr/bin/env node\n").unwrap();
+        assert_eq!(bundled_language_server_at(cli.to_str().unwrap()), Some(cli));
+        // A directory where the file should be is not a language server.
+        assert_eq!(bundled_language_server_at(dir.to_str().unwrap()), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn this_build_recorded_where_its_language_server_is() {
+        // `build.rs` always records it, `--no-ui` or not: whether the file is
+        // there is a property of the artifact, not of the build.
+        let recorded = option_env!("SC_LANGUAGE_SERVER").expect("build.rs records it");
+        assert!(
+            recorded.ends_with("ui/ide/node_modules/typescript-language-server/lib/cli.mjs"),
+            "{recorded}"
+        );
     }
 }

@@ -7451,6 +7451,17 @@ posture. The built-in coding agent's grants are a list of tools, while a CLI in 
 command as the server's Unix user. An admin can already do that through a code query or a
 plugin, but turning on a ready-made shell is an operator's decision.
 
+**Getting started from the onboarding.** The first-run onboarding's Generative AI branch opens
+with a **Coding agent** switch, *Claude Code* or *Internal* (the copilot and Plan & build, which
+need an LLM provider). *Claude Code* asks only for an application's name and type, offering only
+the frameworks with a file store setting, since those are the ones with a source directory. It
+switches `ide_terminal_enabled` on, saying in the dialog that this is for the whole installation and
+where it is switched off. Choosing Claude Code in the wizard is that operator's decision. It then
+creates the application with a new local file store and `coding_agent: "claude"`, and selects it.
+No LLM provider is asked for: Claude Code uses an Anthropic provider's key where there is one and
+its own `/login` otherwise. When the server finds no `claude`, the application is still created
+and the last dialog says how to install it, or where to give its path.
+
 **The workbench must be told about changed files.** The IDE's filesystem provider has no watcher
 (above). The chat relay knows from tool calls which files changed; a PTY carries only bytes. So
 while a terminal is attached, the bridge watches its working directory with `notify` and sends

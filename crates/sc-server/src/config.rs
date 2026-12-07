@@ -257,11 +257,13 @@ pub struct ServerConfig {
     /// How many runs may hold a browser context at once
     /// (`--browser-contexts`). A call beyond it waits, within its timeout.
     pub browser_contexts: usize,
-    /// The `typescript-language-server` the IDE runs (`--language-server`,
-    /// default the one on `PATH`). Always the server's own: a store's
-    /// `node_modules/.bin` is written by whoever may edit the store, and the
-    /// process runs as the server's operating-system user.
-    pub language_server: PathBuf,
+    /// The `typescript-language-server` the IDE runs (`--language-server`).
+    /// `None` when the option is not given: then the copy this binary was
+    /// packaged with, where `feldspar serve` finds one (`crates/sc-cli/build.rs`,
+    /// `LANGUAGE_SERVER`), else the one on `PATH`. Always the server's own: a
+    /// store's `node_modules/.bin` is written by whoever may edit the store, and
+    /// the process runs as the server's operating-system user.
+    pub language_server: Option<PathBuf>,
     /// The Claude Code executable the IDE's terminal runs (`--claude-cli`;
     /// design §12.1). The server's own, for `language_server`'s reason. `None`
     /// when the option is not given: then Settings → Development's executable,
@@ -351,7 +353,7 @@ impl Default for ServerConfig {
             browser: None,
             browser_sandbox: true,
             browser_contexts: DEFAULT_BROWSER_CONTEXTS,
-            language_server: PathBuf::from(crate::lsp::SERVER_BIN),
+            language_server: None,
             claude_cli: None,
             preview_idle: std::time::Duration::from_secs(DEFAULT_PREVIEW_IDLE_MINUTES * 60),
             max_request_body: DEFAULT_MAX_REQUEST_BODY,
@@ -554,7 +556,8 @@ impl ServerConfig {
                 }
                 "--no-browser-sandbox" => cfg.browser_sandbox = false,
                 "--language-server" => {
-                    cfg.language_server = PathBuf::from(next_value(&mut it, "--language-server")?);
+                    cfg.language_server =
+                        Some(PathBuf::from(next_value(&mut it, "--language-server")?));
                 }
                 "--claude-cli" => {
                     cfg.claude_cli = Some(PathBuf::from(next_value(&mut it, "--claude-cli")?));

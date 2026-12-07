@@ -282,7 +282,7 @@ async fn serve_with_stores(
         sc_server::HandlerRegistry::new(),
         sessions.clone(),
         &ServerConfig {
-            language_server,
+            language_server: Some(language_server),
             ..ServerConfig::default()
         },
         apps,
@@ -438,6 +438,37 @@ async fn a_store_with_no_local_path_is_closed_with_the_reason() -> Result<()> {
         panic!("expected a close frame, got {message:?}");
     };
     assert!(frame.reason.contains("not connected"), "{:?}", frame.reason);
+    Ok(())
+}
+
+/// A server whose language server is not installed closes the socket with that
+/// sentence, before anything is spawned — not with the spawn's `ENOENT` after the
+/// IDE's language client has already started its handshake.
+#[tokio::test]
+async fn a_missing_language_server_is_closed_with_the_reason() -> Result<()> {
+    let root = temp_dir("missing-server");
+    let store = Arc::new(LocalFileStore::new("app-source", root.clone())?) as Arc<dyn FileStore>;
+    let missing = temp_dir("missing-server-tools").join("typescript-language-server");
+    let server = serve_with_stores(vec![store], missing).await?;
+
+    let mut socket = server
+        .connect("app-source", Some(&server.admin))
+        .await
+        .expect("the handshake itself succeeds: the refusal is on the socket");
+    let message = tokio::time::timeout(REPLY_TIMEOUT, socket.next())
+        .await
+        .expect("timed out")
+        .expect("the socket ended without a close frame")
+        .expect("a socket error");
+    let Message::Close(Some(frame)) = message else {
+        panic!("expected a close frame, got {message:?}");
+    };
+    assert!(
+        frame.reason.contains("not an executable file"),
+        "the reason must say why: {:?}",
+        frame.reason
+    );
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

@@ -61,6 +61,8 @@
 #   /opt/feldspar/glibc/              glibc for bin/*.glibc, for musl hosts
 #   /opt/feldspar/ui/admin/dist       the admin SPA it serves
 #   /opt/feldspar/ui/ide/dist         the file-store IDE it serves
+#   /opt/feldspar/ui/ide/node_modules the IDE's language server: typescript and
+#                                     typescript-language-server, run on the host
 #   /opt/feldspar/ui/saltcorn-ui/dist Saltcorn UI's view runtime and assets
 #   /opt/feldspar/ui/builder/dist     Saltcorn UI's builder, the layout editor
 #   /opt/feldspar/ui/analytics/dist   the Analytics UI, served under /analytics/
@@ -590,7 +592,28 @@ EOF
             mkdir -p "${STAGE}/ui/${bundle}"
             cp -r "${dist}" "${STAGE}/ui/${bundle}/"
         done
+        stage_language_server
     fi
+}
+
+# The IDE's **language server** (crates/sc-server/src/lsp.rs): the
+# `typescript-language-server` and the `typescript` it runs that `npm ci` in
+# ui/ide installed from its lockfile, at the same path under the prefix as in
+# the checkout. `crates/sc-cli/build.rs` (LANGUAGE_SERVER) compiles that path
+# into the binary as its default, so every installation — and every upgrade,
+# which re-runs this tree's installer and not `feldspar setup` — has TypeScript
+# semantics in the IDE with nothing but Node on the host. Neither package has
+# dependencies of its own, so the two directories are the whole of it
+# (tests/build_script.rs holds this loop to that path).
+stage_language_server() {
+    local modules="${REPO_ROOT}/ui/ide/node_modules"
+    mkdir -p "${STAGE}/ui/ide/node_modules"
+    for package in typescript typescript-language-server; do
+        [[ -d "${modules}/${package}" ]] || { echo "error: ${modules}/${package} was not installed (npm ci in ui/ide)" >&2; exit 1; }
+        cp -r "${modules}/${package}" "${STAGE}/ui/ide/node_modules/"
+    done
+    local entry="${STAGE}/ui/ide/node_modules/typescript-language-server/lib/cli.mjs"
+    [[ -x "${entry}" ]] || { echo "error: ${entry} is not an executable file" >&2; exit 1; }
 }
 
 # The **bundled modules**: source, and deliberately no dependency tree. What
@@ -880,6 +903,9 @@ $(if [[ ${BUILD_UI} -eq 1 ]]; then
 cat <<INNER
   ui/admin/dist         the admin SPA, served by \`feldspar serve\`
   ui/ide/dist           the file-store IDE, reached from the admin UI
+  ui/ide/node_modules   the IDE's language server (typescript-language-server
+                        and typescript), run with the host's Node for type
+                        checking; --language-server overrides it
   ui/saltcorn-ui/dist   Saltcorn UI: the view runtime and browser assets that
                         serve Saltcorn 1 views
   ui/builder/dist       Saltcorn UI's builder: Saltcorn 1's drag-and-drop layout

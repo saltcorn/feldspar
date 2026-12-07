@@ -66,6 +66,60 @@ fn main() {
         build_bundle(bundle, build);
     }
     record_plugins_dir();
+    record_language_server();
+}
+
+/// The IDE's language server, relative to the workspace root and to the install
+/// prefix alike: `ui/ide`'s own `typescript-language-server` (a dev dependency,
+/// pinned by its lockfile), with the `typescript` beside it that it runs.
+///
+/// One tail for both because the release stages the two packages at the same
+/// place under the prefix (`scripts/build-static.sh`), so a source build and an
+/// installed one differ only in their root. It is `lib/cli.mjs` rather than
+/// `node_modules/.bin/…` because `.bin` holds a symlink to that file, and the
+/// release copies the packages, not the link.
+pub const LANGUAGE_SERVER: &str = "ui/ide/node_modules/typescript-language-server/lib/cli.mjs";
+
+/// Record where the **bundled language server** will be (design §12.1): the
+/// server's default when `--language-server` is not given, ahead of `PATH`.
+///
+/// Every installation then has one without anybody running `npm install -g`:
+/// a release carries it (the installer, the tarball by hand, the Docker image,
+/// and an upgrade, which re-runs none of `feldspar setup`), and a source build
+/// already has it, because `npm ci` in `ui/ide` installs it with the rest of
+/// the IDE's toolchain. Nothing is built; like the plugins directory this only
+/// decides which path the binary looks at, so it is recorded whatever
+/// `SC_BUILD_ADMIN` says, and a path that is not there (a `--no-ui` build) is
+/// the server falling back to `PATH`.
+///
+/// It is the server's own copy — root-owned under the prefix, or the
+/// developer's checkout — never a store's `node_modules`, which whoever may edit
+/// the store may write (security review #16).
+fn record_language_server() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().unwrap_or(root);
+    let recorded =
+        recorded_language_server(std::env::var("SC_BUNDLE_PREFIX").ok().as_deref(), &root);
+    println!("cargo:rustc-env=SC_LANGUAGE_SERVER={}", recorded.display());
+}
+
+/// The path to compile into the binary for the language server: [`LANGUAGE_SERVER`]
+/// under the workspace `root` without a prefix, and under the prefix with one.
+///
+/// `pub` for the reason [`recorded_dir`] is.
+pub fn recorded_language_server(prefix: Option<&str>, root: &std::path::Path) -> PathBuf {
+    match prefix {
+        None => root.join(LANGUAGE_SERVER),
+        Some(prefix) => {
+            let prefix = PathBuf::from(prefix);
+            assert!(
+                prefix.is_absolute(),
+                "SC_BUNDLE_PREFIX must be an absolute path, got {}",
+                prefix.display()
+            );
+            prefix.join(LANGUAGE_SERVER)
+        }
+    }
 }
 
 /// Record where the **bundled modules** will be — `plugins/`, the modules this
