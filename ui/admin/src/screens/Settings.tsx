@@ -84,6 +84,7 @@ import {
   type SettingSpec,
 } from "../settingsSaving";
 import { Marked } from "../Marked";
+import { flash, keepInView } from "../keepInView";
 import type { PanelHeading, Translate } from "../panelHeading";
 import { panelId, SECTION_PANELS, type PanelContext } from "../settingsPanels";
 import { matchRanges, optionTexts, queryWords, searchSettings, type SearchPlace, type SearchResult } from "../settingsSearch";
@@ -294,11 +295,7 @@ export function Settings({ requestedTab = null }: { requestedTab?: string | null
       // Not stopped by this effect's cleanup, which clearing the target runs
       // at once: it stops itself.
       keepInView(el);
-      // A panel's own card, rather than the box around it, which the card's
-      // background would hide.
-      const flashed = el.querySelector<HTMLElement>(".card") ?? el;
-      flashed.classList.add("settings-field-flash");
-      window.setTimeout(() => flashed.classList.remove("settings-field-flash"), 2000);
+      flash(el);
     };
     find();
     return () => window.clearTimeout(timer);
@@ -983,29 +980,6 @@ function SearchResults({
       )}
     </>
   );
-}
-
-/** Scroll `el` into view, and keep it there for two seconds while what is
- * above it changes size, unless the admin scrolls, clicks or types first. A
- * short element is centred; a tall one (a panel) is put at the top, so its
- * heading shows. */
-function keepInView(el: HTMLElement): void {
-  const place = () =>
-    el.scrollIntoView({ block: el.offsetHeight > window.innerHeight / 2 ? "start" : "center" });
-  place();
-  // Whatever grows above it grows its tab, and the page.
-  const observer = new ResizeObserver(place);
-  observer.observe(document.body);
-  const tab = el.closest<HTMLElement>('[role="tabpanel"]');
-  if (tab) observer.observe(tab);
-  const events = ["wheel", "touchstart", "keydown", "mousedown"] as const;
-  const stop = () => {
-    observer.disconnect();
-    window.clearTimeout(timer);
-    for (const name of events) window.removeEventListener(name, stop);
-  };
-  const timer = window.setTimeout(stop, 2000);
-  for (const name of events) window.addEventListener(name, stop, { passive: true });
 }
 
 /** A section's panels (`settingsPanels.tsx`): what a section may have besides

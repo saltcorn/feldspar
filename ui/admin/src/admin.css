@@ -3055,6 +3055,13 @@ button.story-tool:hover,
   border-radius: 2px;
 }
 
+/* The same marks over a form the search did not render itself (an application's
+   settings, `domSearch.ts`): drawn by the CSS Custom Highlight API. */
+::highlight(search-mark) {
+  background-color: var(--tblr-highlight-bg);
+  color: var(--tblr-highlight-color);
+}
+
 @keyframes settings-field-flash {
   0%,
   30% {

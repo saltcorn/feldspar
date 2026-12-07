@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { matchRanges, normalize, queryWords, searchSettings, type SearchSection } from "./settingsSearch";
+import { foundIn, matchRanges, normalize, queryWords, searchSettings, type SearchSection } from "./settingsSearch";
 import { MCP_ENABLED } from "./mcpTokens";
 import { modulePlaces, settingsPlaces } from "./screens/Settings";
 import { panelId } from "./settingsPanels";
@@ -183,6 +183,17 @@ describe("modulePlaces", () => {
 
   it("finds nothing before the list has come", () => {
     expect(modulePlaces(null, identity)).toEqual([]);
+  });
+});
+
+describe("foundIn", () => {
+  it("needs a word of the part's own and every word with its place", () => {
+    // A part of an application's settings, on its tab.
+    expect(foundIn(["guest"], ["Guest sessions: visitors who are not signed in…"], ["Users & Security"])).toBe(true);
+    expect(foundIn(["security", "guest"], ["Guest sessions"], ["Users & Security"])).toBe(true);
+    // The tab alone is not enough: the part must hold a word itself.
+    expect(foundIn(["security"], ["Guest sessions"], ["Users & Security"])).toBe(false);
+    expect(foundIn(["guest", "token"], ["Guest sessions"], ["Users & Security"])).toBe(false);
   });
 });
 

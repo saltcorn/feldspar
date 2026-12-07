@@ -111,9 +111,21 @@ function holdsAny(words: string[], texts: (string | null | undefined)[]): boolea
 }
 
 /** Whether every one of `words` is somewhere in `texts`. */
-function holdsAll(words: string[], texts: (string | null | undefined)[]): boolean {
+export function holdsAll(words: string[], texts: (string | null | undefined)[]): boolean {
   const haystack = normalize(texts.filter(Boolean).join(" "));
   return words.every((word) => haystack.includes(word));
+}
+
+/** Whether a thing showing `own` is found, in a place showing `context` (its
+ * section, its tab): it holds at least one of the words itself, and every word
+ * is in it or its place. The rule a setting is found by, and a part of an
+ * application's settings form. */
+export function foundIn(
+  words: string[],
+  own: (string | null | undefined)[],
+  context: (string | null | undefined)[],
+): boolean {
+  return holdsAny(words, own) && holdsAll(words, [...own, ...context]);
 }
 
 /** What a field is found by: what the screen shows of it, its label and the
@@ -148,10 +160,7 @@ export function searchSettings(sections: SearchSection[], query: string, places:
     // A setting needs a word of its own; the rest may come from its section.
     const context = [section.label, section.description];
     const fields = section.fields
-      .filter((field) => {
-        const own = fieldTexts(field);
-        return holdsAny(words, own) && holdsAll(words, [...own, ...context]);
-      })
+      .filter((field) => foundIn(words, fieldTexts(field), context))
       .map((field) => field.name);
     if (fields.length > 0) hits.push({ section, all: false, fields });
     else if (holdsAll(words, [section.label, section.description])) every();

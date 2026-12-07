@@ -2,6 +2,20 @@
 
 Changes in reverse chronological order.
 
+## Search in an application's settings
+
+- An application's settings have a search box beside their tabs (`/` focuses it, Esc clears it), like
+  Settings. It searches every form tab at once and shows the parts that match, editable as on their tab,
+  under their tab's name with an **Open the tab** button that scrolls to the first match and flashes it.
+- A part is found by what it shows as names (labels, card headers, headings, dropdown options), never its
+  help text; the tab's label counts as context. The framework's own settings, a build target's, and a
+  part of several fields (Coding agent with the modules' agents) are narrowed to the matching fields.
+  Clicking a tab ends the search. Tabs that are a screen of their own (Views, Pages, Library,
+  Translations) are found by their label, under "Other tabs". Matches are marked in place.
+- Code: the search in `screens/ApplicationForm.tsx`, over the rendered form (`domSearch.ts`, marks with the
+  CSS Custom Highlight API), with Settings' rule (`foundIn` in `settingsSearch.ts`); `keepInView.ts` is
+  shared with Settings. Tests in `settingsSearch.test.ts` and `ApplicationTabs.test.tsx`.
+
 ## An application's Tools
 
 - The application's tools moved out of the sidebar into a new **Tools** view: the application link, Edit

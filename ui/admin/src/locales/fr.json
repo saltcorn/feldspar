@@ -2249,5 +2249,7 @@
   "A new chat with the agent that builds this application.": "Une nouvelle conversation avec l’agent qui construit cette application.",
   "Rewrite this application's generated client, hooks and schema from its current definition, then build it": "Réécrire le client, les hooks et le schéma générés de cette application à partir de sa définition actuelle, puis la construire",
   "A screen a module adds for this application.": "Un écran qu’un module ajoute pour cette application.",
-  "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "Ce que vous pouvez faire avec cette application : l’ouvrir, modifier son code, la construire, et les écrans que les modules ajoutent pour elle."
+  "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "Ce que vous pouvez faire avec cette application : l’ouvrir, modifier son code, la construire, et les écrans que les modules ajoutent pour elle.",
+  "Search application settings": "Rechercher dans les paramètres de l’application",
+  "Other tabs": "Autres onglets"
 }

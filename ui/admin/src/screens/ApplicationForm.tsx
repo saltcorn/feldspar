@@ -18,7 +18,7 @@
 // change is saved as it is made (`autosave.ts`). A new application is created
 // from its first tab, with the rest at their defaults.
 
-import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
 import Card from "react-bootstrap/Card";
@@ -47,7 +47,7 @@ import {
   withCodingAgent,
   type CodingAgentChoice,
 } from "../appNav";
-import { IconArrowLeft, IconPlus } from "../icons";
+import { IconArrowLeft, IconPlus, IconSearch } from "../icons";
 import { applicationsCrumbs } from "../breadcrumbs";
 import { PageBody, PageHeader, PublicBadge } from "../layout";
 import { isPublic, roleName, roleOptions, useRoles } from "../roles";
@@ -106,7 +106,19 @@ import { IdentityProviderPanel } from "./IdentityProvider";
 import { ApplicationApiTokensPanel } from "./ApplicationApiTokens";
 import { Autosaver, TYPING_DELAY_MS, type SaveState } from "../autosave";
 import { SaveStatus } from "../SaveStatus";
-import { fieldsOnTab, formTab, groupsToRender, type SettingsTab } from "../settingsTabs";
+import {
+  fieldsOnTab,
+  formTab,
+  GROUP_TRANSLATIONS,
+  groupsToRender,
+  isFormTab,
+  settingsTabLabel,
+  settingsTabLinks,
+  type SettingsTab,
+} from "../settingsTabs";
+import { foundIn, holdsAll, queryWords, searchSettings } from "../settingsSearch";
+import { clearFound, fieldsOf, isHeading, markFound, nameRanges, setHidden, shownNames } from "../domSearch";
+import { flash, keepInView } from "../keepInView";
 import { T, useT } from "../i18n";
 
 type FrameworkInfo = ListFrameworksResponse[number];
@@ -618,6 +630,115 @@ export function ApplicationForm({
     },
     [],
   );
+
+  // Search (an existing application's): the box beside the tabs, and the
+  // part of the form to scroll to once the tab a result opened is showing.
+  const [query, setQuery] = useState("");
+  const [focusTarget, setFocusTarget] = useState<string | null>(null);
+  const [foundAny, setFoundAny] = useState(true);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const words = queryWords(query);
+  const searching = stored !== null && words.length > 0;
+
+  // `/` focuses the search box, unless the admin is typing somewhere.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // The results are every form tab with all its parts, and this hides the
+  // parts that do not match, by what each shows (`domSearch.ts`): a part is
+  // found when its names hold a word of the query and, with its tab's label,
+  // every word; a tab whose label holds every word shows whole. Parts load
+  // and change on their own (a panel's list, a switch that shows more), so
+  // it runs again when the results' content changes. Before paint, so what
+  // does not match never flashes up.
+  useLayoutEffect(() => {
+    const root = resultsRef.current;
+    if (!searching || !root) return;
+    let frame = 0;
+    const run = () => {
+      frame = 0;
+      const ranges: Range[] = [];
+      let any = false;
+      for (const section of root.querySelectorAll<HTMLElement>("[data-search-tab]")) {
+        const heading = section.querySelector<HTMLElement>("[data-search-heading]");
+        const context = [heading?.textContent ?? ""];
+        const whole = holdsAll(words, context);
+        let shown = false;
+        for (const unit of section.querySelectorAll<HTMLElement>("[data-search-unit]")) {
+          const names = shownNames(unit);
+          let hit = names.length > 0 && (whole || foundIn(words, names, context));
+          // A part of several fields (the coding agent and the modules'
+          // agents) shows only the fields that match, unless its heading does.
+          const fields = fieldsOf(unit);
+          const found = (el: HTMLElement) => foundIn(words, shownNames(el), context);
+          if (hit && !whole && fields && !fields.some((f) => isHeading(f) && found(f))) {
+            for (const child of unit.children) {
+              setHidden(child, !(fields.includes(child as HTMLElement) && found(child as HTMLElement)));
+            }
+            hit = fields.some((f) => !f.hidden);
+          } else {
+            for (const child of unit.children) setHidden(child, false);
+          }
+          unit.hidden = !hit;
+          if (hit) {
+            shown = true;
+            ranges.push(...nameRanges([unit], words));
+          }
+        }
+        section.hidden = !shown;
+        if (shown && heading) ranges.push(...nameRanges([heading], words));
+        any ||= shown;
+      }
+      const places = [...root.querySelectorAll<HTMLElement>("[data-search-name]")];
+      ranges.push(...nameRanges(places, words));
+      markFound(ranges);
+      setFoundAny(any || places.length > 0);
+    };
+    run();
+    // Hiding a part changes an attribute, which is not watched: no loop.
+    const observer = new MutationObserver(() => {
+      if (!frame) frame = requestAnimationFrame(run);
+    });
+    observer.observe(root, { childList: true, subtree: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      clearFound();
+    };
+    // `words` follows `query`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searching, query]);
+
+  // A result's tab is showing: bring the part into view and flash it. Looked
+  // for for three seconds, since the tab renders after the route changes.
+  useEffect(() => {
+    if (!focusTarget) return;
+    let tries = 0;
+    let timer = 0;
+    const find = () => {
+      const el = document.getElementById(focusTarget);
+      if (!el) {
+        if (++tries < 30) timer = window.setTimeout(find, 100);
+        else setFocusTarget(null);
+        return;
+      }
+      setFocusTarget(null);
+      keepInView(el);
+      flash(el);
+    };
+    find();
+    return () => window.clearTimeout(timer);
+  }, [focusTarget, tab]);
   /** A switch, a choice or a click is saved at once; typing waits. */
   const noteChange = (target: EventTarget) => {
     if (target instanceof HTMLSelectElement) delayRef.current = 0;
@@ -708,8 +829,19 @@ export function ApplicationForm({
       label: o.declared ? o.value : t("{name} (not a declared store)", { name: o.value }),
     }));
 
-  /** Each part of the form, by the group id a settings tab names it with. */
-  const renderGroup = (group: string): ReactNode => {
+  /** While searching, the declared settings of a card on `onTab` titled
+   * `title` that the query finds, by the rule Settings uses (label and
+   * options, the card's title and tab as context); all of them otherwise. */
+  const searched = (spec: FieldSpec[], onTab: SettingsTab, title: string): FieldSpec[] => {
+    if (!searching) return spec;
+    const label = `${settingsTabLabel(onTab.label, t)} ${title}`;
+    const hit = searchSettings([{ name: onTab.id, label, description: "", fields: spec }], query).sections[0];
+    return hit ? spec.filter((field) => hit.fields.includes(field.name)) : [];
+  };
+
+  /** Each part of the form, by the group id a settings tab names it with, as
+   * it shows on tab `onTab`. */
+  const renderGroup = (group: string, onTab: SettingsTab): ReactNode => {
     switch (group) {
       case "identity":
         return (
@@ -798,22 +930,22 @@ export function ApplicationForm({
             </Card.Body>
           </Card>
         );
-      case "settings":
+      case "settings": {
         // The framework's own settings for this tab, rendered from its
         // config_spec — no framework-specific code lives here. Picking the
         // first framework shows its two settings and picking the other shows
         // five, with no branch in this file: the spec is the branch.
-        if (deferSettings || tabSettings.length === 0) return null;
+        const title = t("{framework} settings", {
+          framework: selectedFramework?.label || frameworkName,
+        });
+        const fields = searched(fieldsOnTab(settings.general, layout, onTab.id), onTab, title);
+        if (deferSettings || fields.length === 0) return null;
         return (
           <Card className="mb-3">
-            <Card.Header>
-              {t("{framework} settings", {
-                framework: selectedFramework?.label || frameworkName,
-              })}
-            </Card.Header>
+            <Card.Header>{title}</Card.Header>
             <Card.Body>
               <SettingsFields
-                spec={tabSettings}
+                spec={fields}
                 values={config}
                 onChange={setSetting}
                 // A setting on one tab may depend on one on another.
@@ -836,18 +968,23 @@ export function ApplicationForm({
             </Card.Body>
           </Card>
         );
+      }
       case "targets":
         // Each build target's own settings, as the framework declared them —
         // no target-specific code here either. They are saved with the
-        // application and used by the target's next build; the sidebar's
-        // button only starts it.
+        // application and used by the target's next build; its row in Tools
+        // only starts it.
         if (deferSettings) return null;
-        return settings.targets.map((target) => (
+        return settings.targets.map((target) => {
+          const fields = searched(target.spec, onTab, target.label);
+          // A target with no settings still has its operations, unless searching.
+          if (searching && fields.length === 0) return null;
+          return (
           <Card className="mb-3" key={target.name}>
             <Card.Header>{target.label}</Card.Header>
             <Card.Body>
               <SettingsFields
-                spec={target.spec}
+                spec={fields}
                 values={config}
                 idPrefix={`target-${target.name}`}
                 onChange={setSetting}
@@ -866,7 +1003,8 @@ export function ApplicationForm({
               />
             </Card.Body>
           </Card>
-        ));
+          );
+        });
       case "tables":
         return (
           <Form.Group className="mb-3">
@@ -1512,7 +1650,7 @@ export function ApplicationForm({
                   </option>
                 </Form.Select>
                 <Form.Text muted>
-                  <T text="What the sidebar's Coding agent link opens: Claude Code in the IDE's terminal, in this application's directory, or a new chat with the application's built-in coding agent." />
+                  <T text="What Coding agent, in this application's Tools, opens: Claude Code in the IDE's terminal, in this application's directory, or a new chat with the application's built-in coding agent." />
                   {!claudeAvailable(stored) && stored.claude.reason && (
                     <> {t("Claude Code: {reason}.", { reason: stored.claude.reason })}</>
                   )}
@@ -1573,6 +1711,63 @@ export function ApplicationForm({
   // And the users' API tokens, which an admin revokes one at a time.
   const showApiTokens = Boolean(appId) && groups.includes("api_tokens");
 
+  /** Open tab `onTab`, leaving the search, at the first part it found there. */
+  const openTab = (onTab: SettingsTab, section: HTMLElement | null) => {
+    const first = section?.querySelector<HTMLElement>("[data-search-unit]:not([hidden])");
+    const link = stored && settingsTabLinks(stored.id, layout).find((l) => l.id === onTab.id);
+    setQuery("");
+    setFocusTarget(first?.id ?? null);
+    if (link) navigate(link.href.slice(1));
+  };
+
+  const searchBox = stored && (
+    <div className="file-search settings-search">
+      <span className="file-search-icon text-muted">
+        <IconSearch className="icon-2" />
+      </span>
+      <Form.Control
+        ref={searchRef}
+        type="search"
+        className="file-search-input"
+        value={query}
+        placeholder={t("Search application settings")}
+        aria-label={t("Search application settings")}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setQuery("");
+        }}
+      />
+    </div>
+  );
+
+  // What a search finds besides the form: the tabs that are a screen of their
+  // own (Views, Pages, Library, Translations), by their label, and the
+  // translations editor a form tab holds.
+  const elsewhere = stored
+    ? settingsTabLinks(stored.id, layout).filter((link, i) => {
+        const tabHere = layout[i];
+        if (isFormTab(tabHere)) return false;
+        return holdsAll(words, [settingsTabLabel(link.label, t)]);
+      })
+    : [];
+  if (
+    stored &&
+    layout.some((tabHere) => isFormTab(tabHere) && tabHere.groups.includes(GROUP_TRANSLATIONS)) &&
+    holdsAll(words, [t("Translations")])
+  ) {
+    elsewhere.push({
+      id: GROUP_TRANSLATIONS,
+      label: "Translations",
+      href: `#/applications/${encodeURIComponent(stored.id)}/translations`,
+    });
+  }
+
+  const formProps = {
+    onSubmit: submit,
+    onChangeCapture: (e: FormEvent) => noteChange(e.target),
+    onClickCapture: (e: { target: EventTarget }) => noteChange(e.target),
+  };
+
   return (
     <>
       <PageHeader
@@ -1592,7 +1787,9 @@ export function ApplicationForm({
         {stored && (
           <ApplicationTabs
             app={{ id: stored.id, settings_tabs: layout }}
-            active={current?.id ?? ""}
+            active={searching ? "" : (current?.id ?? "")}
+            search={searchBox}
+            onSelect={() => setQuery("")}
           />
         )}
         {stored && <UnknownFrameworkAlert app={stored} />}
@@ -1603,40 +1800,104 @@ export function ApplicationForm({
           </Alert>
         )}
 
-        <Form
-          onSubmit={submit}
-          onChangeCapture={(e) => noteChange(e.target)}
-          onClickCapture={(e) => noteChange(e.target)}
-        >
-          {groups.map((group) => (
-            <Fragment key={group}>{renderGroup(group)}</Fragment>
-          ))}
+        {searching ? (
+          // Every form tab, each part editable as on its tab; the search
+          // effect above hides what does not match.
+          <div ref={resultsRef}>
+            {layout.filter(isFormTab).map((tabHere) => (
+              <section key={tabHere.id} className="mb-4" data-search-tab>
+                <div className="d-flex align-items-center justify-content-between gap-2 mb-2">
+                  <h3 className="mb-0" data-search-heading>
+                    {settingsTabLabel(tabHere.label, t)}
+                  </h3>
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    onClick={(e) => openTab(tabHere, e.currentTarget.closest("section"))}
+                  >
+                    <T text="Open the tab" />
+                  </Button>
+                </div>
+                <Form {...formProps}>
+                  {groupsToRender(
+                    tabHere,
+                    fieldsOnTab(settings.general, layout, tabHere.id).length > 0,
+                  ).map((group) => (
+                    <div key={group} id={groupId(group)} data-search-unit>
+                      {renderGroup(group, tabHere)}
+                    </div>
+                  ))}
+                </Form>
+              </section>
+            ))}
+            {elsewhere.length > 0 && (
+              <div className="card mb-4">
+                <div className="card-header">
+                  <h3 className="card-title">
+                    <T text="Other tabs" />
+                  </h3>
+                </div>
+                <div className="list-group list-group-flush">
+                  {elsewhere.map((link) => (
+                    <a
+                      key={link.id}
+                      className="list-group-item list-group-item-action"
+                      href={link.href}
+                      onClick={() => setQuery("")}
+                    >
+                      <span data-search-name>{settingsTabLabel(link.label, t)}</span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+            {!foundAny && (
+              <p className="text-secondary">
+                {t("No setting matches “{query}”.", { query: query.trim() })}
+              </p>
+            )}
+          </div>
+        ) : (
+          <>
+            <Form {...formProps}>
+              {groups.map((group) => (
+                <div key={group} id={groupId(group)}>
+                  {current && renderGroup(group, current)}
+                </div>
+              ))}
 
-          {!appId && (
-            <Button type="submit" disabled={busy}>
-              {busy ? t("Creating…") : t("Create application")}
-            </Button>
-          )}
-        </Form>
+              {!appId && (
+                <Button type="submit" disabled={busy}>
+                  {busy ? t("Creating…") : t("Create application")}
+                </Button>
+              )}
+            </Form>
 
-        {showIdentityProvider && appId && stored && (
-          <IdentityProviderPanel
-            appId={appId}
-            subdomain={stored.subdomain}
-            enabled={identityProvider}
-          />
+            {showIdentityProvider && appId && stored && (
+              <IdentityProviderPanel
+                appId={appId}
+                subdomain={stored.subdomain}
+                enabled={identityProvider}
+              />
+            )}
+            {showApiTokens && appId && stored && (
+              <ApplicationApiTokensPanel
+                appId={appId}
+                subdomain={stored.subdomain}
+                enabled={apiTokens}
+              />
+            )}
+            {showTranslations && appId && <ApplicationTranslations appId={appId} embedded />}
+          </>
         )}
-        {showApiTokens && appId && stored && (
-          <ApplicationApiTokensPanel
-            appId={appId}
-            subdomain={stored.subdomain}
-            enabled={apiTokens}
-          />
-        )}
-        {showTranslations && appId && <ApplicationTranslations appId={appId} embedded />}
       </PageBody>
     </>
   );
+}
+
+/** The element a part of the form is in, for a search result to scroll to. */
+function groupId(group: string): string {
+  return `app-settings-${group}`;
 }
 
 /** The groups a tab shows: for a new application, its tables too. */
