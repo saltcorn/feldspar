@@ -10,6 +10,7 @@ import {
   choose,
   fill,
   finish,
+  flip,
   flow,
   form,
   goBack,
@@ -121,6 +122,39 @@ describe("a flow", () => {
       'step "a" goes to "nowhere", which does not exist',
       'step "orphan" is never reached',
     ]);
+  });
+});
+
+describe("toggles", () => {
+  const branches = (selected: number) => ({
+    label: "Branch",
+    options: [
+      { label: "A", go: "a" },
+      { label: "B", go: "b" },
+    ],
+    selected,
+  });
+  const toggled = flow<Record<string, never>>({
+    start: "start",
+    steps: {
+      start: ask({ title: "Start", options: [{ label: "Go", go: "a" }] }),
+      a: say({ title: "A", toggle: branches(0), buttons: [] }),
+      // Reached only by the toggle.
+      b: say({ title: "B", toggle: branches(1), buttons: [] }),
+    },
+  });
+
+  it("counts a toggle's branches as reached", () => {
+    expect(checkFlow(toggled)).toEqual([]);
+  });
+
+  it("replaces the dialog, leaving Back as it was", () => {
+    const onA = choose(toggled, startFlow(toggled), 0);
+    const onB = flip(toggled, onA, 1);
+    expect(onB).toMatchObject({ at: "b" });
+    expect(goBack(onB)).toMatchObject({ at: "start" });
+    expect(flip(toggled, onB, 1)).toBe(onB);
+    expect(flip(toggled, onB, 0)).toMatchObject({ at: "a" });
   });
 });
 

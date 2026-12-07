@@ -3,7 +3,8 @@
 // first-run onboarding (`script.ts`) while `authStatus.onboarding_pending` says
 // to; finishing or skipping tells the server, so it is not shown again.
 //
-// Every step is drawn the same way: the note (where this is done without the
+// Every step is drawn the same way: the switch between branches, if it has
+// one, then the note (where this is done without the
 // dialogs) at the top, then the text, then the step's own body — the options of
 // an `ask` as a list to pick from, the settings of a `form`, the buttons of a
 // `say` in the footer. A `run` step is a spinner while it works; when it fails
@@ -24,6 +25,7 @@ import {
   canGoBack,
   choose,
   currentStep,
+  flip,
   goBack,
   offered,
   settle,
@@ -106,6 +108,11 @@ export function Onboarding({
     move(choose(definition, state, index));
   };
 
+  const switchTo = (index: number) => {
+    setError(null);
+    move(flip(definition, state, index));
+  };
+
   const send = async (e: FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
@@ -148,6 +155,24 @@ export function Onboarding({
         ) : (
           step && (
             <>
+              {step.toggle && (
+                <div className="d-flex align-items-center gap-3 mb-3">
+                  <span className="fw-bold">{say(step.toggle.label)}</span>
+                  <div className="btn-group" role="group" aria-label={say(step.toggle.label)}>
+                    {step.toggle.options.map((option, index) => (
+                      <Button
+                        key={option.label}
+                        variant={index === step.toggle?.selected ? "primary" : "outline-primary"}
+                        aria-pressed={index === step.toggle?.selected}
+                        disabled={submitting}
+                        onClick={() => switchTo(index)}
+                      >
+                        {say(option.label)}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {step.note && <Alert variant="info">{say(step.note)}</Alert>}
               {error && <Alert variant="danger">{error}</Alert>}
               {step.text && <p>{say(step.text)}</p>}

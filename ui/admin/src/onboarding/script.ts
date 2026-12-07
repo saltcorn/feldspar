@@ -5,7 +5,11 @@
 // the admin wants to build and then does the setup that answer needs, each
 // dialog saying at the top where the same thing is done without it:
 //
-//   - **Generative AI** — an LLM provider (the one already there, or a new one
+//   - **Generative AI** — a "Coding agent" switch at the top picks the branch.
+//     *Claude Code*: an application with a source directory (its file store
+//     made for it), Claude Code switched on and chosen as its coding agent, and
+//     the application selected — no LLM provider needed, since Claude Code
+//     signs in on its own. *Internal*: an LLM provider (the one already there, or a new one
 //     set up in a form here), then either an admin copilot on it with its chat
 //     opened, or a React application built from a description with the App
 //     Constructor module (installed from the bundled catalog first if it is
@@ -21,10 +25,13 @@
 
 import { constructPath } from "../appConstructor";
 import type { FieldSpec } from "../settings";
-import { ask, finish, flow, form, run, say, t } from "./flow";
+import { ask, finish, flow, form, run, say, t, type Toggle } from "./flow";
 
 /** An LLM provider, as the dialogs need it. */
 export type ProviderChoice = { name: string; is_default: boolean };
+
+/** A framework an application can be created with. */
+export type FrameworkChoice = { name: string; label: string };
 
 /** A provider backend and the settings it declares. */
 export type BackendChoice = { name: string; config_spec: FieldSpec[] };
@@ -51,12 +58,22 @@ export interface OnboardingFx {
    * (`null`: chosen later in Plan & build's Settings) — the App Constructor's
    * "Application from a description"; answers its id and name. */
   constructApplication(app: { name: string; agent: string | null }): Promise<{ id: string; name: string }>;
-  /** Create an application of `framework`; answers its id, name and, for one
-   * with a source tree, where its code opens in the IDE. */
+  /** Create an application of `framework`, with `codingAgent` as the one its
+   * sidebar link opens when given; answers its id, name and, for one with a
+   * source tree, where its code opens in the IDE and where Claude Code opens
+   * in it. */
   createApplication(app: {
     name: string;
     framework: string;
-  }): Promise<{ id: string; name: string; ide: string | null }>;
+    codingAgent?: "claude";
+  }): Promise<{ id: string; name: string; ide: string | null; claude: string | null }>;
+  /** The frameworks whose applications have a source directory for Claude
+   * Code to work in (a file store setting), React first. */
+  sourceFrameworks(): Promise<FrameworkChoice[]>;
+  /** Switch Claude Code in the IDE on, for the whole installation. */
+  enableClaudeCode(): Promise<void>;
+  /** Whether the server finds a `claude` that answers. */
+  claudeCodeInstalled(): Promise<boolean>;
   /** Show a hash route behind the dialogs (which selects an application in the
    * sidebar). */
   show(path: string): void;
@@ -96,6 +113,40 @@ export function providerFields(
 /** The name an application form starts with. */
 const APP_FIELDS = [text("name", t("Application name"), t("You can rename it at any time."))];
 
+/** The Generative AI branches, for the switch at the top of their first
+ * dialogs. */
+const CLAUDE_BRANCH = 0;
+const INTERNAL_BRANCH = 1;
+
+/** The "Coding agent" switch, on the branch `selected`. */
+function codingAgentSwitch(selected: number): Toggle {
+  return {
+    label: t("Coding agent"),
+    options: [
+      { label: t("Claude Code"), go: "ai-claude" },
+      { label: t("Internal"), go: "ai" },
+    ],
+    selected,
+  };
+}
+
+/** The Claude Code form's fields: a name, and a framework with a directory. */
+export function claudeAppFields(frameworks: FrameworkChoice[]): FieldSpec[] {
+  return [
+    ...APP_FIELDS,
+    {
+      ...text(
+        "framework",
+        t("Application type"),
+        t("Only the types whose code is kept in a file store, where Claude Code works."),
+      ),
+      options: frameworks.map((f) => f.name),
+      option_labels: frameworks.map((f) => f.label),
+      default: frameworks[0]?.name,
+    },
+  ];
+}
+
 export const ONBOARDING = flow<OnboardingFx>({
   start: "welcome",
   steps: {
@@ -105,7 +156,7 @@ export const ONBOARDING = flow<OnboardingFx>({
       options: [
         {
           label: t("Generative AI"),
-          description: t("Describe what you want, and the admin copilot builds the tables, actions and applications."),
+          description: t("Build with Claude Code in the browser IDE, or describe what you want and the admin copilot builds it."),
           go: "ai",
         },
         {
@@ -135,6 +186,7 @@ export const ONBOARDING = flow<OnboardingFx>({
       },
     }),
     "ai-provider": ask({
+      toggle: codingAgentSwitch(INTERNAL_BRANCH),
       title: t("Choose an LLM provider"),
       text: t("The admin copilot needs a large language model to talk to. This installation already has one set up: {provider}."),
       options: [
@@ -152,6 +204,7 @@ export const ONBOARDING = flow<OnboardingFx>({
       do: async (_ctx, fx) => ({ go: "ai-setup", data: { backends: await fx.backends() } }),
     }),
     "ai-setup": form({
+      toggle: codingAgentSwitch(INTERNAL_BRANCH),
       title: t("Set up an LLM provider"),
       note: t("Outside this guide, LLM providers are set up in the sidebar under Agents → LLM providers → New provider, and their models are added on the provider's page."),
       text: t("Building with generative AI needs a large language model. Connect one with its API key, or point Saltcorn at a model server you run."),
@@ -234,6 +287,65 @@ export const ONBOARDING = flow<OnboardingFx>({
       },
     }),
 
+    // --- Generative AI with Claude Code ---------------------------------------
+
+    "ai-claude": run({
+      busy: t("Loading the application types…"),
+      exits: ["ai-claude-app"],
+      do: async (_ctx, fx) => ({
+        go: "ai-claude-app",
+        data: { frameworks: await fx.sourceFrameworks() },
+      }),
+    }),
+    "ai-claude-app": form({
+      toggle: codingAgentSwitch(CLAUDE_BRANCH),
+      title: t("Build with Claude Code"),
+      note: t("Outside this guide, Claude Code is switched on under Settings → Development, and an application's coding agent is chosen in its settings."),
+      text: t("Claude Code runs in a terminal in the browser IDE, in the folder of your application's code. Saltcorn creates the application with a file store for its code, and switches Claude Code on. That is for the whole installation: every admin can then open a terminal that runs on this server as the server's user. It is switched off again under Settings → Development."),
+      fields: (ctx) => claudeAppFields(frameworksOf(ctx)),
+      initial: (ctx) => ({ name: "My application", framework: frameworksOf(ctx)[0]?.name ?? REACT }),
+      submitLabel: t("Create application"),
+      exits: ["ai-claude-done", "ai-claude-install"],
+      submit: async (values, ctx, fx) => {
+        const framework = values.framework || frameworksOf(ctx)[0]?.name || REACT;
+        // First, so a retry after a failed create does the same again.
+        await fx.enableClaudeCode();
+        const app = await fx.createApplication({
+          name: values.name.trim(),
+          framework,
+          codingAgent: "claude",
+        });
+        // Behind the dialog, so the sidebar has it selected when they close.
+        fx.show(`/applications/${encodeURIComponent(app.id)}/edit`);
+        const installed = await fx.claudeCodeInstalled();
+        return {
+          go: installed ? "ai-claude-done" : "ai-claude-install",
+          set: { app: app.name, appId: app.id },
+          data: { claude: app.claude },
+        };
+      },
+    }),
+    "ai-claude-done": say({
+      title: t("Claude Code is ready"),
+      text: t("{app} is created and selected in the sidebar. Its Coding agent link opens the IDE with Claude Code running in the application's folder. Claude Code uses the key of an Anthropic LLM provider if this installation has one; otherwise it asks you to sign in the first time."),
+      buttons: [
+        {
+          label: t("Open Claude Code"),
+          when: (ctx) => typeof ctx.data.claude === "string",
+          go: finish((ctx) => ({ href: ctx.data.claude as string })),
+        },
+        { label: t("Close"), variant: "secondary", go: finish() },
+      ],
+    }),
+    "ai-claude-install": say({
+      title: t("Install Claude Code on the server"),
+      text: t("{app} is created and selected in the sidebar, and Claude Code is switched on, but this server has no claude program to run. Install Claude Code on the server, as the user Saltcorn runs as (for example: npm install -g @anthropic-ai/claude-code), or give the path of an installed one under Settings → Development → Claude Code executable. Then the application's Coding agent link opens it in the IDE."),
+      buttons: [
+        { label: t("Open the Development settings"), go: finish({ to: "/settings/development" }) },
+        { label: t("Close"), variant: "secondary", go: finish() },
+      ],
+    }),
+
     // --- Point and click -------------------------------------------------------
 
     pnc: form({
@@ -312,6 +424,10 @@ export const ONBOARDING = flow<OnboardingFx>({
     }),
   },
 });
+
+function frameworksOf(ctx: { data: Record<string, unknown> }): FrameworkChoice[] {
+  return (ctx.data.frameworks as FrameworkChoice[] | undefined) ?? [];
+}
 
 function backendsOf(ctx: { data: Record<string, unknown> }): BackendChoice[] {
   return (ctx.data.backends as BackendChoice[] | undefined) ?? [];

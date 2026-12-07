@@ -2,6 +2,32 @@
 
 Changes in reverse chronological order.
 
+## Onboarding: start building with Claude Code
+
+- The first-run onboarding's **Generative AI** branch now opens with a **Coding agent** switch at the top of
+  its first dialog: *Claude Code* or *Internal*. Internal is the branch as before (an LLM provider, then the
+  admin copilot or Plan & build) and is where it starts.
+- *Claude Code* asks for an application's name and type and skips the LLM provider. Only types with a source
+  directory are offered, React first: React, code, none, and frameworks declared by modules. Saltcorn UI is
+  not offered. The onboarding then:
+  - switches Claude Code in the IDE on (`ide_terminal_enabled`). The dialog says this is for the whole
+    installation, since every admin can then open a terminal on the server, and that it is switched off
+    under Settings → Development.
+  - creates the application with a new local file store for its code and `coding_agent: "claude"`, and
+    selects it in the sidebar.
+  - ends on "Open Claude Code", which opens the IDE with Claude Code running in the application's folder. If
+    the server finds no working `claude`, the application is still created and the last dialog says how to
+    install it, with a link to the Development settings.
+- The dialog language (`ui/admin/src/onboarding/flow.ts`) has a new `toggle` on a step: a switch between
+  branches. Flipping it replaces the dialog and leaves Back as it was. `checkFlow` counts the branches as
+  reached.
+- New onboarding effects: `sourceFrameworks`, `enableClaudeCode` and `claudeCodeInstalled`.
+  `createApplication` takes an optional coding agent and also returns the Claude Code URL.
+- Docs: TECHNICAL_DESIGN §12.1, "Getting started from the onboarding".
+- Tests: `script.test.ts` covers the switch on both first dialogs, the Claude Code branch with and without
+  `claude` installed, the React default, and switching back. `flow.test.ts` covers `flip` and `checkFlow` with
+  toggles.
+
 ## Releases push the Docker image to Docker Hub
 
 - `scripts/build-static.sh --release X.Y.Z` now ends, on its x86_64 run to the public bucket, by building the
