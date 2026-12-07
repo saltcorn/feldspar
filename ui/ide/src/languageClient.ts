@@ -42,7 +42,11 @@ import {
   WebSocketMessageWriter,
 } from "vscode-ws-jsonrpc";
 
-import { closeMessage, languageServerUrl } from "./languageServer";
+import {
+  closeMessage,
+  languageServerUrl,
+  registersFeature,
+} from "./languageServer";
 import { storeFolderUri } from "./workspace";
 
 /**
@@ -79,6 +83,22 @@ class SocketLanguageClient extends BaseLanguageClient {
     private readonly transports: MessageTransports,
   ) {
     super(id, name, options);
+  }
+
+  /**
+   * Register every client feature but formatting, which is prettier's
+   * (`registersFeature`). `BaseLanguageClient` registers its built-in features
+   * through this from its own constructor, so it must not read this class's
+   * fields: they are not assigned yet.
+   */
+  override registerFeature(
+    feature: Parameters<BaseLanguageClient["registerFeature"]>[0],
+  ): void {
+    if (
+      registersFeature(feature as { registrationType?: { method: string } })
+    ) {
+      super.registerFeature(feature);
+    }
   }
 
   protected createMessageTransports(): Promise<MessageTransports> {

@@ -2,6 +2,19 @@
 
 Changes in reverse chronological order.
 
+## IDE: Prettier stays the only formatter when the language server runs
+
+`typescript-language-server` advertises document, range and on-type formatting. VS Code does not
+pick between two formatters for one language when no `editor.defaultFormatter` is set. So once the
+language server was running, Format Document on a TypeScript or JavaScript file opened a "Configure
+Default Formatter" dialog, and format-on-save only posted a notification. The language client now
+skips the three formatting features (`SocketLanguageClient.registerFeature`, using
+`registersFeature` in `languageServer.ts`). Prettier, with the project's own configuration, is the
+only formatter whether or not the store has a language server.
+
+Tests: "which client features are registered" in `languageServer.test.ts`. The methods it checks
+come from `vscode-languageserver-protocol` itself.
+
 ## IDE: the language server ships with feldspar
 
 TypeScript semantics in the IDE needed `npm install -g typescript-language-server typescript` on
