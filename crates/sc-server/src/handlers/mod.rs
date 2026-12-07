@@ -463,6 +463,7 @@ fn admin_screens_json(loaded: &sc_module::LoadedModule) -> Json {
                 json!({
                     "name": screen.name,
                     "label": screen.label,
+                    "description": screen.description,
                     "scope": screen.scope,
                     "frameworks": screen.frameworks,
                     "segment": sc_module::hook_segment(&loaded.module.name),

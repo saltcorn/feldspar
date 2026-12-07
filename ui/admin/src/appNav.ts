@@ -36,7 +36,8 @@ export type AppNavLink = {
   | "library"
   | "translations"
   | "checklists"
-  | "settings";
+  | "settings"
+  | "tools";
   label: string;
   /** Where it goes. Absent for the links that *do* something (build, build a
    * target) rather than go somewhere. */
@@ -49,6 +50,8 @@ export type AppNavLink = {
   /** The build target a `target` link builds, and whether this server can
    * build it now (a state, not part of the target). */
   target?: TargetLink;
+  /** What a module's screen is for, as its module says. */
+  description?: string;
   /** Why the link cannot be followed now, shown as its tooltip; the link is
    * drawn disabled. */
   unavailable?: string;
@@ -157,7 +160,13 @@ export function appNavLinks(
   ];
   for (const screen of applicationScreens(screens, app.framework.name)) {
     const path = moduleScreenPath(app.id, screen.segment, screen.name);
-    links.push({ id: "module", label: screen.label, href: `#${path}`, matches: [path] });
+    links.push({
+      id: "module",
+      label: screen.label,
+      description: screen.description || undefined,
+      href: `#${path}`,
+      matches: [path],
+    });
   }
   // Any application with a directory of its own — built from it, or (with no
   // framework) serving it as it is — can have it opened in the IDE.
@@ -205,6 +214,37 @@ export function appNavLinks(
     matches: [`${base}/edit`, `${base}/app-settings`],
   });
   return links;
+}
+
+/** The links that *do* something with an application, or open something
+ * beside it — open it, edit its code, start its coding agent, build it, a
+ * module's screen for it — rather than being one of its parts. They are on its
+ * Tools screen (`screens/ApplicationTools.tsx`), not in the sidebar, which
+ * would grow with every target and every module's screen. */
+export const TOOL_LINK_IDS: ReadonlySet<AppNavLink["id"]> = new Set<AppNavLink["id"]>([
+  "app-link",
+  "module",
+  "edit-code",
+  "claude",
+  "chat",
+  "build",
+  "target",
+]);
+
+/** The links on an application's Tools screen, out of {@link appNavLinks}. */
+export function toolLinks(links: AppNavLink[]): AppNavLink[] {
+  return links.filter((link) => TOOL_LINK_IDS.has(link.id));
+}
+
+/** The sidebar's links for an application: its Tools screen first, then its
+ * parts. Tools lights up on the screen itself and on a module's screen, which
+ * is one of its tools. */
+export function sidebarLinks(appId: string, links: AppNavLink[]): AppNavLink[] {
+  const base = `/applications/${encodeURIComponent(appId)}`;
+  return [
+    { id: "tools", label: "Tools", href: `#${base}/tools`, matches: [`${base}/tools`, `${base}/m`] },
+    ...links.filter((link) => !TOOL_LINK_IDS.has(link.id)),
+  ];
 }
 
 /** Whether a link is the current screen. A prefix must end at a path segment, so

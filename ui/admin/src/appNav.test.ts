@@ -5,6 +5,8 @@
 
 import { describe, expect, it } from "vitest";
 
+import { toolDescription } from "./screens/ApplicationTools";
+
 import {
   appIdFromRoute,
   appNavLinks,
@@ -16,6 +18,8 @@ import {
   withCodingAgent,
   linkKey,
   onApplicationsList,
+  sidebarLinks,
+  toolLinks,
 } from "./appNav";
 
 /** A Claude Code session can start for it. */
@@ -356,3 +360,65 @@ describe("the stored coding-agent choice", () => {
   });
 });
 
+
+describe("the sidebar and the Tools screen", () => {
+  const screens = [
+    {
+      module: "m",
+      name: "plan",
+      label: "Plan & build",
+      description: "Plans the application and builds it.",
+      scope: "application",
+      frameworks: [],
+      segment: "app-constructor",
+      script_url: "",
+    },
+  ];
+
+  it("describes a module's screen in its module's words, or in general when it has none", () => {
+    const t = (text: string) => text;
+    const [plan] = appNavLinks(react, null, admin, screens).filter((l) => l.id === "module");
+    expect(toolDescription(plan, t)).toBe("Plans the application and builds it.");
+    const silent = appNavLinks(react, null, admin, [{ ...screens[0], description: "" }]);
+    expect(toolDescription(silent.find((l) => l.id === "module")!, t)).toBe(
+      "A screen a module adds for this application.",
+    );
+  });
+
+  it("keeps the sidebar to the application's parts, with Tools first", () => {
+    const all = appNavLinks(saltcornUi, "build-crm", admin, screens);
+    expect(sidebarLinks(saltcornUi.id, all).map((l) => l.label)).toEqual([
+      "Tools",
+      "Views",
+      "Pages",
+      "Library",
+      "Checklists",
+      "Application settings",
+    ]);
+  });
+
+  it("puts everything one does with the application on its Tools screen", () => {
+    const android = {
+      name: "android",
+      label: "Android APK",
+      readiness: { ready: true, missing: [], from_environment: [] },
+    };
+    const all = appNavLinks({ ...react, targets: [android] }, "build-todo", admin);
+    expect(toolLinks(all).map((l) => l.label)).toEqual([
+      "Application link",
+      "Edit code",
+      "Build",
+      "Build Android APK",
+      "Coding agent",
+    ]);
+    // However many targets: the sidebar does not grow.
+    expect(sidebarLinks(react.id, all)).toHaveLength(3);
+  });
+
+  it("lights up Tools on the screen and on a module's screen, which is one of its tools", () => {
+    const tools = sidebarLinks(react.id, appNavLinks(react, null, admin))[0];
+    expect(linkActive(tools, "/applications/a1/tools")).toBe(true);
+    expect(linkActive(tools, "/applications/a1/m/app-constructor/plan")).toBe(true);
+    expect(linkActive(tools, "/applications/a1/views")).toBe(false);
+  });
+});

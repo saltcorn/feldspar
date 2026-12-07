@@ -2261,7 +2261,6 @@
   "Not text, or too long to show.": "ليس نصًا، أو أطول من أن يُعرض.",
   "Anybody with this link can look at the draft for 7 days:": "يمكن لأي شخص لديه هذا الرابط مشاهدة المسودة لمدة 7 أيام:",
   "Reason for refusing, told to the sender": "سبب الرفض، يُبلَّغ به المرسل",
-  "Calls": "الاستدعاءات",
   "Show the latest calls": "عرض أحدث الاستدعاءات",
   "Build a draft page as soon as a brief arrives": "إنشاء مسودة صفحة فور وصول الطلب",
   "Add link": "إضافة رابط",
@@ -2318,5 +2317,15 @@
   "A checklist writes down what “working” means: steps that open a page, insert a row or call an endpoint, and what each should then show. Run it after any change.": "تدوّن قائمة التحقق معنى «يعمل»: خطوات تفتح صفحة أو تُدرج صفًا أو تستدعي نقطة نهاية، وما يجب أن تُظهره كل خطوة بعد ذلك. شغّلها بعد أي تغيير.",
   "Not saved: {reason}": "لم يُحفظ: {reason}",
   "Not installed": "غير مثبت",
-  "Options:": "الخيارات:"
+  "Options:": "الخيارات:",
+  "Open and edit": "فتح وتحرير",
+  "From modules": "من الوحدات",
+  "Could not load the application.": "تعذّر تحميل التطبيق.",
+  "The running application, in a new tab.": "التطبيق قيد التشغيل، في علامة تبويب جديدة.",
+  "The application's files in the IDE, in a new tab.": "ملفات التطبيق في بيئة التطوير، في علامة تبويب جديدة.",
+  "Claude Code in the IDE's terminal, in the application's directory.": "Claude Code في طرفية بيئة التطوير، داخل مجلد التطبيق.",
+  "A new chat with the agent that builds this application.": "محادثة جديدة مع الوكيل الذي يبني هذا التطبيق.",
+  "Rewrite this application's generated client, hooks and schema from its current definition, then build it": "إعادة كتابة العميل والخطافات والمخطط المُولَّدة لهذا التطبيق من تعريفه الحالي، ثم بناؤه",
+  "A screen a module adds for this application.": "شاشة تضيفها وحدة لهذا التطبيق.",
+  "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "ما يمكنك فعله بهذا التطبيق: فتحه، وتحرير شيفرته، وبناؤه، والشاشات التي تضيفها الوحدات له."
 }

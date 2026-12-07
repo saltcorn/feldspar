@@ -2183,7 +2183,6 @@
   "Not text, or too long to show.": "No es texto, o es demasiado largo para mostrarlo.",
   "Anybody with this link can look at the draft for 7 days:": "Cualquiera con este enlace puede ver el borrador durante 7 días:",
   "Reason for refusing, told to the sender": "Motivo del rechazo, se comunica al remitente",
-  "Calls": "Llamadas",
   "Show the latest calls": "Mostrar las últimas llamadas",
   "Build a draft page as soon as a brief arrives": "Crear un borrador de la página en cuanto llegue un encargo",
   "Add link": "Añadir enlace",
@@ -2240,5 +2239,15 @@
   "A checklist writes down what “working” means: steps that open a page, insert a row or call an endpoint, and what each should then show. Run it after any change.": "Una lista de comprobación deja por escrito qué significa «funciona»: pasos que abren una página, insertan una fila o llaman a un endpoint, y lo que cada uno debe mostrar después. Ejecútela tras cada cambio.",
   "Not saved: {reason}": "No guardado: {reason}",
   "Not installed": "No instalado",
-  "Options:": "Opciones:"
+  "Options:": "Opciones:",
+  "Open and edit": "Abrir y editar",
+  "From modules": "De módulos",
+  "Could not load the application.": "No se pudo cargar la aplicación.",
+  "The running application, in a new tab.": "La aplicación en ejecución, en una pestaña nueva.",
+  "The application's files in the IDE, in a new tab.": "Los archivos de la aplicación en el IDE, en una pestaña nueva.",
+  "Claude Code in the IDE's terminal, in the application's directory.": "Claude Code en el terminal del IDE, en el directorio de la aplicación.",
+  "A new chat with the agent that builds this application.": "Un chat nuevo con el agente que construye esta aplicación.",
+  "Rewrite this application's generated client, hooks and schema from its current definition, then build it": "Reescribir el cliente, los hooks y el esquema generados de esta aplicación a partir de su definición actual y luego construirla",
+  "A screen a module adds for this application.": "Una pantalla que un módulo añade para esta aplicación.",
+  "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "Lo que puede hacer con esta aplicación: abrirla, editar su código, compilarla y las pantallas que los módulos añaden para ella."
 }

@@ -2,6 +2,21 @@
 
 Changes in reverse chronological order.
 
+## An application's Tools
+
+- The sidebar no longer lists everything one can do with the current application. It has its parts (Views,
+  Pages, Library, Checklists, Application settings) and one **Tools** link, which opens the application's
+  Tools screen: open it, edit its code, start its coding agent, build it and each of its build targets, and
+  the screens modules add for it (Plan & build). A line at the top says what the screen is for. Each tool
+  says in a line what it does; a build target says what it still needs, or which build host builds it.
+- A module's screen can say what it is for: `admin_screens` entries take a `description`, shown under the
+  screen's label on Tools (App Constructor's Plan & build has one). A screen without one gets a general line. So the sidebar stays the same length however many
+  targets and module screens an application has. Tools stays lit while a module's screen is open.
+- Code: `ui/admin/src/screens/ApplicationTools.tsx` (route `/applications/<id>/tools`), `toolLinks` and
+  `sidebarLinks` in `appNav.ts`; the screen's `description` goes from `module-host.mjs` through
+  `AdminScreenManifest` to the modules API. Which tools an application has is still `appNavLinks`'s answer. Tests in
+  `appNav.test.ts`. New strings in all five languages.
+
 ## Empty lists explain themselves
 
 - An empty list in the admin UI now says what the thing is and offers the first steps, in place of a

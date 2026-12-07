@@ -918,7 +918,14 @@ module.exports = {
     },
   ],
   admin_screens: [
-    { name: "notes", label: "Notes", script: "/ui.js", scope: "application", frameworks: ["react"] },
+    {
+      name: "notes",
+      label: "Notes",
+      description: "The notes kept for this application.",
+      script: "/ui.js",
+      scope: "application",
+      frameworks: ["react"],
+    },
   ],
 };
 ```
@@ -928,8 +935,8 @@ package's files, but `fs` reads only the paths its `read` permission lists. So b
 into a CommonJS file whose export is its text: `module.exports = "export function mount…"`.
 The App Constructor's `ui/vite.config.ts` does this with a small Vite plugin.
 
-An `application` screen is a link in the sidebar of the applications on `frameworks` (or every
-application, when it names none). An `admin` screen is opened from the module's card on the
+An `application` screen is listed on the Tools screen of the applications on `frameworks` (or
+every application, when it names none), with its `description` under its label. An `admin` screen is opened from the module's card on the
 Modules tab. The script is built however you like. It mounts into `element`, and `host` gives it:
 
 - `host.app`: the application, for an application's screen;

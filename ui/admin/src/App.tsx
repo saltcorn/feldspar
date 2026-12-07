@@ -72,6 +72,7 @@ import { Agents } from "./screens/Agents";
 import { Applications } from "./screens/Applications";
 import { ApplicationForm } from "./screens/ApplicationForm";
 import { ApplicationLibrary } from "./screens/ApplicationLibrary";
+import { ApplicationTools } from "./screens/ApplicationTools";
 import { ApplicationTranslations } from "./screens/Translations";
 import { ApplicationViews } from "./screens/ApplicationViews";
 import { ChecklistDetail } from "./screens/ChecklistDetail";
@@ -916,6 +917,10 @@ function Screen({ route, user }: { route: string; user: CurrentUser }) {
         appId={decodeURIComponent(appChecklistsMatch[1])}
       />
     );
+  }
+  const toolsMatch = path.match(/^\/applications\/([^/]+)\/tools$/);
+  if (toolsMatch) {
+    return <ApplicationTools appId={decodeURIComponent(toolsMatch[1])} />;
   }
   const libraryMatch = path.match(/^\/applications\/([^/]+)\/library$/);
   if (libraryMatch) {

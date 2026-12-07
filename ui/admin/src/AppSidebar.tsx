@@ -14,16 +14,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { api } from "./api";
 import { AppPicker } from "./AppPicker";
-import {
-  buildApplication,
-  buildApplicationTarget,
-  buildStatus,
-  resumeTargetBuilds,
-  showAppOutcome,
-  targetBuilding,
-  targetNotReadyNotice,
-  useAppActions,
-} from "./appActions";
+import { resumeTargetBuilds, showAppOutcome, useAppActions } from "./appActions";
 import {
   appIdFromRoute,
   appNavLinks,
@@ -31,12 +22,12 @@ import {
   linkActive,
   linkKey,
   onApplicationsList,
+  sidebarLinks,
   type AppNavLink,
 } from "./appNav";
 import { splitRoute } from "./builder";
 import type { ListAgentsResponse, ListApplicationsResponse } from "./client";
 import {
-  IconAlertTriangle,
   IconApps,
   IconBooks,
   IconCode,
@@ -50,6 +41,7 @@ import {
   IconMessagePlus,
   IconSettings,
   IconSparkles,
+  IconTool,
 } from "./icons";
 import { useT } from "./i18n";
 import { moduleScreensOf, type ModuleScreenRef } from "./moduleScreens";
@@ -59,7 +51,8 @@ type AgentItem = ListAgentsResponse[number];
 
 const CURRENT_APP_KEY = "saltcorn-admin-application";
 
-const LINK_ICONS: Record<AppNavLink["id"], ReactNode> = {
+/** Each kind of application link's icon, here and on the Tools screen. */
+export const LINK_ICONS: Record<AppNavLink["id"], ReactNode> = {
   "app-link": <IconExternalLink />,
   module: <IconApps />,
   "edit-code": <IconCode />,
@@ -73,6 +66,7 @@ const LINK_ICONS: Record<AppNavLink["id"], ReactNode> = {
   translations: <IconLanguage />,
   checklists: <IconListCheck />,
   settings: <IconSettings />,
+  tools: <IconTool />,
 };
 
 function storedAppId(): string | null {
@@ -157,8 +151,11 @@ export function ApplicationsNav({ route, folded }: { route: string; folded: bool
     if (current) void resumeTargetBuilds(current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumeKey]);
+  // The application's parts, and its Tools screen for everything it can do
+  // (`sidebarLinks`): the sidebar stays the same length however many build
+  // targets and module screens an application has.
   const links = current
-    ? appNavLinks(current, builderAgentFor(current, agents), window.location, screens)
+    ? sidebarLinks(current.id, appNavLinks(current, builderAgentFor(current, agents), window.location, screens))
     : [];
   const listActive = onApplicationsList(path);
 
@@ -183,118 +180,26 @@ export function ApplicationsNav({ route, folded }: { route: string; folded: bool
       />
       {current &&
         links.map((link) => (
-          <AppLink
-            key={linkKey(link)}
-            link={link}
-            app={current}
-            active={linkActive(link, path)}
-            folded={folded}
-            busy={
-              link.id === "build"
-                ? buildStatus(actions, current.id) === "building"
-                : link.target
-                  ? targetBuilding(actions, current.id, link.target.name)
-                  : false
-            }
-          />
+          <AppLink key={linkKey(link)} link={link} active={linkActive(link, path)} folded={folded} />
         ))}
     </>
   );
 }
 
-/** One of the current application's links: somewhere to go, or (Build, Build
- * a target) something to do, which reports back through `appActions`. */
-function AppLink({
-  link,
-  app,
-  active,
-  folded,
-  busy,
-}: {
-  link: AppNavLink;
-  app: AppItem;
-  active: boolean;
-  folded: boolean;
-  busy: boolean;
-}) {
-  const { t } = useT();
-  const text = busy ? "Building…" : link.label;
-  // A target this server cannot build yet: the button says so with a warning
-  // and its tooltip, and pressing it shows what is missing instead of building.
-  const missing = link.target?.readiness.missing ?? [];
-  const content = (
-    <>
-      <span className="nav-link-icon d-md-none d-lg-inline-block">{LINK_ICONS[link.id]}</span>
-      <span className="nav-link-title">{text}</span>
-      {missing.length > 0 && (
-        <span className="ms-auto text-warning" aria-label={t("setup needed")}>
-          <IconAlertTriangle />
-        </span>
-      )}
-    </>
-  );
-  const buildHost = link.target?.readiness.build_host;
-  // A variable no setting fills still reaches the build from the server's
-  // environment; the tooltip says so, or clearing the setting seems ignored.
-  const fromEnvironment = link.target?.readiness.from_environment ?? [];
-  const title = missing.length
-    ? missing.join("\n")
-    : buildHost
-      ? t("Builds on the build host {host}", { host: buildHost })
-      : fromEnvironment.length
-      ? fromEnvironment.join("\n")
-      : folded
-      ? text
-      : link.id === "build"
-        ? "Rewrite this application's generated client, hooks and schema from its current definition, then build it"
-        : undefined;
-
-  // Not Bootstrap's `disabled`, whose `pointer-events: none` would also take
-  // away the tooltip that says why.
-  if (link.unavailable) {
-    return (
-      <li className="nav-item">
-        <span
-          className="nav-link opacity-50"
-          style={{ cursor: "not-allowed" }}
-          aria-disabled="true"
-          title={link.unavailable}
-        >
-          {content}
-        </span>
-      </li>
-    );
-  }
+/** One of the current application's links: one of its parts, or its Tools
+ * screen. */
+function AppLink({ link, active, folded }: { link: AppNavLink; active: boolean; folded: boolean }) {
   return (
     <li className={active ? "nav-item active" : "nav-item"}>
-      {link.href ? (
-        <a
-          className={active ? "nav-link active" : "nav-link"}
-          href={link.href}
-          aria-current={active ? "page" : undefined}
-          target={link.external ? "_blank" : undefined}
-          rel={link.external ? "noreferrer" : undefined}
-          title={title}
-        >
-          {content}
-        </a>
-      ) : (
-        <button
-          type="button"
-          className="nav-link w-100"
-          disabled={busy}
-          title={title}
-          onClick={() =>
-            void (link.target
-              ? missing.length
-                ? showAppOutcome(targetNotReadyNotice(app, link.target))
-                : buildApplicationTarget(app, link.target)
-              : buildApplication(app))
-          }
-        >
-          {content}
-        </button>
-      )}
+      <a
+        className={active ? "nav-link active" : "nav-link"}
+        href={link.href}
+        aria-current={active ? "page" : undefined}
+        title={folded ? link.label : undefined}
+      >
+        <span className="nav-link-icon d-md-none d-lg-inline-block">{LINK_ICONS[link.id]}</span>
+        <span className="nav-link-title">{link.label}</span>
+      </a>
     </li>
   );
 }

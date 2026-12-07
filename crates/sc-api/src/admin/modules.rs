@@ -321,6 +321,7 @@ fn module_schema() -> TypeSchema {
             TypeSchema::array(TypeSchema::struct_of([
                 StructField::new("name", TypeSchema::text()),
                 StructField::new("label", TypeSchema::text()),
+                StructField::new("description", TypeSchema::text()),
                 StructField::new("scope", TypeSchema::text()),
                 StructField::new("frameworks", TypeSchema::array(TypeSchema::text())),
                 StructField::new("segment", TypeSchema::text()),
