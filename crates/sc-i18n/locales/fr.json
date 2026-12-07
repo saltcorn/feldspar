@@ -610,5 +610,7 @@
   "Region header": "En-tête de la région",
   "Cloudflare: cf-region-code. CloudFront: cloudfront-viewer-country-region. Empty: no region.": "Cloudflare : cf-region-code. CloudFront : cloudfront-viewer-country-region. Vide : pas de région.",
   "GeoIP database file": "Fichier de base de données GeoIP",
-  "Path of a .mmdb file on the server (GeoLite2 or DB-IP Lite, Country or City). Read again when it changes.": "Chemin d'un fichier .mmdb sur le serveur (GeoLite2 ou DB-IP Lite, Country ou City). Relu quand il change."
+  "Path of a .mmdb file on the server (GeoLite2 or DB-IP Lite, Country or City). Read again when it changes.": "Chemin d'un fichier .mmdb sur le serveur (GeoLite2 ou DB-IP Lite, Country ou City). Relu quand il change.",
+  "Initialise git": "Initialiser git",
+  "Makes the store's directory a git repository and turns the store into a git store. The files stay where they are. Set a remote URL in the settings to push and pull.": "Fait du répertoire du stockage un dépôt git et transforme le stockage en stockage git. Les fichiers restent où ils sont. Définissez une URL distante dans les paramètres pour pousser et tirer."
 }

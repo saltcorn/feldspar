@@ -610,5 +610,7 @@
   "Region header": "地区请求头",
   "Cloudflare: cf-region-code. CloudFront: cloudfront-viewer-country-region. Empty: no region.": "Cloudflare：cf-region-code。CloudFront：cloudfront-viewer-country-region。留空：不使用地区。",
   "GeoIP database file": "GeoIP 数据库文件",
-  "Path of a .mmdb file on the server (GeoLite2 or DB-IP Lite, Country or City). Read again when it changes.": "服务器上 .mmdb 文件的路径（GeoLite2 或 DB-IP Lite，Country 或 City 版）。文件变化时会重新读取。"
+  "Path of a .mmdb file on the server (GeoLite2 or DB-IP Lite, Country or City). Read again when it changes.": "服务器上 .mmdb 文件的路径（GeoLite2 或 DB-IP Lite，Country 或 City 版）。文件变化时会重新读取。",
+  "Initialise git": "初始化 git",
+  "Makes the store's directory a git repository and turns the store into a git store. The files stay where they are. Set a remote URL in the settings to push and pull.": "将存储的目录变为 git 仓库，并将该存储转换为 git 存储。文件保持原位。在设置中设置远程 URL 以推送和拉取。"
 }

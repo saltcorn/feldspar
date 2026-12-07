@@ -2199,5 +2199,11 @@
   "A screen a module adds for this application.": "模块为此应用添加的页面。",
   "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "您可以对此应用执行的操作：打开它、编辑其代码、构建它，以及模块为它添加的页面。",
   "Search application settings": "搜索应用设置",
-  "Other tabs": "其他标签页"
+  "Other tabs": "其他标签页",
+  "File store settings": "文件存储设置",
+  "More actions for {name}": "{name} 的更多操作",
+  "Could not run {op}.": "无法运行 {op}。",
+  "This store has no source control.": "此存储没有源代码管理。",
+  "Could not load the file store.": "无法加载文件存储。",
+  "That file store no longer exists.": "该文件存储已不存在。"
 }

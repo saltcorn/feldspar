@@ -94,6 +94,8 @@ pub struct ConsentFlow {
     pub token_url: String,
     pub client_id: String,
     pub client_secret: sc_error::Secret<String>,
+    /// Empty when the request named none: the authorization request then has no
+    /// `scope` (Facebook Login for Business names a `config_id` in `params` instead).
     pub scope: String,
     /// Extra authorization parameters (`login_hint`, `prompt`, …).
     pub params: Vec<(String, String)>,
@@ -191,7 +193,11 @@ pub fn consent_flow(
     let authorization_url = provider_url(&text("authorization_url")?).map_err(refuse)?;
     let token_url = provider_url(&text("token_url")?).map_err(refuse)?;
     let client_id = text("client_id")?;
-    let scope = text("scope")?;
+    let scope = match request.get("scope") {
+        None | Some(Json::Null) => String::new(),
+        Some(Json::String(s)) => s.trim().to_owned(),
+        Some(_) => return Err(refuse("`scope` is text".into())),
+    };
     let client_secret = match request.get("client_secret") {
         None | Some(Json::Null) => String::new(),
         Some(Json::String(s)) => s.clone(),
@@ -415,5 +421,41 @@ mod tests {
         .unwrap();
         assert_eq!(store.set_token_field(), Some("access"));
         assert!(StoreRequest::parse(None).is_err());
+    }
+
+    /// Facebook Login for Business names a `config_id` instead of scopes, so a
+    /// request may leave `scope` out (or empty); it is still text when given.
+    #[test]
+    fn a_scope_is_optional_but_text() {
+        let begin = |scope: Option<Json>| {
+            let mut request = json!({
+                "authorization_url": "https://www.facebook.com/v23.0/dialog/oauth",
+                "token_url": "https://graph.facebook.com/v23.0/oauth/access_token",
+                "client_id": "app", "client_secret": "secret",
+                "params": { "config_id": "123" },
+                "store": { "table": "connections", "id": 1,
+                           "fields": { "access_token": "token" } },
+            });
+            if let Some(scope) = scope {
+                request["scope"] = scope;
+            }
+            consent_flow(
+                Asker::Module("meta".into()),
+                Some(&json!({ "id": 7 })),
+                &request,
+                |store| Ok(StoreRequest::parse(store)?.into_store(None)),
+            )
+        };
+        for none in [None, Some(Json::Null), Some(json!("")), Some(json!("  "))] {
+            let flow = begin(none.clone()).unwrap();
+            assert_eq!(flow.scope, "", "{none:?}");
+            assert_eq!(
+                flow.params,
+                vec![("config_id".to_owned(), "123".to_owned())]
+            );
+        }
+        assert_eq!(begin(Some(json!(" ads_read "))).unwrap().scope, "ads_read");
+        let refused = begin(Some(json!(["ads_read"]))).unwrap_err().to_string();
+        assert!(refused.contains("`scope` is text"), "{refused}");
     }
 }

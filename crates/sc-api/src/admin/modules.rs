@@ -148,6 +148,13 @@ pub(super) fn register(set: &mut EndpointSet) {
             // the permissions form are two saves rather than one form that has
             // to carry the other's fields to avoid clearing them.
             StructField::new("permissions", TypeSchema::optional(TypeSchema::json())),
+            // The answer to the module's own permission request (its
+            // `permission_request` in the listing): `approve` adds what it asked
+            // for to what it has, `reject` keeps what it has.
+            StructField::new(
+                "permission_request",
+                TypeSchema::optional(TypeSchema::text()),
+            ),
         ]))
         .output(module_schema())
         .mcp(
@@ -157,7 +164,8 @@ pub(super) fn register(set: &mut EndpointSet) {
                  current values, secrets as `••••••••`) and/or its `permissions` \
                  (`{ net, read, write, env }`, lists of what its worker may reach; \
                  `schema`, `{ create, edit, drop, prefix }`, the tables its actions may \
-                 change). \
+                 change). `permission_request` (`approve` or `reject`) answers what the \
+                 module asked for itself; approve only when the administrator said to. \
                  `id` is the module's id from `listModules`. Each part is changed only \
                  when sent, and `configuration` replaces the whole object: send every \
                  setting, with a secret left as `••••••••` to keep it. The module is \
@@ -223,6 +231,15 @@ fn module_schema() -> TypeSchema {
         // unless an admin granted something, and reported here so the tab can
         // say what a module can do as well as what it supplies.
         StructField::new("permissions", TypeSchema::json()),
+        // What the package's `feldspar-module.json` asks to be granted and no
+        // admin has answered yet: the set, and the same set in words.
+        StructField::new(
+            "permission_request",
+            TypeSchema::optional(TypeSchema::struct_of([
+                StructField::new("permissions", TypeSchema::json()),
+                StructField::new("sentences", TypeSchema::array(TypeSchema::text())),
+            ])),
+        ),
         // The module's own settings, from its `configuration_workflow` — the
         // same declaration a file store's backend sends, so the form is
         // generic.

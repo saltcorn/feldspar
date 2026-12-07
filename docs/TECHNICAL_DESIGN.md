@@ -15072,6 +15072,17 @@ rule; it is not a package granting itself one. It applies on a **first** install
 reinstall is how a bundled module is upgraded when a new release ships a newer copy, and an
 admin who has since narrowed what it may reach must not have that undone by an upgrade.
 
+**Any package may ask the same way** (`sc-module::permission_request`). An npm or local package
+may carry a `feldspar-module.json` too, and only its `permissions` key is read. There is no card
+to print it beside a button before the click, so the install grants nothing. It stores the
+request on the row (`attributes.requested_permissions`), and the Modules tab asks in a dialog,
+in the same words, with Approve and Reject. Approving adds the request to the grant
+(`ModulePermissions::union`). Rejecting keeps the grant. Either answer is remembered
+(`attributes.answered_permissions`), so a reinstall that asks the same thing is not asked again
+and cannot undo a narrowing, which is the rule above for bundled upgrades. A request the grant
+already covers is never asked. An upgrade that asks for *more*, a bundled one included, is asked
+again.
+
 `net: ["*"]` — **any host** — exists for this catalog's first member and for the shape it
 stands for. An RSS table's feed URL is typed into the *table's* settings, not the module's, so
 the hosts a feed reader connects to are not knowable when its permission is granted, and an
@@ -15297,7 +15308,8 @@ row. The request names the provider's addresses, client, scopes and extra parame
 `return_to` path, and `store: { table, id, fields: { access_token, refresh_token, expires_at },
 set }`. It is checked before anything is kept: the caller is a signed-in user, the addresses are
 `https` (or loopback), `params` does not set the request's own parameters, and the table is one
-the module declared, the token fields its declared **Secret** fields and `set` its declared fields.
+the module declared, the token fields its declared **Secret** fields and `set` its declared fields. `scope` may be left out (or empty), and the authorization request then carries none:
+Facebook Login for Business names a `config_id` in `params` instead.
 The answer is `{ url: "/_feldspar/oauth/consent/<id>" }`, which the application sends the browser
 to. The server then runs the browser's half on `sc_server::oauth`'s routes: the consent route
 refuses any session but the caller's, sets the binding cookie and redirects with PKCE; the

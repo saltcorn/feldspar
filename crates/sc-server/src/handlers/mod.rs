@@ -549,6 +549,15 @@ fn module_json(
         // Not redacted, and nothing here is a secret: a permission set is what
         // an admin granted, and the point of the screen is that it can be read.
         "permissions": Json::Object(module.permissions.to_json()),
+        // What the package's `feldspar-module.json` asks to be granted, while
+        // no admin has answered it (`sc_module::permission_request`): the tab
+        // shows it as a dialog to approve or reject. Null when nothing waits.
+        "permission_request": sc_module::permission_request::pending(module).map(|requested| {
+            json!({
+                "permissions": Json::Object(requested.to_json()),
+                "sentences": requested.sentences(),
+            })
+        }),
         "config_spec": spec_json(&loaded.config_spec, locale),
         "actions": actions,
         "functions": functions,

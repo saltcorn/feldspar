@@ -85,6 +85,7 @@ import { ViewEditor } from "./screens/ViewEditor";
 import { DbConnections } from "./screens/DbConnections";
 import { FileManager } from "./screens/FileManager";
 import { FileStores } from "./screens/FileStores";
+import { FileStoreSourceControl } from "./screens/FileStoreSourceControl";
 import { FileStoreForm } from "./screens/FileStoreForm";
 import { FirstUser } from "./screens/FirstUser";
 import { GraphqlExplorer } from "./screens/GraphqlExplorer";
@@ -1010,6 +1011,10 @@ function Screen({ route, user }: { route: string; user: CurrentUser }) {
   const storeEditMatch = path.match(/^\/file-stores\/([^/]+)\/edit$/);
   if (storeEditMatch) {
     return <FileStoreForm storeId={decodeURIComponent(storeEditMatch[1])} />;
+  }
+  const storeScmMatch = path.match(/^\/file-stores\/([^/]+)\/source-control$/);
+  if (storeScmMatch) {
+    return <FileStoreSourceControl storeId={decodeURIComponent(storeScmMatch[1])} />;
   }
   if (path.startsWith("/file-stores")) {
     return <FileStores />;

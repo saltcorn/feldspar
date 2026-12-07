@@ -75,6 +75,87 @@ Changes in reverse chronological order.
 - Code: `ui/admin/src/settingsSearch.ts` (the matching), `settingsPlaces`, `modulePlaces` and `SearchResults` in
   `screens/Settings.tsx`. Tests: `settingsSearch.test.ts`. Strings in all five languages.
 
+## OAuth consent flow: `scope` is optional
+
+`oauth.begin` (a module action's consent flow and application code's) no longer requires
+`scope`. Left out, `null` or empty, the authorization request carries no `scope` parameter at all,
+because a provider configured another way may refuse an empty one: Facebook Login for Business
+names a `config_id` (passed in `params`) instead of scopes, which the Meta ads module needs to let
+a customer connect their own ad accounts from the built app. A `scope` that is given must still be
+text. Requests that name a scope are unchanged.
+
+`sc_auth::consent::consent_flow` keeps `ConsentFlow::scope` as a `String`, empty for none, and
+`sc_server::oauth::authorization_address` leaves the parameter out when it is empty; sign-in
+providers always have scopes, so nothing changes for them. The editor's typings
+(`ui/admin/src/codeTypes.ts`) mark `scope` optional. Tests: `a_scope_is_optional_but_text`
+(sc-auth) and `an_empty_scope_is_not_sent` (sc-server).
+
+## File store list: an actions menu, a Source control screen, and "Initialise git"
+
+Each saved store's row in the file store list had four buttons. Now **Browse** and **Edit code**
+stay as buttons, and a `⋯` menu after them holds **Settings** (was Edit), **Source control**,
+any operation the backend offers for the menu, and **Remove**. A store from `--file-store` is
+unchanged.
+
+**Source control** is a new screen, `#/file-stores/<id>/source-control`
+(`FileStoreSourceControl.tsx`). It holds the operations card that was at the bottom of the
+settings form (for a git store, the status/stage/commit/pull/push panel), unchanged as
+`InstanceOperations`. The settings form no longer shows it and has a Source control button in its
+header instead; its title is now "File store settings". The list decides which stores get the
+screen from what the backend declares (it has instance operations other than menu ones;
+`fileStoreMenu.ts`), so the UI still names no backend.
+
+**Initialise git** is a new instance operation of the `local` backend (`OP_INIT_GIT`,
+`init_git`). It runs `git init` in the store's directory (a directory that is already a repository
+is adopted as it is) and rewrites the definition as a `git` store whose `directory` and
+`clone_path` are that directory, canonicalised. The files do not move. There is no remote. A
+`sync_contents` of `include` is dropped, because a git store refuses it. A missing directory is an
+error, and the store stays local. Operations have a new `menu` flag (`Operation::menu`, returned by
+`listFileStoreBackends`) that puts an input-free instance operation in the list's menu, and this is
+the only one that sets it. The local backend's operation runner is now async.
+
+The remote is set in the git store's settings: the clone operation that runs on every save now
+also calls `GitRepo::sync_origin`, which adds `origin` from the `url` setting or repoints it when
+it differs. A blank URL leaves the remote alone. **Behaviour change for existing git stores:** a
+store whose `url` setting was edited after it was cloned gets `origin` repointed to it on its next
+save. Before, the edit was ignored. Nothing is migrated.
+
+Tests: `fileStoreMenu.test.ts`; in `sc-files/tests/git_store.rs`, a local store becomes a git store
+in place, keeps its files, gets no remote, then gets `origin` from a URL and is repointed only when
+the URL changes, and a missing directory is refused; in `sc-server/tests/git_store_api.rs`, the
+same through the API, including the `menu` flag and saving a URL through `PUT`.
+
+## Modules ask for their permissions, and the admin approves or rejects
+
+A module that needs a host could not say so: an npm or local install got the closed permission set,
+and the admin had to find each host from a denial and type it into the module's card. A bundled
+module's `feldspar-module.json` already said what it needed, but the same file in any other package
+was ignored. So installing `@saltcorn/feldspar-meta-ads` and `@saltcorn/feldspar-marketing` meant
+granting their hosts by hand.
+
+Now the `permissions` key of a package's `feldspar-module.json` is read on install as a **request**
+(`sc_module::permission_request`). It grants nothing by itself. It is stored on the row
+(`attributes.requested_permissions`), returned on the module as `permission_request` (the set and
+its sentences), and the Modules tab opens a dialog listing it, with a second line when it asks for
+any host, and **Approve** / **Reject** buttons. Approving adds the request to what the module has
+(`ModulePermissions::union`). Rejecting keeps what it has. Either answer is remembered
+(`attributes.answered_permissions`), so reinstalling the same package does not ask again and does
+not undo a grant the admin narrowed since. An upgrade that asks for more than it has asks again. A
+request the grant already covers (`ModulePermissions::covers`) is never asked. A dismissed dialog
+leaves a Review button on the module's card. A bundled module's first install is unchanged (granted
+by the card), and a later upgrade whose catalog entry asks for more now asks too.
+`updateModule` takes `permission_request: "approve" | "reject"`. `feldspar module install`
+reports a waiting request. Python modules are never asked, because there is nothing to grant into.
+A manifest whose `permissions` cannot be read is logged, and the module installs closed. Nothing is
+migrated: both new keys are in the row's existing `attributes`.
+
+`feldspar-marketing`'s manifest now asks for `net: ["*"]`, since each property's address is chosen
+after install, and its README says so.
+
+Tests: `permission_request::tests` in `sc-module` (reading the manifest, approve, reject, an
+answered request not asked again, a wider one asked); `a_modules_own_permission_request_is_granted_only_when_approved`
+in `sc-server`'s `modules_api`; "a module's own permission request" in `ui/admin/src/modules.test.ts`.
+
 ## IDE: Prettier stays the only formatter when the language server runs
 
 `typescript-language-server` advertises document, range and on-type formatting. VS Code does not

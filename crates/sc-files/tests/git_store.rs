@@ -1051,3 +1051,102 @@ async fn a_git_store_streams_appends_and_joins() {
     assert!(status.contains("uploads/joined.txt"), "{status}");
     assert!(!status.contains("joining"), "no temporary left: {status}");
 }
+
+/// "Initialise git" on a local store: the directory becomes a repository in
+/// place, the definition becomes a git store adopting it with no remote, and a
+/// URL set afterwards becomes `origin` the next time the store is saved (the
+/// save runs the clone operation, which is a no-op on an existing working copy
+/// apart from this).
+#[tokio::test]
+async fn initialising_git_turns_a_local_store_into_a_git_store_in_place() {
+    let dir = temp_dir("init-git");
+    std::fs::write(dir.join("index.html"), "<h1>hi</h1>").unwrap();
+    let mut def = FileStoreDef::local("site", dir.to_string_lossy().into_owned())
+        .with_sync_contents(sc_files::SyncContents::Include);
+
+    let outcome = run_backend_operation(&mut def, sc_files::OP_INIT_GIT, &Attrs::new())
+        .await
+        .unwrap();
+    assert!(
+        outcome.output.contains("now a git store"),
+        "{}",
+        outcome.output
+    );
+    assert!(dir.join(".git").is_dir());
+
+    // A git store whose working copy is the same directory, still holding the
+    // same files, with the attributes it had.
+    assert_eq!(def.backend, GIT_BACKEND);
+    let canonical = dir.canonicalize().unwrap();
+    assert_eq!(def.setting(CFG_DIR), Some(&*canonical.to_string_lossy()));
+    assert_eq!(clone_path(&def).unwrap(), canonical);
+    // `include` is refused for a git store, whose files travel by URL and
+    // commit, so it falls back to the default.
+    assert_eq!(def.sync_contents().unwrap(), sc_files::SyncContents::Auto);
+    validate_file_store_config(&def).unwrap();
+    let store = connect_from_def(&def).unwrap();
+    assert!(store.is_git_repo());
+    assert_eq!(
+        &store
+            .read(&StorePath::from_static("index.html"))
+            .await
+            .unwrap()[..],
+        b"<h1>hi</h1>"
+    );
+    // Local only: no remote yet.
+    assert_eq!(git(&dir, &["remote"]), "");
+
+    // Initialising again adopts the repository rather than failing.
+    let mut again = FileStoreDef::local("site", dir.to_string_lossy().into_owned());
+    let outcome = run_backend_operation(&mut again, sc_files::OP_INIT_GIT, &Attrs::new())
+        .await
+        .unwrap();
+    assert!(
+        outcome.output.contains("already a git repository"),
+        "{}",
+        outcome.output
+    );
+
+    // The admin sets a remote in the settings and saves: the save's clone
+    // operation points `origin` at it, and a later change repoints it.
+    let origin = origin_with_a_commit("init-git-remote");
+    def.config.insert(
+        sc_files::CFG_URL.to_owned(),
+        serde_json::Value::String(origin.to_string_lossy().into_owned()),
+    );
+    let outcome = run_backend_operation(&mut def, sc_files::OP_CLONE, &Attrs::new())
+        .await
+        .unwrap();
+    assert!(
+        outcome.output.contains("Set the remote `origin`"),
+        "{}",
+        outcome.output
+    );
+    assert_eq!(
+        git(&dir, &["remote", "get-url", "origin"]),
+        origin.to_string_lossy()
+    );
+    // Unchanged URL: nothing to say.
+    let outcome = run_backend_operation(&mut def, sc_files::OP_CLONE, &Attrs::new())
+        .await
+        .unwrap();
+    assert!(
+        !outcome.output.contains("Set the remote"),
+        "{}",
+        outcome.output
+    );
+}
+
+/// A local store whose directory is gone cannot become a repository.
+#[tokio::test]
+async fn initialising_git_needs_the_directory() {
+    let dir = temp_dir("init-git-missing").join("not-here");
+    let mut def = FileStoreDef::local("gone", dir.to_string_lossy().into_owned());
+    assert!(
+        run_backend_operation(&mut def, sc_files::OP_INIT_GIT, &Attrs::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(def.backend, sc_files::LOCAL_BACKEND);
+    assert!(!dir.exists());
+}

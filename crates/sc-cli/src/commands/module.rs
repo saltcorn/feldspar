@@ -270,6 +270,15 @@ pub(crate) fn module_report(
             false => sentences.join("; "),
         }
     );
+    // What the package asks for itself and nobody has answered: granted only
+    // by an admin, on the Modules tab's dialog or with `module grant`.
+    if let Some(requested) = sc_module::permission_request::pending(&loaded.module) {
+        eprintln!(
+            "feldspar: `{name}` asks for permissions it has not been granted ({}); approve them \
+             on the Modules tab, or grant each with `feldspar module grant`",
+            requested.sentences().join("; ")
+        );
+    }
     for issue in &loaded.issues {
         eprintln!("feldspar: `{name}`: {issue}");
     }

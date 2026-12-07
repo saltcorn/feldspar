@@ -571,7 +571,8 @@ run: async ({ payload, user, oauth }) => {
 }
 ```
 
-The token fields must be `secret: true`. Only the user whose call began the flow can finish it,
+The token fields must be `secret: true`. `scope` may be left out for a provider configured another
+way (Facebook Login for Business takes a `config_id` in `params`); no `scope` is then sent. Only the user whose call began the flow can finish it,
 in the browser that started it; the browser comes back to `return_to`, with `oauth_error=…` in
 the query when something failed. The provider's redirect address is the server's one OAuth
 callback, `https://<admin host>/_feldspar/oauth/callback`. Renewing the token later is the

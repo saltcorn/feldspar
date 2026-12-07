@@ -1687,6 +1687,13 @@ Decisions (from the design discussion):
 - [x] **AL1.1** Send password email: pick an application; initial or forgotten; built-in page.
 - [x] **AL1.2** Create impersonation link: pick an application; 5 minutes, once; off by default.
 
+## MP1 — Modules ask for their permissions (user request)
+
+- [x] **MP1.1** A package's own `feldspar-module.json` `permissions` (npm and local installs, and a
+  bundled upgrade that asks for more) is stored as a request, granted nothing by itself, and
+  answered on the Modules tab's dialog with Approve or Reject; an answered request is not asked
+  again by a reinstall.
+
 ## MK1 — The marketing link for paid ads and landing pages (MARKETING_APP_PROPOSAL §11)
 
 The marketing application (MARKETING_APP_PROPOSAL.md, kept outside the repo) promotes many

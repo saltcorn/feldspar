@@ -546,6 +546,26 @@ export function modulePermissions(module: Module): ModulePermissionSet {
   return permissionSet(module.permissions);
 }
 
+/** What a module asks to be granted by its own `feldspar-module.json`, while
+ * no admin has answered: the sentences the dialog lists, and whether it asks
+ * for any host — the one request worth a second line, because the host it
+ * will reach is chosen after it is granted. `null` when nothing waits.
+ *
+ * Nothing is granted by the request; Approve adds it to what the module has,
+ * Reject keeps what it has, and either way it is not asked again until the
+ * package asks for something new. */
+export function permissionRequest(
+  module: Module,
+): { sentences: string[]; anyHost: boolean } | null {
+  const request = module.permission_request;
+  if (!request || module.language !== "javascript") return null;
+  const set = permissionSet(request.permissions);
+  return {
+    sentences: request.sentences.length > 0 ? request.sentences : [permissionSummary(set)],
+    anyHost: anyHost(set),
+  };
+}
+
 /** One permission set out of the opaque JSON the wire carries it as.
  *
  * Shared by an installed module's granted set and a bundled entry's requested

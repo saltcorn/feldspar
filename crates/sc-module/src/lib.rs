@@ -88,6 +88,7 @@ pub mod module;
 pub mod modules;
 pub mod page_scripts;
 pub mod paths;
+pub mod permission_request;
 pub mod permissions;
 pub mod reads;
 pub mod roles;

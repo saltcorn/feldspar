@@ -2251,5 +2251,11 @@
   "A screen a module adds for this application.": "Una pantalla que un módulo añade para esta aplicación.",
   "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "Lo que puede hacer con esta aplicación: abrirla, editar su código, compilarla y las pantallas que los módulos añaden para ella.",
   "Search application settings": "Buscar en la configuración de la aplicación",
-  "Other tabs": "Otras pestañas"
+  "Other tabs": "Otras pestañas",
+  "File store settings": "Configuración del almacén de archivos",
+  "More actions for {name}": "Más acciones para {name}",
+  "Could not run {op}.": "No se pudo ejecutar {op}.",
+  "This store has no source control.": "Este almacén no tiene control de versiones.",
+  "Could not load the file store.": "No se pudo cargar el almacén de archivos.",
+  "That file store no longer exists.": "Ese almacén de archivos ya no existe."
 }

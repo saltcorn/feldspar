@@ -8,7 +8,7 @@ docs/TECHNICAL_DESIGN.md - a technical design document outlining the implementat
 TODO.md - a plan with to-do items
 CHANGELOG - a list of changes in reverse chronological order
 
-Standard working mode:
+Working mode for working with TODO files:
 
 1. Pick the most recent unfinished item on the todo list. You can grep for [ ] and [~]
 2. Mark the item as in progess if it is not already do
@@ -18,6 +18,8 @@ Standard working mode:
 6. Describe what you did in the changelog
 7. Mark the item as complete
 8. Do not commit to git. A human will review the work and commit.
+
+But sometimes you work without a TODO file and implement features directly, especially for smaller requests. 
 
 ## Tests: tear the catalog down
 

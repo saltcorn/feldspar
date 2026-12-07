@@ -671,6 +671,73 @@ impl GitRepo {
         Ok(())
     }
 
+    /// Make the directory a repository of its own: `git init` in a directory
+    /// that already exists and holds the files, with no remote. A directory that
+    /// already holds a repository is left as it is — adopting it is the answer,
+    /// not re-initialising over it.
+    ///
+    /// What turns a `local` store into a `git` one
+    /// ([`OP_INIT_GIT`](crate::local::OP_INIT_GIT)). The directory must exist:
+    /// a store whose disk has gone is repaired by repointing it, not by
+    /// conjuring an empty repository where its files used to be.
+    pub async fn init_local(&self) -> Result<GitOutput> {
+        if self.is_cloned() {
+            return Ok(GitOutput {
+                success: true,
+                output: format!("{} is already a git repository", self.root.display()),
+            });
+        }
+        if !self.root.is_dir() {
+            return Err(Error::invalid(format!(
+                "{} is not a directory; the store must be connected before it can become a \
+                 git repository",
+                self.root.display()
+            )));
+        }
+        let mut init = Git::without_repository(&self.root, &git_authority(), LOCAL_GIT);
+        init.args(["init", "-q"]).operand(Operand::path(&self.root));
+        let out = self.run(init).await?;
+        if !out.success {
+            return Err(Error::invalid(format!("git init failed: {}", out.output)));
+        }
+        Ok(GitOutput {
+            success: true,
+            output: format!("Initialised a git repository in {}", self.root.display()),
+        })
+    }
+
+    /// Point `origin` at the configured URL, adding the remote when the working
+    /// copy has none. Returns whether anything changed.
+    ///
+    /// A clone already has `origin` at the URL it was cloned from, so for the
+    /// ordinary store this changes nothing. It is for the two that differ: a
+    /// repository that began as `git init` in a local store
+    /// ([`init_local`](Self::init_local)), which has no remote until the admin
+    /// names one in the settings, and a store whose URL was edited since it was
+    /// cloned, where the setting is what the admin now means. No URL leaves the
+    /// remote alone — an adopted checkout keeps the one it already had.
+    pub async fn sync_origin(&self) -> Result<bool> {
+        let Some(url) = &self.url else {
+            return Ok(false);
+        };
+        if !self.is_cloned() {
+            return Ok(false);
+        }
+        let current = self.run_args(&["remote", "get-url", "origin"]).await?;
+        if current.success && current.output.trim() == url.as_str() {
+            return Ok(false);
+        }
+        let mut set = self.git(LOCAL_GIT);
+        if current.success {
+            set.args(["remote", "set-url", "origin"]);
+        } else {
+            set.args(["remote", "add", "origin"]);
+        }
+        set.positional(Operand::new(url.as_str())?);
+        self.checked(set, "remote").await?;
+        Ok(true)
+    }
+
     /// Fetch every branch of `origin`, forcing the remote-tracking refs to
     /// wherever the remote has them now (a force-push included) and dropping
     /// those of deleted branches.
@@ -2070,8 +2137,19 @@ pub(crate) async fn run_git_operation(
             // abandon this working copy.
             record_clone_path(def, repo.root());
             let out = repo.ensure_cloned().await?;
+            // The clone runs on every save, so this is where an edited URL
+            // reaches the working copy — and where a repository that began as
+            // `git init` in a local store gets its first remote.
+            let remote = if repo.sync_origin().await? {
+                format!(
+                    "\n\nSet the remote `origin` to {}.",
+                    repo.url().unwrap_or("")
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "{}\n\n{}",
+                "{}{remote}\n\n{}",
                 out.output,
                 describe(&repo.status().await?, &repo)
             )

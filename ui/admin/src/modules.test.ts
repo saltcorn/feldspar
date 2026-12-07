@@ -62,6 +62,7 @@ import {
   parsePermissionText,
   permissionProblem,
   permissionProblems,
+  permissionRequest,
   permissionSummary,
   permissionText,
   schemaGrant,
@@ -747,5 +748,42 @@ describe("a module's services (TODO-imap M5.2)", () => {
     expect(suppliedSummary(running)).toBe("1 action and 1 service");
     const failing = module_({ services: [service({ state: "restarting" })] });
     expect(moduleStatus(failing)).toEqual({ label: "A service is not running", tone: "yellow" });
+  });
+});
+
+describe("a module's own permission request", () => {
+  it("is nothing when the module asks for nothing it lacks", () => {
+    expect(permissionRequest(module_())).toBeNull();
+    expect(permissionRequest(module_({ permission_request: null }))).toBeNull();
+  });
+
+  it("lists the server's sentences and says when any host is asked for", () => {
+    const request = permissionRequest(
+      module_({
+        permission_request: {
+          permissions: { net: ["*"], apps: ["build"] },
+          sentences: ["may connect to any host", "may read, change and build applications' projects"],
+        },
+      }),
+    );
+    expect(request).toEqual({
+      sentences: ["may connect to any host", "may read, change and build applications' projects"],
+      anyHost: true,
+    });
+    expect(
+      permissionRequest(
+        module_({
+          permission_request: { permissions: { net: ["graph.facebook.com"] }, sentences: [] },
+        }),
+      ),
+    ).toEqual({ sentences: ["Reaches only these: connects to graph.facebook.com."], anyHost: false });
+  });
+
+  it("is never asked of a Python module, which has nothing to grant into", () => {
+    expect(
+      permissionRequest(
+        pythonModule({ permission_request: { permissions: { net: ["*"] }, sentences: ["x"] } }),
+      ),
+    ).toBeNull();
   });
 });

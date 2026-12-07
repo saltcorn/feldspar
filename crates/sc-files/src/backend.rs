@@ -223,7 +223,7 @@ pub async fn run_backend_operation(
     validate_attrs(&spec.input_spec, input)?;
 
     match def.backend.as_str() {
-        LOCAL_BACKEND => crate::local::run_local_operation(def, operation, input),
+        LOCAL_BACKEND => crate::local::run_local_operation(def, operation, input).await,
         GIT_BACKEND => crate::git::run_git_operation(def, operation, input).await,
         // Unreachable: `backend_operations` above returned a spec, so the
         // backend both exists and declares this operation.
@@ -682,16 +682,17 @@ mod tests {
 
     #[test]
     fn a_backends_operations_are_declared_like_its_settings() {
-        // The `local` backend has one, and it configures rather than acts:
-        // there is nothing to do to a directory that reading and writing files
-        // does not already cover, but an admin still has to be told where a
-        // store may sensibly live.
+        // The `local` backend has two: one that configures (an admin still has
+        // to be told where a store may sensibly live), and one that turns the
+        // saved store into a git store, offered in the store list's menu.
         let local = backend_operations(LOCAL_BACKEND).unwrap();
         assert_eq!(
             local.iter().map(|op| op.name.as_str()).collect::<Vec<_>>(),
-            [crate::local::OP_SUGGEST_DIR]
+            [crate::local::OP_SUGGEST_DIR, crate::local::OP_INIT_GIT]
         );
         assert_eq!(local[0].scope, sc_types::OperationScope::Configure);
+        assert_eq!(local[1].scope, sc_types::OperationScope::Instance);
+        assert!(local[1].menu && local[1].input_spec.is_empty());
 
         let ops = backend_operations(GIT_BACKEND).unwrap();
         let names: Vec<&str> = ops.iter().map(|op| op.name.as_str()).collect();

@@ -2329,5 +2329,11 @@
   "A screen a module adds for this application.": "شاشة تضيفها وحدة لهذا التطبيق.",
   "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "ما يمكنك فعله بهذا التطبيق: فتحه، وتحرير شيفرته، وبناؤه، والشاشات التي تضيفها الوحدات له.",
   "Search application settings": "البحث في إعدادات التطبيق",
-  "Other tabs": "علامات تبويب أخرى"
+  "Other tabs": "علامات تبويب أخرى",
+  "File store settings": "إعدادات مخزن الملفات",
+  "More actions for {name}": "مزيد من الإجراءات لـ {name}",
+  "Could not run {op}.": "تعذّر تشغيل {op}.",
+  "This store has no source control.": "لا يحتوي هذا المخزن على إدارة الإصدارات.",
+  "Could not load the file store.": "تعذّر تحميل مخزن الملفات.",
+  "That file store no longer exists.": "لم يعد مخزن الملفات هذا موجودًا."
 }

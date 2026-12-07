@@ -230,5 +230,7 @@ fn operation_schema() -> TypeSchema {
         StructField::new("input_spec", TypeSchema::array(form_field_schema())),
         StructField::new("on_create", TypeSchema::bool()),
         StructField::new("automatic", TypeSchema::bool()),
+        // Offered in the store list's per-row actions menu too.
+        StructField::new("menu", TypeSchema::bool()),
     ])
 }

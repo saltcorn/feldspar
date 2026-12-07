@@ -75,7 +75,7 @@ pub use git::{
     TreeFile, clone_path, derive_https_url, generate_deploy_key, generate_deploy_key_in,
     parse_change, record_clone_path,
 };
-pub use local::{LocalFileStore, OP_SUGGEST_DIR};
+pub use local::{LocalFileStore, OP_INIT_GIT, OP_SUGGEST_DIR};
 pub use paths::{DATA_DIR_ENV, data_dir, path_safe, suggest_local_dir};
 pub use reference::{free_path, mime_allowed, mime_for_path, validate_file_path};
 pub use search::{

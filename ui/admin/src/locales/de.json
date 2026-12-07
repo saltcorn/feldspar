@@ -2225,5 +2225,11 @@
   "A screen a module adds for this application.": "Eine Seite, die ein Modul für diese Anwendung hinzufügt.",
   "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "Was Sie mit dieser Anwendung tun können: sie öffnen, ihren Code bearbeiten, sie bauen, und die Seiten, die Module für sie hinzufügen.",
   "Search application settings": "Anwendungseinstellungen durchsuchen",
-  "Other tabs": "Andere Tabs"
+  "Other tabs": "Andere Tabs",
+  "File store settings": "Dateispeicher-Einstellungen",
+  "More actions for {name}": "Weitere Aktionen für {name}",
+  "Could not run {op}.": "{op} konnte nicht ausgeführt werden.",
+  "This store has no source control.": "Dieser Speicher hat keine Versionsverwaltung.",
+  "Could not load the file store.": "Der Dateispeicher konnte nicht geladen werden.",
+  "That file store no longer exists.": "Dieser Dateispeicher existiert nicht mehr."
 }

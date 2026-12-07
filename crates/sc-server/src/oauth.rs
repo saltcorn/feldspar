@@ -244,11 +244,17 @@ fn authorization_address(
         ("response_type", "code"),
         ("client_id", request.client_id),
         ("redirect_uri", redirect_uri),
-        ("scope", request.scope),
+    ];
+    // No scope is no parameter: a provider configured another way (Facebook
+    // Login for Business's `config_id`) may refuse an empty one.
+    if !request.scope.is_empty() {
+        pairs.push(("scope", request.scope));
+    }
+    pairs.extend([
         ("state", state),
         ("code_challenge", challenge),
         ("code_challenge_method", "S256"),
-    ];
+    ]);
     pairs.extend(request.extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     format!("{}{sep}{}", request.url, form(&pairs))
 }
@@ -1165,6 +1171,32 @@ mod tests {
             assert_eq!(email_vouched_for(&info, false), verified, "{info}");
             assert_eq!(email_vouched_for(&info, true), verified, "{info}");
         }
+    }
+
+    #[test]
+    fn an_empty_scope_is_not_sent() {
+        let address = |scope: &str| {
+            authorization_address(
+                &Authorization {
+                    url: "https://www.facebook.com/v23.0/dialog/oauth",
+                    client_id: "app",
+                    scope,
+                    extra: &[("config_id".to_owned(), "123".to_owned())],
+                },
+                "https://admin.example/_feldspar/oauth/callback",
+                "st",
+                "ch",
+            )
+        };
+        let without = address("");
+        assert!(!without.contains("scope"), "{without}");
+        assert!(without.contains("&config_id=123"), "{without}");
+        assert!(
+            without.contains("&state=st&code_challenge=ch&code_challenge_method=S256"),
+            "{without}"
+        );
+        let with = address("openid email");
+        assert!(with.contains("&scope=openid%20email&state=st"), "{with}");
     }
 
     #[test]
