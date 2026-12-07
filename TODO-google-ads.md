@@ -1,0 +1,526 @@
+# Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
+
+**Status: not started. GA0 (what access Google gives a new project) comes first and may change the rest.**
+
+A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
+(`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
+connects the agency's Google Ads manager account and its clients' accounts under it, keeps a history
+of their campaigns and what they cost, builds new campaigns and ads as drafts that a person approves
+before anything is spent, watches what runs and says what needs attention, and gives each client a
+portal showing their own results. Ads send their visitors to landing pages on other Feldspar instances
+(properties), whose visits and sales come back over the marketing link, so cost and result can be put
+side by side.
+
+The campaign types are **Search** (responsive search ads on Google's results, with keywords) and
+**Display** (responsive display ads: the banners Google makes from pictures, logos and text, on the
+Google Display Network's sites and apps), then **Performance Max** and **Demand Gen**, which use the
+same pictures and text across Search, Display, YouTube, Discover and Gmail. The requirements are
+`~/MARKETING_APP_PROPOSAL.md` §10 (and §9, the shape every ads module shares); this plan follows them
+except where a decision below says otherwise.
+
+It is developed on the `google-ads` branch as a bundled module in `plugins/google-ads`, and **moved to
+its own repository before anything is merged** (GA18), as Meta ads was. It is not meant to stay a
+bundled module. Nothing from the branch is released. Core changes it turns out to need are made in
+separate commits on a `google-ads-core` branch, with their own CHANGELOG entries and tests, so they
+can be merged without the module; the aim is none. (Meta ads' two core changes, a part of a module
+file and the anchored relation for the portal's read rules, are on `main` already.)
+
+It replaces nothing in Visits: conversions still reach Google through Visits' Data Manager
+destination (WA5). This module never uploads a conversion (TODO-web-analytics decision 6a).
+
+Legend: `[ ]` todo · `[~]` in progress · `[x]` done. *Unchecked* marks a fact about Google that must
+be checked against Google's documentation when its milestone starts, and the finding written here.
+
+---
+
+## The shape
+
+- **The module**, `plugins/google-ads` (`@saltcorn/feldspar-google-ads`, card title "Google ads").
+  Tables are `ga_*`. A JavaScript module on the module worker, using only the public module API:
+  declared tables (§15.1b), services (§15.1c), file fields (§15.1d), `reads` of the marketing
+  module's tables, agent skills (§15.1h), admin screens (§15.1l) and `apps` (§15.1j). No import from
+  this repository or from Meta ads, so moving it out is a copy. Code that Meta ads already has and
+  this module needs too (the change log, alerts, the outside-text marking, the portal's scaffold,
+  image probing) is **copied** and adapted, not shared: modules do not depend on each other.
+- **Clients and connections.** A client is one of the agency's customers. A connection is one set of
+  Google credentials that reaches the agency's manager account (MCC). Each client has its Google Ads
+  customer accounts (linked under the manager) and their conversion actions.
+- **A mirror.** A service keeps campaigns, budgets, bidding strategies, ad groups, ads, asset groups,
+  assets, keywords and negatives of every connected account in tables, and their performance by day,
+  for longer than Google keeps it, with search terms and Google's own change history.
+- **A media library.** Pictures and logos in a file store, uploaded to an account as image assets when
+  an ad uses them; films are YouTube videos named by id.
+- **Launches.** A campaign, its ad groups (or asset groups), its ads, keywords and assets are first a
+  draft in the module's tables. A person approves it; it is created at Google **paused**; a person (or
+  a schedule they set) turns it on. Every write to Google is in a log.
+- **Guidance.** Rules over the mirror and the results raise alerts: budget-limited campaigns that
+  convert well, impression share lost to rank, low quality keywords, disapproved ads, clicks with no
+  conversions, auto-tagging off, search terms worth adding or excluding, auto-applied
+  recommendations, credentials about to end.
+- **The client portal**, an application on the marketing instance whose users are the clients'
+  people, each seeing only their own client's rows.
+
+## Decisions this plan makes (please confirm or overrule)
+
+1. **A new module, written for Feldspar.** v1's Google Ads plugin (named in TODO-web-analytics
+   decision 6a) is looked at in GA2 for anything worth carrying over (no copy of it is on this
+   machine); its table provider and configuration are not, for the reasons in TODO-meta-ads.
+2. **Package name `@saltcorn/feldspar-google-ads` from the first commit.** Meta ads was renamed when
+   it moved out (`@feldspar` is not an npm scope we have), which meant uninstalling the bundled copy
+   and entering its settings again (MA13.2). With the final name from the start, the npm package
+   can be installed over a scratch instance's bundled copy as an upgrade, and GA18.2 checks that the
+   settings survive.
+3. **Search and Display come before Performance Max** (the proposal had Display "later", §10.2):
+   Search ads and banner ads are what was asked for. Order: Search (GA8), Display (GA9), Performance
+   Max and Demand Gen (GA10). Video (YouTube in-stream) campaigns are later. **App campaigns are
+   refused**: every ad goes to a landing page, as in MA6.1. Shopping and Performance Max with a
+   Merchant Center feed are later.
+4. **The agency brings its own Google credentials**: a Google Cloud project, the Google Ads API
+   enabled, an OAuth client or a service account (GA0 decides which), the agency's manager account,
+   and whatever replaced the developer token (GA0). They are separate from Visits' Data Manager
+   service account: the `adwords` scope can spend money, and Visits' credentials must not (decision
+   6a). The card says so.
+5. **Nothing spends money without a person.** Everything is created `PAUSED`. Approving a launch and
+   turning it on are separate steps, each by a named user. Budgets above a client's limits are refused
+   by the module, before Google is called. A policy exemption request is a person's step, with the
+   reason typed by that person, never by an agent.
+6. **Approval is a permission, not only `role_id` 1** (proposal §3, §9.3.2, §10.7). Approving and
+   turning on are for admins, and also for the users of roles the settings name (a *spend approver*
+   role), so the marketing application's lead can approve without being an instance admin. Meta ads
+   does not do this yet; this module does it from the start, and Meta ads can follow.
+7. **Spend and results are joined by ids and day, outside the module's code.** The module reads the
+   marketing module's `mk_results`, `mk_param_results`, `mk_briefs` and `mk_properties` through
+   `reads` (named in its settings), read-only. Search and Display join on the ad
+   (`utm_content={creative}`) and the ad group (`utm_term={adgroupid}`); Performance Max, which has
+   no ad, on the asset group from `mk_param_results` (GA7.3).
+8. **The daily table has the common shape from the start** (proposal §9.1, P8): `ga_daily` has the
+   columns every ads module shares (`platform` = `google`, `group_id` for the ad group or asset
+   group, …) plus Google's own (network, keyword), so the marketing application reads Meta's and
+   Google's as one dataset. The module's portal shows Google only; showing both together is the
+   marketing application's, since modules do not call each other.
+9. **Days are the account's days.** Google reports by day in the account's time zone; `mk_results`
+   counts by UTC day. As Meta ads decision 6: rows keep Google's day, the time zone is stored with
+   them, and cost per conversion is shown over a week or more.
+10. **Ads are tagged for Visits.** Auto-tagging must be on (Visits needs the `gclid` to send
+    conversions), and every campaign has WA7.3's final URL suffix
+    (`utm_source=google&utm_medium=cpc&utm_id={campaignid}&utm_content={creative}&utm_term={adgroupid}`).
+    A launch without them is refused; an account-level tracking template is checked for conflicts.
+11. **The module reads conversion actions; it never sends conversions.** It checks that the actions
+    Visits sends to exist, are of the import-from-clicks kind, are primary where a campaign bids on
+    them, and received conversions recently, and says so per campaign.
+12. **The module's agent skills draft; they never publish.** An agent can write headlines and
+    descriptions, propose keywords and negatives, and fill a draft. Approving, publishing, turning on
+    and changing budgets are tools only an admin's console run has, and approval and policy
+    exemptions are never tools.
+13. **Google's recommendations are shown, never applied.** An account with auto-applied
+    recommendations on raises an alert, because it changes campaigns without a person here. The
+    module does not change that setting; a person does.
+14. **One Google Ads API version, pinned in one place**, with its end date in a comment and the
+    README. Google releases a major version about every few months and keeps each for about a year
+    (*unchecked*), so the README says how to move to the next one, and a guidance alert warns when the
+    pinned version is within three months of its end.
+
+## Ground rules
+
+- **No test calls Google.** The API base URL and the OAuth token URL are settings; the tests point
+  them at a fake Google Ads server (`test/fake-google-ads.mjs`) that checks request shapes (GAQL,
+  mutate bodies, headers) and plays back recorded answers. Checking a draft against real Google uses
+  `validateOnly: true`, which creates nothing; that is a button, and a hand check, not a test.
+- Tests are the module's own, `node --test test/*.test.mjs`, so they move with it. A Rust test is
+  added only for a core change, and registers its catalog teardown (CLAUDE.md).
+- No migration and no change to core tables. Both databases (the module's tables are created by
+  `sc-module::tables` on Postgres and SQLite).
+- The OAuth client secret, refresh tokens, a service account's key and the developer token are
+  `secret: true` fields. They are never logged, never in an error, and never in an agent's context.
+- Money as Google gives it: **micros** (millionths of the currency unit) as integers, each row with its
+  currency. Never added across currencies.
+- Every mutate sent to Google is a row in `ga_changes` before it is sent and updated after, so a crash
+  in the middle leaves a record of what may have been created. A partly failed mutate
+  (`partialFailure`) records each operation's outcome on its own row.
+- Limits are Google's quota per developer token (operations a day, by access level) and its
+  `RESOURCE_EXHAUSTED` answers (*unchecked*: how the retry delay is given). Operations are counted
+  per day in the module, shared by every service, and the services slow down before the quota is
+  used, not after.
+- The module's network permission names only Google's hosts (`googleads.googleapis.com`,
+  `oauth2.googleapis.com`, and the hosts preview images and YouTube thumbnails come from; checked in
+  GA2).
+- Each milestone ends runnable, with tests, a CHANGELOG entry and the README updated.
+- The README never names milestone numbers: it moves out (GA18) and this file stays behind.
+
+---
+
+# GA0 — Access: first find out what is possible
+
+Research and hand checks only; no code. The findings are written here, and the decisions above are
+changed if they need to be. **If campaign management through the Google Ads API is not open to a new
+project, stop here** and agree a new plan before GA1.
+
+- [ ] GA0.1 Developer tokens. TODO-web-analytics decision 5 records that Google ended developer
+  tokens on 9 September 2026 and closed `UploadClickConversions` to new projects. Find out what
+  replaced the developer token for the Google Ads API (campaign management, reporting, Keyword
+  Planner), what access level a new project gets (test, basic, standard), what each allows (daily
+  operations, accounts not under the token's manager, Keyword Planner), and what review is needed and
+  how long it takes.
+- [ ] GA0.2 Authentication: an OAuth user (a person of the agency, refresh token) or a service account
+  (added as a user of the manager account, no consent screen). Which works against a manager account
+  and its clients, which needs app verification for the `adwords` scope, and how long refresh tokens
+  last for an unverified or "testing" app. The module prefers whichever needs no person to sign in
+  again.
+- [ ] GA0.3 Which API surface: the REST interface (`googleads.googleapis.com/vNN/customers/…`,
+  `googleAds:searchStream`, `…:mutate`) is what a JavaScript module without gRPC can use. Check that
+  every service this plan needs has a REST form: GAQL search, mutates with `validateOnly` and
+  `partialFailure`, the batch job service, `listAccessibleCustomers`, Keyword Planner, change events,
+  recommendations, policy exemptions.
+- [ ] GA0.4 A test account: Google's test manager accounts (no serving, no spend) as the place for
+  every hand check in this plan. Make one, with a client test account under it.
+- [ ] GA0.5 The newest API version and its end date, for decision 14.
+- [ ] GA0.6 Write the findings into this file (decisions 4 and 14, GA2, the ground rules), and into
+  `~/MARKETING_APP_PROPOSAL.md` §10.0, which asks this question.
+
+# GA1 — The module, empty
+
+- [ ] GA1.1 `plugins/google-ads` with `package.json` (`@saltcorn/feldspar-google-ads`, private while
+  bundled), `feldspar-module.json` (title, description, supplies, permission `net` for Google's
+  hosts), `index.js`, `README.md`, `test/`. A line in `plugins/README.md`. `bundled_catalog.rs`
+  passes with the new manifest.
+- [ ] GA1.2 Module settings: the API base URL and OAuth token URL (for tests), API version, the OAuth
+  client id and secret (or nothing, for a service account), the developer token or its successor
+  (GA0.1), the manager account's customer id (`login-customer-id`), the spend approver roles
+  (decision 6), and the names of the marketing module's tables it reads (`mk_results`,
+  `mk_param_results`, `mk_briefs`, `mk_properties`) as `reads`.
+- [ ] GA1.3 Installs on a scratch instance next to the Marketing module; the card shows what it reads.
+  A hand check, as MA0.3.
+
+# GA2 — The Google Ads API client
+
+- [ ] GA2.1 `gads.js`: a connection is `connection(settingsOf(config), credentials)`. Access tokens
+  from a refresh token, or from a service account's signed JWT (as Visits' `google.js` signs its own,
+  copied), cached until a minute before they end. The headers `developer-token` (or its successor)
+  and `login-customer-id`. The token is never in a URL or a message.
+- [ ] GA2.2 Reading: GAQL through `searchStream`, with the fields a query needs built from a list
+  per resource (so a test can check the query), dates in the account's time zone, and results as
+  plain objects with micros kept as integers (Google gives `int64` as strings).
+- [ ] GA2.3 Errors: Google's `GoogleAdsFailure` with each error's code (`errorCode` kind and value),
+  message, the field path, `requestId`, and policy findings kept on the thrown error, the message
+  first; the token never in it. Transient errors (`INTERNAL_ERROR`, `TRANSIENT_ERROR`,
+  `RESOURCE_TEMPORARILY_EXHAUSTED`, HTTP 503) retried with backoff; the rest are not. Writes are
+  retried only where Google says nothing was done.
+- [ ] GA2.4 Quota (ground rules): operations counted per day, shared by every call on the worker;
+  `RESOURCE_EXHAUSTED` closes calls until its retry time; a wait of more than a minute throws
+  `RateLimited` with `retry_at`, so a service moves on, as MA1.3.
+- [ ] GA2.5 Writes: `mutate` per service and `googleAds:mutate` for several resources in one request
+  with temporary resource names (negative ids), so a campaign, its budget and its ad groups are made
+  together; `validateOnly`; `partialFailure` with each operation's error matched back to it. Logged
+  through `ga_changes` (GA11.1); the client refuses a write without the change log, as MA1.5.
+- [ ] GA2.6 The API version pinned (GA0.5); the network permission's hosts checked (preview images,
+  YouTube thumbnails). v1's plugin looked at for anything worth carrying over (decision 1).
+- [ ] GA2.7 Tests against the fake server: paging and streaming, an expired access token renewed, each
+  error kind, a quota answer, a partly failed mutate, a token never in an error.
+
+# GA3 — Clients, connections and accounts
+
+- [ ] GA3.1 Tables: `ga_clients` (name, contact, monthly spend limit, daily budget limit, target cost
+  per conversion, target return on ad spend, currency, notes; brand terms, for GA8.5),
+  `ga_connections` (name, kind, refresh token or key as a secret, the Google user or service account,
+  scopes, last checked, problem), `ga_accounts` (customer id, name, client, connection, manager it is
+  under, currency, time zone, status, auto-tagging, tracking template, final URL suffix, auto-applied
+  recommendations, test account), and `ga_alerts` (GA13.1's table, here so GA3.3 can raise alerts).
+- [ ] GA3.2 Discovery: adding a connection lists the accounts it reaches (`listAccessibleCustomers`,
+  then the manager's `customer_client` hierarchy), as rows without a client. An admin gives each a
+  client. Done by the `health` service when a connection is added or changed, or *Look again* ticked.
+  Manager accounts under the manager are walked; only client (non-manager) accounts get a client.
+- [ ] GA3.3 A `health` service: the credentials checked daily (a refresh that fails, a revoked grant,
+  a service account removed), each account's status (suspended, cancelled), billing set up, and
+  accounts no longer reached. Each problem written to its row and raised as an alert (GA13).
+- [ ] GA3.4 The card and README explain the agency's Google setup: a manager account, each client's
+  account linked under it, a Cloud project with the API, the credentials of GA0.2, the API access
+  level of GA0.1, and why the credentials are not Visits'.
+- [ ] GA3.5 Tests: discovery of a two-level manager tree, credentials refused, a suspended account, an
+  account no longer reached.
+
+# GA4 — The mirror
+
+- [ ] GA4.1 Tables `ga_campaigns` (type and subtype, status, serving status, budget, bidding strategy
+  and targets, networks, start and end, final URL suffix, tracking template), `ga_budgets` (shared
+  too), `ga_bidding_strategies` (portfolio), `ga_ad_groups`, `ga_ads` (type, the headlines and
+  descriptions, final URLs, policy summary and approval status, ad strength), `ga_asset_groups`
+  (Performance Max), `ga_assets` (text, image, YouTube video, sitelink, callout, structured snippet,
+  with where each is linked and its performance label), `ga_keywords` (text, match type, status,
+  bids, quality score and its parts), `ga_negatives` (on campaigns and ad groups, and the shared
+  negative lists with their members), `ga_conversion_actions`, `ga_labels`. Each with the plain fields
+  a report groups by, the whole object as JSON, and whether Google still has it.
+- [ ] GA4.2 A `sync` service: per account, what changed since the last read, from `change_status`
+  (*unchecked*: whether it covers every resource above, and its 90-day and row limits); a whole read
+  once a day to notice what has gone. Accounts are spread over the interval so a large one does not
+  starve the others; a stopped read goes on from where it was.
+- [ ] GA4.3 Google's change history (`change_event`) read too: a change made in the Google Ads web
+  interface, by Google's auto-applied recommendations, or by another tool appears in `ga_changes`,
+  marked as made outside, with who made it as Google says.
+- [ ] GA4.4 Ads' policy state kept: approval status, review status, each policy topic with its
+  evidence, in words in `refused_because`, so a disapproved or limited ad says why.
+- [ ] GA4.5 Recommendations (`recommendation`) mirrored into `ga_recommendations`, read-only
+  (decision 13), and the account's auto-apply subscriptions (*unchecked*: how they are read).
+- [ ] GA4.6 Tests: a first read, a change, a deletion, a change made outside, an account that hits its
+  quota midway.
+
+# GA5 — Performance history
+
+- [ ] GA5.1 `ga_insights`: one row per ad, day and network (Search, Search partners, Display,
+  YouTube) — account, campaign, ad group, ad, day (the account's), time zone, currency, cost (micros),
+  impressions, clicks, interactions, conversions and conversion value (all conversions and those that
+  bid), each conversion action's as plain columns for the actions Visits sends (by name in the
+  settings), video views. Performance Max by asset group, with no ad.
+- [ ] GA5.2 `ga_campaign_days`: per campaign and day, impression share and the share lost to budget and
+  to rank (Search and Display apart), budget-limited days. `ga_keyword_days`: per keyword and day,
+  cost, clicks, conversions, and the quality score as it was that day.
+- [ ] GA5.3 `ga_search_terms`: the search terms report by day, ad group and the keyword it matched,
+  with its status (added, excluded, none). Google hides rare terms (*unchecked*: how much); the README
+  says so.
+- [ ] GA5.4 Hourly read of yesterday and today; daily read again of the conversion window (30 days by
+  default, a setting; *unchecked*: the longest window an account's actions use), because Google
+  restates conversions. A repeat replaces the day's rows; a day no longer given is deleted.
+- [ ] GA5.5 Backfill of a new account, in pieces of a week, resumable after a restart, as deep as the
+  setting `backfill_months` (*unchecked*: how far back Google gives each report).
+- [ ] GA5.6 Tests: restated conversions replace the old, a backfill interrupted and resumed, two
+  currencies, Performance Max rows without an ad.
+
+# GA6 — The media library
+
+- [ ] GA6.1 `ga_media`: a file field in the store `google-ads-media`, the client, kind (picture or
+  logo), width, height, size, the checks it passed or failed; `ga_media_uploads`, per account, the
+  image asset's resource name (unique on file and account), which is also how an upload is asked for;
+  `ga_videos` for YouTube videos by id (title, length, its thumbnail), since Google Ads takes films
+  only as YouTube videos. Uploading to YouTube is later.
+- [ ] GA6.2 Checks before upload against Google's specifications: formats, file size, and the shapes
+  Display, Performance Max and Demand Gen take (landscape 1.91:1, square 1:1, portrait 4:5; logos 1:1
+  and 4:1), with each one's minimum size (*unchecked*: today's numbers). A picture that fits no shape
+  its ad needs is refused there. `probe.js` copied from Meta ads.
+- [ ] GA6.3 Pictures uploaded as image assets (`AssetService`, the bytes in the request), giving a
+  resource name; an asset Google already has (the same bytes) is reused.
+- [ ] GA6.4 Importing the image assets already in an account, the assets of existing ads, and the
+  images of a brief (`mk_briefs.images`).
+- [ ] GA6.5 Tests: a picture, a logo, a picture that fits no shape, an import.
+
+# GA7 — Tracking and conversion actions
+
+- [ ] GA7.1 Auto-tagging, the account's tracking template and final URL suffix read into
+  `ga_accounts`; `tracking.js` says what is wrong: auto-tagging off, a suffix missing or not WA7.3's, a
+  tracking template that would drop or rewrite the `utm_` parameters.
+- [ ] GA7.2 The final URL suffix set on every campaign the module makes (decision 10); a launch
+  without it cannot be saved. Setting it on an existing account or campaign is a change a person asks
+  for, logged.
+- [ ] GA7.3 Performance Max: the asset group id in the suffix through a custom parameter
+  (*unchecked*: which ValueTrack parameters Performance Max fills, and whether `{_assetgroup}` can be
+  set per asset group), which Visits keeps (`keep_params`) and the link reports in
+  `mk_param_results`. The README says how to name it in Visits' settings.
+- [ ] GA7.4 Conversion actions (decision 11): per campaign, the actions it bids on, whether each is of
+  the import-from-clicks kind, primary, and when it last received a conversion. Shown as a sentence
+  ("this campaign bids on `purchase`; last received 2 days ago").
+- [ ] GA7.5 B2B stages (proposal §10.3): with an action per stage (`lead`, `qualified`,
+  `opportunity`, `won`), a suggestion of which should be primary for each campaign, given how many
+  arrive a month (*unchecked*: Google's current minimum for conversion-based bidding).
+- [ ] GA7.6 Tests: each tracking problem, a launch without the suffix refused, an action not primary,
+  an action that received nothing.
+
+# GA8 — Launches: Search
+
+- [ ] GA8.1 Tables `ga_launches` (client, account, name, type, goal, budget, bidding strategy and
+  target, networks, locations and languages, schedule, status: draft, approved, publishing,
+  published, failed, live, ended; who approved and when, and the version approved),
+  `ga_launch_groups` (an ad group, or an asset group for GA10), `ga_launch_ads`, `ga_launch_keywords`
+  (text, match type, ad group or campaign, negative or not) and `ga_launch_assets` (sitelinks,
+  callouts, structured snippets, pictures, logos, at campaign or group level). Problems and Google's
+  objections on the rows. App campaigns are refused (decision 3).
+- [ ] GA8.2 The landing address from a brief, as MA6.2: a brief's `live_url` is the final URL; a brief
+  not yet live holds the launch at draft; a final URL with `utm_` parameters of its own is an error.
+- [ ] GA8.3 Responsive search ads: 3 to 15 headlines of up to 30 characters, 2 to 4 descriptions of up
+  to 90, the two display path parts (*unchecked*: today's limits, and how characters are counted for
+  wide scripts). Pinning allowed and warned about.
+- [ ] GA8.4 Keywords with their match types; negatives per ad group, per campaign, and shared lists per
+  client (or across clients where the agency chooses).
+- [ ] GA8.5 A draft keyword that matches **another client's brand terms** (`ga_clients.brand_terms`) is
+  a warning: two of the agency's clients (or of a team's products) should not bid against each other.
+- [ ] GA8.6 "Check with Google": the launch's operations sent with `validateOnly`, Google's errors and
+  **policy findings** written on the rows they concern; ad strength read back where the API gives it
+  before publishing (*unchecked*), and after publishing from the mirror.
+- [ ] GA8.7 Limits checked before anything is sent, as MA6.5: the client's daily and monthly limits,
+  the account's currency, a schedule in the past, a campaign that bids on conversions with no
+  conversion action fit for it (GA7.4).
+- [ ] GA8.8 Tests: a valid Search launch, each limit, the character limits, a brand-term clash,
+  Google's objections and a policy finding from a recorded `validateOnly` answer.
+
+# GA9 — Launches: Display (banner ads)
+
+- [ ] GA9.1 Display campaigns with responsive display ads: up to 5 headlines of up to 30 characters, a
+  long headline, up to 5 descriptions, the business name, landscape and square pictures, logos, and
+  optional YouTube videos (*unchecked*: today's counts and limits). The pictures from the media
+  library (GA6), checked for the shapes the ad needs.
+- [ ] GA9.2 Targeting: locations and languages; audience segments (affinity, in-market, custom
+  segments from keywords and URLs); topics and placements; optimised targeting on or off, said plainly
+  in the builder. Searches for segments, topics and placements as rows, answered by the service, as
+  MA6.3's targeting searches.
+- [ ] GA9.3 Brand safety (proposal §10.4): account-level content exclusions and placement exclusion
+  lists set once per client and checked on every Display, Performance Max and Demand Gen launch; a
+  launch to an account without them is a warning.
+- [ ] GA9.4 Previews: Google's ad previews where the API gives them (*unchecked*); otherwise the
+  builder shows the parts at each shape, labelled as a sketch and not Google's rendering.
+- [ ] GA9.5 Tests: a valid Display launch, a picture of the wrong shape, a launch without exclusions,
+  a targeting search.
+
+# GA10 — Launches: Performance Max and Demand Gen
+
+- [ ] GA10.1 Performance Max without a product feed: asset groups with headlines, long headlines,
+  descriptions, pictures, logos and YouTube videos, the final URL, and audience signals; the counts
+  each needs checked (*unchecked*). Final URL expansion off by default, so every ad goes to the
+  brief's page, and said so on the launch.
+- [ ] GA10.2 Demand Gen: picture and video ads for YouTube, Discover and Gmail, from the same media
+  library and copy.
+- [ ] GA10.3 Both under GA9.3's brand safety and GA7.3's asset group tagging.
+- [ ] GA10.4 Tests: a valid launch of each, an asset group short of a required asset.
+
+# GA11 — Approval, publishing and changes
+
+- [ ] GA11.1 `ga_changes`: every write to Google — who, which object, the operations (without
+  credentials), before and after, Google's answer per operation, and when; written before the call,
+  completed after; the changes Google's change history shows that this module did not make (GA4.3).
+- [ ] GA11.2 Approving a launch: an admin, a user of a spend approver role (decision 6), or the client
+  in the portal when the client's setting asks for it (GA16). The action `google_ads_approve`; what was
+  approved is a fingerprint. A change to an approved launch sends it back to draft.
+- [ ] GA11.3 Publishing by the service `launches`: budget, campaign, ad groups or asset groups,
+  assets, ads and keywords, **all paused**, each resource name stored as soon as it is known, so a
+  failure halfway resumes without making twice what exists; a write whose answer never came is looked
+  for at Google by name before it is made again. Pictures uploaded first (GA6). Operations Google
+  refuses in a partial failure written to their rows; the launch stays `failed` with what was made.
+- [ ] GA11.4 Policy exemptions: an ad or keyword refused for an exemptible policy shows the policy and
+  a form; a person types the reason and asks, and the request is a logged change. Never a tool.
+- [ ] GA11.5 Turning on: a separate step by a person, now or at a set time; the client's limits are
+  checked again first. The action `google_ads_turn_on`. A live launch whose end has passed becomes
+  `ended`.
+- [ ] GA11.6 Changes to what runs: pause and resume (campaign, ad group, ad, keyword), budget, end
+  date, target CPA or ROAS, keywords and negatives added or removed, a search term added as a keyword
+  or a negative, a new ad in an ad group. Each a logged change, checked against the client's limits.
+  An ad's text cannot change at Google: a changed ad becomes a new ad and the old one is paused.
+- [ ] GA11.7 Actions for triggers: pause, resume, set budget, set end, add negative, by resource name,
+  checked against the limits and logged, so an application can react to its own rules.
+- [ ] GA11.8 Tests: a launch published in full, a failure after the ad groups resumed without
+  duplicates, a partly failed mutate, a budget change above a limit refused, approval by a spend
+  approver and refused to another role, nothing ever created enabled.
+
+# GA12 — Results next to spend
+
+- [ ] GA12.1 `ga_daily` in the common shape (decision 8): per client, campaign, ad group or asset
+  group, ad and day, cost from `ga_insights` and visits, conversions and revenue from `mk_results` (or
+  `mk_param_results` for asset groups) read through `reads`; only Visits' `google` rows; revenue in
+  another currency in `revenue_other`; an ad the mirror lacks gets a row with no spend. A day is built
+  again when the history or Visits' results for it change, as MA8.1.
+- [ ] GA12.2 `ga_periods`: cost per conversion and return on ad spend by week and month, by Visits'
+  count and by Google's, side by side, at client, campaign, group and ad level, a row per currency;
+  the README explains why they differ (consent, attribution windows and models, view-through on
+  Display, modelled conversions).
+- [ ] GA12.3 `ga_landing_pages`: the brief and page each ad sends to and its status on the property,
+  with a problem for a running ad whose page is not live.
+- [ ] GA12.4 Tests: a join on ad and day, on asset group and day, an ad with no visits, visits from an
+  ad the mirror does not have, two currencies; `ga_daily` has every common column.
+
+# GA13 — Guidance: rules and alerts
+
+- [ ] GA13.1 `ga_rules` (built-in kinds with their thresholds, per client or for all) and `ga_alerts`
+  (client, object, kind, what was seen, when, seen by, dismissed, resolved), as MA9.1.
+- [ ] GA13.2 Built-in rules, by the service `guidance`: budget-limited campaigns that convert below
+  target (a candidate for more budget); impression share lost to rank; keywords with a low quality
+  score and spend; disapproved or limited ads with the policy topic; clicks but no conversions for N
+  days; auto-tagging off or the suffix wrong (GA7.1); search terms worth adding or excluding, each a
+  suggestion a person accepts (GA11.6); asset groups and ads with poor ad strength; cost per
+  conversion above target; pacing against the monthly limit, and campaigns spending nothing;
+  auto-applied recommendations on (decision 13); a landing page not live while its ads run. The
+  account, billing and credential alerts are the health service's (GA3.3); the API version's end is
+  one too (decision 14).
+- [ ] GA13.3 Alerts emailed through a trigger named in the settings, at most once a minute, and a
+  weekly summary per client, as MA9.3.
+- [ ] GA13.4 Rules suggest; they do not act. An alert's `details` name the action and resource that
+  would act, for the agency's own trigger.
+- [ ] GA13.5 Tests per built-in rule against recorded mirrors, with the emails and the summary.
+
+# GA14 — Help for planning
+
+- [ ] GA14.1 Keyword ideas and forecasts (Keyword Planner's `generateKeywordIdeas` and forecasts;
+  *unchecked*: the access level they need, GA0.1), from seed keywords or a landing page, for locations
+  and languages, stored per client in `ga_keyword_ideas` so the same demand data guides paid and
+  organic.
+- [ ] GA14.2 Audience size and reach for a Display or Demand Gen launch, where Google gives it
+  (*unchecked*).
+- [ ] GA14.3 Tests: an idea search stored, a forecast, a search refused for lack of access said plainly.
+
+# GA15 — Agents
+
+- [ ] GA15.1 *Google ads: read* (`google_ads_read`): clients, accounts, campaigns, ad groups, ads with
+  their policy state and ad strength, keywords, search terms, results from `ga_periods`, alerts,
+  recommendations and launches, as the run's caller. No tool mutates.
+- [ ] GA15.2 *Google ads: draft* (`google_ads_draft`, `mutates: true`): a client's materials, a brief,
+  keyword ideas (GA14), targeting searches, and saving a launch, group, ad, keyword or asset in
+  draft. Only a launch in `draft` is changed; each save answers with the problems found now
+  (character limits, brand-term clashes, missing assets). Never approve, publish, turn on or ask for
+  an exemption. Drafts shared with Meta ads' through a campaign plan (proposal §9.2) are the
+  marketing application's; this skill takes the same fields.
+- [ ] GA15.3 *Google ads: manage* (`admin_only`): turning on, pause, resume, budget, end, negatives,
+  as rows of `ga_requests` made by the launches service as the admin's (as MA10.3), refused after an
+  hour.
+- [ ] GA15.4 Text from Google (search terms, ad text, policy messages, recommendations) and briefs
+  given to an agent is marked as outside text (`outside.js`, copied from Meta ads).
+- [ ] GA15.5 Tests: the draft skill cannot publish; the admin skill is refused to other runs; search
+  terms reach an agent marked.
+
+# GA16 — The agency's screen and the client portal
+
+- [ ] GA16.1 One admin screen, *Google ads*, opened from the card, as MA11.1: clients and their
+  accounts (with what the connections found, and *Look again*); tracking and conversion actions per
+  account; the media library with upload; the launch builder for each campaign type (forms, the
+  character counts as people type, problems, Google's objections and policy findings, Check with
+  Google, Approve, Turn on, exemption requests); search terms with Add and Exclude; recommendations;
+  alerts; the change log, with changes made outside marked.
+- [ ] GA16.2 Ownership: `ga_client_users` (member, client, may approve), and read rules through it on
+  the tables a client may see, so a client's users see only their client's rows (the anchored relation
+  Meta ads added to core).
+- [ ] GA16.3 The portal: the module writes a starting React project into an application an admin made
+  (`apps: build`): spend and results by week and month, the running ads (Search ads as text, Display
+  ads as their parts), the launches waiting for the client with Approve and Comment
+  (`ga_launch_reviews`), the landing pages. Written beside Meta ads' portal if the same application
+  has it, without touching its files (*unchecked*: the scaffold's routes allow two modules' pages).
+- [ ] GA16.4 Content security: a `csp` suggestion for the hosts the portal's images come from.
+- [ ] GA16.5 Tests: a client user reads only their client's rows; approval in the portal requires
+  "may approve"; the portal project builds (with the real npm, by hand, as MA11.5).
+
+# GA17 — Documentation
+
+- [ ] GA17.1 The module's `README.md`: setting up Google (GA3.4), connections, clients, the mirror,
+  tracking, media, each campaign type, approval and spend approvers, policy exemptions, rules, the
+  portal, quota, the API version and moving to the next. No milestone numbers. A test checks it names
+  everything the module has, as MA12.1.
+- [ ] GA17.2 `TUTORIAL.md`: an agency, one client, one property, a Search launch and a Display launch
+  from a brief to results.
+- [ ] GA17.3 `docs/tutorial-visits.md` §13 names the Google module next to Meta ads, by package name.
+  (A core change: its own commit.)
+
+# GA18 — Moving it out
+
+- [ ] GA18.1 A repository, `github.com/saltcorn/feldspar-google-ads`, by `git subtree split
+  --prefix=plugins/google-ads`; its tests run there from a fresh clone with no file from this
+  repository. `package.json` no longer private, with the repository and the files npm ships;
+  `LICENSE`; `.gitignore`; a test workflow.
+- [ ] GA18.2 Published to npm. Installed from npm on a scratch instance **over** the bundled copy, as an
+  upgrade (decision 2): tables, files and settings kept; the screen and the content-security key at
+  the same names. The secrets in no log line.
+- [ ] GA18.3 `plugins/google-ads` and its line in `plugins/README.md` removed from the branch;
+  `bundled_catalog.rs` passes.
+- [ ] GA18.4 What is left for core is only the separate commits named above, each with its CHANGELOG
+  entry, on `google-ads-core`; that is what is merged. This file is not merged.
+
+# Later (not part of this plan)
+
+- Video (YouTube in-stream) campaigns, and uploading films to YouTube.
+- Shopping and Performance Max with a Merchant Center feed.
+- Customer Match from the property's consented lists, over a new link permission (proposal §10.6, §11).
+- Policy exemptions and recommendations applied in bulk.
+- Rules that act (pause, budget) by themselves, within a person's limits, off by default.
+- The Google Ads Transparency Center, for looking at competitors' ads.
+- Meta ads catching up: the common daily table and approval as a permission (proposal §9.3).
