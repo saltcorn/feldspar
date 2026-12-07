@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { languageServerUrl, noSemanticsMessage } from "./languageServer";
+import { closeMessage, languageServerUrl, noSemanticsMessage } from "./languageServer";
 
 describe("where the language server's socket is", () => {
   it("is the same origin as the page, on the route the server mounts", () => {
@@ -52,5 +52,21 @@ describe("what the admin is told when there are no semantics", () => {
       "No TypeScript semantics for app-source: the language server is not available.",
     );
     expect(noSemanticsMessage("app-source", "   ")).toContain("not available");
+  });
+});
+
+describe("when a closed socket is a refusal", () => {
+  // A refusal is upgraded and then closed, so the socket has opened and the
+  // client has sent `initialize` by then: the three errors the client would
+  // raise for that are replaced by the server's one sentence.
+  it("tells the server's reason when the client had not finished initializing", () => {
+    const reason =
+      "no TypeScript semantics: typescript-language-server is not installed (npm install -g typescript-language-server)";
+    expect(closeMessage(false, "app-source", reason)).toBe(reason);
+    expect(closeMessage(false, "app-source", "")).toContain("not available");
+  });
+
+  it("leaves a close after initialization to the client", () => {
+    expect(closeMessage(true, "app-source", "gone")).toBeNull();
   });
 });

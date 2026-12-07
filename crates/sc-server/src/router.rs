@@ -317,7 +317,12 @@ pub fn build_router_with_apps(
         base_domain: config.base_domain.clone().map(Arc::new),
         extra_base_domains: Arc::new(config.extra_base_domains.clone()),
         lsp_slots: server_slots(),
-        language_server: Arc::new(config.language_server.clone()),
+        language_server: Arc::new(
+            config
+                .language_server
+                .clone()
+                .unwrap_or_else(|| std::path::PathBuf::from(crate::lsp::SERVER_BIN)),
+        ),
         terminal_slots: terminal_slots(),
         terminal_tokens: SessionTokens::default(),
         terminal_origin: Arc::new(loopback_origin(config.addr)),

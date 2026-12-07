@@ -185,9 +185,13 @@ pub(crate) async fn language_server_upgrade(
 ) -> axum::response::Response {
     // Both questions are answered before the upgrade, so a refusal costs no
     // process and no socket beyond the one it is reported on.
-    let refusal = match language_server_root(catalog, &store) {
+    let located = language_server_root(catalog, &store).and_then(|root| {
+        let program = locate_language_server(&program, std::env::var_os("PATH").as_deref())?;
+        Ok((root, Arc::new(program)))
+    });
+    let refusal = match located {
         Err(reason) => reason,
-        Ok(root) => match Arc::clone(slots).try_acquire_owned() {
+        Ok((root, program)) => match Arc::clone(slots).try_acquire_owned() {
             Ok(permit) => {
                 // Held open only while the admin session lasts (#42's class):
                 // its end drops the bridge, which kills the process.
@@ -202,6 +206,32 @@ pub(crate) async fn language_server_upgrade(
     };
     crate::ws::upgrade(ws, crate::ws::REFUSAL, move |socket| {
         refuse(socket, refusal)
+    })
+}
+
+/// The language server to run — `program` itself when it is a path, or the
+/// executable of that name on `path_env` — or the sentence saying it is missing.
+///
+/// Decided before the upgrade like every other refusal, so that a machine without
+/// the tool gets one sentence in the IDE ("not installed", and how to install
+/// it) rather than the spawn's `ENOENT` arriving after the language client has
+/// already started its handshake. The child is then started by absolute path.
+pub(crate) fn locate_language_server(
+    program: &Path,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Result<PathBuf, String> {
+    crate::terminal::locate_on(program, path_env).ok_or_else(|| {
+        if program.components().count() > 1 {
+            format!(
+                "no TypeScript semantics: the --language-server is not an executable file: {}",
+                program.display()
+            )
+        } else {
+            format!(
+                "no TypeScript semantics: {} is not installed (npm install -g {0})",
+                program.display()
+            )
+        }
     })
 }
 
@@ -639,6 +669,43 @@ mod tests {
         let cut = fit_close_reason(long);
         assert!(cut.len() <= MAX_CLOSE_REASON, "{} bytes", cut.len());
         assert_eq!(cut, "x".repeat(MAX_CLOSE_REASON - 1));
+    }
+
+    /// A language server that is not installed is a sentence saying so, naming
+    /// the install — and short enough to arrive whole in a close frame.
+    #[test]
+    fn a_missing_language_server_is_a_sentence_that_fits_a_close_frame() {
+        let dir = std::env::temp_dir().join(format!("sc-lsp-locate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let path_env = std::env::join_paths([&dir]).expect("join PATH");
+
+        let reason = locate_language_server(Path::new(SERVER_BIN), Some(&path_env))
+            .expect_err("nothing on PATH");
+        assert!(reason.contains("not installed"), "{reason}");
+        assert!(
+            reason.contains("npm install -g typescript-language-server"),
+            "{reason}"
+        );
+        assert!(
+            reason.len() <= MAX_CLOSE_REASON,
+            "{} bytes: {reason}",
+            reason.len()
+        );
+
+        let reason = locate_language_server(&dir.join("nope"), None).expect_err("no such file");
+        assert!(reason.contains("not an executable file"), "{reason}");
+
+        // Installed on PATH: found, by absolute path.
+        let bin = dir.join(SERVER_BIN);
+        std::fs::write(&bin, "#!/bin/sh\n").expect("write bin");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(
+            locate_language_server(Path::new(SERVER_BIN), Some(&path_env)),
+            Ok(bin)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Without a catalog there are no stores, and the reason says so rather than

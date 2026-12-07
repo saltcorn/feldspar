@@ -152,3 +152,74 @@ fn the_release_packaging_stages_every_bundle_the_build_script_builds() {
         }
     }
 }
+
+use self::build_rs::{LANGUAGE_SERVER, recorded_language_server};
+
+#[test]
+fn the_language_server_is_the_checkouts_or_the_prefixs() {
+    assert_eq!(
+        recorded_language_server(None, Path::new("/src/v2")),
+        PathBuf::from("/src/v2/ui/ide/node_modules/typescript-language-server/lib/cli.mjs")
+    );
+    assert_eq!(
+        recorded_language_server(Some("/opt/feldspar"), Path::new("/src/v2")),
+        PathBuf::from("/opt/feldspar/ui/ide/node_modules/typescript-language-server/lib/cli.mjs")
+    );
+}
+
+#[test]
+#[should_panic(expected = "SC_BUNDLE_PREFIX must be an absolute path")]
+fn a_relative_prefix_is_rejected_for_the_language_server_too() {
+    recorded_language_server(Some("opt/feldspar"), Path::new("/src/v2"));
+}
+
+#[test]
+fn the_release_packaging_stages_the_language_server() {
+    // `build.rs` compiles `$SC_BUNDLE_PREFIX/<LANGUAGE_SERVER>` into the binary as
+    // the IDE's default language server; a release that does not carry it leaves
+    // every installation without TypeScript semantics until someone runs
+    // `npm install -g`, which an upgrade never does.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package_dir = LANGUAGE_SERVER
+        .split("/typescript-language-server/")
+        .next()
+        .unwrap();
+    for script in ["scripts/build-static.sh", "scripts/static-build.Dockerfile"] {
+        let text = std::fs::read_to_string(root.join(script)).unwrap();
+        let line = text
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("for package in "))
+            .unwrap_or_else(|| panic!("{script} has no `for package in …` loop"));
+        for package in ["typescript", "typescript-language-server"] {
+            assert!(
+                line.split(|c: char| c == ';' || c.is_whitespace())
+                    .any(|word| word == package),
+                "{script} does not stage {package}: {line}"
+            );
+        }
+        assert!(
+            text.contains(package_dir),
+            "{script} does not stage the packages into {package_dir}"
+        );
+        assert!(
+            text.contains("typescript-language-server/lib/cli.mjs"),
+            "{script} does not check the entry point the binary runs"
+        );
+    }
+}
+
+#[test]
+fn the_ide_lockfile_pins_both_packages() {
+    // The release copies them out of `ui/ide/node_modules`, which `npm ci`
+    // installs from this lockfile: a package that is no longer a dependency is a
+    // release build that fails at the copy.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lock = std::fs::read_to_string(root.join("ui/ide/package-lock.json")).unwrap();
+    for package in ["typescript", "typescript-language-server"] {
+        assert!(
+            lock.contains(&format!("\"node_modules/{package}\"")),
+            "ui/ide/package-lock.json does not lock {package}"
+        );
+    }
+}

@@ -2,6 +2,62 @@
 
 Changes in reverse chronological order.
 
+## IDE: the language server ships with feldspar
+
+TypeScript semantics in the IDE needed `npm install -g typescript-language-server typescript` on
+the server, which no installation path did: not the installer, not `feldspar setup`, not the Docker
+image, and not an upgrade (which re-runs the installer, never setup). Now every path has it, with
+only Node needed on the host.
+
+- Release (`scripts/build-static.sh`, `scripts/static-build.Dockerfile`): `typescript-language-server`
+  and `typescript` are copied from `ui/ide/node_modules`, which `npm ci` installs from `ui/ide`'s
+  lockfile, to `<prefix>/ui/ide/node_modules`. The build checks that `lib/cli.mjs` is executable.
+  This adds about 26 MB unpacked. Neither package has runtime dependencies. The Docker image gets
+  them because it is built from the tarball.
+- `crates/sc-cli/build.rs` records `SC_LANGUAGE_SERVER`: `<prefix>/ui/ide/node_modules/typescript-language-server/lib/cli.mjs`
+  for a release, the checkout's for a source build (macOS dev included). It is recorded even when
+  `SC_BUILD_ADMIN=0`, like the plugins directory.
+- `ServerConfig::language_server` is now `Option<PathBuf>`. `feldspar serve` resolves `--language-server`
+  first, then the recorded copy if the file is there, then `typescript-language-server` on `PATH`.
+  Existing `--language-server` settings are unchanged. Nothing new is shown in Settings → Development.
+- The copy is root-owned under the prefix (read-only to the service under `ProtectSystem=strict`).
+  It is never the store's `node_modules` (security review #16). With no project `typescript`, it
+  runs its own bundled `typescript` (5.9.3).
+- README (IDE section), OPERATIONS.md (`PATH`), `feldspar serve --help` and the release layout
+  comments are updated.
+
+Tests: `build_script.rs`: `the_language_server_is_the_checkouts_or_the_prefixs`,
+`a_relative_prefix_is_rejected_for_the_language_server_too`,
+`the_release_packaging_stages_the_language_server` (both packaging scripts), and
+`the_ide_lockfile_pins_both_packages`. `serve.rs`: `a_bundled_language_server_is_used_only_when_it_is_there`
+and `this_build_recorded_where_its_language_server_is`. The existing `ide_language_server` tests pass
+with the optional config.
+
+## IDE: a missing language server is one notification, not three errors
+
+Opening the IDE on a server without `typescript-language-server` showed three error notifications
+from the language client ("Server initialization failed", "connection to server is erroring … code
+= 1008", "Pending response rejected since connection got disposed") instead of the server's reason.
+Every refusal of the `/ide/lsp/<store>` socket had this problem: a refusal upgrades the socket and
+then closes it, so `open` had fired and the client had started `initialize` by the time the close
+frame arrived, and the client's own errors are forced past `revealOutputChannelOn`.
+
+- Server (`lsp.rs`): `locate_language_server` looks the binary up before the upgrade (the terminal's
+  `locate_on`), refusing with "no TypeScript semantics: typescript-language-server is not installed
+  (npm install -g typescript-language-server)", or, for a configured path, "the --language-server is
+  not an executable file". The process is then spawned by absolute path.
+- Client (`languageClient.ts`): a close counts as a refusal when the client has not finished
+  initializing (`closeMessage` in `languageServer.ts`), not when the socket never opened. The
+  server's reason is shown once as a warning. Before initialization the client's errors go to its
+  output channel only, and `initializationFailedHandler` stops it from showing the failed request's
+  message.
+- The README no longer says the project's `node_modules/.bin` copy is used; that copy is refused
+  (security review #16).
+
+Tests: `a_missing_language_server_is_closed_with_the_reason` (`ide_language_server.rs`),
+`a_missing_language_server_is_a_sentence_that_fits_a_close_frame` (`lsp.rs`), and `closeMessage` in
+`languageServer.test.ts`.
+
 ## IDE: copying from Claude Code's terminal reaches the clipboard
 
 Selecting text in Claude Code's fullscreen mode in the IDE's terminal cleared the selection and

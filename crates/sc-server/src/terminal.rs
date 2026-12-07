@@ -460,7 +460,7 @@ async fn app_source_dir(
 /// Looked up here rather than by the spawn, so that "not installed" is a
 /// sentence before the socket opens rather than an `ENOENT` after it, and so
 /// the child is started by absolute path.
-fn locate_on(program: &Path, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+pub(crate) fn locate_on(program: &Path, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     if program.components().count() > 1 {
         return is_executable(program).then(|| program.to_path_buf());
     }

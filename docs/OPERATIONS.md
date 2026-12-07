@@ -925,7 +925,7 @@ report the provider as missing until the admin points them at another one.
 | `XDG_CONFIG_HOME` | every command | where the user configuration directory is, for the `feldspar.toml` search |
 | `XDG_DATA_HOME` | the server | where the user data directory is, when `SC_DATA_DIR` is unset |
 | `APPDATA` `PROGRAMDATA` `LOCALAPPDATA` | every command | the Windows equivalents of the two above |
-| `PATH` | the server | where `npm`, `python3` and `typescript-language-server` are found — and `make` and the C++ compiler a Stan compile runs (§9.1) |
+| `PATH` | the server | where `npm`, `python3` and `node` are found (and `typescript-language-server`, when the release's own copy is absent) — and `make` and the C++ compiler a Stan compile runs (§9.1) |
 | `CMDSTAN` | the server, `feldspar cmdstan status` | the CmdStan directory, when `--cmdstan` (or `cmdstan` in the file) is not given (§9.1) |
 | `CXX` | the server | the C++ compiler CmdStan's makefiles use. Passed through to the compile |
 | `STAN_*` | the server | CmdStan's own variables, passed through to its processes. Nothing else of the server's environment is (§9.6) |
