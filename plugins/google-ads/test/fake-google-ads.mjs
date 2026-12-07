@@ -13,8 +13,9 @@
 // A request with no route is answered with Google's 404. The token endpoint (`POST /token`) is the
 // fake's own: it takes a service account's signed JWT, checking its signature with `KEY`'s public
 // half, its claims, and the scope, or a refresh token with the OAuth client's id and secret, and
-// issues `ya29.fake-<n>` tokens that live `token_life` seconds. `expire()` makes Google stop taking
-// every token issued so far, as when one is revoked; a request with one is answered 401.
+// issues `ya29.fake-<n>` tokens that live `token_life` seconds, a refresh grant's with the scope
+// `refresh_scope`. `expire()` makes Google stop taking every token issued so far, as when one is
+// revoked; a request with one is answered 401.
 //
 // It checks what it is sent, as Google would, and the test fails at its end on any of these
 // (`problems`): a path not under the pinned version; an access token anywhere but the
@@ -70,7 +71,7 @@ export function failure(status, grpc, errors, requestId = "fake-request-id") {
 
 const b64json = (part) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
 
-export async function fakeGoogleAds(t, { routes = [], token_life = 3600, version = API_VERSION, now = () => Date.now() } = {}) {
+export async function fakeGoogleAds(t, { routes = [], token_life = 3600, version = API_VERSION, now = () => Date.now(), refresh_scope = "https://www.googleapis.com/auth/adwords" } = {}) {
   const calls = [];
   const events = [];
   const problems = [];
@@ -79,10 +80,11 @@ export async function fakeGoogleAds(t, { routes = [], token_life = 3600, version
   let table = routes;
   let n = 0;
 
-  const issue = () => {
+  // A refresh grant's answer says what the person allowed (`refresh_scope`); a JWT's says nothing.
+  const issue = (scope) => {
     const token = `ya29.fake-${++n}`;
     issued.set(token, { valid: true, until: now() + token_life * 1000 });
-    return { status: 200, body: { access_token: token, expires_in: token_life, token_type: "Bearer" } };
+    return { status: 200, body: { access_token: token, expires_in: token_life, token_type: "Bearer", ...(scope ? { scope } : {}) } };
   };
 
   const tokenAnswer = (form) => {
@@ -92,7 +94,7 @@ export async function fakeGoogleAds(t, { routes = [], token_life = 3600, version
         return { status: 401, body: { error: "invalid_client", error_description: "The OAuth client was not found." } };
       }
       if (form.refresh_token !== REFRESH_TOKEN) return { status: 400, body: { error: "invalid_grant", error_description: "Token has been expired or revoked." } };
-      return issue();
+      return issue(refresh_scope);
     }
     if (form.grant_type === "urn:ietf:params:oauth:grant-type:jwt-bearer") {
       const [h, c, s] = String(form.assertion || "").split(".");

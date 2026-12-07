@@ -4,8 +4,10 @@
 //
 //   node scripts/hand-check.mjs <service-account-key.json> <customer id> [manager's customer id]
 //
-// It lists the accounts the key reaches, reads the account (name, currency, time zone, auto-tagging)
-// and its campaigns' last 7 days, and checks a paused campaign budget with validateOnly.
+// It lists the accounts the key reaches, walks them as the health service does (managers' client
+// accounts too), reads the account (name, currency, time zone, auto-tagging) and its billing as the
+// health service reads an account with a client, and its campaigns' last 7 days, and checks a paused
+// campaign budget with validateOnly. Nothing is written anywhere.
 
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -14,6 +16,7 @@ const require = createRequire(import.meta.url);
 const gads = require("../gads.js");
 const gaql = require("../gaql.js");
 const { settingsOf } = require("../settings.js");
+const health = require("../connections.js");
 
 const [, , keyPath, customerArg, managerArg] = process.argv;
 if (!keyPath || !customerArg) {
@@ -37,6 +40,16 @@ const step = async (what, fn) => {
 };
 
 await step("Accounts the key reaches directly", () => gads.accessibleCustomers(cfg));
+let reachedThrough = null;
+await step("Discovery, as the health service lists accounts", async () => {
+  const found = await health.discover(cfg);
+  reachedThrough = found.accounts.get(customer)?.login_customer_id ?? null;
+  return { accounts: [...found.accounts.values()], notes: found.notes, complete: found.complete };
+});
+await step("The account's settings and billing, as the health service reads an account with a client", async () => {
+  const { columns, read_problem } = await health.readAccount(cfg, { customer_id: customer, login_customer_id: reachedThrough, name: null });
+  return { ...columns, read_problem };
+});
 let timeZone = "UTC";
 await step("The account", async () => {
   const [row] = await gads.searchStream(customer, gaql.query({ select: gaql.fieldsOf("customer"), from: "customer", limit: 1 }), cfg);

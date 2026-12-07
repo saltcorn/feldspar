@@ -2,11 +2,22 @@
   "name": "@saltcorn/feldspar-google-ads",
   "language": "javascript",
   "title": "Google ads",
-  "description": "For an agency running Google Search and Display ads for its clients, from the instance it runs its ads from. Being built: it does nothing yet.",
+  "description": "For an agency running Google Search and Display ads for its clients, from the instance it runs its ads from. It connects to the agency's Google Ads manager account with a service account's key, lists the client accounts under it, and watches over the credentials and accounts. Being built: campaigns, results and launches come in later versions.",
   "supplies": [
     "Settings for the Google Ads API: the version every call uses (v26), the access level of the agency's Google Cloud project, the agency's manager account, an OAuth client for agencies that cannot use a service account key (its secret kept secret), and the roles whose users may approve spending.",
-    "Read-only access to four tables of the Marketing module, named in its settings (mk_results, mk_param_results, mk_briefs and mk_properties), so that an ad's cost can later be put beside the visits and sales it brought. Install Marketing first, and save this module's settings once so it may read them.",
-    "Nothing else yet: no tables, no services and no calls to Google. They come in later versions."
+    "Four tables, written by admins only: ga_clients (the agency's clients, with their spending limits and targets), ga_connections (Google credentials: a service account's JSON key, kept secret), ga_accounts (the Google Ads accounts they reach) and ga_alerts (what needs a person's attention).",
+    "A service, health, that signs in with each connection daily and lists the Google Ads accounts it reaches, the manager accounts' client accounts too. New ones have no client: give each client account its client. For each account with a client it reads the status, auto-tagging, tracking template, final URL suffix and billing. Credentials Google refuses, an access level that does not reach real accounts, a suspended or cancelled account, one without billing, and one no longer reached are written on its row and raised as an alert.",
+    "Before connecting: the agency needs a Google Ads manager account with each client's account linked under it, and a Google Cloud project with the Google Ads API enabled and Explorer access at least (Basic, which needs the project's brand verified, for Keyword Planner and for more than a few accounts). Make a service account in that project, with a JSON key, and add its email as a user of the manager account (Standard access). Keep it apart from Visits' Data Manager credentials: these can spend money.",
+    "Read-only access to four tables of the Marketing module, named in its settings (mk_results, mk_param_results, mk_briefs and mk_properties), so that an ad's cost can later be put beside the visits and sales it brought. Install Marketing first, and save this module's settings once so it may read them."
+  ],
+  "tables": [
+    "ga_clients",
+    "ga_connections",
+    "ga_accounts",
+    "ga_alerts"
+  ],
+  "services": [
+    "health"
   ],
   "installs": [],
   "permissions": {

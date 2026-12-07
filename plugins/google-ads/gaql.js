@@ -82,6 +82,7 @@ const FIELDS = Object.freeze({
     "cpc_bid_micros",
   ],
   conversion_action: ["id", "name", "type", "status", "category", "primary_for_goal", "include_in_conversions_metric", "origin"],
+  billing_setup: ["id", "status", "start_date_time", "end_date_time"],
 });
 
 /** The metrics a performance query reads. */
@@ -226,7 +227,8 @@ function convert(value, at) {
 }
 
 /** What a field Google left out of an answer was: its type's default. */
-const missing = (field) => (field.startsWith("metrics.") ? 0 : BOOLEAN.has(field) ? false : null);
+// Google leaves out a value that is its type's default: a metric's or a listed int64's is 0.
+const missing = (field) => (field.startsWith("metrics.") || INT64.has(field) ? 0 : BOOLEAN.has(field) ? false : null);
 
 /**
  * One result of a search as a plain object: `{ campaign: { id, name, … }, metrics: { cost_micros } }`,

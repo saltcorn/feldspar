@@ -337,7 +337,9 @@ test("without a retry delay the quota backs off, doubling with jitter", async (t
     routes: [["googleAds:searchStream", failure(429, "RESOURCE_EXHAUSTED", [{ errorCode: { quotaError: "RESOURCE_EXHAUSTED" }, message: "Too many requests." }])]],
   });
   const quota = new Quota({ random: () => 0 });
-  const cfg = g.cfg({ quota, max_wait_ms: 10 * 60 * 1000 });
+  // A clock that moves only when the call sleeps, so no real millisecond shortens a wait.
+  const start = Date.now();
+  const cfg = g.cfg({ quota, max_wait_ms: 10 * 60 * 1000, now: () => start + cfg.slept.reduce((a, b) => a + b, 0) });
   await assert.rejects(gads.searchStream(CUSTOMER, campaignQuery, cfg), (e) => {
     assert.ok(e instanceof gads.GoogleAdsError && e.quota);
     assert.match(e.message, /operations for the day are used up/);

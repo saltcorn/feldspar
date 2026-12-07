@@ -1,8 +1,9 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0, GA1 and GA2 done. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA3 done. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
-account and `validateOnly`. The module is in `plugins/google-ads`, with its API client. GA3 next.**
+account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
+connections and accounts. GA4 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -399,25 +400,66 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA3 — Clients, connections and accounts
 
-- [ ] GA3.1 Tables: `ga_clients` (name, contact, monthly spend limit, daily budget limit, target cost
+- [x] GA3.1 Tables: `ga_clients` (name, contact, monthly spend limit, daily budget limit, target cost
   per conversion, target return on ad spend, currency, notes; brand terms, for GA8.5),
   `ga_connections` (name, kind, refresh token or key as a secret, the Google user or service account,
   scopes, last checked, problem), `ga_accounts` (customer id, name, client, connection, manager it is
   under, currency, time zone, status, auto-tagging, tracking template, final URL suffix, auto-applied
   recommendations, test account), and `ga_alerts` (GA13.1's table, here so GA3.3 can raise alerts).
-- [ ] GA3.2 Discovery: adding a connection lists the accounts it reaches (`listAccessibleCustomers`,
+  *Done,* in `tables.js`, all admins' only (the portal's read rules come with GA16).
+  - Money is in micros, and the columns say so in their names (`monthly_spend_limit_micros`, …).
+    The screens (GA12) show and take currency units.
+  - The key or refresh token is one secret field, `credentials`; `kind` is worked out from it.
+  - `ga_accounts` also keeps `login_customer_id` (the top manager its calls go through, empty when
+    reached directly), `is_manager`, `hidden`, `billing` (GA3.3), `reachable`, `problem`, `seen_at`
+    and `checked_at`. `auto_applied_recommendations` is a column now and is filled by GA4.5.
+- [x] GA3.2 Discovery: adding a connection lists the accounts it reaches (`listAccessibleCustomers`,
   then the manager's `customer_client` hierarchy), as rows without a client. An admin gives each a
   client. Done by the `health` service when a connection is added or changed, or *Look again* ticked.
   Manager accounts under the manager are walked; only client (non-manager) accounts get a client.
-- [ ] GA3.3 A `health` service: the credentials checked daily (a refresh that fails, a revoked grant,
+  *Done,* in `connections.js` (`discover`, `applyDiscovery`).
+  - Each account is asked for its `customer_client` rows at levels 0 and 1, and each open manager
+    among them is walked the same way, through the top manager, up to six levels.
+  - An account reached both directly and under a manager is called directly.
+  - An account Google has not enabled (`CUSTOMER_NOT_ENABLED`) is a row with status `NOT_ENABLED`.
+  - Nothing is marked as gone unless every list was read.
+  - A manager given a client is a problem on its row, and an alert.
+- [x] GA3.3 A `health` service: the credentials checked daily (a refresh that fails, a revoked grant,
   a service account removed), each account's status (suspended, cancelled), billing set up, and
   accounts no longer reached. Each problem written to its row and raised as an alert (GA13).
-- [ ] GA3.4 The card and README explain the agency's Google setup: a manager account, each client's
+  *Done.*
+  - Each check signs in afresh, so a deleted key or a revoked grant is seen the same day. A refresh
+    token whose grant lacks the `adwords` scope is refused. (A removed service account shows as
+    accounts no longer reached, or reaching none.)
+  - Accounts with a client are read: `customer` (status, auto-tagging, tracking template, final URL
+    suffix) and `billing_setup` (approved, approved_held, pending or none; an ended set-up does not
+    count). That is two operations an account a day. A billing read Google refuses leaves billing
+    empty, with no alert.
+  - An account given a client is read within a minute.
+  - Connection alerts: credentials, access_level (Test access), reach (no account), manager (not
+    the settings' manager), lists_refused.
+  - Account alerts, for accounts with a client only: account_status, billing, manager_client,
+    account_read, unreachable.
+  - Auto-tagging off is kept on the row; its alert is GA13's.
+  - Google down or its quota: the connection says so and is left for 15 minutes.
+- [x] GA3.4 The card and README explain the agency's Google setup: a manager account, each client's
   account linked under it, a Cloud project with the API and its access level applied for (Explorer
   at least, Basic for Keyword Planner and more than a few accounts; brand verification first), a
   service account added to the manager, and why the credentials are not Visits' (GA0.1, GA0.2).
-- [ ] GA3.5 Tests: discovery of a two-level manager tree, credentials refused, a suspended account, an
+  *Done:* the README's "What the agency needs from Google", in six steps, and "Connections, accounts
+  and clients"; the card's supplies. Menu paths not checked in GA0 (linking an account, brand
+  verification) are left out rather than guessed.
+- [x] GA3.5 Tests: discovery of a two-level manager tree, credentials refused, a suspended account, an
   account no longer reached.
+  *Done:* `test/connections.test.mjs` (10 tests) and `test/tables.test.mjs` (the manifest against the
+  code); 49 tests in all. `scripts/hand-check.mjs` now also walks the accounts and reads billing as
+  the health service does. Not yet installed on a scratch instance.
+  **Run by hand (7 December 2026)** against the hand-check account, without a manager:
+  - Discovery found the one account, directly (no `login-customer-id`): ENABLED, GBP,
+    Europe/London, not a manager. The listing was complete.
+  - Reading it as an account with a client worked at Explorer access, `billing_setup` included:
+    billing `approved`, auto-tagging on, no tracking template or final URL suffix.
+  - 8 operations in all for the whole script.
 
 # GA4 — The mirror
 

@@ -31,6 +31,7 @@ const RESOURCES = {
   ad_group_ad: "Resources__AdGroupAd",
   ad_group_criterion: "Resources__AdGroupCriterion",
   conversion_action: "Resources__ConversionAction",
+  billing_setup: "Resources__BillingSetup",
   metrics: "Common__Metrics",
   segments: "Common__Segments",
 };

@@ -7,17 +7,32 @@
 // - `settings.js`: the module's settings — the Google Ads API's address and version, the Cloud
 //   project's access level, the manager account, the OAuth fallback's client, the roles that may
 //   approve spending, and the Marketing module's tables it reads.
-//
-// GA1: the module, empty. It declares its settings and what it reads, and does nothing else yet.
+// - `gads.js`: the Google Ads API client (GA2): sign-in with a service account's key or a refresh
+//   token, GAQL reads, writes through the change log, Google's errors, retries; `gaql.js` writes the
+//   queries and reads the rows; `quota.js` counts the Cloud project's operations.
+// - `tables.js`: the module's tables — clients, connections, the Google Ads accounts they reach,
+//   and alerts.
+// - `connections.js`: the service `health` (GA3): each connection signed in and its accounts listed
+//   daily, the client accounts' status, auto-tagging and billing read, and each problem written to
+//   its row and raised as an alert (`alerts.js`).
 
 "use strict";
 
 const { configuration_workflow, reads } = require("./settings.js");
+const { tables } = require("./tables.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
+  tables,
   configuration_workflow,
   // The Marketing module's tables (decision 7), read-only, admitted by the server only because
   // the saved settings name them.
   reads,
+  services: {
+    health: {
+      description:
+        "Signs in with each Google connection daily, lists the Google Ads accounts it reaches (under the manager accounts too), and reads each client account's status, auto-tagging and billing, raising an alert for each problem",
+      start: (ctx) => require("./connections.js").start(ctx),
+    },
+  },
 };

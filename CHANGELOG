@@ -2,6 +2,39 @@
 
 Changes in reverse chronological order.
 
+## Google ads, clients, connections and accounts (TODO-google-ads GA3)
+
+On the `google-ads` branch only; no core change. The module's first tables and its first service.
+
+- **Tables (GA3.1).** `tables.js`: `ga_clients` (limits and targets in micros, currency, brand
+  terms), `ga_connections` (the service account's JSON key or a refresh token in one secret field,
+  `credentials`), `ga_accounts` (customer id, client, connection, the manager it is under and the
+  one its calls go through, status, currency, time zone, auto-tagging, tracking template, final URL
+  suffix, billing, reachable) and `ga_alerts`, as Meta ads' alerts table. All admins' only.
+- **Discovery (GA3.2).** `connections.js`: `listAccessibleCustomers`, then each account's
+  `customer_client` hierarchy a level at a time, managers under managers walked (with the top
+  manager as `login-customer-id`). Found accounts are rows without a client; an account reached
+  directly is called directly. Nothing is marked as gone unless every list was read.
+- **The `health` service (GA3.3).** When a connection is added, changed or *Look again* is
+  ticked, and daily: it signs in afresh, checks the `adwords` scope, lists the accounts, and reads
+  each client account with a client (`customer` and `billing_setup`: two operations a day). An
+  account just given a client is read within a minute. Problems go on their rows and become alerts
+  (`alerts.js`, copied from Meta ads), which end when the problem goes: credentials refused, Test
+  access, reaching nothing or not the settings' manager, lists refused, an account suspended,
+  cancelled, closed or not enabled, no billing, a manager given a client, an account no longer
+  reached. Account alerts only for accounts with a client. Google down or its quota: tried again
+  in 15 minutes.
+- **Setup (GA3.4).** The card and README say what the agency sets up at Google, in order, and why
+  these credentials are not Visits'.
+- **Fixes to GA2.** An int64 field Google leaves out (`customer_client.level` 0) is 0, not null. The
+  quota backoff test used the real clock and failed when a millisecond passed; it has its own now.
+- **Tests (GA3.5).** `test/connections.test.mjs` against the fake Google and an in-memory db
+  (`test/fake-db.mjs`, copied from Meta ads): a two-level manager tree, accounts read once given a
+  client, a suspended account, no billing, an account no longer reached and back, a list refused, an
+  account not enabled, a wrong key, a revoked or too narrow refresh token, Test access, reaching
+  nothing, the service's timing. `test/tables.test.mjs` checks the manifest against the code. The
+  hand check script walks the accounts and reads billing too.
+
 ## Google ads, the Google Ads API client (TODO-google-ads GA2)
 
 On the `google-ads` branch only, like GA1; no core change. Nothing uses the client yet: the

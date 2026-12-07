@@ -111,4 +111,7 @@ test("a row in GAQL's names: int64 as numbers, ids as strings, left-out values f
   const budget = gaql.rowOf({ campaignBudget: { amountMicros: "5000000", id: "9" } }, gaql.fieldsOf("campaign_budget"));
   assert.equal(budget.campaign_budget.amount_micros, 5000000);
   assert.equal(budget.campaign_budget.id, "9");
+  // A listed int64 Google left out is its default, 0: the top of a hierarchy is level 0.
+  const top = gaql.rowOf({ customerClient: { id: "1234567890", manager: true } }, gaql.fieldsOf("customer_client"));
+  assert.deepEqual([top.customer_client.level, top.customer_client.manager, top.customer_client.hidden, top.customer_client.status], [0, true, false, null]);
 });

@@ -219,7 +219,9 @@ async function askForToken(cfg, now) {
   const json = await jsonOf(response);
   if (response.ok && text(json && json.access_token)) {
     const life = Number(json.expires_in) > 0 ? Number(json.expires_in) : 3600;
-    return { token: json.access_token, until: now + (life - 60) * 1000 };
+    // A refresh grant says what the person allowed; a service account's JWT asked for SCOPE alone.
+    const scope = text(json.scope) || (cfg.credentials.kind === "service_account" ? SCOPE : "");
+    return { token: json.access_token, until: now + (life - 60) * 1000, scope };
   }
   const said = `Google: ${[text(json && json.error), text(json && json.error_description)].filter(Boolean).join(": ").slice(0, SAID_MAX) || `status ${response.status}`}`;
   if (response.status >= 500 || response.status === 429) throw failure(cfg, `could not sign in. ${said}`, { status: response.status, transient: true });
@@ -261,6 +263,16 @@ async function accessToken(cfg, fresh = false) {
   const token = await asking.get(key);
   cfg.last_token = token;
   return token;
+}
+
+/**
+ * What the connection's access token may do: Google's scopes, as the token answer said them (empty
+ * when it did not say). Signs in first when no token is in hand.
+ */
+async function grantedScopes(cfg) {
+  await accessToken(cfg);
+  const kept = tokens.get(tokenKey(cfg));
+  return kept && kept.scope ? kept.scope.split(/\s+/).filter(Boolean) : [];
 }
 
 /** Forget every token in hand (tests). */
@@ -672,6 +684,7 @@ const summaryOf = (e) => ({
 
 module.exports = {
   SCOPE,
+  grantedScopes,
   ADVICE,
   MAX_PAGES,
   GoogleAdsError,

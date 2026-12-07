@@ -25,13 +25,13 @@ test("the manifest names the package, and asks only for Google's API and token h
   }
 });
 
-test("the plugin declares its settings and its reads, and nothing else yet", () => {
-  assert.deepEqual(Object.keys(plugin).sort(), ["configuration_workflow", "reads", "sc_plugin_api_version"]);
+test("the plugin declares its settings, its reads, its tables and its service", () => {
+  assert.deepEqual(Object.keys(plugin).sort(), ["configuration_workflow", "reads", "sc_plugin_api_version", "services", "tables"]);
   const [step] = plugin.configuration_workflow().steps;
   const fields = Object.fromEntries(step.form.fields.map((f) => [f.name, f]));
   assert.deepEqual(Object.keys(fields).sort(), Object.keys(DEFAULTS).sort());
   // The one secret is a password field, which the server keeps secret. No field holds a service
-  // account key: that is a connection's, in a later version.
+  // account key: that is a connection's (`ga_connections.credentials`, a secret field).
   assert.equal(fields.oauth_client_secret.fieldview, "password");
   for (const [name, field] of Object.entries(fields)) {
     if (name !== "oauth_client_secret") assert.notEqual(field.fieldview, "password", name);
