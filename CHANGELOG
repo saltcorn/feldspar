@@ -2,6 +2,19 @@
 
 Changes in reverse chronological order.
 
+## IDE: a Claude Code link no longer opens a broken tab
+
+On some servers, the first visit through an application's Coding agent link (`claude=1`) showed
+"The editor could not be opened due to an unexpected error" in place of Claude Code, with "Unable
+to resolve resource vscode-terminal:/…" in the log. The status-bar Claude button worked. The cause
+was a startup race: VS Code registers what opens a terminal tab (`TerminalMainContribution`) only
+once the workbench reaches its `Restored` phase, and the link opened the tab straight after
+`initialize`. That is before the phase on a page with editors from an earlier visit to restore or
+one that loads slowly, so the tab was taken for a text file. `openClaudeTerminal`
+(`ui/ide/src/claudeTerminal.ts`) now waits for `LifecyclePhase.Restored` first, for the button too.
+Test: `ui/ide/src/claudeTerminal.test.ts` checks that no terminal is created before the phase (it
+fails without the fix).
+
 ## Onboarding: start building with Claude Code
 
 - The first-run onboarding's **Generative AI** branch now opens with a **Coding agent** switch at the top of
