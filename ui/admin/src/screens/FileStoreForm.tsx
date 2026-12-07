@@ -23,6 +23,9 @@
 //     since the key must exist before saving a git store clones it.
 //   - `instance` runs against a saved store. `automatic` ones run when the
 //     screen opens, for the operation whose whole job is to report state.
+//     These are not on this screen: they are on the store's Source control
+//     screen (`FileStoreSourceControl.tsx`, which renders `InstanceOperations`
+//     from here), or in the store list's menu for one flagged `menu`.
 //
 // One step past buttons: when an automatic operation's `data` is a
 // source-control status (`parseScmStatus`), the store is a working copy and its
@@ -65,6 +68,7 @@ import {
   type FieldSpec,
 } from "../settings";
 import { T, useT } from "../i18n";
+import { hasSourceControl, sourceControlHref } from "../fileStoreMenu";
 import { isScmOperation, parseScmStatus, type ScmStatus } from "../sourceControl";
 import { IconButton, SourceControl } from "./SourceControl";
 
@@ -185,12 +189,19 @@ export function FileStoreForm({ storeId }: { storeId?: string }) {
     <>
       <PageHeader
         crumbs={fileStoresCrumbs(t)}
-        title={storeId ? "Edit file store" : "New file store"}
+        title={storeId ? t("File store settings") : t("New file store")}
         actions={
-          <Button variant="outline-secondary" onClick={() => navigate("/file-stores")}>
-            <IconArrowLeft className="icon-2" />
-            <T text="Back" />
-          </Button>
+          <div className="btn-list">
+            {storeId && hasSourceControl(selected) && (
+              <Button variant="outline-primary" href={sourceControlHref(storeId)}>
+                <T text="Source control" />
+              </Button>
+            )}
+            <Button variant="outline-secondary" onClick={() => navigate("/file-stores")}>
+              <IconArrowLeft className="icon-2" />
+              <T text="Back" />
+            </Button>
+          </div>
         }
       />
       <PageBody>
@@ -299,15 +310,6 @@ export function FileStoreForm({ storeId }: { storeId?: string }) {
             still never asks which backend it is. */}
         {storeId && <SyncedContents storeId={storeId} />}
 
-        {/* Only for a store that exists: an instance operation has nothing to
-            run against until there is a saved store. */}
-        {storeId && (
-          <InstanceOperations
-            storeId={storeId}
-            storeName={name}
-            operations={operations.filter((op) => op.scope === "instance")}
-          />
-        )}
       </PageBody>
     </>
   );
@@ -525,7 +527,7 @@ function ConfigureOperations({
  * of them before choosing what to do. The rest are buttons, each rendering
  * whatever arguments it declared. Every operation re-runs the automatic ones
  * afterwards, because every one of them can change what those report. */
-function InstanceOperations({
+export function InstanceOperations({
   storeId,
   storeName,
   operations,

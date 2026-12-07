@@ -2,6 +2,41 @@
 
 Changes in reverse chronological order.
 
+## File store list: an actions menu, a Source control screen, and "Initialise git"
+
+Each saved store's row in the file store list had four buttons. Now **Browse** and **Edit code**
+stay as buttons, and a `⋯` menu after them holds **Settings** (was Edit), **Source control**,
+any operation the backend offers for the menu, and **Remove**. A store from `--file-store` is
+unchanged.
+
+**Source control** is a new screen, `#/file-stores/<id>/source-control`
+(`FileStoreSourceControl.tsx`). It holds the operations card that was at the bottom of the
+settings form (for a git store, the status/stage/commit/pull/push panel), unchanged as
+`InstanceOperations`. The settings form no longer shows it and has a Source control button in its
+header instead; its title is now "File store settings". The list decides which stores get the
+screen from what the backend declares (it has instance operations other than menu ones;
+`fileStoreMenu.ts`), so the UI still names no backend.
+
+**Initialise git** is a new instance operation of the `local` backend (`OP_INIT_GIT`,
+`init_git`). It runs `git init` in the store's directory (a directory that is already a repository
+is adopted as it is) and rewrites the definition as a `git` store whose `directory` and
+`clone_path` are that directory, canonicalised. The files do not move. There is no remote. A
+`sync_contents` of `include` is dropped, because a git store refuses it. A missing directory is an
+error, and the store stays local. Operations have a new `menu` flag (`Operation::menu`, returned by
+`listFileStoreBackends`) that puts an input-free instance operation in the list's menu, and this is
+the only one that sets it. The local backend's operation runner is now async.
+
+The remote is set in the git store's settings: the clone operation that runs on every save now
+also calls `GitRepo::sync_origin`, which adds `origin` from the `url` setting or repoints it when
+it differs. A blank URL leaves the remote alone. **Behaviour change for existing git stores:** a
+store whose `url` setting was edited after it was cloned gets `origin` repointed to it on its next
+save. Before, the edit was ignored. Nothing is migrated.
+
+Tests: `fileStoreMenu.test.ts`; in `sc-files/tests/git_store.rs`, a local store becomes a git store
+in place, keeps its files, gets no remote, then gets `origin` from a URL and is repointed only when
+the URL changes, and a missing directory is refused; in `sc-server/tests/git_store_api.rs`, the
+same through the API, including the `menu` flag and saving a URL through `PUT`.
+
 ## Modules ask for their permissions, and the admin approves or rejects
 
 A module that needs a host could not say so: an npm or local install got the closed permission set,

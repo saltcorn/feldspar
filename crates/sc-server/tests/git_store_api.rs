@@ -341,9 +341,9 @@ async fn a_git_store_is_cloned_on_save_and_serves_the_repository() -> sc_error::
         .unwrap();
     assert_eq!(public_key["multiline"], json!(true));
 
-    // The `local` backend declares one, and it is declared the same way — the
-    // admin UI renders a button for it knowing no more about a suggested
-    // directory than it knows about a deploy key.
+    // The `local` backend declares two, the same way — the admin UI renders a
+    // button for each knowing no more about a suggested directory than it knows
+    // about a deploy key.
     let local = backends
         .as_array()
         .unwrap()
@@ -351,9 +351,11 @@ async fn a_git_store_is_cloned_on_save_and_serves_the_repository() -> sc_error::
         .find(|b| b["name"] == json!("local"))
         .unwrap();
     let local_ops = local["operations"].as_array().unwrap();
-    assert_eq!(local_ops.len(), 1, "{local_ops:?}");
+    assert_eq!(local_ops.len(), 2, "{local_ops:?}");
     assert_eq!(local_ops[0]["name"], json!("suggest_dir"));
     assert_eq!(local_ops[0]["scope"], json!("configure"));
+    assert_eq!(local_ops[1]["name"], json!("init_git"));
+    assert_eq!(local_ops[1]["scope"], json!("instance"));
 
     // Creating the store clones it — that is the whole difference from a local
     // store, whose directory has to exist already.
@@ -1316,4 +1318,95 @@ fn working_copy_line(report: &str) -> String {
         .find(|l| l.starts_with("Working copy:"))
         .unwrap_or_else(|| panic!("no working-copy line in:\n{report}"))
         .to_owned()
+}
+
+/// "Initialise git" on a local store, as the store list's menu runs it: the
+/// store becomes a git store over the same directory, still connected and
+/// serving its files, with no remote — and a repository URL saved in its
+/// settings afterwards becomes its `origin`.
+#[tokio::test]
+async fn a_local_store_can_be_turned_into_a_git_store() -> sc_error::Result<()> {
+    let (mut client, _catalog, _db) = setup().await?;
+    let dir = data_dir().join("to-become-git");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello.txt"), "hello").unwrap();
+
+    // The operation is declared with the flag that puts it in the list's menu.
+    let (_, backends) = client.send("GET", "/api/file-store-backends", None).await;
+    let local = backends
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "local")
+        .unwrap();
+    let init = local["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["name"] == "init_git")
+        .unwrap();
+    assert_eq!(init["scope"], "instance");
+    assert_eq!(init["menu"], json!(true));
+
+    let (status, created) = client
+        .send(
+            "POST",
+            "/api/file-stores",
+            Some(json!({
+                "name": "becoming-git",
+                "description": "",
+                "backend": "local",
+                "config": { "path": dir.to_string_lossy() },
+                "min_role": Value::Null,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    let body = operation_body(&mut client, &id, "init_git", None).await;
+    assert_eq!(body["connected"], json!(true), "{body}");
+    assert!(dir.join(".git").is_dir());
+
+    let (_, list) = client.send("GET", "/api/file-stores", None).await;
+    let store = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(store["backend"], "git", "{store}");
+    assert_eq!(store["connected"], json!(true), "{store}");
+    assert_eq!(store["is_git_repo"], json!(true), "{store}");
+    let canonical = dir.canonicalize().unwrap();
+    assert_eq!(
+        store["config"]["directory"],
+        json!(canonical.to_string_lossy())
+    );
+    // Local only.
+    assert_eq!(git(&dir, &["remote"]), "");
+
+    // The settings screen saves a URL: it becomes `origin`.
+    let origin = origin_with_a_commit("init-git-api");
+    let (status, saved) = client
+        .send(
+            "PUT",
+            &format!("/api/file-stores/{id}"),
+            Some(json!({
+                "name": "becoming-git",
+                "description": "",
+                "backend": "git",
+                "config": { "url": origin.to_string_lossy(), "directory": canonical.to_string_lossy() },
+                "min_role": Value::Null,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["connected"], json!(true), "{saved}");
+    assert_eq!(
+        git(&dir, &["remote", "get-url", "origin"]),
+        origin.to_string_lossy()
+    );
+    Ok(())
 }

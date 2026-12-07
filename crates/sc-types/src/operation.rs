@@ -98,6 +98,13 @@ pub struct Operation {
     /// meaningful for [`Instance`](OperationScope::Instance) scope, and only
     /// appropriate for an operation that changes nothing.
     pub automatic: bool,
+    /// Whether to offer it in a **list's per-row actions menu** as well as on
+    /// the instance's own screen — for an act that changes what the instance
+    /// *is* (turning a plain directory into a git repository), which an admin
+    /// looks for beside the instance rather than inside its settings. Only
+    /// meaningful for an [`Instance`](OperationScope::Instance) operation that
+    /// takes no input, since a menu item has nowhere to ask for one.
+    pub menu: bool,
 }
 
 impl Operation {
@@ -113,6 +120,7 @@ impl Operation {
             input_spec: Vec::new(),
             on_create: false,
             automatic: false,
+            menu: false,
         }
     }
 
@@ -146,6 +154,12 @@ impl Operation {
         self.automatic = true;
         self
     }
+
+    /// Offer it in a list's per-row actions menu (see [`Operation::menu`]).
+    pub fn menu(mut self) -> Operation {
+        self.menu = true;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +176,7 @@ mod tests {
         assert!(op.input_spec.is_empty());
         assert!(!op.automatic);
         assert!(!op.on_create);
+        assert!(!op.menu);
     }
 
     #[test]

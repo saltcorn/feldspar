@@ -2192,7 +2192,6 @@
   "Not text, or too long to show.": "Pas du texte, ou trop long à afficher.",
   "Anybody with this link can look at the draft for 7 days:": "Toute personne ayant ce lien peut voir le brouillon pendant 7 jours :",
   "Reason for refusing, told to the sender": "Motif du refus, communiqué à l'expéditeur",
-  "Calls": "Appels",
   "Show the latest calls": "Afficher les derniers appels",
   "Build a draft page as soon as a brief arrives": "Créer un brouillon de page dès qu'une demande arrive",
   "Add link": "Ajouter un lien",
@@ -2217,5 +2216,11 @@
   "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "Exécuter le script d’un module sur chaque page de cette application (p. ex. le comptage des visites ou une bannière de consentement). Il est servi par ce serveur, donc la politique de contenu n’a pas besoin d’être modifiée.",
   "Create an agent": "Créer un agent",
   "Could not create the agent.": "Impossible de créer l’agent.",
-  "Created {agent}, which builds this application. Save to keep it chosen.": "{agent} a été créé et construit cette application. Enregistrez pour le garder sélectionné."
+  "Created {agent}, which builds this application. Save to keep it chosen.": "{agent} a été créé et construit cette application. Enregistrez pour le garder sélectionné.",
+  "File store settings": "Paramètres du stockage de fichiers",
+  "More actions for {name}": "Plus d'actions pour {name}",
+  "Could not run {op}.": "Impossible d'exécuter {op}.",
+  "This store has no source control.": "Ce stockage n'a pas de gestion de versions.",
+  "Could not load the file store.": "Impossible de charger le stockage de fichiers.",
+  "That file store no longer exists.": "Ce stockage de fichiers n'existe plus."
 }

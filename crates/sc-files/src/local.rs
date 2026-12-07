@@ -631,6 +631,14 @@ impl FileStore for LocalFileStore {
 /// the admin UI posts back, so it is part of the wire, not an incidental string.
 pub const OP_SUGGEST_DIR: &str = "suggest_dir";
 
+/// The [`local`](crate::LOCAL_BACKEND) backend's instance operation that turns
+/// the store into a [`git`](crate::GIT_BACKEND) store: `git init` in its
+/// directory, then the definition rewritten to a git store whose working copy
+/// is that same directory. The files do not move and nothing about them
+/// changes; what changes is that the store now has source control. There is no
+/// remote until the admin names one in the git store's settings.
+pub const OP_INIT_GIT: &str = "init_git";
+
 /// What the [`local`](crate::LOCAL_BACKEND) backend can do beyond holding
 /// settings (§6.2's [`Operation`] vocabulary) — one button, rendered by the same
 /// admin-UI code that renders the git backend's, which knows what neither means.
@@ -651,6 +659,16 @@ pub(crate) fn local_operations() -> Vec<Operation> {
                 "Fills in a directory named after this store, inside the data directory \
                  Saltcorn owns.",
             ),
+        Operation::new(OP_INIT_GIT, OperationScope::Instance)
+            .label("Initialise git")
+            .description(
+                "Makes the store's directory a git repository and turns the store into a git \
+                 store. The files stay where they are. Set a remote URL in the settings \
+                 to push and pull.",
+            )
+            // A change to what the store *is*, looked for beside the store in
+            // the list rather than among its settings.
+            .menu(),
     ]
 }
 
@@ -667,12 +685,13 @@ pub(crate) fn local_operations() -> Vec<Operation> {
 /// point of proposing it — so a suggestion that left `create` off would produce a
 /// store that saves and then refuses to connect, which is precisely the
 /// confusion the button is there to spare the admin.
-pub(crate) fn run_local_operation(
+pub(crate) async fn run_local_operation(
     def: &mut FileStoreDef,
     operation: &str,
     _input: &Attrs,
 ) -> Result<OperationOutcome> {
     match operation {
+        OP_INIT_GIT => init_git(def).await,
         OP_SUGGEST_DIR => {
             // The suggestion is named after the store, so an unnamed store has
             // nothing to suggest. Said plainly rather than suggesting a
@@ -701,11 +720,67 @@ pub(crate) fn run_local_operation(
     }
 }
 
+/// [`OP_INIT_GIT`]: `git init` in the store's directory, and the definition
+/// rewritten to a git store adopting it.
+///
+/// The directory is recorded twice, as the git backend's
+/// [`directory`](crate::CFG_DIR) setting and as its
+/// [`clone_path`](crate::ATTR_CLONE_PATH) attribute, for the reasons each
+/// exists: the setting is what the settings form shows (read-only, since the
+/// working tree is there), the attribute is what keeps the working tree found
+/// if the store is renamed. Both name the canonical path, so a relative `path`
+/// does not come to mean a different directory under a different working
+/// directory. Every other setting is dropped — `create` means nothing to a git
+/// store. The attributes are kept, except a `sync_contents` of `include`: a git
+/// store's files are never copied into the structure (it is synced by URL and
+/// pinned commit), so that setting is refused for one, and the default is what
+/// such a store has.
+async fn init_git(def: &mut FileStoreDef) -> Result<OperationOutcome> {
+    let path = def
+        .setting(CFG_PATH)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| Error::invalid(format!("file store `{}` has no directory", def.name)))?;
+    let root = Path::new(path)
+        .canonicalize()
+        .with_context(|| format!("the directory {path} of file store `{}`", def.name))?;
+    let out = crate::git::GitRepo::new(&root, None, None, None)
+        .init_local()
+        .await?;
+
+    let shown = root.to_string_lossy().into_owned();
+    def.backend = crate::def::GIT_BACKEND.to_owned();
+    def.config = Attrs::new();
+    def.config.insert(
+        crate::def::CFG_DIR.to_owned(),
+        serde_json::Value::String(shown),
+    );
+    if def.sync_contents().ok() == Some(crate::def::SyncContents::Include) {
+        def.attributes.remove(crate::def::ATTR_SYNC_CONTENTS);
+    }
+    crate::git::record_clone_path(def, &root);
+    Ok(OperationOutcome::text(format!(
+        "{}. The store is now a git store; set a repository URL in its settings to push and \
+         pull.",
+        out.output
+    )))
+}
+
 #[cfg(test)]
 mod operation_tests {
     use super::*;
     use crate::def::LOCAL_BACKEND;
     use crate::paths::testing::temp_env;
+
+    /// Run an operation to completion from a synchronous test (`temp_env`
+    /// takes a plain closure).
+    fn run(def: &mut FileStoreDef, op: &str) -> Result<OperationOutcome> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_local_operation(def, op, &Attrs::new()))
+    }
 
     /// The suggestion fills in both settings, and the directory it names is the
     /// one under the data directory rather than anything the admin must know.
@@ -714,7 +789,7 @@ mod operation_tests {
         temp_env(|| {
             crate::paths::testing::set_data_dir("/tmp/sc-data");
             let mut def = FileStoreDef::new("Customer uploads", LOCAL_BACKEND);
-            let outcome = run_local_operation(&mut def, OP_SUGGEST_DIR, &Attrs::new()).unwrap();
+            let outcome = run(&mut def, OP_SUGGEST_DIR).unwrap();
 
             assert_eq!(
                 def.setting(CFG_PATH),
@@ -741,9 +816,7 @@ mod operation_tests {
         temp_env(|| {
             crate::paths::testing::set_data_dir("/tmp/sc-data");
             let mut def = FileStoreDef::new("  ", LOCAL_BACKEND);
-            let err = run_local_operation(&mut def, OP_SUGGEST_DIR, &Attrs::new())
-                .unwrap_err()
-                .to_string();
+            let err = run(&mut def, OP_SUGGEST_DIR).unwrap_err().to_string();
             assert!(err.contains("name the store first"), "{err}");
             assert_eq!(def.setting(CFG_PATH), None);
         });

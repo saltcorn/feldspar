@@ -11,21 +11,35 @@
 //     which is ephemeral by design (§1.3). It has no row, so there is nothing to
 //     edit or delete; the API reports a null id and this screen renders it
 //     read-only rather than offering actions that would fail.
+//
+// Each saved store's row has Browse and Edit code as buttons, and the rest in
+// an actions menu: Settings, Source control (a store whose backend has
+// operations on a saved store — see `fileStoreMenu.ts`), any operation the
+// backend offers for the menu (a local store's "Initialise git"), and Remove.
 
 import { useEffect, useState } from "react";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
+import Dropdown from "react-bootstrap/Dropdown";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
-import type { ListFileStoresResponse } from "../client";
+import type { ListFileStoreBackendsResponse, ListFileStoresResponse } from "../client";
 import { ideUrl, navigate } from "../App";
-import { IconPlus } from "../icons";
+import {
+  hasSourceControl,
+  menuOperations,
+  settingsHref,
+  sourceControlHref,
+  type OperationInfo,
+} from "../fileStoreMenu";
+import { IconDots, IconPlus } from "../icons";
 import { PageBody, PageHeader, StatusBadge } from "../layout";
 import { asString } from "../settings";
 import { T, useT } from "../i18n";
 
 type StoreItem = ListFileStoresResponse[number];
+type BackendInfo = ListFileStoreBackendsResponse[number];
 
 /** A one-line summary of where a store's data lives, from its backend config.
  * Generic on purpose: the screen knows no backend's settings, so it shows the
@@ -50,13 +64,46 @@ function elide(value: string, max = 60): string {
 export function FileStores() {
   const { t } = useT();
   const [stores, setStores] = useState<StoreItem[] | null>(null);
+  const [backends, setBackends] = useState<BackendInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // What the last menu operation had to say — "Initialised a git repository
+  // in …" — since the row it ran on may now look different.
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = async () => {
     try {
       setStores(await api.listFileStores());
     } catch {
       setError("Could not load file stores.");
+    }
+  };
+
+  useEffect(() => {
+    // Only what the menus offer depends on it, so a failure leaves the list
+    // usable with Settings and Remove rather than failing the screen.
+    api.listFileStoreBackends().then(setBackends, () => setBackends([]));
+  }, []);
+
+  const backendOf = (store: StoreItem) => backends.find((b) => b.name === store.backend);
+
+  const runMenuOperation = async (store: StoreItem, op: OperationInfo) => {
+    if (!store.id) return;
+    const question = op.description
+      ? `${op.label} — "${store.name}"\n\n${op.description}`
+      : `${op.label} — "${store.name}"?`;
+    if (!window.confirm(question)) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const res = await api.runFileStoreOperation(store.id, op.name, { input: {} });
+      setNotice(res.output);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err, t("Could not run {op}.", { op: op.label })));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -101,6 +148,13 @@ export function FileStores() {
       />
       <PageBody>
         {error && <Alert variant="danger">{error}</Alert>}
+        {notice && (
+          <Alert variant="success" dismissible onClose={() => setNotice(null)}>
+            <pre className="mb-0 small text-break" style={{ whiteSpace: "pre-wrap" }}>
+              {notice}
+            </pre>
+          </Alert>
+        )}
 
         <div className="card">
           <Table hover responsive className="card-table table-vcenter">
@@ -145,13 +199,6 @@ export function FileStores() {
                         <>
                           <Button
                             size="sm"
-                            variant="outline-secondary"
-                            href={`#/file-stores/${encodeURIComponent(store.id)}/edit`}
-                          >
-                            <T text="Edit" />
-                          </Button>
-                          <Button
-                            size="sm"
                             variant="outline-primary"
                             disabled={!store.connected}
                             href={`#/files/${encodeURIComponent(store.name)}`}
@@ -167,13 +214,14 @@ export function FileStores() {
                           >
                             <T text="Edit code" />
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="outline-danger"
-                            onClick={() => void remove(store)}
-                          >
-                            <T text="Remove" />
-                          </Button>
+                          <StoreMenu
+                            store={store}
+                            storeId={store.id}
+                            backend={backendOf(store)}
+                            busy={busy}
+                            onOperation={(op) => void runMenuOperation(store, op)}
+                            onRemove={() => void remove(store)}
+                          />
                         </>
                       ) : (
                         <>
@@ -212,6 +260,66 @@ export function FileStores() {
         )}
       </PageBody>
     </>
+  );
+}
+
+/** The row's actions menu for a saved store. Everything but Settings and
+ * Remove is read from what the backend declares (`fileStoreMenu.ts`). */
+function StoreMenu({
+  store,
+  storeId,
+  backend,
+  busy,
+  onOperation,
+  onRemove,
+}: {
+  store: StoreItem;
+  storeId: string;
+  backend: BackendInfo | undefined;
+  busy: boolean;
+  onOperation: (op: OperationInfo) => void;
+  onRemove: () => void;
+}) {
+  const { t } = useT();
+  const operations = menuOperations(backend);
+  return (
+    <Dropdown align="end">
+      <Dropdown.Toggle
+        variant="outline-secondary"
+        size="sm"
+        className="btn-icon"
+        id={`store-menu-${storeId}`}
+        disabled={busy}
+        aria-label={t("More actions for {name}", { name: store.name })}
+      >
+        <IconDots className="icon-2" />
+      </Dropdown.Toggle>
+      {/* Positioned against the viewport: the table scrolls sideways on a
+          narrow screen, and a menu laid out inside it would be clipped. */}
+      <Dropdown.Menu renderOnMount popperConfig={{ strategy: "fixed" }}>
+        <Dropdown.Item href={settingsHref(storeId)}>
+          <T text="Settings" />
+        </Dropdown.Item>
+        {hasSourceControl(backend) && (
+          <Dropdown.Item href={sourceControlHref(storeId)}>
+            <T text="Source control" />
+          </Dropdown.Item>
+        )}
+        {operations.map((op) => (
+          <Dropdown.Item
+            key={op.name}
+            disabled={!store.connected}
+            onClick={() => onOperation(op)}
+          >
+            {op.label}
+          </Dropdown.Item>
+        ))}
+        <Dropdown.Divider />
+        <Dropdown.Item className="text-danger" onClick={onRemove}>
+          <T text="Remove" />
+        </Dropdown.Item>
+      </Dropdown.Menu>
+    </Dropdown>
   );
 }
 

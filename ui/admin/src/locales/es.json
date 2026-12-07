@@ -2192,7 +2192,6 @@
   "Not text, or too long to show.": "No es texto, o es demasiado largo para mostrarlo.",
   "Anybody with this link can look at the draft for 7 days:": "Cualquiera con este enlace puede ver el borrador durante 7 días:",
   "Reason for refusing, told to the sender": "Motivo del rechazo, se comunica al remitente",
-  "Calls": "Llamadas",
   "Show the latest calls": "Mostrar las últimas llamadas",
   "Build a draft page as soon as a brief arrives": "Crear un borrador de la página en cuanto llegue un encargo",
   "Add link": "Añadir enlace",
@@ -2217,5 +2216,11 @@
   "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "Ejecuta el script de un módulo en cada página de esta aplicación (p. ej., contar visitas o un aviso de consentimiento). Lo sirve este servidor, así que la política de contenido no necesita cambios.",
   "Create an agent": "Crear un agente",
   "Could not create the agent.": "No se pudo crear el agente.",
-  "Created {agent}, which builds this application. Save to keep it chosen.": "Se creó {agent}, que construye esta aplicación. Guarda para mantenerlo elegido."
+  "Created {agent}, which builds this application. Save to keep it chosen.": "Se creó {agent}, que construye esta aplicación. Guarda para mantenerlo elegido.",
+  "File store settings": "Configuración del almacén de archivos",
+  "More actions for {name}": "Más acciones para {name}",
+  "Could not run {op}.": "No se pudo ejecutar {op}.",
+  "This store has no source control.": "Este almacén no tiene control de versiones.",
+  "Could not load the file store.": "No se pudo cargar el almacén de archivos.",
+  "That file store no longer exists.": "Ese almacén de archivos ya no existe."
 }

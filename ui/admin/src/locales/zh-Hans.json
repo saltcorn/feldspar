@@ -2140,7 +2140,6 @@
   "Not text, or too long to show.": "不是文本，或太长无法显示。",
   "Anybody with this link can look at the draft for 7 days:": "任何拥有此链接的人都可以在 7 天内查看草稿：",
   "Reason for refusing, told to the sender": "拒绝的理由，会告知发送方",
-  "Calls": "调用",
   "Show the latest calls": "显示最近的调用",
   "Build a draft page as soon as a brief arrives": "收到需求后立即构建页面草稿",
   "Add link": "添加链接",
@@ -2165,5 +2164,11 @@
   "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "在此应用的每个页面上运行模块的脚本（例如访问统计或同意横幅）。它由本服务器提供，因此无需更改内容策略。",
   "Create an agent": "创建代理",
   "Could not create the agent.": "无法创建代理。",
-  "Created {agent}, which builds this application. Save to keep it chosen.": "已创建 {agent}，它将构建此应用。保存以保留此选择。"
+  "Created {agent}, which builds this application. Save to keep it chosen.": "已创建 {agent}，它将构建此应用。保存以保留此选择。",
+  "File store settings": "文件存储设置",
+  "More actions for {name}": "{name} 的更多操作",
+  "Could not run {op}.": "无法运行 {op}。",
+  "This store has no source control.": "此存储没有源代码管理。",
+  "Could not load the file store.": "无法加载文件存储。",
+  "That file store no longer exists.": "该文件存储已不存在。"
 }

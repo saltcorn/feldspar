@@ -2270,7 +2270,6 @@
   "Not text, or too long to show.": "ليس نصًا، أو أطول من أن يُعرض.",
   "Anybody with this link can look at the draft for 7 days:": "يمكن لأي شخص لديه هذا الرابط مشاهدة المسودة لمدة 7 أيام:",
   "Reason for refusing, told to the sender": "سبب الرفض، يُبلَّغ به المرسل",
-  "Calls": "الاستدعاءات",
   "Show the latest calls": "عرض أحدث الاستدعاءات",
   "Build a draft page as soon as a brief arrives": "إنشاء مسودة صفحة فور وصول الطلب",
   "Add link": "إضافة رابط",
@@ -2295,5 +2294,11 @@
   "Run a module's script on every page of this app (e.g. visit counting or a consent banner). It is served from this server, so the content policy needs no change.": "تشغيل نص برمجي لوحدة على كل صفحة من صفحات هذا التطبيق (مثل عدّ الزيارات أو شريط الموافقة). يُقدَّم من هذا الخادم، لذا لا تحتاج سياسة المحتوى إلى تغيير.",
   "Create an agent": "إنشاء وكيل",
   "Could not create the agent.": "تعذّر إنشاء الوكيل.",
-  "Created {agent}, which builds this application. Save to keep it chosen.": "تم إنشاء {agent} الذي يبني هذا التطبيق. احفظ لإبقائه مختارًا."
+  "Created {agent}, which builds this application. Save to keep it chosen.": "تم إنشاء {agent} الذي يبني هذا التطبيق. احفظ لإبقائه مختارًا.",
+  "File store settings": "إعدادات مخزن الملفات",
+  "More actions for {name}": "مزيد من الإجراءات لـ {name}",
+  "Could not run {op}.": "تعذّر تشغيل {op}.",
+  "This store has no source control.": "لا يحتوي هذا المخزن على إدارة الإصدارات.",
+  "Could not load the file store.": "تعذّر تحميل مخزن الملفات.",
+  "That file store no longer exists.": "لم يعد مخزن الملفات هذا موجودًا."
 }

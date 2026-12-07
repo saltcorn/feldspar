@@ -404,6 +404,7 @@ fn operation_json(op: &Operation, locale: &Locale) -> Json {
         "input_spec": spec_json(&op.input_spec, locale),
         "on_create": op.on_create,
         "automatic": op.automatic,
+        "menu": op.menu,
     })
 }
 
