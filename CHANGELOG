@@ -2,6 +2,51 @@
 
 Changes in reverse chronological order.
 
+## Google ads, the Google Ads API client (TODO-google-ads GA2)
+
+On the `google-ads` branch only, like GA1; no core change. Nothing uses the client yet: the
+connections that will (GA3) are next.
+
+- **Connections and signing in (GA2.1).** `gads.js`: `connection(settingsOf(config), credentials)`,
+  with a service account's JSON key (a JWT signed as Visits' `google.js` signs its own) or a refresh
+  token with the settings' OAuth client. Access tokens are kept per worker until a minute before they
+  end, shared by calls at the same moment, and asked for again once when Google answers 401. The
+  token is sent in the `Authorization` header only; `login-customer-id` is the manager's id (the
+  settings', or a call's own); no `developer-token` header.
+- **Reading (GA2.2).** `gaql.js`: the fields read of eight resources, the metrics, a query builder
+  that checks names, days and limits, and rows in GAQL's snake_case names, with Google's int64
+  strings as numbers where they are counts or micros (ids stay text) and values Google leaves out
+  filled in (0, false or null). Days in the account's time zone (`todayIn`, `lastDays`, carried over
+  from v1's plugin). `searchStream`, `search` page by page, and `accessibleCustomers`.
+- **Errors (GA2.3).** `GoogleAdsError` keeps each `GoogleAdsFailure` error's code (kind and value),
+  message, field path, trigger, policy findings and quota details, and the request id, with Google's
+  message first and advice for the common ones, carried over from v1's plugin. Reads are tried again
+  on `INTERNAL_ERROR`, `TRANSIENT_ERROR`, `DEADLINE_EXCEEDED`, quota errors, 5xx and no answer, with
+  backoff and jitter; writes only on quota errors and `CONCURRENT_MODIFICATION`. Every secret
+  (access token, refresh token, client secret, the key and each of its lines) is scrubbed from every
+  message, even when Google repeats one.
+- **Quota (GA2.4).** `quota.js`: operations over a sliding 24 hours against the access level's
+  limit, shared by the worker. From 80% of the limit calls are spaced, up to 10 seconds apart. A
+  quota error closes the project, or the one account when Google says so, for its `retryDelay`, or
+  else a backoff that doubles from a minute up to an hour. A wait over a minute throws `RateLimited`
+  with `retry_at`. An access-level refusal (`CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`,
+  `SERVICE_ACCESS_DENIED`, `METRIC_ACCESS_DENIED`) says what to apply for and is not tried again.
+- **Writes (GA2.5).** `mutate` for one service or `googleAds` (several resources, with
+  `temporaryNames`), `validateOnly` (not logged), and `partialFailure` with each operation's errors
+  matched to it. Every other write goes through the connection's change log (`begin` before, `end`
+  after, `refused` or `unknown`), and is refused without one.
+- **The version and hosts (GA2.6).** Still v26: v27 is not out. The network permission stays at the
+  two hosts: the module sends pictures to Google itself and never fetches previews, which the browser
+  shows. v1's plugin (`saltcorn/google-ads`) was read; its error advice and date helpers were carried
+  over.
+- **Tests (GA2.7).** A fake Google (`test/fake-google-ads.mjs`) for the API and the token address,
+  which checks signatures, headers and paths. 30 new tests (37 in all): paging and streaming, a
+  broken stream, tokens kept, renewed and revoked, refused credentials, each error kind, quota
+  answers with and without a delay, the daily count, the change log, a partly failed mutate, and no
+  secret in any error. Every field the module reads is checked against v26's, recorded from Google's
+  discovery document by `scripts/fields-from-discovery.mjs`. `scripts/hand-check.mjs` reads a real
+  account and checks one change with `validateOnly`, for whoever holds a key.
+
 ## Google ads, the empty module (TODO-google-ads GA1)
 
 This is on the `google-ads` branch only. The module moves to its own repository before anything is

@@ -1,8 +1,8 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 and GA1 done. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0, GA1 and GA2 done. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
-account and `validateOnly`. The empty module is in `plugins/google-ads`. GA2 next.**
+account and `validateOnly`. The module is in `plugins/google-ads`, with its API client. GA3 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -263,7 +263,7 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
   (shown on the Cloud Console's Google Ads API overview page); a service account with a JSON key,
   added to the hand-check account with Standard access. The account's customer id is kept out of the
   repository, with whoever runs the hand checks; the key never leaves that person's machine except
-  into the module's secret setting.
+  onto a connection (GA3; a secret field).
 - [x] GA0.5 The newest API version and its end date, for decision 14.
   **Found:** v26, released 14 October 2026, sunset November 2027 (v26.2 of 11 November 2026 the latest
   minor). v23 ends February 2027, v24 May 2027, v25 August 2027. v27 is projected for January 2027
@@ -308,33 +308,94 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA2 — The Google Ads API client
 
-- [ ] GA2.1 `gads.js`: a connection is `connection(settingsOf(config), credentials)`. Access tokens
+- [x] GA2.1 `gads.js`: a connection is `connection(settingsOf(config), credentials)`. Access tokens
   from a refresh token, or from a service account's signed JWT (as Visits' `google.js` signs its own,
   copied), cached until a minute before they end. The header `login-customer-id` when the account is
   reached through the manager; no `developer-token` header (GA0.1). The token is never in a URL or a
   message.
-- [ ] GA2.2 Reading: GAQL through `searchStream`, with the fields a query needs built from a list
+  *Done.* Credentials are the key's JSON (object or text) or `{ refresh_token }`. Tokens are kept
+  per worker, keyed by token address and credentials, and calls at the same moment share one
+  request. A 401 renews the token once; nothing was done, so even a write goes again.
+  `login-customer-id` is the settings' manager, or the call's own `login` (`null` for none; GA3's
+  accounts know which manager they are under). Operations are counted only once a token is in hand.
+- [x] GA2.2 Reading: GAQL through `searchStream`, with the fields a query needs built from a list
   per resource (so a test can check the query), dates in the account's time zone, and results as
   plain objects with micros kept as integers (Google gives `int64` as strings).
-- [ ] GA2.3 Errors: Google's `GoogleAdsFailure` with each error's code (`errorCode` kind and value),
+  *Done,* in `gaql.js` (`FIELDS` for customer, customer_client, campaign, campaign_budget, ad_group,
+  ad_group_ad, ad_group_criterion, conversion_action; `METRICS`). Also `search` page by page, for a
+  caller that wants rows as they come.
+  - Rows are in GAQL's snake_case names. int64 is a number when it is a metric, micros, or listed
+    (`customer_client.level`); ids stay text.
+  - Google leaves out default values, so a field asked for and missing is filled in: a metric 0, a
+    listed flag false, else null.
+  - Every field is checked against v26's, recorded from the discovery document
+    (`test/fixtures/fields-v26.json`, by `scripts/fields-from-discovery.mjs`). Campaigns' dates are
+    `start_date_time` and `end_date_time`: v23 renamed them.
+- [x] GA2.3 Errors: Google's `GoogleAdsFailure` with each error's code (`errorCode` kind and value),
   message, the field path, `requestId`, and policy findings kept on the thrown error, the message
   first; the token never in it. Transient errors (`INTERNAL_ERROR`, `TRANSIENT_ERROR`,
   `RESOURCE_TEMPORARILY_EXHAUSTED`, HTTP 503) retried with backoff; the rest are not. Writes are
   retried only where Google says nothing was done.
-- [ ] GA2.4 Quota (ground rules): operations counted over a sliding 24 hours against the access
+  *Done.* Also `DEADLINE_EXCEEDED`, and an error that is the last part of a stream (HTTP 200), so a
+  broken stream is not taken for all the rows. Writes are retried on quota errors, a 429, and
+  `databaseError.CONCURRENT_MODIFICATION`, not on `INTERNAL_ERROR` (a mutate may be done when it
+  comes) nor on no answer. Advice for the common errors is carried over from v1's plugin. Every
+  secret (tokens, the client secret, the key and each line of it) is scrubbed from every message.
+- [x] GA2.4 Quota (ground rules): operations counted over a sliding 24 hours against the access
   level's limit, shared by every call on the worker; a quota error closes calls until
   `quotaErrorDetails.retryDelay` (or a backoff without one); `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`
   and a service refused at the access level said plainly, not retried; a wait of more than a minute throws
   `RateLimited` with `retry_at`, so a service moves on, as MA1.3.
-- [ ] GA2.5 Writes: `mutate` per service and `googleAds:mutate` for several resources in one request
+  *Done,* in `quota.js`.
+  - From 80% of the limit, calls are spaced up to 10 seconds apart.
+  - A quota error with `rateScope` ACCOUNT closes only that account.
+  - The backoff without a delay starts at a minute and doubles, with jitter, up to an hour.
+  - A call larger than the whole day's limit is refused.
+  - The access-level refusals are `SERVICE_ACCESS_DENIED` and `METRIC_ACCESS_DENIED`, from the v26
+    enum.
+  - The count is in memory. A restarted worker starts at nothing, and Google's refusals correct it.
+    Keyword Planner's 1 a second per customer is GA14's.
+- [x] GA2.5 Writes: `mutate` per service and `googleAds:mutate` for several resources in one request
   with temporary resource names (negative ids), so a campaign, its budget and its ad groups are made
   together; `validateOnly`; `partialFailure` with each operation's error matched back to it. Logged
   through `ga_changes` (GA11.1); the client refuses a write without the change log, as MA1.5.
-- [ ] GA2.6 The API version pinned (GA0.5: v26, or v27 if out); the network permission's hosts checked
+  *Done.* The change log's interface, for GA11.1:
+  - `begin(change)` gets customer, service, operations, partial_failure, login, object, who,
+    before and after.
+  - `end(handle, outcome)` gets `{ ok: true, operations: [each operation's outcome], request_id }`,
+    or `{ ok: false, outcome: "refused" | "unknown", error }`.
+  - GA11.1 writes one row per operation from them.
+  A `validateOnly` call is not logged, but it is counted against the quota.
+- [x] GA2.6 The API version pinned (GA0.5: v26, or v27 if out); the network permission's hosts checked
   (preview images,
   YouTube thumbnails). v1's plugin looked at for anything worth carrying over (decision 1).
-- [ ] GA2.7 Tests against the fake server: paging and streaming, an expired access token renewed, each
+  *Done.*
+  - The version stays v26: v27 is still projected for January 2027 (discovery revision 20261118).
+  - The hosts stay the two. The module uploads pictures from its own file store, and never fetches
+    an image asset (`tpc.googlesyndication.com`) or a YouTube thumbnail (`i.ytimg.com`). The
+    browser shows those, so they are content-security suggestions for the screens and portal
+    (GA16.4), not network permissions.
+  - v1's plugin is `github.com/saltcorn/google-ads` (MIT, last commit 2 December 2026), a table
+    provider over GAQL with OAuth sign-in. Carried over: its plain advice per error code, `quote`,
+    and the account-time-zone days. Not carried over: the table provider, configuration and
+    OAuth routes, for the reasons in decision 1.
+- [x] GA2.7 Tests against the fake server: paging and streaming, an expired access token renewed, each
   error kind, a quota answer, a partly failed mutate, a token never in an error.
+  *Done.* `test/fake-google-ads.mjs` is the API and the token address. It checks JWT signatures,
+  claims and the scope, the OAuth client, the version in the path, no token outside the header, no
+  `developer-token`, and the `login-customer-id` form. There are 30 tests in `gads.test.mjs`,
+  `gaql.test.mjs` and `quota.test.mjs`.
+  `scripts/hand-check.mjs` checks the same client against real Google: the accounts the key reaches,
+  the account, its campaigns' last 7 days, and a budget with `validateOnly`. It is run by whoever
+  holds the key, on their machine. **Run by hand (7 December 2026)** with the service account's key
+  against the hand-check account, without a manager (`login-customer-id` not needed: the service
+  account is a user of the account itself). All four steps worked:
+  - `listAccessibleCustomers` answered that one account.
+  - The account read: currency GBP, time zone Europe/London, auto-tagging on, not a manager, not a
+    test account, no tracking template or final URL suffix (left out by Google, filled in as null).
+  - Campaigns over the account's last 7 days: none.
+  - A campaign budget with `validateOnly` was accepted, and nothing was made.
+  - 4 operations counted. Explorer access reaches the account.
 
 # GA3 — Clients, connections and accounts
 
