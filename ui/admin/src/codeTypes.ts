@@ -934,7 +934,9 @@ interface ScOAuthClient {
 /** A consent flow to begin. */
 interface ScOAuthBegin extends ScOAuthClient {
   authorization_url?: string;
-  scope: string;
+  /** Space-separated scopes. Leave it out for a provider configured another way (a
+   * Facebook Login for Business \`config_id\` in \`params\`): no \`scope\` is sent. */
+  scope?: string;
   /** Extra authorization parameters (\`login_hint\`, \`prompt\`, …). */
   params?: Record<string, string>;
   /** A path on the application's host to come back to. */

@@ -2,6 +2,21 @@
 
 Changes in reverse chronological order.
 
+## OAuth consent flow: `scope` is optional
+
+`oauth.begin` (a module action's consent flow and application code's) no longer requires
+`scope`. Left out, `null` or empty, the authorization request carries no `scope` parameter at all,
+because a provider configured another way may refuse an empty one: Facebook Login for Business
+names a `config_id` (passed in `params`) instead of scopes, which the Meta ads module needs to let
+a customer connect their own ad accounts from the built app. A `scope` that is given must still be
+text. Requests that name a scope are unchanged.
+
+`sc_auth::consent::consent_flow` keeps `ConsentFlow::scope` as a `String`, empty for none, and
+`sc_server::oauth::authorization_address` leaves the parameter out when it is empty; sign-in
+providers always have scopes, so nothing changes for them. The editor's typings
+(`ui/admin/src/codeTypes.ts`) mark `scope` optional. Tests: `a_scope_is_optional_but_text`
+(sc-auth) and `an_empty_scope_is_not_sent` (sc-server).
+
 ## File store list: an actions menu, a Source control screen, and "Initialise git"
 
 Each saved store's row in the file store list had four buttons. Now **Browse** and **Edit code**

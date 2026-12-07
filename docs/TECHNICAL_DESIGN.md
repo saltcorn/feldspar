@@ -15308,7 +15308,8 @@ row. The request names the provider's addresses, client, scopes and extra parame
 `return_to` path, and `store: { table, id, fields: { access_token, refresh_token, expires_at },
 set }`. It is checked before anything is kept: the caller is a signed-in user, the addresses are
 `https` (or loopback), `params` does not set the request's own parameters, and the table is one
-the module declared, the token fields its declared **Secret** fields and `set` its declared fields.
+the module declared, the token fields its declared **Secret** fields and `set` its declared fields. `scope` may be left out (or empty), and the authorization request then carries none:
+Facebook Login for Business names a `config_id` in `params` instead.
 The answer is `{ url: "/_feldspar/oauth/consent/<id>" }`, which the application sends the browser
 to. The server then runs the browser's half on `sc_server::oauth`'s routes: the consent route
 refuses any session but the caller's, sets the binding cookie and redirects with PKCE; the
