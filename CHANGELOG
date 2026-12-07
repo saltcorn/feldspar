@@ -2,6 +2,37 @@
 
 Changes in reverse chronological order.
 
+## Modules ask for their permissions, and the admin approves or rejects
+
+A module that needs a host could not say so: an npm or local install got the closed permission set,
+and the admin had to find each host from a denial and type it into the module's card. A bundled
+module's `feldspar-module.json` already said what it needed, but the same file in any other package
+was ignored. So installing `@saltcorn/feldspar-meta-ads` and `@saltcorn/feldspar-marketing` meant
+granting their hosts by hand.
+
+Now the `permissions` key of a package's `feldspar-module.json` is read on install as a **request**
+(`sc_module::permission_request`). It grants nothing by itself. It is stored on the row
+(`attributes.requested_permissions`), returned on the module as `permission_request` (the set and
+its sentences), and the Modules tab opens a dialog listing it, with a second line when it asks for
+any host, and **Approve** / **Reject** buttons. Approving adds the request to what the module has
+(`ModulePermissions::union`). Rejecting keeps what it has. Either answer is remembered
+(`attributes.answered_permissions`), so reinstalling the same package does not ask again and does
+not undo a grant the admin narrowed since. An upgrade that asks for more than it has asks again. A
+request the grant already covers (`ModulePermissions::covers`) is never asked. A dismissed dialog
+leaves a Review button on the module's card. A bundled module's first install is unchanged (granted
+by the card), and a later upgrade whose catalog entry asks for more now asks too.
+`updateModule` takes `permission_request: "approve" | "reject"`. `feldspar module install`
+reports a waiting request. Python modules are never asked, because there is nothing to grant into.
+A manifest whose `permissions` cannot be read is logged, and the module installs closed. Nothing is
+migrated: both new keys are in the row's existing `attributes`.
+
+`feldspar-marketing`'s manifest now asks for `net: ["*"]`, since each property's address is chosen
+after install, and its README says so.
+
+Tests: `permission_request::tests` in `sc-module` (reading the manifest, approve, reject, an
+answered request not asked again, a wider one asked); `a_modules_own_permission_request_is_granted_only_when_approved`
+in `sc-server`'s `modules_api`; "a module's own permission request" in `ui/admin/src/modules.test.ts`.
+
 ## IDE: Prettier stays the only formatter when the language server runs
 
 `typescript-language-server` advertises document, range and on-type formatting. VS Code does not

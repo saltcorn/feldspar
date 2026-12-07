@@ -477,6 +477,93 @@ async fn a_modules_permissions_are_closed_on_install_and_granted_by_an_admin()
     Ok(())
 }
 
+/// A package's own `feldspar-module.json` **asks**: its `permissions` are a
+/// request the install records and grants nothing by, answered by an admin
+/// with approve or reject — and an answered request is not asked again when
+/// the same package is installed again.
+#[tokio::test]
+async fn a_modules_own_permission_request_is_granted_only_when_approved() -> sc_error::Result<()> {
+    skip_without_npm!();
+    let mut server = setup("request").await?;
+    let client = &mut server.client;
+
+    // The echo fixture, with a manifest asking for any host and one variable.
+    let package = server.root.with_extension("echo-requesting");
+    let _ = std::fs::remove_dir_all(&package);
+    std::fs::create_dir_all(&package).unwrap();
+    for file in ["index.js", "package.json"] {
+        std::fs::copy(fixture("echo-module").join(file), package.join(file)).unwrap();
+    }
+    std::fs::write(
+        package.join("feldspar-module.json"),
+        json!({ "permissions": { "net": ["*"], "env": ["TZ"] } }).to_string(),
+    )
+    .unwrap();
+    let install = json!({ "source": "local", "location": package.display().to_string() });
+
+    let (status, installed) = client
+        .send("POST", "/api/modules", Some(install.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{installed}");
+    let id = installed["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        installed["permissions"]["net"],
+        json!([]),
+        "a request grants nothing"
+    );
+    assert_eq!(
+        installed["permission_request"]["permissions"]["net"],
+        json!(["*"])
+    );
+    assert!(
+        installed["permission_request"]["sentences"]
+            .to_string()
+            .contains("may connect to any host"),
+        "{installed}"
+    );
+
+    // An answer that is neither is refused.
+    let (status, _) = client
+        .send(
+            "PUT",
+            &format!("/api/modules/{id}"),
+            Some(json!({ "permission_request": "maybe" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, approved) = client
+        .send(
+            "PUT",
+            &format!("/api/modules/{id}"),
+            Some(json!({ "permission_request": "approve" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["permissions"]["net"], json!(["*"]));
+    assert_eq!(approved["permissions"]["env"], json!(["TZ"]));
+    assert_eq!(approved["permission_request"], Value::Null);
+    assert_eq!(approved["loaded"], json!(true));
+
+    // The admin narrows it; reinstalling the same package does not ask again,
+    // and does not undo the narrowing.
+    let (status, _) = client
+        .send(
+            "PUT",
+            &format!("/api/modules/{id}"),
+            Some(json!({ "permissions": { "net": ["feeds.example"] } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, again) = client.send("POST", "/api/modules", Some(install)).await;
+    assert_eq!(status, StatusCode::CREATED, "{again}");
+    assert_eq!(again["permission_request"], Value::Null);
+    assert_eq!(again["permissions"]["net"], json!(["feeds.example"]));
+
+    let _ = std::fs::remove_dir_all(&package);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_modules_action_becomes_available_to_a_trigger_with_no_restart() -> sc_error::Result<()> {
     skip_without_npm!();

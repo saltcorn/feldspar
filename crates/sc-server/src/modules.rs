@@ -1030,6 +1030,30 @@ impl ModuleServices {
         {
             module.permissions = entry.permissions.clone();
         }
+        // What the package asks for, kept as a request for an admin to answer
+        // (`sc_module::permission_request`) — never granted by the install.
+        // A bundled module's request is its catalog entry's, which its first
+        // install granted above, so it is asked about only when an upgrade
+        // asks for more.
+        if language == sc_module::ModuleLanguage::JavaScript {
+            let requested = match bundled {
+                Some(entry) => Some(entry.permissions.clone()).filter(|p| !p.is_closed()),
+                None => sc_module::permission_request::read_requested(
+                    &self.installer.package_dir(&package.name),
+                )
+                .unwrap_or_else(|e| {
+                    // A manifest nobody can read asks for nothing; the module
+                    // still installs, closed, and the log says why.
+                    sc_log::log_error!(
+                        "feldspar: the permissions `{}` requests could not be read: {}",
+                        package.name,
+                        sc_error::format_chain(&e)
+                    );
+                    None
+                }),
+            };
+            sc_module::permission_request::record(&mut module, requested.as_ref());
+        }
         adjust(&mut module)?;
         sc_module::save_module(&self.catalog, &module).await?;
         self.reload().await?;

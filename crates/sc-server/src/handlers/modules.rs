@@ -85,6 +85,21 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     // not discovered as a module that stopped working.
                     module.permissions = sc_module::ModulePermissions::from_json(submitted)?;
                 }
+                // The answer to the module's own request: `approve` adds what
+                // it asked for to what it has, `reject` keeps what it has.
+                // Either is remembered, so the same request is not asked again.
+                if let Some(answer) = obj.get("permission_request").filter(|v| !v.is_null()) {
+                    let approve = match answer.as_str() {
+                        Some("approve") => true,
+                        Some("reject") => false,
+                        _ => {
+                            return Err(Error::invalid(
+                                "field `permission_request` must be `approve` or `reject`",
+                            ));
+                        }
+                    };
+                    sc_module::permission_request::answer(&mut module, approve)?;
+                }
                 // The configuration is what v1's `actions(cfg)` is called with,
                 // so it only takes effect when the module is loaded again — and
                 // a permission change moves the module onto a worker built with

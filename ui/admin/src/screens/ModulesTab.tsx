@@ -30,6 +30,7 @@ import { useCallback, useEffect, useState } from "react";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
 import Form from "react-bootstrap/Form";
+import Modal from "react-bootstrap/Modal";
 
 import { api, errorMessage } from "../api";
 import { ApplyButton } from "../ApplyButton";
@@ -62,6 +63,7 @@ import {
   moduleSubtitle,
   parsePermissionText,
   permissionProblems,
+  permissionRequest,
   permissionSummary,
   permissionText,
   serviceState,
@@ -91,6 +93,9 @@ export function ModulesTab() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // The module whose own permission request is being asked about: opened by
+  // an install that brought one, or by the card's Review button.
+  const [asking, setAsking] = useState<Module | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -131,6 +136,7 @@ export function ModulesTab() {
           installed,
         )}.`,
       );
+      if (permissionRequest(installed)) setAsking(installed);
       await load();
     } catch (e) {
       setError(errorMessage(e, "The module could not be installed."));
@@ -153,6 +159,9 @@ export function ModulesTab() {
           installed,
         )}.`,
       );
+      // A first install was granted what the card said; an upgrade that asks
+      // for more than that asks here.
+      if (permissionRequest(installed)) setAsking(installed);
       await load();
     } catch (e) {
       setError(errorMessage(e, `${entry.title} could not be installed.`));
@@ -225,6 +234,30 @@ export function ModulesTab() {
         isClosed(permissions)
           ? `${module.name} may now reach nothing.`
           : `${module.name}'s permissions saved. It runs on its own worker while its permissions differ from the other modules'.`,
+      );
+      await load();
+    } catch (e) {
+      setError(errorMessage(e, "The module's permissions could not be saved."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Approve or reject what a module asked for itself. Either answer closes
+   * the dialog for good: the same request is not asked again. */
+  const answerRequest = async (module: Module, approve: boolean) => {
+    setBusy("Saving…");
+    setError(null);
+    setNote(null);
+    try {
+      const saved = await api.updateModule(module.id, {
+        permission_request: approve ? "approve" : "reject",
+      });
+      setAsking(null);
+      setNote(
+        approve
+          ? `${module.name}'s requested permissions granted. ${permissionSummary(modulePermissions(saved))}`
+          : `${module.name}'s permission request rejected. Grant permissions on its card when it needs them.`,
       );
       await load();
     } catch (e) {
@@ -406,9 +439,16 @@ export function ModulesTab() {
             onRemove={() => void remove(module)}
             onConfigure={(values) => void configure(module, values)}
             onGrant={(permissions) => void grant(module, permissions)}
+            onReviewRequest={() => setAsking(module)}
           />
         ))
       )}
+      <PermissionRequestDialog
+        module={asking}
+        busy={!!busy}
+        onClose={() => setAsking(null)}
+        onAnswer={(module, approve) => void answerRequest(module, approve)}
+      />
     </>
   );
 }
@@ -577,12 +617,14 @@ function ModuleCard({
   onRemove,
   onConfigure,
   onGrant,
+  onReviewRequest,
 }: {
   module: Module;
   busy: boolean;
   onRemove: () => void;
   onConfigure: (values: Record<string, string>) => void;
   onGrant: (permissions: ModulePermissionSet) => void;
+  onReviewRequest: () => void;
 }) {
   const { t } = useT();
   const status = moduleStatus(module);
@@ -610,6 +652,7 @@ function ModuleCard({
   const [open, setOpen] = useState(false);
   const [showPermissions, setShowPermissions] = useState(false);
   const permissions = modulePermissions(module);
+  const request = permissionRequest(module);
 
   return (
     <div className="card mb-3">
@@ -650,6 +693,16 @@ function ModuleCard({
         </div>
       </div>
       <div className="card-body">
+        {request && (
+          <Alert variant="warning" className="d-flex align-items-center justify-content-between gap-3">
+            <AlertBody>
+              <T text="This module asks for permissions it has not been granted. Until they are approved it may fail to do what it is for." />
+            </AlertBody>
+            <Button variant="warning" size="sm" disabled={busy} onClick={onReviewRequest}>
+              <T text="Review" />
+            </Button>
+          </Alert>
+        )}
         {module.issues.length > 0 && (
           <Alert variant="warning">
             <AlertBody>
@@ -919,6 +972,64 @@ function ModuleCard({
         )}
       </div>
     </div>
+  );
+}
+
+/** What a module asked for itself, asked of the admin: the request in the
+ * permission screen's words, and Approve or Reject. Closing it answers nothing —
+ * the card keeps a Review button until somebody does. */
+function PermissionRequestDialog({
+  module,
+  busy,
+  onClose,
+  onAnswer,
+}: {
+  module: Module | null;
+  busy: boolean;
+  onClose: () => void;
+  onAnswer: (module: Module, approve: boolean) => void;
+}) {
+  const request = module ? permissionRequest(module) : null;
+  return (
+    <Modal show={module !== null && request !== null} onHide={onClose}>
+      {module && request && (
+        <>
+          <Modal.Header closeButton>
+            <Modal.Title className="h4">
+              <T text="{name} asks for permissions" values={{ name: <code>{module.name}</code> }} />
+            </Modal.Title>
+          </Modal.Header>
+          <Modal.Body>
+            <p>
+              <T text="The module asks to be allowed to do the following. Nothing is granted until you approve." />
+            </p>
+            <ul>
+              {request.sentences.map((sentence) => (
+                <li key={sentence}>{sentence}</li>
+              ))}
+            </ul>
+            {request.anyHost && (
+              <Alert variant="warning">
+                <AlertBody>
+                  <T text="Any host: the module chooses where it connects after it is installed, for example from an address typed into its settings or a table." />
+                </AlertBody>
+              </Alert>
+            )}
+            <p className="text-secondary mb-0">
+              <T text="Approving adds these to what the module already has. Rejecting keeps what it has. Either way you can change its permissions on its card later." />
+            </p>
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="outline-secondary" disabled={busy} onClick={() => onAnswer(module, false)}>
+              <T text="Reject" />
+            </Button>
+            <Button variant="primary" disabled={busy} onClick={() => onAnswer(module, true)}>
+              <T text="Approve" />
+            </Button>
+          </Modal.Footer>
+        </>
+      )}
+    </Modal>
   );
 }
 

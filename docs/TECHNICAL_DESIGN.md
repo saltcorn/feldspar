@@ -15072,6 +15072,17 @@ rule; it is not a package granting itself one. It applies on a **first** install
 reinstall is how a bundled module is upgraded when a new release ships a newer copy, and an
 admin who has since narrowed what it may reach must not have that undone by an upgrade.
 
+**Any package may ask the same way** (`sc-module::permission_request`). An npm or local package
+may carry a `feldspar-module.json` too, and only its `permissions` key is read. There is no card
+to print it beside a button before the click, so the install grants nothing. It stores the
+request on the row (`attributes.requested_permissions`), and the Modules tab asks in a dialog,
+in the same words, with Approve and Reject. Approving adds the request to the grant
+(`ModulePermissions::union`). Rejecting keeps the grant. Either answer is remembered
+(`attributes.answered_permissions`), so a reinstall that asks the same thing is not asked again
+and cannot undo a narrowing, which is the rule above for bundled upgrades. A request the grant
+already covers is never asked. An upgrade that asks for *more*, a bundled one included, is asked
+again.
+
 `net: ["*"]` — **any host** — exists for this catalog's first member and for the shape it
 stands for. An RSS table's feed URL is typed into the *table's* settings, not the module's, so
 the hosts a feed reader connects to are not knowable when its permission is granted, and an

@@ -392,6 +392,71 @@ impl ModulePermissions {
         object
     }
 
+    /// Whether everything `other` grants is already granted here — what decides
+    /// whether a module's request needs asking at all.
+    ///
+    /// By entry, not by meaning: `broker.example` does not cover
+    /// `broker.example:1883`, nor `/srv` cover `/srv/data`. A request that this
+    /// answers "no" for wrongly is asked about once more, which is the safe
+    /// direction to be wrong in. The one exception is `*`, which covers every
+    /// host because that is what it is.
+    pub fn covers(&self, other: &ModulePermissions) -> bool {
+        let all = |mine: &[String], theirs: &[String]| theirs.iter().all(|e| mine.contains(e));
+        let net = self.any_host() || all(&self.net, &other.net);
+        let roles = match (self.roles, other.roles) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(mine), Some(theirs)) => mine.meets(theirs),
+        };
+        let schema = match (&self.schema, &other.schema) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(mine), Some(theirs)) => {
+                mine.prefix == theirs.prefix
+                    && (mine.create || !theirs.create)
+                    && (mine.edit || !theirs.edit)
+                    && (mine.drop || !theirs.drop)
+            }
+        };
+        net && all(&self.read, &other.read)
+            && all(&self.write, &other.write)
+            && all(&self.env, &other.env)
+            && roles
+            && other.agents <= self.agents
+            && other.apps <= self.apps
+            && schema
+    }
+
+    /// This set widened by `other`: every entry of either, and of a grant that
+    /// has one value, the further-reaching. Approving a module's request is this
+    /// — what an admin already granted beyond the request is kept, and nothing
+    /// the request asks for is narrowed by it.
+    ///
+    /// A schema grant is the request's when both have one: two prefixes do not
+    /// combine, and the request is the one the admin just read.
+    #[must_use]
+    pub fn union(&self, other: &ModulePermissions) -> ModulePermissions {
+        let merge = |mine: &[String], theirs: &[String]| {
+            let mut out: Vec<String> = mine.iter().chain(theirs).cloned().collect();
+            out.sort();
+            out.dedup();
+            out
+        };
+        ModulePermissions {
+            net: merge(&self.net, &other.net),
+            read: merge(&self.read, &other.read),
+            write: merge(&self.write, &other.write),
+            env: merge(&self.env, &other.env),
+            roles: match (self.roles, other.roles) {
+                (Some(mine), Some(theirs)) => Some(if mine.meets(theirs) { mine } else { theirs }),
+                (mine, theirs) => mine.or(theirs),
+            },
+            agents: self.agents.max(other.agents),
+            apps: self.apps.max(other.apps),
+            schema: other.schema.clone().or_else(|| self.schema.clone()),
+        }
+    }
+
     /// Whether the net list grants *any* host — the `*` entry, which is not a
     /// host and must not be handed to a permission parser as one.
     pub fn any_host(&self) -> bool {
