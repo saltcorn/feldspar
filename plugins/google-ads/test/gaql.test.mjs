@@ -45,7 +45,8 @@ test("a query from the field lists, with the account's days", () => {
   });
   assert.equal(
     q,
-    "SELECT ad_group.id, ad_group.name, ad_group.status, ad_group.type, ad_group.campaign, ad_group.cpc_bid_micros, ad_group.primary_status, " +
+    "SELECT ad_group.id, ad_group.resource_name, ad_group.name, ad_group.status, ad_group.type, ad_group.campaign, ad_group.primary_status, " +
+      "ad_group.primary_status_reasons, ad_group.cpc_bid_micros, ad_group.target_cpa_micros, ad_group.target_roas, ad_group.labels, " +
       "metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.conversions_value, metrics.all_conversions, segments.date " +
       "FROM ad_group WHERE campaign.id = 11 AND ad_group.name = 'Tom\\'s \\\\ shoes' AND segments.date BETWEEN '2026-12-01' AND '2026-12-07' " +
       "ORDER BY segments.date DESC LIMIT 500",

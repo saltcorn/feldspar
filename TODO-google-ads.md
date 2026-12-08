@@ -1,9 +1,9 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA3 done. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA4 done, GA4's hand check against Google included. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
-connections and accounts. GA4 next.**
+connections and accounts, and the mirror. GA5 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -463,7 +463,7 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA4 — The mirror
 
-- [ ] GA4.1 Tables `ga_campaigns` (type and subtype, status, serving status, budget, bidding strategy
+- [x] GA4.1 Tables `ga_campaigns` (type and subtype, status, serving status, budget, bidding strategy
   and targets, networks, start and end, final URL suffix, tracking template), `ga_budgets` (shared
   too), `ga_bidding_strategies` (portfolio), `ga_ad_groups`, `ga_ads` (type, the headlines and
   descriptions, final URLs, policy summary and approval status, ad strength), `ga_asset_groups`
@@ -472,22 +472,107 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
   bids, quality score and its parts), `ga_negatives` (on campaigns and ad groups, and the shared
   negative lists with their members), `ga_conversion_actions`, `ga_labels`. Each with the plain fields
   a report groups by, the whole object as JSON, and whether Google still has it.
-- [ ] GA4.2 A `sync` service: per account, what changed since the last read, from `change_status`
+  *Done,* in `tables.js`. Choices made here:
+  - Every mirror table has the same columns besides its own: account, customer id, resource name
+    (unique), Google's id, `data` (the whole row, in GAQL's names), `at_google`, `read_at` and
+    `gone_at`. Rows are never deleted.
+  - A parent is a reference with its resource name beside it (`campaign`, `campaign_resource`): a
+    row read before its parent is linked when the parent is written.
+  - Assets and where they are used are two tables, `ga_assets` and `ga_asset_links` (`level`:
+    account, campaign, ad_group, asset_group, ad).
+  - **Found (v26 discovery document):** `asset_group_asset` has no performance label any more. The
+    label of an ad's asset comes from `ad_group_ad_asset_view`, read into `ga_asset_links` as level
+    `ad`. A responsive search ad's headlines carry theirs too, kept in `ga_ads.headlines`.
+  - Shared lists are `ga_shared_sets` (every type) and `ga_shared_set_campaigns`. Only keyword
+    members are mirrored, as `ga_negatives` of level `list`.
+  - Labels on objects are a JSON list of the labels' resource names.
+  - `ga_changes` is made now, for GA4.3, with only the columns GA4.3 writes. GA11.1 adds the
+    columns of the module's own writes.
+  - `ga_accounts` gains `mirrored_at`, `mirror_full_at`, `mirror_problem`, `mirror_changes_to`,
+    `history_to` and `mirror_job`.
+  - The field lists are in `gaql.js`. `scripts/fields-from-discovery.mjs` now records every
+    resource the mirror reads, and the fixture was regenerated from the same revision (20261118,
+    3640 fields).
+- [x] GA4.2 A `sync` service: per account, what changed since the last read, from `change_status`
   (90 days back, at most 10,000 rows a query, latest change per resource only, GA0.3; *unchecked*:
   whether it covers every resource above); a whole read
   once a day to notice what has gone. Accounts are spread over the interval so a large one does not
   starve the others; a stopped read goes on from where it was.
-- [ ] GA4.3 Google's change history (`change_event`, 30 days back, not Google Ads Editor's changes)
+  *Done,* in `mirror.js` and `sync.js`.
+  - **Found (v26 discovery document):** `change_status` covers campaigns, budgets, ad groups, ads,
+    ad group and campaign criteria, shared sets, campaign shared sets, assets, customer, campaign
+    and ad group assets, and asset groups. It does **not** cover portfolio bidding strategies,
+    conversion actions, labels, shared criteria, asset group assets or recommendations. Those are
+    read by the daily whole read only.
+  - **Found (Google's change-status page):** a filter on the date (and optionally the time) within
+    90 days and a `LIMIT` of at most 10,000 are required. The page's examples use `DURING`. The
+    module writes `>= 'YYYY-MM-DD HH:MM:SS' AND <= …`; **Google takes it** (hand check, 8 December
+    2026).
+  - A whole read is one search per kind (21 operations), daily. A changes read is `change_status`
+    plus one search per kind changed (by `resource_name IN`, 200 names a search). It runs every 15
+    minutes, or every hour at Test or Explorer access.
+  - A changes read starts 10 minutes before the last one ended, since Google takes up to three
+    minutes to list a change. 10,000 changes turns it into a whole read.
+  - Ads whose review is in progress are read again at every changes read (GA4.4).
+  - A turn is at most four searches per account. Accounts in the middle of a read go first, then
+    the longest waiting.
+  - A whole read's progress is kept on the account's row (`mirror_job`), so it goes on after a
+    restart too. A changes read starts again.
+  - Google's quota or no answer leaves the read where it was. A refusal stops the read and is
+    written in `mirror_problem`. A refused optional part (recommendations, ad asset labels, the
+    history) is noted, and its tables are not marked gone.
+- [x] GA4.3 Google's change history (`change_event`, 30 days back, not Google Ads Editor's changes)
   read too: a change made in the Google Ads web
   interface, by Google's auto-applied recommendations, or by another tool appears in `ga_changes`,
   marked as made outside, with who made it as Google says.
-- [ ] GA4.4 Ads' policy state kept: approval status, review status, each policy topic with its
+  *Done,* in `history.js`.
+  - It runs at the end of every read: 29 days back the first time, then from the last read less 10
+    minutes. It is ordered by time with `LIMIT 10000`, and a full answer goes on from its last
+    event.
+  - Each event is kept once (`ga_changes.event` is unique), with `origin` outside, `who` (Google's
+    `user_email`), `client_type`, the changed fields, before and after, and the time in UTC
+    (Google's is on the account's clock).
+  - An event made through the API by the connection's own service account is the module's own, and
+    is not kept. GA11 records the module's writes itself.
+  - **Found (Google's change-event page):** the page's samples filter by date only. The time form
+    works too (hand check, 8 December 2026): the account's 6 asset creations of 7 December, made
+    by Google (`INTERNAL_TOOL`), came back and were kept.
+- [x] GA4.4 Ads' policy state kept: approval status, review status, each policy topic with its
   evidence, in words in `refused_because`, so a disapproved or limited ad says why.
-- [ ] GA4.5 Recommendations (`recommendation`) mirrored into `ga_recommendations`, read-only
+  *Done* (`mirror.refusal`). The approval comes first, then each topic that is a finding
+  (PROHIBITED, LIMITED, FULLY_LIMITED, AREA_OF_INTEREST_ONLY; DESCRIPTIVE and BROADENING are left
+  out), with its evidence: texts, websites, destination texts and mismatches, a landing page's HTTP
+  or DNS error and device, and the count of countries a constraint names. The topics are kept as
+  JSON in `policy_topics`. Assets get the same. A keyword's `disapproval_reasons` are put in words
+  the same way.
+- [x] GA4.5 Recommendations (`recommendation`) mirrored into `ga_recommendations`, read-only
   (decision 13), and the account's auto-apply subscriptions (the `recommendation_subscription`
   resource, by GAQL; GA0.3).
-- [ ] GA4.6 Tests: a first read, a change, a deletion, a change made outside, an account that hits its
+  *Done.* `recommendation` goes into `ga_recommendations`, daily. The enabled
+  `recommendation_subscription`s go into `ga_accounts.auto_applied_recommendations` (type, status,
+  since). Their alert is GA13's.
+- [x] GA4.6 Tests: a first read, a change, a deletion, a change made outside, an account that hits its
   quota midway.
+  *Done:* `test/mirror.test.mjs` (10 tests; 59 in the module), against the fake Google with one
+  account of every kind. The tests:
+  - a first read, with parents linked and the history;
+  - a changes read that asks only for what changed and the ads in review, with a disapproval in
+    words;
+  - deletions, by the change list and by the whole read, and a row found again;
+  - outside changes kept once, and a full history answer going on;
+  - the quota midway, with a restart in between;
+  - a refused optional part, and a refusal that stops the read;
+  - 10,000 changes, and accounts without a client left alone;
+  - the timing, policy words and the account's clock;
+  - every query's fields checked against v26.
+
+  `scripts/hand-check.mjs` now mirrors the account into a database in memory, a whole read and then
+  a changes read. **Run against Google on 8 December 2026:** the whole read took 22 searches and
+  kept 10 rows (2 conversion actions, 7 assets, 1 asset link) and 6 outside changes; the changes
+  read an hour on took 2 searches. Every query was accepted, `campaign.resource_name` from ads and
+  criteria and the date-time filters included; the account has no campaigns yet, so ads, keywords
+  and policy words were not seen with rows. The whole run cost 32 operations. The module is not yet
+  installed on a scratch instance with these tables.
 
 # GA5 — Performance history
 

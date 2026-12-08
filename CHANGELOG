@@ -2,6 +2,52 @@
 
 Changes in reverse chronological order.
 
+## Google ads, the mirror (TODO-google-ads GA4)
+
+On the `google-ads` branch only; no core change. A second service, `sync`, keeps each client
+account's campaigns and what they are made of in tables.
+
+- **Tables (GA4.1).** These are in `tables.js`:
+  - `ga_campaigns`, `ga_budgets`, `ga_bidding_strategies`, `ga_ad_groups`, `ga_asset_groups`
+    and `ga_ads`.
+  - `ga_keywords`, `ga_negatives` (ad group, campaign or shared list), `ga_shared_sets` and
+    `ga_shared_set_campaigns`.
+  - `ga_assets` and `ga_asset_links` (where each asset is used, with an ad's performance label).
+  - `ga_conversion_actions`, `ga_labels` and `ga_recommendations`.
+  - `ga_changes`.
+
+  Each mirror row has the same columns besides its own: the account, the resource name (unique),
+  Google's id, the whole row as JSON, `at_google`, and when it was read and found gone. Parents are
+  references with their resource names beside them, linked when they come. `ga_accounts` gains the
+  mirror's state.
+- **The `sync` service (GA4.2).** These are in `mirror.js` and `sync.js`:
+  - A whole read is one search per kind, daily and first. What it did not give is marked gone.
+  - A changes read is `change_status`, then the changed resources by name. It runs every 15
+    minutes, or hourly at Test or Explorer access. 10,000 changes make a whole read.
+  - Accounts take turns, four searches at a time.
+  - A read stopped by the quota goes on where it stopped. A whole read's progress is on the
+    account's row, so it goes on after a restart too.
+  - Optional parts that Google refuses are noted, and the rest is read.
+- **The change history (GA4.3).** `history.js` reads `change_event` at the end of each read. Changes
+  the module did not make go into `ga_changes` once each, with who made them and from where. Events
+  of the connection's own service account through the API are left out.
+- **Policy (GA4.4).** Disapproved and limited ads, assets and keywords say why, in words, in
+  `refused_because`. Ads in review are read again at every changes read.
+- **Recommendations (GA4.5).** They are mirrored read-only. The account's auto-applied types go on
+  its row.
+- **Queries.** `gaql.js` holds the mirror's field lists, with their int64 and flag fields. It also
+  has the account's clock as Google writes it (`nowIn`, `shiftWall`, `utcOf`).
+  `scripts/fields-from-discovery.mjs` records the new resources. Every query is checked against
+  v26.
+- **Tests (GA4.6).** `test/mirror.test.mjs`, 10 tests:
+  - a first read, a changes read, and deletions;
+  - changes made outside;
+  - the quota midway, with a restart in between;
+  - a refused part, and 10,000 changes.
+
+  The hand check script mirrors the account in memory. Run against the real account, every query
+  was accepted, the date-time filters on `change_status` and `change_event` included.
+
 ## Google ads, clients, connections and accounts (TODO-google-ads GA3)
 
 On the `google-ads` branch only; no core change. The module's first tables and its first service.

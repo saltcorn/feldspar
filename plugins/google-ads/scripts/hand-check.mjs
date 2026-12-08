@@ -17,6 +17,9 @@ const gads = require("../gads.js");
 const gaql = require("../gaql.js");
 const { settingsOf } = require("../settings.js");
 const health = require("../connections.js");
+const sync = require("../sync.js");
+const { MIRROR_TABLES } = require("../tables.js");
+const { fakeDb } = await import("../test/fake-db.mjs");
 
 const [, , keyPath, customerArg, managerArg] = process.argv;
 if (!keyPath || !customerArg) {
@@ -70,4 +73,34 @@ await step("A paused budget, checked with validateOnly (nothing is made)", () =>
     validate_only: true,
   }),
 );
+const keyText = readFileSync(keyPath, "utf8");
+const db = fakeDb();
+const context = {
+  configuration: { login_customer_id: managerArg || "", access_level: "explorer" },
+  log: (line) => console.log(`  ${line}`),
+  extra: { log: (line) => console.log(`  ${line}`) },
+  jobs: new Map(),
+  waits: new Map(),
+  reads_per_turn: 100,
+};
+context.log.error = context.log;
+const mirrorStep = (what, at) =>
+  step(what, async () => {
+    if (!db.data.ga_accounts.length) {
+      const client = await db.ga_clients.insert({ name: "hand check" });
+      const conn = await db.ga_connections.insert({ name: "hand check", credentials: keyText, google_user: JSON.parse(keyText).client_email });
+      await db.ga_accounts.insert({ customer_id: customer, client: client.id, connection: conn.id, status: "ENABLED", time_zone: timeZone, reachable: true, login_customer_id: reachedThrough });
+    }
+    await sync.sweep(db, context, at);
+    const a = db.data.ga_accounts[0];
+    const rows = Object.fromEntries(MIRROR_TABLES.map((t) => [t, db.data[t].length]));
+    const { mirror_full_at, mirrored_at, mirror_changes_to, history_to, mirror_problem, auto_applied_recommendations } = a;
+    return { rows, account: { mirror_full_at, mirrored_at, mirror_changes_to, history_to, mirror_problem, auto_applied_recommendations } };
+  });
+await mirrorStep("The mirror, a whole read as the service sync does it (in memory)", Date.now());
+await mirrorStep("The mirror, a changes read an hour on (change_status, then the history)", Date.now() + 61 * 60 * 1000);
+await step("Changes made outside, as kept in ga_changes (the last five)", async () =>
+  db.data.ga_changes.slice(-5).map(({ resource_type, operation, client_type, changed_fields, changed_at }) => ({ resource_type, operation, client_type, changed_fields, changed_at })),
+);
+await step("Ads Google disapproved or limited, in words", async () => db.data.ga_ads.filter((a) => a.refused_because).map((a) => ({ ad: a.google_id, refused_because: a.refused_because })));
 console.log(`\nOperations counted: ${cfg.quota ? cfg.quota.used() : require("../quota.js").shared.used()}`);

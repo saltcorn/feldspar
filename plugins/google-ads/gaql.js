@@ -41,48 +41,222 @@ const FIELDS = Object.freeze({
     "hidden",
     "level",
   ],
+  billing_setup: ["id", "status", "start_date_time", "end_date_time"],
+  // The mirror (GA4): what each table keeps, the whole row as JSON besides.
+  label: ["id", "resource_name", "name", "status"],
+  conversion_action: [
+    "id",
+    "resource_name",
+    "name",
+    "type",
+    "status",
+    "category",
+    "origin",
+    "primary_for_goal",
+    "include_in_conversions_metric",
+    "counting_type",
+    "click_through_lookback_window_days",
+    "view_through_lookback_window_days",
+    "owner_customer",
+  ],
+  campaign_budget: ["id", "resource_name", "name", "amount_micros", "delivery_method", "period", "explicitly_shared", "reference_count", "status"],
+  bidding_strategy: [
+    "id",
+    "resource_name",
+    "name",
+    "type",
+    "status",
+    "campaign_count",
+    "currency_code",
+    "target_cpa.target_cpa_micros",
+    "target_roas.target_roas",
+    "maximize_conversions.target_cpa_micros",
+    "maximize_conversion_value.target_roas",
+  ],
   campaign: [
     "id",
+    "resource_name",
     "name",
     "status",
     "serving_status",
     "primary_status",
+    "primary_status_reasons",
     "advertising_channel_type",
     "advertising_channel_sub_type",
     "bidding_strategy_type",
+    "bidding_strategy",
+    "bidding_strategy_system_status",
     "campaign_budget",
+    "target_cpa.target_cpa_micros",
+    "target_roas.target_roas",
+    "maximize_conversions.target_cpa_micros",
+    "maximize_conversion_value.target_roas",
+    "network_settings.target_google_search",
+    "network_settings.target_search_network",
+    "network_settings.target_content_network",
+    "network_settings.target_partner_search_network",
+    "network_settings.target_youtube",
     "start_date_time",
     "end_date_time",
     "final_url_suffix",
     "tracking_url_template",
+    "labels",
   ],
-  campaign_budget: ["id", "name", "amount_micros", "delivery_method", "period", "explicitly_shared", "status"],
-  ad_group: ["id", "name", "status", "type", "campaign", "cpc_bid_micros", "primary_status"],
+  ad_group: [
+    "id",
+    "resource_name",
+    "name",
+    "status",
+    "type",
+    "campaign",
+    "primary_status",
+    "primary_status_reasons",
+    "cpc_bid_micros",
+    "target_cpa_micros",
+    "target_roas",
+    "labels",
+  ],
+  asset_group: [
+    "id",
+    "resource_name",
+    "name",
+    "campaign",
+    "status",
+    "primary_status",
+    "primary_status_reasons",
+    "ad_strength",
+    "final_urls",
+    "final_url_suffix",
+    "path1",
+    "path2",
+  ],
   ad_group_ad: [
+    "resource_name",
+    "ad_group",
+    "status",
+    "primary_status",
+    "primary_status_reasons",
+    "ad_strength",
+    "labels",
+    "policy_summary.approval_status",
+    "policy_summary.review_status",
+    "policy_summary.policy_topic_entries",
     "ad.id",
     "ad.name",
     "ad.type",
     "ad.final_urls",
-    "status",
-    "primary_status",
-    "ad_group",
-    "policy_summary.approval_status",
-    "ad_strength",
+    "ad.final_url_suffix",
+    "ad.tracking_url_template",
+    "ad.added_by_google_ads",
+    "ad.responsive_search_ad.headlines",
+    "ad.responsive_search_ad.descriptions",
+    "ad.responsive_search_ad.path1",
+    "ad.responsive_search_ad.path2",
+    "ad.responsive_display_ad.headlines",
+    "ad.responsive_display_ad.long_headline",
+    "ad.responsive_display_ad.descriptions",
+    "ad.responsive_display_ad.business_name",
+    "ad.responsive_display_ad.call_to_action_text",
+    "ad.responsive_display_ad.marketing_images",
+    "ad.responsive_display_ad.square_marketing_images",
+    "ad.responsive_display_ad.logo_images",
+    "ad.responsive_display_ad.square_logo_images",
+    "ad.responsive_display_ad.youtube_videos",
   ],
   ad_group_criterion: [
+    "resource_name",
     "criterion_id",
+    "ad_group",
     "type",
     "status",
     "negative",
     "keyword.text",
     "keyword.match_type",
-    "ad_group",
-    "quality_info.quality_score",
+    "primary_status",
+    "primary_status_reasons",
+    "system_serving_status",
     "approval_status",
+    "disapproval_reasons",
     "cpc_bid_micros",
+    "effective_cpc_bid_micros",
+    "quality_info.quality_score",
+    "quality_info.creative_quality_score",
+    "quality_info.post_click_quality_score",
+    "quality_info.search_predicted_ctr",
+    "position_estimates.first_page_cpc_micros",
+    "position_estimates.top_of_page_cpc_micros",
+    "final_urls",
+    "labels",
   ],
-  conversion_action: ["id", "name", "type", "status", "category", "primary_for_goal", "include_in_conversions_metric", "origin"],
-  billing_setup: ["id", "status", "start_date_time", "end_date_time"],
+  campaign_criterion: ["resource_name", "criterion_id", "campaign", "type", "status", "negative", "keyword.text", "keyword.match_type"],
+  shared_set: ["id", "resource_name", "name", "type", "status", "member_count", "reference_count"],
+  shared_criterion: ["resource_name", "criterion_id", "shared_set", "type", "keyword.text", "keyword.match_type"],
+  campaign_shared_set: ["resource_name", "campaign", "shared_set", "status"],
+  asset: [
+    "id",
+    "resource_name",
+    "name",
+    "type",
+    "source",
+    "final_urls",
+    "text_asset.text",
+    "image_asset.file_size",
+    "image_asset.mime_type",
+    "image_asset.full_size.url",
+    "image_asset.full_size.width_pixels",
+    "image_asset.full_size.height_pixels",
+    "youtube_video_asset.youtube_video_id",
+    "youtube_video_asset.youtube_video_title",
+    "sitelink_asset.link_text",
+    "sitelink_asset.description1",
+    "sitelink_asset.description2",
+    "callout_asset.callout_text",
+    "structured_snippet_asset.header",
+    "structured_snippet_asset.values",
+    "policy_summary.approval_status",
+    "policy_summary.review_status",
+    "policy_summary.policy_topic_entries",
+  ],
+  customer_asset: ["resource_name", "asset", "field_type", "status", "source", "primary_status"],
+  campaign_asset: ["resource_name", "campaign", "asset", "field_type", "status", "source", "primary_status"],
+  ad_group_asset: ["resource_name", "ad_group", "asset", "field_type", "status", "source", "primary_status"],
+  asset_group_asset: ["resource_name", "asset_group", "asset", "field_type", "status", "source", "primary_status"],
+  ad_group_ad_asset_view: ["resource_name", "ad_group_ad", "asset", "field_type", "pinned_field", "source", "enabled", "performance_label"],
+  recommendation: ["resource_name", "type", "campaign", "ad_group", "campaign_budget", "campaigns", "dismissed", "impact"],
+  recommendation_subscription: ["resource_name", "type", "status", "create_date_time", "modify_date_time"],
+  change_status: [
+    "resource_name",
+    "last_change_date_time",
+    "resource_type",
+    "resource_status",
+    "campaign",
+    "campaign_budget",
+    "ad_group",
+    "ad_group_ad",
+    "ad_group_criterion",
+    "campaign_criterion",
+    "shared_set",
+    "campaign_shared_set",
+    "asset",
+    "customer_asset",
+    "campaign_asset",
+    "ad_group_asset",
+    "asset_group",
+  ],
+  change_event: [
+    "resource_name",
+    "change_date_time",
+    "change_resource_type",
+    "change_resource_name",
+    "resource_change_operation",
+    "client_type",
+    "user_email",
+    "changed_fields",
+    "old_resource",
+    "new_resource",
+    "campaign",
+    "ad_group",
+  ],
 });
 
 /** The metrics a performance query reads. */
@@ -100,7 +274,18 @@ const METRICS = Object.freeze([
  * ids (Google sends them as strings), and flags (left out when false). Every other field is as
  * Google sends it. A test checks this against the pinned version's types.
  */
-const INT64 = new Set(["customer_client.level"]);
+const INT64 = new Set([
+  "customer_client.level",
+  "conversion_action.click_through_lookback_window_days",
+  "conversion_action.view_through_lookback_window_days",
+  "campaign_budget.reference_count",
+  "bidding_strategy.campaign_count",
+  "shared_set.member_count",
+  "shared_set.reference_count",
+  "asset.image_asset.file_size",
+  "asset.image_asset.full_size.width_pixels",
+  "asset.image_asset.full_size.height_pixels",
+]);
 const BOOLEAN = new Set([
   "customer.manager",
   "customer.test_account",
@@ -112,6 +297,15 @@ const BOOLEAN = new Set([
   "ad_group_criterion.negative",
   "conversion_action.primary_for_goal",
   "conversion_action.include_in_conversions_metric",
+  "campaign.network_settings.target_google_search",
+  "campaign.network_settings.target_search_network",
+  "campaign.network_settings.target_content_network",
+  "campaign.network_settings.target_partner_search_network",
+  "campaign.network_settings.target_youtube",
+  "ad_group_ad.ad.added_by_google_ads",
+  "campaign_criterion.negative",
+  "ad_group_ad_asset_view.enabled",
+  "recommendation.dismissed",
 ]);
 
 const FIELD_NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -167,6 +361,54 @@ function lastDays(days, timeZone, now = Date.now()) {
   if (!(n >= 1)) throw new Error(`a window must be one day or more, not ${JSON.stringify(days)}`);
   const to = todayIn(timeZone, now);
   return { from: shiftDay(to, -(n - 1)), to };
+}
+
+const WALL = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/;
+
+/** A wall-clock time as milliseconds, as if it were UTC (for arithmetic on wall clocks only). */
+function wallMs(value) {
+  const m = WALL.exec(String(value || ""));
+  if (!m) throw new Error(`not a time like 2026-12-07 10:11:12: ${JSON.stringify(value)}`);
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+}
+
+const wallOf = (ms) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+
+/**
+ * The time now on the account's clock, as Google writes a change's time: `2026-12-07 10:11:12`.
+ * An unknown zone is an error.
+ */
+function nowIn(timeZone, now = Date.now()) {
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).formatToParts(new Date(now));
+  } catch {
+    throw new Error(`the time zone ${JSON.stringify(timeZone)} is not one this server knows`);
+  }
+  const at = (type) => parts.find((p) => p.type === type).value;
+  return `${at("year")}-${at("month")}-${at("day")} ${at("hour")}:${at("minute")}:${at("second")}`;
+}
+
+/** A wall-clock time moved by `ms`, on the same clock (a change of offset between is ignored). */
+const shiftWall = (value, ms) => wallOf(wallMs(value) + ms);
+
+/** A time on the account's clock (`2026-12-07 10:11:12.123456`) as an ISO time in UTC. */
+function utcOf(value, timeZone) {
+  const wall = wallMs(value);
+  const offset = (t) => wallMs(nowIn(timeZone, t)) - Math.floor(t / 1000) * 1000;
+  let t = wall - offset(wall);
+  t = wall - offset(t);
+  const fraction = /\.(\d{1,3})/.exec(String(value));
+  return new Date(t + (fraction ? Number(fraction[1].padEnd(3, "0")) : 0)).toISOString();
 }
 
 /** A `segments.date` condition for the days from `from` to `to`, both included. */
@@ -263,6 +505,9 @@ module.exports = {
   todayIn,
   shiftDay,
   lastDays,
+  nowIn,
+  shiftWall,
+  utcOf,
   between,
   query,
   selected,

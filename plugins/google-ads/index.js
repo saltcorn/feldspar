@@ -15,6 +15,10 @@
 // - `connections.js`: the service `health` (GA3): each connection signed in and its accounts listed
 //   daily, the client accounts' status, auto-tagging and billing read, and each problem written to
 //   its row and raised as an alert (`alerts.js`).
+// - `mirror.js`, `history.js` and `sync.js`: the service `sync` (GA4): each client account's
+//   campaigns, ad groups, ads, assets, keywords, negatives, conversion actions, labels and Google's
+//   recommendations kept in tables, its changes read every quarter of an hour and all of it daily,
+//   and Google's change history of what was changed outside the module.
 
 "use strict";
 
@@ -33,6 +37,11 @@ module.exports = {
       description:
         "Signs in with each Google connection daily, lists the Google Ads accounts it reaches (under the manager accounts too), and reads each client account's status, auto-tagging and billing, raising an alert for each problem",
       start: (ctx) => require("./connections.js").start(ctx),
+    },
+    sync: {
+      description:
+        "Keeps each client account's campaigns, budgets, ad groups, ads with Google's policy review, assets, keywords, negatives, conversion actions, labels and recommendations in tables, reading its changes every quarter of an hour (hourly at Explorer access) and all of it daily, and keeps Google's history of changes made outside the module",
+      start: (ctx) => require("./sync.js").start(ctx),
     },
   },
 };

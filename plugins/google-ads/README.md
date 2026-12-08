@@ -5,10 +5,11 @@ the agency's **marketing instance**, next to the Marketing module (`@saltcorn/fe
 which asks the clients' sites (properties) for landing pages and collects their visits and sales.
 
 **Status: being built.** This version has its settings, the Marketing tables it reads, its client
-for the Google Ads API, and its first tables and service: **connections** to Google, the **Google
-Ads accounts** they reach, the agency's **clients**, and **alerts** when credentials or accounts
-need a person (below). What it will do next, in order: keep a history of the clients' campaigns
-and spend, hold pictures and logos, build Search, Display, Performance Max and Demand Gen campaigns
+for the Google Ads API, **connections** to Google, the **Google Ads accounts** they reach, the
+agency's **clients**, **alerts** when credentials or accounts need a person, and a **mirror** of
+each client account's campaigns, ads, keywords and assets, with Google's history of changes made
+outside the module (below). What it will do next, in order: keep a history of what each ad cost
+and did, hold pictures and logos, build Search, Display, Performance Max and Demand Gen campaigns
 as drafts a person approves before anything is spent, raise more alerts, put spend beside results,
 and give each client a portal of their own.
 
@@ -120,6 +121,63 @@ Listing costs one operation per manager account, and each account with a client 
 against the access level's daily operations. When Google cannot be reached, or asks to wait, the
 connection says *could not check it* and is tried again in a quarter of an hour.
 
+## The mirror
+
+**The service `sync`** keeps what each Google Ads account with a client has at Google in tables, so
+that reports, rules and the client portal read tables rather than Google, and so that what Google
+no longer has is still there. It reads open client accounts that have a client, through their
+connection.
+
+| Table | What |
+|---|---|
+| `ga_campaigns` | Every campaign: type and subtype, status and serving status, budget, bidding strategy and its targets, networks, start and end, final URL suffix, tracking template, labels |
+| `ga_budgets`, `ga_bidding_strategies` | Budgets (a shared one once) and portfolio bidding strategies |
+| `ga_ad_groups`, `ga_asset_groups` | Ad groups, and Performance Max's asset groups |
+| `ga_ads` | Ads: headlines (with where each is pinned and Google's performance label) and descriptions, paths, final URLs, ad strength, and Google's policy review |
+| `ga_keywords` | Keywords: match type, bids, Google's first-page and top-of-page estimates, quality score with its three parts |
+| `ga_negatives` | Negative keywords of an ad group, a campaign, or a shared list (`level`) |
+| `ga_shared_sets`, `ga_shared_set_campaigns` | Shared lists (negative keyword lists and others) and the campaigns using them |
+| `ga_assets`, `ga_asset_links` | Assets (text, pictures, YouTube videos, sitelinks, callouts, snippets) and where each is used: the account, a campaign, an ad group, an asset group or an ad, with an ad's performance label |
+| `ga_conversion_actions`, `ga_labels` | Conversion actions (whether each is primary, its windows) and labels |
+| `ga_recommendations` | Google's recommendations. Shown, never applied |
+| `ga_changes` | Changes Google's history shows that the module did not make, with who made them as Google says |
+
+Every mirror row has its account, Google's **resource name** (`customers/…/campaigns/…`, unique)
+and id, the whole row as Google gave it (`data`, in GAQL's names), `at_google`, and when it was read
+and found gone. Rows are never deleted: what Google no longer has gets `at_google` off. A parent is
+a reference with its resource name beside it (`campaign`, `campaign_resource`), so a row read before
+its parent is linked when the parent comes. Money is in micros, in the account's currency.
+
+**Policy.** An ad Google disapproved or limited says why in `refused_because`, in words: the
+approval, each policy topic that is a finding (not one that only describes), and its evidence: the
+text, the site, the landing page that answered an error, the countries it is limited in. Keywords
+and assets have the same.
+
+**When it reads:**
+
+- **All of it once a day**, and first: one search per kind, about twenty operations an account.
+  What the mirror has that the read did not give is marked gone.
+- **What changed, every quarter of an hour** (every hour at Test or Explorer access, to spare their
+  daily operations): Google's change list (`change_status`), then each changed thing read again,
+  one search per kind changed. Google lists only the latest change of each thing, at most 10,000
+  in a read; more than that and the account is read whole instead. The change list does not cover
+  portfolio bidding strategies, conversion actions, labels, members of shared lists, asset group
+  assets or recommendations: those are a day old at most. Ads whose review is in progress are read
+  again at every read, so a disapproval is seen within the quarter.
+- **Google's change history** (`change_event`) at the end of each read: changes made in the Google
+  Ads web interface, by Google's auto-applied recommendations, by scripts, rules or another tool go
+  into `ga_changes`. Google keeps 30 days of it and leaves out **Google Ads Editor's** changes (the
+  mirror still sees them, through the change list). Changes made with the connection's own service
+  account through the API are the module's own and are not kept there.
+- **Auto-applied recommendations**: the recommendation types the account lets Google apply by
+  itself are on its row (`auto_applied_recommendations`). They change campaigns without a person
+  here; the module never changes that setting.
+
+Accounts **take turns**, four searches at a time, so a large account does not hold up the others.
+A read that Google's quota stops goes on from where it stopped, after a restart too (a whole read's
+progress is on the account's row, `mirror_job`). Why an account could not be read, or which part of
+it, is in `mirror_problem`.
+
 ## How it talks to Google
 
 `gads.js` is the module's one client for the Google Ads API, over REST (`googleads.googleapis.com/v26/…`).
@@ -193,7 +251,8 @@ address.
 ### Hand check against Google
 
 `scripts/hand-check.mjs` reads a real account with a service account's key and checks one change
-with `validateOnly`, which makes nothing. Whoever holds the key runs it on their own machine; what it
+with `validateOnly`, which makes nothing. It also mirrors the account as the service `sync` does,
+whole and then its changes, into a database in memory, and prints how many rows each table got. Whoever holds the key runs it on their own machine; what it
 prints holds no secret:
 
 ```
