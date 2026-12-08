@@ -164,40 +164,99 @@ pub(crate) async fn send_password_email(
     app: Uuid,
     kind: PasswordEmail,
 ) -> Result<String> {
-    let (app, base) = target(catalog, apps, app, user).await?;
-    let to = user_email(user)
-        .ok_or_else(|| Error::invalid("this user has no email address to send to"))?
-        .to_owned();
-    let mailer = apps
-        .triggers()
-        .and_then(|t| t.services().mailer.clone())
-        .ok_or_else(|| {
-            Error::config("this server has no mail transport; configure Settings → Email")
-        })?;
-    // Everything that can refuse comes before a token exists.
-    let recipients = sc_email::parse_recipients(&to)?;
-    let sender = mailer.sender().await?;
-    let token = sc_auth::issue_password_token(catalog, user.id(), kind.purpose()).await?;
-    let link = base.join(&format!("{SET_PASSWORD_ROUTE}#token={token}"));
-    let (template, valid_for) = kind.template();
-    let app_id = app.id.0.to_string();
-    let made = sc_config::account_email(
-        catalog,
-        template,
-        Some(&app_id),
-        sc_auth::user_language(user),
-        &sc_config::Placeholders {
-            email: to.clone(),
-            app_name: app.name.clone(),
-            link,
-            valid_for: Some(valid_for),
-            password: None,
-        },
-    )
-    .await;
-    let email = sc_email::Email::account(made, sender, recipients);
-    mailer.send(&email).await?;
-    Ok(to)
+    PasswordMail::prepare(catalog, apps, user, app, kind)
+        .await?
+        .send(catalog, user.id())
+        .await
+}
+
+/// A password email that has passed every check that can refuse it — the
+/// application, the account's access to it, its address, the mail transport and
+/// its sender — and has only the token and the sending left. Making one issues
+/// no token, so "Add user" can check before an account exists
+/// ([`PasswordMail::prepare`] on the account it is about to create) and send
+/// once it does.
+pub(crate) struct PasswordMail {
+    app: Application,
+    base: PublicBaseUrl,
+    to: String,
+    language: Option<String>,
+    kind: PasswordEmail,
+    mailer: Arc<dyn sc_email::Mailer>,
+    recipients: Vec<sc_config::Mailbox>,
+    sender: sc_config::Mailbox,
+}
+
+impl PasswordMail {
+    /// Check that `user` can be mailed a `kind` link to `app`. `user` need not
+    /// be stored yet: only its role, address, language and other columns are
+    /// read, which is what the application's admission looks at.
+    pub(crate) async fn prepare(
+        catalog: &Catalog,
+        apps: &AppMounts,
+        user: &User,
+        app: Uuid,
+        kind: PasswordEmail,
+    ) -> Result<PasswordMail> {
+        let (app, base) = target(catalog, apps, app, user).await?;
+        let to = user_email(user)
+            .ok_or_else(|| Error::invalid("this user has no email address to send to"))?
+            .to_owned();
+        let mailer = apps
+            .triggers()
+            .and_then(|t| t.services().mailer.clone())
+            .ok_or_else(|| {
+                Error::config("this server has no mail transport; configure Settings → Email")
+            })?;
+        let recipients = sc_email::parse_recipients(&to)?;
+        let sender = mailer.sender().await?;
+        Ok(PasswordMail {
+            app,
+            base,
+            to,
+            language: sc_auth::user_language(user).map(str::to_owned),
+            kind,
+            mailer,
+            recipients,
+            sender,
+        })
+    }
+
+    /// Issue the token for the stored account `user_id` and send the mail,
+    /// returning the address it went to.
+    pub(crate) async fn send(self, catalog: &Catalog, user_id: Uuid) -> Result<String> {
+        let PasswordMail {
+            app,
+            base,
+            to,
+            language,
+            kind,
+            mailer,
+            recipients,
+            sender,
+        } = self;
+        let token = sc_auth::issue_password_token(catalog, user_id, kind.purpose()).await?;
+        let link = base.join(&format!("{SET_PASSWORD_ROUTE}#token={token}"));
+        let (template, valid_for) = kind.template();
+        let app_id = app.id.0.to_string();
+        let made = sc_config::account_email(
+            catalog,
+            template,
+            Some(&app_id),
+            language.as_deref(),
+            &sc_config::Placeholders {
+                email: to.clone(),
+                app_name: app.name.clone(),
+                link,
+                valid_for: Some(valid_for),
+                password: None,
+            },
+        )
+        .await;
+        let email = sc_email::Email::account(made, sender, recipients);
+        mailer.send(&email).await?;
+        Ok(to)
+    }
 }
 
 /// A link that signs a browser in to `app` as `user`, made by `admin`.

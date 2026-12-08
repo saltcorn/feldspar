@@ -77,6 +77,7 @@ import {
 import {
   ADMIN_SIGN_IN_TARGET,
   adminUserFields,
+  createUserBody,
   credentialsText,
   displayValue,
   editUserForm,
@@ -94,6 +95,12 @@ import { T, useT } from "../i18n";
 /** Which user the dialog is editing, or `"new"` for one that does not exist yet. */
 type Editing = { mode: "new" } | { mode: "edit"; user: UserRow };
 
+/** A user created with an invitation, and where it went or why it did not. */
+type Invited = { email: string; sentTo: string | null; error: string | null };
+
+/** What creating a user leaves to show: a generated password, or an invitation. */
+type Saved = { credentials?: Credentials; invited?: Invited };
+
 /** The user a link is being made for, and which of the two links it is. */
 type Linking = { user: UserRow; action: "password" | "impersonate" };
 
@@ -107,6 +114,7 @@ export function Users() {
   const [granting, setGranting] = useState<UserRow | null>(null);
   const [crediting, setCrediting] = useState<UserRow | null>(null);
   const [linking, setLinking] = useState<Linking | null>(null);
+  const [invited, setInvited] = useState<Invited | null>(null);
   const [busy, setBusy] = useState(false);
   const roles = useRoles();
   const locales = useLocales();
@@ -245,6 +253,22 @@ export function Users() {
         {error && (
           <Alert variant="danger" dismissible onClose={() => setError(null)}>
             {error}
+          </Alert>
+        )}
+        {invited && (
+          <Alert
+            variant={invited.sentTo ? "success" : "warning"}
+            dismissible
+            onClose={() => setInvited(null)}
+          >
+            {invited.sentTo
+              ? t("{address} was created and sent an invitation to choose a password.", {
+                  address: invited.sentTo,
+                })
+              : t(
+                  "{address} was created without a password, but the invitation could not be sent: {error} Send it again with “Send password email…” in the user's menu.",
+                  { address: invited.email, error: invited.error ?? "" },
+                )}
           </Alert>
         )}
 
@@ -387,9 +411,10 @@ export function Users() {
           roles={roles}
           locales={locales}
           onClose={() => setEditing(null)}
-          onSaved={(created) => {
+          onSaved={(saved) => {
             setEditing(null);
-            if (created) setCredentials(created);
+            if (saved?.credentials) setCredentials(saved.credentials);
+            setInvited(saved?.invited ?? null);
             void load();
           }}
         />
@@ -430,12 +455,17 @@ function UserDialog({
   roles: ReturnType<typeof useRoles>;
   locales: Locales;
   onClose: () => void;
-  onSaved: (credentials: Credentials | null) => void;
+  onSaved: (saved: Saved | null) => void;
 }) {
   const { t } = useT();
   const [form, setForm] = useState<UserForm>(() => newUserForm(roles));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // "Send an invitation" (issue #80): the account gets no password, and a link
+  // to choose one on the application picked here.
+  const [inviting, setInviting] = useState(false);
+  const [apps, setApps] = useState<{ id: string; name: string }[] | null>(null);
+  const [inviteApp, setInviteApp] = useState("");
 
   // Reset whenever the dialog opens: on the user being edited, or blank (on the
   // default role) for a new one. Keyed on the dialog opening rather than on
@@ -443,11 +473,32 @@ function UserDialog({
   useEffect(() => {
     if (!editing) return;
     setError(null);
+    setInviting(false);
     setForm(
       editing.mode === "edit" ? editUserForm(editing.user, fields) : newUserForm(roles),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing]);
+
+  // The applications, loaded the first time the invitation box is ticked.
+  useEffect(() => {
+    if (!inviting || apps !== null) return;
+    let live = true;
+    api
+      .listApplications()
+      .then((list) => {
+        if (!live) return;
+        const sorted = [...list].sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+        );
+        setApps(sorted);
+        setInviteApp((current) => current || (sorted[0]?.id ?? ""));
+      })
+      .catch((err) => live && setError(errorMessage(err, "Could not load the applications.")));
+    return () => {
+      live = false;
+    };
+  }, [inviting, apps]);
 
   const isEdit = editing?.mode === "edit";
   const columns = adminUserFields(fields);
@@ -462,18 +513,27 @@ function UserDialog({
         await api.updateUser(editing.user.id, userBody(form));
         onSaved(null);
       } else {
-        const created = await api.createUser(userBody(form));
+        const created = await api.createUser(
+          createUserBody(form, inviting ? inviteApp : null),
+        );
         // A blank password was a request for a generated one, and this response
         // is the only place it is ever readable.
-        onSaved(
-          created.generated_password
+        onSaved({
+          credentials: created.generated_password
             ? {
                 id: created.user.id,
                 email: created.user.email,
                 password: created.generated_password,
               }
-            : null,
-        );
+            : undefined,
+          invited: created.invitation
+            ? {
+                email: created.user.email,
+                sentTo: created.invitation.sent_to ?? null,
+                error: created.invitation.error ?? null,
+              }
+            : undefined,
+        });
       }
     } catch (err) {
       setError(
@@ -509,21 +569,57 @@ function UserDialog({
             />
           </Form.Group>
 
-          <Form.Group className="mb-3" controlId="userPassword">
-            <Form.Label><T text="Password" /></Form.Label>
-            <Form.Control
-              type="password"
-              value={form.password}
-              autoComplete="new-password"
-              placeholder={isEdit ? "Unchanged" : "Generated"}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-            />
-            <Form.Text muted>
-              {isEdit
-                ? "Leave blank to keep the current password."
-                : "Leave blank and a random password is generated, shown once for you to pass on."}
-            </Form.Text>
-          </Form.Group>
+          {!isEdit && (
+            <Form.Group className="mb-3" controlId="userInvite">
+              <Form.Check
+                type="checkbox"
+                checked={inviting}
+                label={t("Send an invitation email with a link to choose a password")}
+                onChange={(e) => setInviting(e.target.checked)}
+              />
+            </Form.Group>
+          )}
+
+          {inviting && !isEdit ? (
+            <Form.Group className="mb-3" controlId="userInviteApp">
+              <Form.Label><T text="Application" /></Form.Label>
+              {apps?.length === 0 && (
+                <Alert variant="warning">
+                  <T text="There are no applications yet." />
+                </Alert>
+              )}
+              <Form.Select
+                value={inviteApp}
+                disabled={!apps?.length}
+                onChange={(e) => setInviteApp(e.target.value)}
+              >
+                {apps?.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </Form.Select>
+              <Form.Text muted>
+                <T text="The account is created without a password. The link opens this application's page to choose one and lasts 7 days." />
+              </Form.Text>
+            </Form.Group>
+          ) : (
+            <Form.Group className="mb-3" controlId="userPassword">
+              <Form.Label><T text="Password" /></Form.Label>
+              <Form.Control
+                type="password"
+                value={form.password}
+                autoComplete="new-password"
+                placeholder={isEdit ? "Unchanged" : "Generated"}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+              />
+              <Form.Text muted>
+                {isEdit
+                  ? "Leave blank to keep the current password."
+                  : "Leave blank and a random password is generated, shown once for you to pass on."}
+              </Form.Text>
+            </Form.Group>
+          )}
 
           <RoleSelect
             id="userRole"
@@ -576,8 +672,8 @@ function UserDialog({
           <Button variant="secondary" type="button" onClick={onClose}>
             <T text="Cancel" />
           </Button>
-          <Button type="submit" disabled={busy}>
-            {isEdit ? "Save changes" : "Create user"}
+          <Button type="submit" disabled={busy || (inviting && !isEdit && !inviteApp)}>
+            {isEdit ? "Save changes" : inviting ? t("Create and invite") : "Create user"}
           </Button>
         </Modal.Footer>
       </Form>

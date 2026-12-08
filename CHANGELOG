@@ -2,6 +2,29 @@
 
 Changes in reverse chronological order.
 
+## "Add user" can send an invitation instead of a password (issue #80)
+
+The Users screen's **Add user** dialog has a new box, **Send an invitation email with a link to choose
+a password**. When it is ticked, the password field is replaced by an **Application** select (the same
+list as "Send password email…"). The account is created **without a password**, and the user gets
+the "set initial password" mail for that application: the Account emails invitation template, a
+link to the application's `/_feldspar/set-password` page, valid 7 days. Nobody has to pass a
+password on, and the user chooses their own. The row menu's "Send password email…" sends a new
+link.
+
+API: `createUser` takes an optional `invite_app` (an application's id). With it, `password` must be
+blank, and the answer has `invitation: { sent_to, error }` instead of a generated password.
+Everything that can refuse the mail is checked before the account is inserted, so a refused
+invitation creates no account. That covers an unknown or stopped application, one the new role may
+not use, no mail transport, and a bad address. If the mail transport fails after the account is
+inserted, the account stays and `invitation.error` says why, and the screen shows a warning that
+points to "Send password email…". Without `invite_app`, nothing changes.
+
+`account_links::send_password_email` is now `PasswordMail::prepare` (checks only, no token) followed
+by `send`, and `sc_auth::create_invited_user` is public. Tests:
+`add_user_can_invite_instead_of_setting_a_password` and `a_refused_invitation_creates_no_account`
+(sc-server `account_links`); `createUserBody` in `ui/admin/src/userForm.test.ts`.
+
 ## Outbound HTTPS without certificate checks for listed internal hosts (issue #82)
 
 Reported from the hub: 7 of 37 Check-MK systems (internal firewalls `fw-*.camdata.de:8081`, expired

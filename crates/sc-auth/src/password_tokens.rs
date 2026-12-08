@@ -632,8 +632,10 @@ pub(crate) async fn sweep_expired_password_tokens(catalog: &Catalog) -> Result<u
 ///
 /// The same checks [`create_user_with`](crate::create_user_with) makes — a
 /// non-blank email, a role that exists, no system column among the extras — and
-/// the same `UNIQUE` constraint behind them.
-pub(crate) async fn create_invited_user(catalog: &Catalog, new: NewUser) -> Result<User> {
+/// the same `UNIQUE` constraint behind them. The caller issues the invitation
+/// ([`issue_password_token`] with [`PasswordTokenPurpose::Invite`]); until it
+/// is redeemed nobody can sign in to the account with a password.
+pub async fn create_invited_user(catalog: &Catalog, new: NewUser) -> Result<User> {
     insert_user(catalog, new, None).await
 }
 
