@@ -80,7 +80,7 @@ RUN apt-get update \
 WORKDIR /fetch
 RUN set -eu; \
     RELEASE_URL=https://feldspar-latest-static.saltcorn.com; \
-    RELEASE_VERSION=0.1.9; \
+    RELEASE_VERSION=0.1.10; \
     RELEASE_OBJECT="feldspar-${RELEASE_VERSION}-linux-x86_64.tar.gz"; \
     PREFIX=/opt/feldspar; \
     curl -fsSLO "${RELEASE_URL}/${RELEASE_OBJECT}"; \
