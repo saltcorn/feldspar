@@ -46,6 +46,8 @@
 //! extra_base_domains = []          # …and also at <subdomain>.<each of these>
 //! bind = "0.0.0.0:80"
 //! https_port = 8443                # only when TLS is not on 443
+//! public_https_port = 443          # only when browsers reach HTTPS on another
+//!                                  # port than https_port (a port forward)
 //! max_upload_bytes = "50G"         # --max-upload-bytes; default 256M
 //! secure_cookies = true
 //! ssl_mode = "letsencrypt"         # pins the TLS settings; the admin UI shows
@@ -221,6 +223,11 @@ pub struct Environment {
     /// kept in the database travels with a backup into a deployment whose
     /// firewall knows nothing about it.
     pub https_port: Option<u16>,
+    /// The port browsers reach HTTPS on, when a firewall or load balancer
+    /// forwards it to a different [`https_port`](Self::https_port) here —
+    /// `--public-https-port`. It is what the public URLs carry, and it says
+    /// the deployment is reached over HTTPS.
+    pub public_https_port: Option<u16>,
     /// The TLS settings, pinned on this host — `ssl_mode`, `acme_contact_email`,
     /// `acme_directory_url`, `redirect_http_to_https` and `ssl_extra_domains`,
     /// the `_fd_config` keys of the same names (design §13.5). This first one is
@@ -950,6 +957,22 @@ test_template = "saltcorn_template"
         let file = parse("[environments.production]\ndatabase = \"a\"\n").expect("parse");
         assert_eq!(file.environments["production"].https_port, None);
         assert!(parse("[environments.production]\nhttps_port = 70000\n").is_err());
+    }
+
+    #[test]
+    fn an_environment_may_name_its_public_https_port() {
+        let file = parse(
+            "[environments.production]\ndatabase = \"a\"\nhttps_port = 8443\npublic_https_port = 443\n",
+        )
+        .expect("parse");
+        let env = &file.environments["production"];
+        assert_eq!(
+            (env.https_port, env.public_https_port),
+            (Some(8443), Some(443))
+        );
+        let file = parse("[environments.production]\ndatabase = \"a\"\n").expect("parse");
+        assert_eq!(file.environments["production"].public_https_port, None);
+        assert!(parse("[environments.production]\npublic_https_port = 70000\n").is_err());
     }
 
     #[test]

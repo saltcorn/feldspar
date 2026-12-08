@@ -3221,6 +3221,11 @@ impl sc_api::AppDirectory for RequestLinks {
         };
         Some(sc_catalog::PublicBaseUrl::new(self.secure, &host))
     }
+
+    fn app_identity(&self, subdomain: &str) -> Option<(uuid::Uuid, String)> {
+        let mounted = self.apps.get(subdomain)?;
+        Some((mounted.app.id.0, mounted.app.name.clone()))
+    }
 }
 
 /// Stamp an application's own CSP onto its response (design §13.2).

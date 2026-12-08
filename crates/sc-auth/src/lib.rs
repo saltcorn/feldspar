@@ -182,6 +182,7 @@ pub use password_tokens::{
     PasswordTokenPurpose, RESET_TTL_MINUTES, SECOND_FACTOR_TTL_MINUTES, VERIFY_TTL_HOURS,
     delete_password_tokens_for_user, invite_user, issue_password_token,
     password_token_issued_within, redeem_email_verification, redeem_password_token, user_email,
+    user_language,
     user_has_password,
 };
 pub use roles::{

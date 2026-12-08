@@ -247,7 +247,8 @@ pub(super) fn register(set: &mut EndpointSet) {
     // cannot read it back (it is stored as a hash); the recipient does not —
     // it is always the account's own address, so this cannot be used to mail
     // anybody else. `url` is where to sign in: the application the admin chose
-    // in the dialog, or the admin UI.
+    // in the dialog, or the admin UI. `app`, that application's id, picks its
+    // wording and sender (Settings → Email → Account emails).
     set.register(
         Endpoint::new(
             ids::SEND_CREDENTIALS_EMAIL,
@@ -260,6 +261,7 @@ pub(super) fn register(set: &mut EndpointSet) {
         .input(TypeSchema::struct_of([
             StructField::new("password", TypeSchema::text()),
             StructField::new("url", TypeSchema::text()),
+            StructField::new("app", TypeSchema::optional(TypeSchema::text())),
         ]))
         .output(TypeSchema::struct_of([StructField::new(
             "sent_to",

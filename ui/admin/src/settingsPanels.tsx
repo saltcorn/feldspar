@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { statusKey, terminalTicked } from "./claudeStatus";
 import { mcpEnabled } from "./mcpTokens";
 import type { PanelHeading } from "./panelHeading";
+import { ACCOUNT_EMAILS_HEADING, AccountEmails } from "./screens/AccountEmails";
 import { BUILD_HOSTS_HEADING, BuildHostsPanel } from "./screens/BuildHosts";
 import { CLAUDE_CODE_HEADING, ClaudeCodeStatusPanel } from "./screens/ClaudeCodeStatus";
 import { CODE_LIBRARY_HEADING, CodeLibraryPanel } from "./screens/CodeLibraries";
@@ -32,7 +33,11 @@ export type SectionPanel = {
 
 /** The panels of each section, by the section's name, in the order shown. */
 export const SECTION_PANELS: Record<string, SectionPanel[]> = {
-  email: [{ headings: [TEST_EMAIL_HEADING], render: () => <TestEmail /> }],
+  // The test message, and the account emails' wording.
+  email: [
+    { headings: [TEST_EMAIL_HEADING], render: () => <TestEmail /> },
+    { headings: [ACCOUNT_EMAILS_HEADING], render: () => <AccountEmails /> },
+  ],
   // Translations (shared) (TODO F6).
   localisation: [{ headings: [SHARED_TRANSLATIONS_HEADING], render: () => <SharedTranslationsPanel /> }],
   // A list of records with a form each, not fields of this one.

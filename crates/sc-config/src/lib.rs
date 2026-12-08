@@ -22,6 +22,8 @@
 //! - [`localisation`] is the fourth: which languages this installation serves
 //!   (§16.1). Two keys, and a server that has never opened the section runs
 //!   exactly as it did before there was one.
+//! - [`account_emails`] is not a section either: the wording of the mails
+//!   sent about a user's account, edited under Settings → Email.
 //! - [`branding`] is not a section either: the admin UI's own name and icon,
 //!   edited at the top of Settings → System.
 //! - [`maps`] is not a section: the base map the Analytics UI draws its map
@@ -48,6 +50,7 @@
 pub(crate) const INTERNAL_TABLES: sc_catalog::Unchecked<'static> =
     sc_catalog::Unchecked::system("sc-config: configuration and ACME state");
 
+pub mod account_emails;
 pub mod acme;
 pub mod authentication;
 pub mod branding;
@@ -60,6 +63,12 @@ pub mod ssl;
 pub mod store;
 pub mod visitors;
 
+pub use account_emails::{
+    ACCOUNT_EMAILS, AccountEmail, AccountEmailKind, AccountEmails, MessageTemplate, Placeholders,
+    RenderedMessage, ResolvedTemplate, StoredTemplate, TemplateSource, Validity, account_email,
+    account_emails,
+    delete_account_email, save_account_email, set_account_email_sender,
+};
 pub use acme::{ACME_CACHE_TABLE, AcmeCache, bootstrap_acme_cache};
 pub use authentication::{
     DEFAULT_SESSION_TTL_HOURS, FIRST_USER_TOKEN, FIRST_USER_TOKEN_ENV, IMPERSONATION_LINKS,

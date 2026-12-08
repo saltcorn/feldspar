@@ -17,6 +17,18 @@
 
 use crate::endpoint::{AdminOnly, AnalyticsUi, Anyone, HandlerId, SignedIn};
 
+// --- `admin::account_emails` ---
+
+pub const GET_ACCOUNT_EMAILS: HandlerId<AdminOnly> = HandlerId::new("getAccountEmails");
+pub const GET_EFFECTIVE_ACCOUNT_EMAIL: HandlerId<AdminOnly> =
+    HandlerId::new("getEffectiveAccountEmail");
+pub const SAVE_ACCOUNT_EMAIL: HandlerId<AdminOnly> = HandlerId::new("saveAccountEmail");
+pub const RESET_ACCOUNT_EMAIL: HandlerId<AdminOnly> = HandlerId::new("resetAccountEmail");
+pub const SET_ACCOUNT_EMAIL_SENDER: HandlerId<AdminOnly> =
+    HandlerId::new("setAccountEmailSender");
+pub const PREVIEW_ACCOUNT_EMAIL: HandlerId<AdminOnly> = HandlerId::new("previewAccountEmail");
+pub const SEND_TEST_ACCOUNT_EMAIL: HandlerId<AdminOnly> = HandlerId::new("sendTestAccountEmail");
+
 // --- `admin::agent_memory` ---
 
 pub const LIST_AGENT_MEMORIES: HandlerId<AdminOnly> = HandlerId::new("listAgentMemories");

@@ -541,10 +541,41 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     },
                 )?;
                 let mailer = sc_email::SmtpMailer::new(&settings)?;
-                let mut email = sc_email::Email::new(settings.from.clone());
-                email.to = sc_email::parse_recipients(&to)?;
-                email.subject = "Your sign-in details".to_owned();
-                email.text = Some(credentials_email_text(&url, &to, &password));
+                let recipients = sc_email::parse_recipients(&to)?;
+                // The application the admin chose to send them to, whose
+                // wording and sender the message has; none for the admin UI.
+                let app = match obj.get("app").and_then(Json::as_str).map(str::trim) {
+                    None | Some("") => None,
+                    Some(id) => {
+                        let id = uuid::Uuid::parse_str(id)
+                            .map_err(|_| Error::invalid("`app` must be an application's id"))?;
+                        Some(
+                            sc_app::load_application(&catalog, sc_app::AppId(id))
+                                .await?
+                                .ok_or_else(|| Error::not_found("no such application"))?,
+                        )
+                    }
+                };
+                let app_name = match &app {
+                    Some(app) => app.name.clone(),
+                    None => admin_ui_name(&catalog).await?,
+                };
+                let app_id = app.as_ref().map(|app| app.id.0.to_string());
+                let made = sc_config::account_email(
+                    &catalog,
+                    sc_config::AccountEmailKind::InitialPassword,
+                    app_id.as_deref(),
+                    user.get(sc_auth::COL_LANGUAGE).and_then(sc_query::Value::as_text),
+                    &sc_config::Placeholders {
+                        email: to.clone(),
+                        app_name,
+                        link: url,
+                        valid_for: None,
+                        password: Some(password),
+                    },
+                )
+                .await;
+                let email = sc_email::Email::account(made, settings.from.clone(), recipients);
                 mailer.send(&email).await?;
                 Ok(HandlerResponse::ok(json!({ "sent_to": to })))
             }
@@ -851,11 +882,13 @@ fn credit_amount(value: Option<&Json>, key: &str) -> Result<Option<rust_decimal:
 /// the admin UI's dialog shows and copies (`credentialsText`), under one
 /// sentence saying what they are. Plain text only, so nothing in the password
 /// or the URL needs escaping.
-fn credentials_email_text(url: &str, email: &str, password: &str) -> String {
-    format!(
-        "A password has been set for your account. Sign in with these details:\n\n\
-         Site:     {url}\nEmail:    {email}\nPassword: {password}\n"
-    )
+/// What `{{app_name}}` is in a message about no application: the admin UI's
+/// own name (Settings → System), or the product's.
+pub(crate) async fn admin_ui_name(catalog: &Catalog) -> Result<String> {
+    Ok(sc_config::branding(catalog)
+        .await?
+        .name
+        .unwrap_or_else(|| "Saltcorn".to_owned()))
 }
 
 /// The application an action on a user is about: `app`, its id.

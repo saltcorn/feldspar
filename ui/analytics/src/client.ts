@@ -54,7 +54,7 @@ export type ForceLogoutUserResponse = { ok: boolean };
 export type BecomeUserResponse = { id: string; email: string; role: number; email_verified: boolean; second_factor?: { token: string; setup: boolean } | null };
 export type ResetUserSecondFactorResponse = { reset: boolean };
 export type SetRandomPasswordResponse = { email: string; password: string };
-export type SendCredentialsEmailRequest = { password: string; url: string };
+export type SendCredentialsEmailRequest = { password: string; url: string; app?: string | null };
 export type SendCredentialsEmailResponse = { sent_to: string };
 export type SendPasswordEmailRequest = { app: string; kind: string };
 export type SendPasswordEmailResponse = { sent_to: string };
@@ -271,6 +271,19 @@ export type SetBrandNameResponse = { name?: string | null; icon_url?: string | n
 export type SetBrandIconRequest = { base64: string };
 export type SetBrandIconResponse = { name?: string | null; icon_url?: string | null };
 export type DeleteBrandIconResponse = { name?: string | null; icon_url?: string | null };
+export type GetAccountEmailsResponse = { kinds: Array<{ kind: string; label: string; placeholders: Array<string>; required: string }>; templates: Array<{ app?: string | null; kind: string; locale: string; subject: string; text?: string | null; html?: string | null }>; senders: Array<{ app: string; from: string }>; builtin_locales: Array<string>; default_locale: string; enabled_locales: Array<string> };
+export type GetEffectiveAccountEmailQuery = { kind?: string; locale?: string; app?: string };
+export type GetEffectiveAccountEmailResponse = { subject: string; text?: string | null; html?: string | null; locale: string; source: string; stored: boolean };
+export type SaveAccountEmailRequest = { app?: string | null; kind: string; locale: string; subject: string; text?: string | null; html?: string | null };
+export type SaveAccountEmailResponse = { app?: string | null; kind: string; locale: string; subject: string; text?: string | null; html?: string | null };
+export type ResetAccountEmailRequest = { app?: string | null; kind: string; locale: string };
+export type ResetAccountEmailResponse = { removed: boolean };
+export type SetAccountEmailSenderRequest = { app: string; from?: string | null };
+export type SetAccountEmailSenderResponse = { from?: string | null };
+export type PreviewAccountEmailRequest = { app?: string | null; kind: string; locale: string; subject: string; text?: string | null; html?: string | null };
+export type PreviewAccountEmailResponse = { from: string; to: string; subject: string; text?: string | null; html?: string | null };
+export type SendTestAccountEmailRequest = { app?: string | null; kind: string; locale: string; subject: string; text?: string | null; html?: string | null };
+export type SendTestAccountEmailResponse = { sent_to: string };
 export type ListApplicationsResponse = Array<{ id: string; name: string; description: string; subdomain: string; framework: { name: string; config: unknown }; extra_frameworks: Array<{ name: string; config: unknown }>; tables: Array<string>; api_tables: Array<string>; file_stores: Array<string>; triggers: Array<string>; streams: Array<string>; apis: Array<{ provider: string; mount: string; config: unknown }>; static_dirs: Array<{ mount: string; store: string; path: string }>; uploads: Array<{ name: string; store: string; folder: string; min_role: number; read_role?: number | null; max_bytes: number; mime_allow: Array<string>; hook?: string | null }>; agents: Array<{ name: string; chat: boolean; prompt: boolean; anonymous: boolean; tools: string; prompt_template?: string | null }>; csp: unknown; attributes: unknown; min_role: number; max_role: number; access_if: string; identity_provider: boolean; source?: { store: string; path: string } | null; builds: boolean; framework_known: boolean; installs: boolean; has_views: boolean; settings_tabs: Array<{ id: string; label: string; groups: Array<string> }>; targets: Array<{ name: string; label: string; readiness: { ready: boolean; missing: Array<string>; from_environment: Array<string>; build_host?: string | null } }>; claude: { available: boolean; reason?: string | null } }>;
 export type CreateApplicationRequest = { name: string; description: string; subdomain: string; framework: { name: string; config: unknown }; extra_frameworks: Array<{ name: string; config: unknown }>; tables: Array<string>; api_tables: Array<string>; file_stores: Array<string>; triggers: Array<string>; streams: Array<string>; apis: Array<{ provider: string; mount: string; config: unknown }>; static_dirs: Array<{ mount: string; store: string; path: string }>; uploads: Array<{ name: string; store: string; folder: string; min_role: number; read_role?: number | null; max_bytes: number; mime_allow: Array<string>; hook?: string | null }>; agents: Array<{ name: string; chat: boolean; prompt: boolean; anonymous: boolean; tools: string; prompt_template?: string | null }>; csp: unknown; attributes: unknown; min_role: number; max_role: number; access_if: string; identity_provider?: boolean | null };
 export type CreateApplicationResponse = { id: string; name: string; description: string; subdomain: string; framework: { name: string; config: unknown }; extra_frameworks: Array<{ name: string; config: unknown }>; tables: Array<string>; api_tables: Array<string>; file_stores: Array<string>; triggers: Array<string>; streams: Array<string>; apis: Array<{ provider: string; mount: string; config: unknown }>; static_dirs: Array<{ mount: string; store: string; path: string }>; uploads: Array<{ name: string; store: string; folder: string; min_role: number; read_role?: number | null; max_bytes: number; mime_allow: Array<string>; hook?: string | null }>; agents: Array<{ name: string; chat: boolean; prompt: boolean; anonymous: boolean; tools: string; prompt_template?: string | null }>; csp: unknown; attributes: unknown; min_role: number; max_role: number; access_if: string; identity_provider: boolean; source?: { store: string; path: string } | null; builds: boolean; framework_known: boolean; installs: boolean; has_views: boolean; settings_tabs: Array<{ id: string; label: string; groups: Array<string> }>; targets: Array<{ name: string; label: string; readiness: { ready: boolean; missing: Array<string>; from_environment: Array<string>; build_host?: string | null } }>; scaffolded?: string | null; scaffold_error?: string | null; agent?: string | null; agent_error?: string | null; building?: boolean | null; created_file_stores?: Array<string> | null };
@@ -826,6 +839,13 @@ export interface ApiClient {
   setBrandName(body: SetBrandNameRequest): Promise<SetBrandNameResponse>;
   setBrandIcon(body: SetBrandIconRequest): Promise<SetBrandIconResponse>;
   deleteBrandIcon(): Promise<DeleteBrandIconResponse>;
+  getAccountEmails(): Promise<GetAccountEmailsResponse>;
+  getEffectiveAccountEmail(query?: GetEffectiveAccountEmailQuery): Promise<GetEffectiveAccountEmailResponse>;
+  saveAccountEmail(body: SaveAccountEmailRequest): Promise<SaveAccountEmailResponse>;
+  resetAccountEmail(body: ResetAccountEmailRequest): Promise<ResetAccountEmailResponse>;
+  setAccountEmailSender(body: SetAccountEmailSenderRequest): Promise<SetAccountEmailSenderResponse>;
+  previewAccountEmail(body: PreviewAccountEmailRequest): Promise<PreviewAccountEmailResponse>;
+  sendTestAccountEmail(body: SendTestAccountEmailRequest): Promise<SendTestAccountEmailResponse>;
   listApplications(): Promise<ListApplicationsResponse>;
   createApplication(body: CreateApplicationRequest): Promise<CreateApplicationResponse>;
   updateApplication(id: string, body: UpdateApplicationRequest): Promise<UpdateApplicationResponse>;
@@ -2673,6 +2693,72 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("deleteBrandIcon", res);
       return (await res.json()) as DeleteBrandIconResponse;
+    },
+    async getAccountEmails() {
+      const res = await doFetch(`${baseUrl}/api/account-emails`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("getAccountEmails", res);
+      return (await res.json()) as GetAccountEmailsResponse;
+    },
+    async getEffectiveAccountEmail(query) {
+      const search = new URLSearchParams();
+      if (query?.kind !== undefined && query?.kind !== null) search.append("kind", String(query?.kind));
+      if (query?.locale !== undefined && query?.locale !== null) search.append("locale", String(query?.locale));
+      if (query?.app !== undefined && query?.app !== null) search.append("app", String(query?.app));
+      const qs = search.toString();
+      const res = await doFetch(`${baseUrl}/api/account-emails/effective${qs ? `?${qs}` : ""}`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("getEffectiveAccountEmail", res);
+      return (await res.json()) as GetEffectiveAccountEmailResponse;
+    },
+    async saveAccountEmail(body) {
+      const res = await doFetch(`${baseUrl}/api/account-emails`, {
+        method: "PUT",
+        headers: requestHeaders("PUT", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("saveAccountEmail", res);
+      return (await res.json()) as SaveAccountEmailResponse;
+    },
+    async resetAccountEmail(body) {
+      const res = await doFetch(`${baseUrl}/api/account-emails/reset`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("resetAccountEmail", res);
+      return (await res.json()) as ResetAccountEmailResponse;
+    },
+    async setAccountEmailSender(body) {
+      const res = await doFetch(`${baseUrl}/api/account-emails/sender`, {
+        method: "PUT",
+        headers: requestHeaders("PUT", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("setAccountEmailSender", res);
+      return (await res.json()) as SetAccountEmailSenderResponse;
+    },
+    async previewAccountEmail(body) {
+      const res = await doFetch(`${baseUrl}/api/account-emails/preview`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("previewAccountEmail", res);
+      return (await res.json()) as PreviewAccountEmailResponse;
+    },
+    async sendTestAccountEmail(body) {
+      const res = await doFetch(`${baseUrl}/api/account-emails/test`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("sendTestAccountEmail", res);
+      return (await res.json()) as SendTestAccountEmailResponse;
     },
     async listApplications() {
       const res = await doFetch(`${baseUrl}/api/applications`, {
