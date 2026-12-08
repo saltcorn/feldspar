@@ -2,6 +2,59 @@
 
 Changes in reverse chronological order.
 
+## Google ads, results by day (TODO-google-ads GA5)
+
+On the `google-ads` branch only; no core change. A third service, `insights`, keeps what each
+client account's ads, campaigns, keywords and search terms cost and did, by day.
+
+- **Tables (GA5.1 to GA5.3).** In `tables.js`, each with the shared columns `platform` (`google`),
+  `client`, `day` (the account's day), time zone, currency and a unique `row_key`:
+  - `ga_insights`: a row per ad, day and network. Performance Max rows are by asset group, with no
+    ad and no network. The ids `campaign_id`, `group_id` and `ad_id` are the ones the final URL
+    suffix puts into `utm_*`.
+  - `ga_campaign_days`: impression share and the share lost to budget and to rank, on Search and on
+    Display apart (`content_*` at Google), and `budget_limited`. A share group Google gave nothing
+    for is empty, not 0.
+  - `ga_keyword_days`: the quality score of the day, from `metrics.historical_*`.
+  - `ga_search_terms`: each term by day, ad group and matched keyword (`segments.keyword`), with its
+    status.
+  - `ga_accounts` gains `results_recent_at`, `results_window_at`, `results_backfill_to` and
+    `results_problem`.
+- **Conversion actions as columns.** The new setting `conversion_columns` takes lines like
+  `purchase = Purchase (Visits)`. Each line adds `conv_<key>` and `conv_<key>_value` to
+  `ga_insights`, through `tables` being a function of the configuration (`tablesFor`).
+  - Settings that don't parse add no columns, and the other tables are still made.
+  - The values come from a second search by `segments.conversion_action_name`, since cost cannot be
+    selected beside that segment. The search uses all conversions, so a secondary action counts too.
+- **Timing (GA5.4, GA5.5).** In `insights.js`:
+  - Yesterday and today are read hourly, or every three hours at Test or Explorer access.
+  - The last `conversion_window_days` (default 30, at most 90, Google's longest click-through
+    window) are read again daily.
+  - A new account is backfilled a week at a time, newest first, back `backfill_months` (default 13,
+    at most 37, the reach of `segments.date`). Progress is kept on the account's row.
+  - Reading a range again updates rows by key and deletes the rows of that range that Google no
+    longer gives.
+  - Accounts take turns of four searches, as in `sync`. An account is read only once the mirror has
+    read it whole.
+  - A refused report is noted in `results_problem` and the others are read.
+- **Tests (GA5.6).** `test/insights.test.mjs` has 8 tests, which brings the module to 67:
+  - a first read of all four tables, linked to the mirror, with conversion columns, including a row
+    made for a conversion alone and Performance Max by asset group;
+  - restated conversions replacing the old, a day no longer given deleted, and days outside the
+    range kept;
+  - a backfill stopped by the quota and resumed after a restart, with every day read exactly once;
+  - two currencies;
+  - a refused report, and an account the mirror hasn't read;
+  - the timing and the floor;
+  - the settings and `tablesFor`;
+  - every report's fields checked against v26.
+
+  `scripts/fields-from-discovery.mjs` now also records `keyword_view` and `search_term_view`. The
+  fixture was regenerated from the same revision (20261118).
+- **Hand check.** `scripts/hand-check.mjs` now also reads the last 7 days of results, with the
+  account's first conversion action as a column. Run against the real account, Google accepted
+  all 7 searches. The account has no campaigns yet, so they gave no rows.
+
 ## Google ads, the mirror (TODO-google-ads GA4)
 
 On the `google-ads` branch only; no core change. A second service, `sync`, keeps each client

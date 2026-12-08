@@ -8,8 +8,8 @@ which asks the clients' sites (properties) for landing pages and collects their 
 for the Google Ads API, **connections** to Google, the **Google Ads accounts** they reach, the
 agency's **clients**, **alerts** when credentials or accounts need a person, and a **mirror** of
 each client account's campaigns, ads, keywords and assets, with Google's history of changes made
-outside the module (below). What it will do next, in order: keep a history of what each ad cost
-and did, hold pictures and logos, build Search, Display, Performance Max and Demand Gen campaigns
+outside the module, and **results by day**: what each ad, campaign, keyword and search term cost
+and did (below). What it will do next, in order: hold pictures and logos, build Search, Display, Performance Max and Demand Gen campaigns
 as drafts a person approves before anything is spent, raise more alerts, put spend beside results,
 and give each client a portal of their own.
 
@@ -69,6 +69,9 @@ a refresh token also ends after six months unused, or when its person leaves.
 | The Cloud project's access level | `explorer` | `test`, `explorer`, `basic` or `standard`, as the Cloud Console shows it. The module keeps its calls under that level's daily operations |
 | Manager account's customer id | — | the agency's manager account, like `123-456-7890`, through which the clients' accounts are reached (sent as `login-customer-id`). Empty when the service account was added to each client's account directly |
 | Roles that may approve spending | — | role ids, with commas between, whose users may approve a launch and turn it on, besides admins. Empty: admins only |
+| Conversion actions kept as columns | — | one per line, a column name and a conversion action's name in Google Ads, like `purchase = Purchase (Visits)`. Each gets two columns in `ga_insights`, `conv_purchase` and `conv_purchase_value`. Name the actions Visits sends conversions to. At most 10 |
+| Days read again for late conversions | `30` | 1 to 90: the last days whose results are read again daily (below). Make it the longest conversion window of the accounts' actions |
+| Months of results to fetch for a new account | `13` | 0 to 37: how far back a newly connected account's results by day are fetched |
 | OAuth client id | — | only for an agency whose organisation forbids service account keys, which signs in as a person instead |
 | OAuth client secret | — | kept secret: never shown again, never logged. Only with the client id |
 | Google Ads API version | `v26` | the version every call uses; change it only when this README says a newer one is supported |
@@ -178,6 +181,44 @@ A read that Google's quota stops goes on from where it stopped, after a restart 
 progress is on the account's row, `mirror_job`). Why an account could not be read, or which part of
 it, is in `mirror_problem`.
 
+## Results by day
+
+The service `insights` keeps what each account's ads cost and did, day by day, for as long as you
+keep the rows (Google keeps results by day for 37 months). It starts on an account once the mirror
+has read it whole, so each row is linked to its campaign, ad group, ad and keyword; Google's ids are
+kept beside the links whatever the mirror has.
+
+| table | one row per |
+|---|---|
+| `ga_insights` | ad, day and network (`SEARCH`, `SEARCH_PARTNERS`, `CONTENT` for Display, `YOUTUBE`, …): cost, impressions, clicks, interactions, conversions and their value (those campaigns bid on, and all), video views, and the conversion actions the settings name as columns. Performance Max has no ads: its rows are by asset group (`level` `asset_group`), its networks together |
+| `ga_campaign_days` | campaign and day: cost, clicks, conversions, impression share and what was lost to budget and to rank, on Search and on Display apart, and whether it was limited by budget |
+| `ga_keyword_days` | keyword and day: cost, clicks, conversions, and the quality score and its parts as they were that day |
+| `ga_search_terms` | search term, day, ad group and the keyword it matched, with whether it is already a keyword or a negative |
+
+Every row has `platform` `google`, the account's `client`, its day (the **account's** day, in its
+time zone, as Google reports it, with the time zone beside it), the account's currency, and money in
+micros. Rows of different currencies are never added up. `campaign_id`, `group_id` and `ad_id` are
+the ids the final URL suffix puts in a visit's `utm_id`, `utm_term` and `utm_content`, so spend can be
+put beside what the Marketing module counted.
+
+- **When.** Yesterday and today every hour (every three hours at Test or Explorer access, to spare
+  their operations). Daily, the last 30 days (the setting) again: Google adds a conversion to the day
+  of the click that led to it, for as long as the conversion action's window (30 days unless changed,
+  90 at most), so a day's conversions grow after the day. A new account is first read for those days,
+  then fetched back a week at a time, newest first, to the months the settings say; how far it has
+  got is on the account's row (`results_backfill_to`), so a restart goes on from there.
+- **A day read again replaces its rows**, and a row Google no longer gives for the days read is
+  deleted. These tables are Google's figures: do not edit them.
+- **Cost.** Each read of a range is five searches, seven with conversion columns (Google gives a
+  conversion action's own conversions only without cost beside them, so they are a search of their
+  own). At Explorer access an account costs 45 to 63 operations a day once its history is
+  fetched; fetching 13 months of it costs 270 to 370 more, spread out under the daily limit.
+- **Search terms are not all there.** Google leaves out search terms that too few people searched
+  for, for their privacy, and does not say how many. The terms of an ad group add up to less than the
+  ad group, often much less on broad match.
+- A report Google refuses is written in `results_problem` and the others are read; Google's quota
+  leaves a read where it stopped.
+
 ## How it talks to Google
 
 `gads.js` is the module's one client for the Google Ads API, over REST (`googleads.googleapis.com/v26/…`).
@@ -252,7 +293,9 @@ address.
 
 `scripts/hand-check.mjs` reads a real account with a service account's key and checks one change
 with `validateOnly`, which makes nothing. It also mirrors the account as the service `sync` does,
-whole and then its changes, into a database in memory, and prints how many rows each table got. Whoever holds the key runs it on their own machine; what it
+whole and then its changes, into a database in memory, and prints how many rows each table got,
+and then reads its results of the last 7 days as the service `insights` does, with the account's
+first conversion action as a column. Whoever holds the key runs it on their own machine; what it
 prints holds no secret:
 
 ```

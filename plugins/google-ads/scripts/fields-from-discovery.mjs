@@ -49,6 +49,8 @@ const RESOURCES = {
   recommendation_subscription: "Resources__RecommendationSubscription",
   change_status: "Resources__ChangeStatus",
   change_event: "Resources__ChangeEvent",
+  keyword_view: "Resources__KeywordView",
+  search_term_view: "Resources__SearchTermView",
   metrics: "Common__Metrics",
   segments: "Common__Segments",
 };

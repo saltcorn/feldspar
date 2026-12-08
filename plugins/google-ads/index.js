@@ -19,15 +19,19 @@
 //   campaigns, ad groups, ads, assets, keywords, negatives, conversion actions, labels and Google's
 //   recommendations kept in tables, its changes read every quarter of an hour and all of it daily,
 //   and Google's change history of what was changed outside the module.
+// - `insights.js`: the service `insights` (GA5): what each client account's ads, asset groups,
+//   campaigns, keywords and search terms cost and did, by day, read hourly, read again daily while
+//   Google may still add late conversions, and fetched back for a new account.
 
 "use strict";
 
 const { configuration_workflow, reads } = require("./settings.js");
-const { tables } = require("./tables.js");
+const { tablesFor } = require("./tables.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
-  tables,
+  // The tables, with a column for each conversion action the settings keep as one.
+  tables: (configuration) => tablesFor(configuration),
   configuration_workflow,
   // The Marketing module's tables (decision 7), read-only, admitted by the server only because
   // the saved settings name them.
@@ -42,6 +46,11 @@ module.exports = {
       description:
         "Keeps each client account's campaigns, budgets, ad groups, ads with Google's policy review, assets, keywords, negatives, conversion actions, labels and recommendations in tables, reading its changes every quarter of an hour (hourly at Explorer access) and all of it daily, and keeps Google's history of changes made outside the module",
       start: (ctx) => require("./sync.js").start(ctx),
+    },
+    insights: {
+      description:
+        "Keeps what each client account's ads, Performance Max asset groups, campaigns (with impression share), keywords (with the day's quality score) and search terms cost and did, by day: yesterday and today hourly (every three hours at Explorer access), the days late conversions may change again daily, and a new account's history fetched a week at a time",
+      start: (ctx) => require("./insights.js").start(ctx),
     },
   },
 };

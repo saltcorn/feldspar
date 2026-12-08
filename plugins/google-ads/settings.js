@@ -32,11 +32,22 @@ const DEFAULTS = Object.freeze({
   oauth_client_id: "",
   oauth_client_secret: "",
   approver_roles: "",
+  conversion_columns: "",
+  conversion_window_days: 30,
+  backfill_months: 13,
   results_table: "mk_results",
   param_results_table: "mk_param_results",
   briefs_table: "mk_briefs",
   properties_table: "mk_properties",
 });
+
+/** Google's longest conversion window (a conversion action's click-through window is 1 to 90 days). */
+const MAX_WINDOW_DAYS = 90;
+/** How far back Google gives results by day (`segments.date`): 37 months. */
+const MAX_BACKFILL_MONTHS = 37;
+/** Conversion actions kept as columns of their own, at most. */
+const MAX_CONVERSION_COLUMNS = 10;
+const COLUMN_KEY = /^[a-z][a-z0-9_]{0,23}$/;
 
 // The settings that name a table of the Marketing module, which `reads` asks for.
 const READ_SETTINGS = ["results_table", "param_results_table", "briefs_table", "properties_table"];
@@ -64,6 +75,31 @@ const SETTINGS_FIELDS = [
     type: "String",
     sublabel:
       "Role ids, with commas between, whose users may approve a launch and turn it on, besides admins. Empty: admins only",
+  },
+  {
+    name: "conversion_columns",
+    label: "Conversion actions kept as columns",
+    type: "String",
+    fieldview: "textarea",
+    sublabel:
+      "One per line, a column name and the conversion action's name in Google Ads with = between, like purchase = Purchase (Visits). Each gets two columns in the results by day, conv_purchase and conv_purchase_value. Name the actions Visits sends conversions to. At most 10",
+  },
+  {
+    name: "conversion_window_days",
+    label: "Days read again for late conversions",
+    type: "Integer",
+    default: DEFAULTS.conversion_window_days,
+    attributes: { min: 1, max: MAX_WINDOW_DAYS },
+    sublabel:
+      "Google adds a conversion to the day of the click, up to the conversion action's window after it (30 days unless changed, 90 at most), so the results of these last days are read again daily. Make it the longest window of the accounts' actions",
+  },
+  {
+    name: "backfill_months",
+    label: "Months of results to fetch for a new account",
+    type: "Integer",
+    default: DEFAULTS.backfill_months,
+    attributes: { min: 0, max: MAX_BACKFILL_MONTHS },
+    sublabel: `How far back the results by day of a newly connected account are read, a week at a time. Google keeps daily results for ${MAX_BACKFILL_MONTHS} months; 0 reads only the days read again for late conversions`,
   },
   {
     name: "oauth_client_id",
@@ -189,6 +225,38 @@ function roleIds(value) {
   return [...new Set(ids.filter((id) => id > 1))].sort((a, b) => a - b);
 }
 
+/** A whole number setting within bounds; empty is its default. */
+function wholeNumber(name, value, min, max) {
+  const raw = text(value);
+  if (!raw) return DEFAULTS[name];
+  if (!/^\d{1,4}$/.test(raw) || Number(raw) < min || Number(raw) > max) {
+    throw new Error(`the setting ${name} must be a whole number from ${min} to ${max}, not ${JSON.stringify(raw)}`);
+  }
+  return Number(raw);
+}
+
+/**
+ * The conversion actions kept as columns: lines of `key = action name`, as `[{ key, action }]`.
+ * The key makes the columns `conv_<key>` and `conv_<key>_value`, so it is lower case letters,
+ * digits and underscores.
+ */
+function conversionColumns(value) {
+  const out = [];
+  for (const line of text(value).split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const at = line.indexOf("=");
+    const key = (at < 0 ? "" : line.slice(0, at)).trim().toLowerCase();
+    const action = (at < 0 ? "" : line.slice(at + 1)).trim();
+    if (!COLUMN_KEY.test(key) || !action) {
+      throw new Error(`the setting conversion_columns must have lines like purchase = Purchase (Visits), a column name of letters, digits and underscores; not ${JSON.stringify(line.trim())}`);
+    }
+    if (out.some((c) => c.key === key)) throw new Error(`the setting conversion_columns names the column ${key} twice`);
+    out.push({ key, action });
+  }
+  if (out.length > MAX_CONVERSION_COLUMNS) throw new Error(`the setting conversion_columns may name at most ${MAX_CONVERSION_COLUMNS} actions`);
+  return out;
+}
+
 /**
  * The settings with their defaults, checked. Throws, naming the setting, on a value that would
  * send calls somewhere other than meant. The secret is passed through and never echoed.
@@ -218,6 +286,9 @@ function settingsOf(configuration) {
     oauth_client_id,
     oauth_client_secret: typeof c.oauth_client_secret === "string" ? c.oauth_client_secret : "",
     approver_roles: roleIds(c.approver_roles),
+    conversion_columns: conversionColumns(c.conversion_columns),
+    conversion_window_days: wholeNumber("conversion_window_days", c.conversion_window_days, 1, MAX_WINDOW_DAYS),
+    backfill_months: wholeNumber("backfill_months", c.backfill_months, 0, MAX_BACKFILL_MONTHS),
     results_table: pick("results_table"),
     param_results_table: pick("param_results_table"),
     briefs_table: pick("briefs_table"),
@@ -236,4 +307,15 @@ function reads(configuration) {
   return [...new Set(names)];
 }
 
-module.exports = { API_VERSION, ACCESS_LEVELS, DEFAULTS, SETTINGS_FIELDS, configuration_workflow, settingsOf, reads };
+module.exports = {
+  API_VERSION,
+  ACCESS_LEVELS,
+  DEFAULTS,
+  MAX_WINDOW_DAYS,
+  MAX_BACKFILL_MONTHS,
+  SETTINGS_FIELDS,
+  configuration_workflow,
+  settingsOf,
+  conversionColumns,
+  reads,
+};

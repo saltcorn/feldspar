@@ -29,6 +29,7 @@ const bool = (name, label, description) => ({ name, type: "bool", label, ...(des
 const micros = (name, label, description) => ({ name, type: "int", label, description: `${description}, in micros of the currency (12.50 is 12500000)` });
 const int = (name, label, description) => ({ name, type: "int", label, ...(description ? { description } : {}) });
 const json = (name, label, description) => ({ name, type: "json", label, ...(description ? { description } : {}) });
+const float = (name, label, description) => ({ name, type: "float", label, ...(description ? { description } : {}) });
 
 /** The columns every mirror table has. */
 const MIRRORED = [
@@ -251,6 +252,135 @@ const mirrorTables = [
   ]),
 ];
 
+/**
+ * The columns every performance table starts with: the account, its client and customer id, the
+ * platform (decision 8: `google`, beside Meta's in the marketing application), the account's day
+ * and time zone, the currency, and a key that is the row's within its day.
+ */
+const PERFORMANCE = [
+  { name: "account", references: "ga_accounts", required: true, label: "Account" },
+  { name: "client", references: "ga_clients", label: "Client" },
+  text("customer_id", "Customer id"),
+  { name: "platform", type: "text", required: true, default: "google", label: "Platform", description: "google: the same column as other ads modules' results have" },
+  { name: "day", type: "date", required: true, label: "Day", description: "The account's day, in its time zone, as Google reports it" },
+  text("time_zone", "Time zone", "The account's, whose days these are"),
+  text("currency", "Currency", "The account's. Rows of different currencies are never added up"),
+  { name: "row_key", type: "text", required: true, unique: true, label: "Key", description: "What the row is of: the account, the day and Google's ids" },
+];
+
+const FIGURES = [
+  micros("cost_micros", "Cost", "What it cost"),
+  int("impressions", "Impressions"),
+  int("clicks", "Clicks"),
+];
+const CONVERSIONS = [
+  float("conversions", "Conversions", "Of the actions included in conversions, counted on the day of the click, as Google bids on them"),
+  float("conversions_value", "Conversion value", "What those were worth, in the currency's unit"),
+];
+const readAt = () => time("read_at", "Last read", "When it was last read from Google");
+
+/** A performance table: replaced day by day from Google's reports, never edited by hand. */
+const performance = (name, label, description, fields, indexes = []) => ({
+  name,
+  label,
+  description: `${description} Read again while Google may still change it (late conversions); a row Google no longer gives is deleted.`,
+  fields: [...PERFORMANCE, ...fields, readAt()],
+  indexes: [["account", "day"], ["client", "day"], ...indexes],
+  ...ADMIN,
+});
+
+const performanceTables = [
+  performance(
+    "ga_insights",
+    "Google ads results by day",
+    "What each ad cost and did, one row per ad, day and network; Performance Max by asset group (it has no ads), its networks together.",
+    [
+      text("level", "Of", "ad, or asset_group for Performance Max"),
+      text("network", "Network", "SEARCH, SEARCH_PARTNERS, CONTENT (Display), YOUTUBE, …; empty for an asset group's, which are all networks together"),
+      { name: "campaign", references: "ga_campaigns", label: "Campaign" },
+      { name: "ad_group", references: "ga_ad_groups", label: "Ad group" },
+      { name: "asset_group", references: "ga_asset_groups", label: "Asset group" },
+      { name: "ad", references: "ga_ads", label: "Ad", description: "Empty until the mirror has the ad; the ids beside it are always there" },
+      text("campaign_id", "Campaign id", "Google's, as in the Marketing module's results (utm_id)"),
+      text("group_id", "Group id", "The ad group's id (utm_term) or the asset group's"),
+      text("ad_id", "Ad id", "Google's, as in the Marketing module's results (utm_content); empty for an asset group's row"),
+      ...FIGURES,
+      int("interactions", "Interactions", "Clicks, video views and other engagements, by the ad's format"),
+      ...CONVERSIONS,
+      float("all_conversions", "All conversions", "Of every action, secondary ones too"),
+      float("all_conversions_value", "All conversions' value"),
+      int("video_views", "Video views", "TrueView views of video ads"),
+    ],
+    [["campaign", "day"], ["ad"], ["asset_group"]],
+  ),
+  performance(
+    "ga_campaign_days",
+    "Google ads campaigns by day",
+    "Each campaign's day: what it cost and did, and its impression share, what it lost to its budget and to its ad rank, on Search and on Display apart.",
+    [
+      { name: "campaign", references: "ga_campaigns", label: "Campaign" },
+      text("campaign_id", "Campaign id"),
+      text("channel_type", "Type", "SEARCH, DISPLAY, PERFORMANCE_MAX, …"),
+      ...FIGURES,
+      ...CONVERSIONS,
+      float("search_impression_share", "Search impression share", "Of the times its ads could have shown on Search, the share they did, 0 to 1; Google gives under 10% as 0.0999"),
+      float("search_budget_lost_impression_share", "Search share lost to budget", "Google gives over 90% as 0.9001"),
+      float("search_rank_lost_impression_share", "Search share lost to rank"),
+      float("display_impression_share", "Display impression share"),
+      float("display_budget_lost_impression_share", "Display share lost to budget"),
+      float("display_rank_lost_impression_share", "Display share lost to rank"),
+      bool("budget_limited", "Limited by budget", "It lost impressions to its budget that day, on Search or Display"),
+    ],
+    [["campaign", "day"]],
+  ),
+  performance(
+    "ga_keyword_days",
+    "Google ads keywords by day",
+    "Each keyword's day: what it cost and did, and its quality score as it was that day.",
+    [
+      { name: "keyword", references: "ga_keywords", label: "Keyword" },
+      { name: "ad_group", references: "ga_ad_groups", label: "Ad group" },
+      { name: "campaign", references: "ga_campaigns", label: "Campaign" },
+      text("keyword_id", "Keyword id", "Google's criterion id"),
+      text("group_id", "Ad group id"),
+      text("campaign_id", "Campaign id"),
+      text("text", "Keyword"),
+      text("match_type", "Match type"),
+      ...FIGURES,
+      ...CONVERSIONS,
+      int("quality_score", "Quality score", "1 to 10, as it was that day; empty when Google had too little data"),
+      text("ad_relevance", "Ad relevance", "BELOW_AVERAGE, AVERAGE or ABOVE_AVERAGE, that day"),
+      text("landing_page_experience", "Landing page experience", "That day"),
+      text("expected_ctr", "Expected click-through rate", "That day"),
+    ],
+    [["keyword", "day"], ["campaign", "day"]],
+  ),
+  performance(
+    "ga_search_terms",
+    "Google ads search terms",
+    "What people searched for when an ad showed, by day, ad group and the keyword it matched, and whether it is a keyword or a negative already. " +
+      "Google leaves out terms too few people searched for, for their privacy, so the terms add up to less than the ad group.",
+    [
+      text("search_term", "Search term"),
+      text("status", "Status", "ADDED (a keyword), EXCLUDED (a negative), ADDED_EXCLUDED or NONE"),
+      { name: "campaign", references: "ga_campaigns", label: "Campaign" },
+      { name: "ad_group", references: "ga_ad_groups", label: "Ad group" },
+      { name: "keyword", references: "ga_keywords", label: "Keyword", description: "The keyword it matched" },
+      text("campaign_id", "Campaign id"),
+      text("group_id", "Ad group id"),
+      text("keyword_id", "Keyword id"),
+      text("keyword_text", "Keyword text"),
+      text("match_type", "Match type", "The matched keyword's"),
+      ...FIGURES,
+      ...CONVERSIONS,
+    ],
+    [["ad_group", "day"], ["search_term"]],
+  ),
+];
+
+/** The performance tables' names. */
+const PERFORMANCE_TABLES = performanceTables.map((t) => t.name);
+
 /** The mirror tables' names, in the order a whole read fills them. */
 const MIRROR_TABLES = mirrorTables.map((t) => t.name);
 
@@ -329,6 +459,10 @@ const tables = [
       text("mirror_changes_to", "Changes read to", "Google's change list was read up to this time, on the account's clock"),
       text("history_to", "History read to", "Google's change history was read up to this time, on the account's clock"),
       { name: "mirror_job", type: "json", label: "Read in progress", description: "How far a whole read has gone, so it goes on after a restart" },
+      time("results_recent_at", "Results read", "When yesterday's and today's results were last read"),
+      time("results_window_at", "Late conversions read", "When the days late conversions may still change were last read again"),
+      text("results_backfill_to", "Results back to", "The earliest day whose results have been fetched (the account's day); the backfill goes on from before it"),
+      text("results_problem", "Results problem", "Why its results could not be read, or what of them could not"),
     ],
     indexes: [["client"], ["connection"]],
     ...ADMIN,
@@ -382,6 +516,31 @@ const tables = [
     indexes: [["account", "changed_at"], ["object"]],
     ...ADMIN,
   },
+  ...performanceTables,
 ];
 
-module.exports = { CONNECTION_KINDS, BILLING, MIRROR_TABLES, tables };
+/** The columns of the conversion actions the settings keep as columns (`conversion_columns`). */
+const conversionFields = (columns) =>
+  columns.flatMap(({ key, action }) => [
+    float(`conv_${key}`, `Conversions: ${key}`, `All conversions of the action "${action}", counted on the day of the click`),
+    float(`conv_${key}_value`, `Conversion value: ${key}`, `What those of "${action}" were worth`),
+  ]);
+
+/**
+ * The tables for the module's saved settings: `tables`, with `ga_insights` given a count and a value
+ * column for each conversion action `conversion_columns` names. Settings that do not parse add
+ * none (the settings form says why), so a typo never keeps the other tables from being made.
+ * Columns are only ever added: one whose action is taken out of the settings stays, unwritten.
+ */
+function tablesFor(configuration) {
+  let columns = [];
+  try {
+    columns = require("./settings.js").conversionColumns((configuration || {}).conversion_columns);
+  } catch {
+    columns = [];
+  }
+  if (!columns.length) return tables;
+  return tables.map((t) => (t.name === "ga_insights" ? { ...t, fields: [...t.fields, ...conversionFields(columns)] } : t));
+}
+
+module.exports = { CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, tables, tablesFor, conversionFields };

@@ -7,7 +7,9 @@
 // It lists the accounts the key reaches, walks them as the health service does (managers' client
 // accounts too), reads the account (name, currency, time zone, auto-tagging) and its billing as the
 // health service reads an account with a client, and its campaigns' last 7 days, and checks a paused
-// campaign budget with validateOnly. Nothing is written anywhere.
+// campaign budget with validateOnly. Then it mirrors the account into a database in memory, as the
+// service sync does, and reads its results of the last 7 days as the service insights does, with
+// its first conversion action kept as a column. Nothing is written anywhere.
 
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -18,7 +20,8 @@ const gaql = require("../gaql.js");
 const { settingsOf } = require("../settings.js");
 const health = require("../connections.js");
 const sync = require("../sync.js");
-const { MIRROR_TABLES } = require("../tables.js");
+const insights = require("../insights.js");
+const { MIRROR_TABLES, PERFORMANCE_TABLES, tablesFor } = require("../tables.js");
 const { fakeDb } = await import("../test/fake-db.mjs");
 
 const [, , keyPath, customerArg, managerArg] = process.argv;
@@ -74,7 +77,8 @@ await step("A paused budget, checked with validateOnly (nothing is made)", () =>
   }),
 );
 const keyText = readFileSync(keyPath, "utf8");
-const db = fakeDb();
+// A column for one conversion action, named once the mirror has the account's actions.
+const db = fakeDb([], tablesFor({ conversion_columns: "check = any" }));
 const context = {
   configuration: { login_customer_id: managerArg || "", access_level: "explorer" },
   log: (line) => console.log(`  ${line}`),
@@ -102,5 +106,14 @@ await mirrorStep("The mirror, a changes read an hour on (change_status, then the
 await step("Changes made outside, as kept in ga_changes (the last five)", async () =>
   db.data.ga_changes.slice(-5).map(({ resource_type, operation, client_type, changed_fields, changed_at }) => ({ resource_type, operation, client_type, changed_fields, changed_at })),
 );
+await step("Results of the last 7 days, as the service insights reads them (in memory), the first conversion action as a column", async () => {
+  const action = db.data.ga_conversion_actions[0];
+  const configuration = { ...context.configuration, conversion_window_days: 7, backfill_months: 0, conversion_columns: action ? `check = ${action.name}` : "" };
+  await insights.sweep(db, { ...context, configuration, jobs: new Map(), waits: new Map() }, Date.now() + 62 * 60 * 1000);
+  const a = db.data.ga_accounts[0];
+  const rows = Object.fromEntries(PERFORMANCE_TABLES.map((t) => [t, db.data[t].length]));
+  const { results_window_at, results_recent_at, results_backfill_to, results_problem } = a;
+  return { conversion_action: action ? action.name : null, rows, account: { results_window_at, results_recent_at, results_backfill_to, results_problem } };
+});
 await step("Ads Google disapproved or limited, in words", async () => db.data.ga_ads.filter((a) => a.refused_because).map((a) => ({ ad: a.google_id, refused_because: a.refused_because })));
 console.log(`\nOperations counted: ${cfg.quota ? cfg.quota.used() : require("../quota.js").shared.used()}`);

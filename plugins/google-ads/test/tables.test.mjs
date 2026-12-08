@@ -16,7 +16,7 @@ const TYPES = new Set(["text", "int", "float", "bool", "json", "timestamp", "dat
 test("the manifest lists the tables and services the code declares, each table named in what it supplies", () => {
   assert.deepEqual(manifest.tables, tables.map((t) => t.name));
   assert.deepEqual(manifest.services, Object.keys(plugin.services));
-  assert.equal(plugin.tables, tables);
+  assert.deepEqual(plugin.tables({}), tables, "without conversion columns, the tables as declared");
   for (const name of manifest.tables) assert.ok(manifest.supplies.some((line) => line.includes(name)), name);
   for (const t of tables) assert.ok(t.name.startsWith("ga_"), t.name);
 });

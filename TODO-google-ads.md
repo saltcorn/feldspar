@@ -1,9 +1,9 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA4 done, GA4's hand check against Google included. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA5 done, GA5's hand check against Google included. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
-connections and accounts, and the mirror. GA5 next.**
+connections and accounts, the mirror, and results by day. GA6 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -576,24 +576,73 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA5 — Performance history
 
-- [ ] GA5.1 `ga_insights`: one row per ad, day and network (Search, Search partners, Display,
+- [x] GA5.1 `ga_insights`: one row per ad, day and network (Search, Search partners, Display,
   YouTube) — account, campaign, ad group, ad, day (the account's), time zone, currency, cost (micros),
   impressions, clicks, interactions, conversions and conversion value (all conversions and those that
   bid), each conversion action's as plain columns for the actions Visits sends (by name in the
   settings), video views. Performance Max by asset group, with no ad.
-- [ ] GA5.2 `ga_campaign_days`: per campaign and day, impression share and the share lost to budget and
+  *Done,* in `tables.js` and `insights.js`.
+  - Every performance table has the shared columns `platform` (`google`), `client`, `day` (a
+    date), `time_zone`, `currency` and a unique `row_key` (the customer, day and Google's ids).
+  - Rows link to the mirror and keep `campaign_id`, `group_id` and `ad_id` beside the links.
+  - The conversion actions kept as columns come from the setting `conversion_columns`
+    (`purchase = Purchase (Visits)`). `tables` is now a function of the configuration, adding
+    `conv_<key>` and `conv_<key>_value`. Settings that don't parse add no columns.
+  - **Found (v26 field reference):** cost and clicks are not selectable with
+    `segments.conversion_action_name`, so those columns come from a second search. They are all
+    conversions, so a secondary action such as Visits' upload counts too.
+  - Video views are `metrics.video_trueview_views`; there is no `video_views` in v26.
+  - Performance Max is read from `asset_group`, which takes metrics and `segments.date` in v26.
+    It is not split by network.
+- [x] GA5.2 `ga_campaign_days`: per campaign and day, impression share and the share lost to budget and
   to rank (Search and Display apart), budget-limited days. `ga_keyword_days`: per keyword and day,
   cost, clicks, conversions, and the quality score as it was that day.
-- [ ] GA5.3 `ga_search_terms`: the search terms report by day, ad group and the keyword it matched,
+  *Done.* Impression share is `search_*` and `content_*` (kept as `display_*`). A group Google gave
+  nothing for is empty, not 0. `budget_limited` means some share was lost to budget on either
+  network; GA13 decides what is worth an alert. The quality score of the day is
+  `metrics.historical_quality_score` and its three parts, from `keyword_view`.
+- [x] GA5.3 `ga_search_terms`: the search terms report by day, ad group and the keyword it matched,
   with its status (added, excluded, none). Google hides rare terms (*unchecked*: how much); the README
   says so.
-- [ ] GA5.4 Hourly read of yesterday and today; daily read again of the conversion window (30 days by
+  *Done,* from `search_term_view` with `segments.keyword.*`.
+  - **Found (Google Ads Help, search terms report):** "Some search terms that don't have enough
+    query activity are omitted from the search terms report in order to keep with our standards on
+    data privacy." Google gives no figure, and the README says so.
+  - v26 also has `campaign_search_term_view` (Performance Max and AI Max) and search term insights.
+    They are not read yet.
+- [x] GA5.4 Hourly read of yesterday and today; daily read again of the conversion window (30 days by
   default, a setting; *unchecked*: the longest window an account's actions use), because Google
   restates conversions. A repeat replaces the day's rows; a day no longer given is deleted.
-- [ ] GA5.5 Backfill of a new account, in pieces of a week, resumable after a restart, as deep as the
+  *Done.*
+  - **Found (Google Ads Help, conversion window):** a window is "anywhere from 1 to 90 days,
+    depending on the source of conversions", with 30 days the default. The setting
+    `conversion_window_days` takes 1 to 90. The mirror has each action's window
+    (`ga_conversion_actions.click_through_days`) for GA13 to compare against.
+  - The recent read runs every three hours, not hourly, at Test or Explorer access, to spare
+    operations, as the mirror does.
+  - Rows are written by `row_key`. The range's rows not given again (older `read_at`) are deleted.
+- [x] GA5.5 Backfill of a new account, in pieces of a week, resumable after a restart, as deep as the
   setting `backfill_months` (*unchecked*: how far back Google gives each report).
-- [ ] GA5.6 Tests: restated conversions replace the old, a backfill interrupted and resumed, two
+  *Done.*
+  - **Found (API guide, segmentation):** "Granular date segments (segments.date, segments.week,
+    and segments.hour) support a lookback window of up to 37 months." So `backfill_months` takes 0
+    to 37, and the default is 13. Google's data-retention page no longer exists (404), and no
+    shorter limit was found for search terms or keywords.
+  - The backfill starts after the first window read and goes newest first, a week at a time, down
+    to the floor (`backfill_months` back, with a day to spare). Its progress is
+    `ga_accounts.results_backfill_to`.
+- [x] GA5.6 Tests: restated conversions replace the old, a backfill interrupted and resumed, two
   currencies, Performance Max rows without an ad.
+  *Done:* `test/insights.test.mjs` (8 tests; 67 in the module). `scripts/hand-check.mjs` now also
+  reads 7 days of results with a conversion column. **Run against Google on 8 December 2026:**
+  Google accepted all 7 searches, with no `results_problem`. That includes:
+  - `segments.conversion_action_name` with `ad_group_ad` and `asset_group`, using a real action name;
+  - `historical_*` with `segments.date` on `keyword_view`;
+  - `segments.keyword.*` on `search_term_view`;
+  - metrics by day on `asset_group`.
+
+  The account has no campaigns, so no rows came back, and the values are not yet seen against the
+  Google Ads interface. The whole script cost 39 operations.
 
 # GA6 — The media library
 
