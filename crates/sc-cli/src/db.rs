@@ -92,6 +92,12 @@ impl Serving<'_> {
         self.section.and_then(|s| s.https_port)
     }
 
+    /// The port browsers reach HTTPS on, if the file gave one apart from the
+    /// port it is served on.
+    pub fn public_https_port(&self) -> Option<u16> {
+        self.section.and_then(|s| s.public_https_port)
+    }
+
     /// The TLS settings the file pins over `_fd_config`, keyed and typed as the
     /// settings they override — what [`sc_config::set_host_config`] takes.
     /// `ssl_extra_domains` is a list in the file and one name per line in the
@@ -216,6 +222,11 @@ impl Serving<'_> {
         let domain = base_domain
             .or_else(|| self.base_domain())
             .or_else(|| self.implied_base_domain())?;
+        // A public HTTPS port is where browsers reach it, over HTTPS, as
+        // `serve` takes it.
+        if let Some(port) = self.public_https_port() {
+            return Some(sc_catalog::PublicOrigin::new(domain, port).secure(true));
+        }
         Some(
             sc_catalog::PublicOrigin::new(domain, self.port().unwrap_or(DEFAULT_HTTP_PORT))
                 .secure(self.secure_cookies().unwrap_or(false)),
@@ -661,6 +672,40 @@ mod tests {
         .expect("parse");
         assert_eq!(cfg.max_upload_bytes, 1024 * 1024 * 1024);
         assert!(Serving { section: None }.max_upload_bytes().is_none());
+    }
+
+    /// A public HTTPS port is the port and scheme a build writes, as `serve`
+    /// takes it; without one the bind's port stands.
+    #[test]
+    fn the_public_https_port_is_the_public_origin_s() {
+        let section = Environment {
+            bind: Some("0.0.0.0:8080".to_owned()),
+            https_port: Some(8443),
+            public_https_port: Some(443),
+            ..Environment::default()
+        };
+        let serving = Serving {
+            section: Some(&section),
+        };
+        let origin = serving.public_origin(Some("example.com")).unwrap();
+        assert_eq!(
+            origin.base_url_for("shop").unwrap().to_string(),
+            "https://shop.example.com"
+        );
+        assert_eq!(serving.public_https_port(), Some(443));
+        let section = Environment {
+            public_https_port: None,
+            ..section
+        };
+        let origin = Serving {
+            section: Some(&section),
+        }
+        .public_origin(Some("example.com"))
+        .unwrap();
+        assert_eq!(
+            origin.base_url_for("shop").unwrap().to_string(),
+            "http://shop.example.com:8080"
+        );
     }
 
     /// `FELDSPAR_SSL_MODE` replaces the file's mode and keeps the rest of its

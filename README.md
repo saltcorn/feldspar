@@ -1263,6 +1263,15 @@ the environment's section of `feldspar.toml` (`https_port = 8443`) or on the com
 the database keeps it out of backups, so a restore cannot move a server onto a port its
 firewall does not know about.
 
+When browsers reach HTTPS on a different port from the one this server serves it on (it
+serves TLS on 8443 because it does not run as root, and a firewall or load balancer forwards
+443 to it), say so with `public_https_port = 443` (`serve --public-https-port 443`). Links
+the server sends — password and invitation emails, impersonation links, an application's
+address — and the plain-HTTP redirect then use the public port, and `https_port` stays the
+port it listens on. Without it those links carry `:8443`, which nobody outside can reach.
+Setting it also says the deployment is reached over HTTPS, so it works behind a
+TLS-terminating proxy on a non-standard port too.
+
 ACME notes:
 
 - Validation uses the **TLS-ALPN-01** challenge, inside the TLS handshake — so the CA

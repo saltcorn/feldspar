@@ -2,6 +2,23 @@
 
 Changes in reverse chronological order.
 
+## Public HTTPS port for links behind a port forward
+
+Reported from an instance that serves TLS itself on 8443 behind a firewall forwarding 443 to it:
+the Users screen's "Send password email…" mailed `https://<app>.<domain>:8443/_feldspar/set-password#token=…`,
+which is unreachable from outside. Those links (and impersonation links, an application's address
+in generated docs, and the HTTP→HTTPS redirect) are built from the configured public origin, whose
+port was `https_port`, the port the server listens on. An application's own invite and
+forgot-password emails were not affected: they take the browser's `Host`.
+
+New host setting `public_https_port` in a `feldspar.toml` environment, or `serve
+--public-https-port N`: the port browsers reach HTTPS on. When set, the public origin and the
+redirect use it, `https_port` stays the listening port, and the deployment counts as reached over
+HTTPS (`https://` URLs, `Secure` cookies), as `ssl_mode = "proxy"` does. When unset nothing
+changes. `ServerConfig::public_port` decides the port; `feldspar build-app` reads the same key for
+the URL it writes into generated documentation. Tests: `the_public_https_port_is_what_public_urls_carry`
+(sc-server config) and `an_environment_may_name_its_public_https_port` (sc-config-file).
+
 ## Account emails: editable templates per locale and per application
 
 An admin can now set the wording of the mails Feldspar sends about a user's account in
