@@ -9,9 +9,12 @@
 // health service reads an account with a client, and its campaigns' last 7 days, and checks a paused
 // campaign budget with validateOnly. Then it mirrors the account into a database in memory, as the
 // service sync does, and reads its results of the last 7 days as the service insights does, with
-// its first conversion action kept as a column. Nothing is written anywhere.
+// its first conversion action kept as a column. A picture made here (a plain landscape PNG) is
+// checked as the media library checks one, and its upload as an image asset checked with
+// validateOnly, as the service media sends it. Nothing is written anywhere.
 
 import { readFileSync } from "node:fs";
+import zlib from "node:zlib";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -21,6 +24,9 @@ const { settingsOf } = require("../settings.js");
 const health = require("../connections.js");
 const sync = require("../sync.js");
 const insights = require("../insights.js");
+const media = require("../media.js");
+const { probe } = require("../probe.js");
+const { check } = require("../checks.js");
 const { MIRROR_TABLES, PERFORMANCE_TABLES, tablesFor } = require("../tables.js");
 const { fakeDb } = await import("../test/fake-db.mjs");
 
@@ -76,6 +82,42 @@ await step("A paused budget, checked with validateOnly (nothing is made)", () =>
     validate_only: true,
   }),
 );
+
+/** A real PNG of one colour: `width` × `height`, made with zlib, so Google can read it. */
+function plainPng(width, height, [r, g, b]) {
+  const table = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const byte of buf) c = table[(c ^ byte) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc(body));
+    return Buffer.concat([len, body, sum]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.alloc(1 + width * 3);
+  for (let x = 0; x < width; x++) row.set([r, g, b], 1 + x * 3);
+  const raw = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+await step("A picture checked as the media library checks one, and its upload as an image asset checked with validateOnly (nothing is made)", async () => {
+  const picture = plainPng(1200, 628, [240, 200, 120]);
+  const checks = check({ ...probe(picture), size: picture.length }, "picture");
+  const answer = await gads.mutate(customer, "assets", [media.imageOperation(`Feldspar hand check ${Date.now()}`, picture)], cfg, { validate_only: true });
+  return { bytes: picture.length, fits: checks.fits, errors: checks.errors, answer };
+});
 const keyText = readFileSync(keyPath, "utf8");
 // A column for one conversion action, named once the mirror has the account's actions.
 const db = fakeDb([], tablesFor({ conversion_columns: "check = any" }));

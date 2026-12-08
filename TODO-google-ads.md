@@ -1,9 +1,9 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA5 done, GA5's hand check against Google included. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA6 done, GA6's hand check passed. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
-connections and accounts, the mirror, and results by day. GA6 next.**
+connections and accounts, the mirror, results by day, and the media library. GA7 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -487,7 +487,8 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
     members are mirrored, as `ga_negatives` of level `list`.
   - Labels on objects are a JSON list of the labels' resource names.
   - `ga_changes` is made now, for GA4.3, with only the columns GA4.3 writes. GA11.1 adds the
-    columns of the module's own writes.
+    columns of the module's own writes (added in GA6.3, when uploading a picture became the first
+    write).
   - `ga_accounts` gains `mirrored_at`, `mirror_full_at`, `mirror_problem`, `mirror_changes_to`,
     `history_to` and `mirror_job`.
   - The field lists are in `gaql.js`. `scripts/fields-from-discovery.mjs` now records every
@@ -646,20 +647,92 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA6 — The media library
 
-- [ ] GA6.1 `ga_media`: a file field in the store `google-ads-media`, the client, kind (picture or
+- [x] GA6.1 `ga_media`: a file field in the store `google-ads-media`, the client, kind (picture or
   logo), width, height, size, the checks it passed or failed; `ga_media_uploads`, per account, the
   image asset's resource name (unique on file and account), which is also how an upload is asked for;
   `ga_videos` for YouTube videos by id (title, length, its thumbnail), since Google Ads takes films
   only as YouTube videos. Uploading to YouTube is later.
-- [ ] GA6.2 Checks before upload against Google's specifications: formats, file size, and the shapes
+  *Done.* In `tables.js`, with `ga_media_imports` (GA6.4).
+  - `ga_media` also keeps the format, MD5, whether a GIF moves, the shapes it fits by Google's
+    names (`fits`), and which file and kind its checks are of, so a new file or kind is checked again.
+  - `ga_videos` takes an id or a YouTube address. Its title comes from an account's video asset of
+    it, once the mirror has one. The thumbnail is YouTube's still's address, for the screens; the
+    module fetches nothing from YouTube (GA2.6). **Length and shape are a person's to give**:
+    neither Google Ads nor oEmbed says, and the YouTube Data API needs a key of its own. Performance
+    Max wants at least 10 seconds, so GA10 will check the length when it is given and warn when not.
+  - The service is `media` (`media.js`).
+- [x] GA6.2 Checks before upload against Google's specifications: formats, file size, and the shapes
   Display, Performance Max and Demand Gen take (landscape 1.91:1, square 1:1, portrait 4:5; logos 1:1
   and 4:1), with each one's minimum size (*unchecked*: today's numbers). A picture that fits no shape
   its ad needs is refused there. `probe.js` copied from Meta ads.
-- [ ] GA6.3 Pictures uploaded as image assets (`AssetService`, the bytes in the request), giving a
+  *Done* (`checks.js`, `probe.js`). Checked on 8 December 2026 against the Performance Max asset
+  requirements of the API, the Ads policy page on image formats (answer 10347108) and the Demand Gen
+  image specifications (answer 17140672):
+  - Landscape `MARKETING_IMAGE` 1.91:1 from 600 × 314; square 1:1 from 300 × 300; portrait 4:5 from
+    480 × 600; square `LOGO` from 128 × 128; `LANDSCAPE_LOGO` 4:1 from 512 × 128. 5120 KB at most,
+    taken as 5,120,000 bytes, as Google's own sample query does.
+  - New since the plan: **tall portrait** (`TALL_PORTRAIT_MARKETING_IMAGE`, 9:16 from 600 × 1067),
+    for Demand Gen; it is in v26's `AssetFieldType`.
+  - Within 1% of a ratio, as Google's reference says of responsive display ads. Google checks the
+    shape only when a picture is linked to an ad (`ASPECT_RATIO_NOT_ALLOWED`), so the module checks
+    it first.
+  - JPEG, PNG and GIF; an animated GIF is refused (`ANIMATED_NOT_ALLOWED`). `probe.js` is Meta's cut
+    to pictures, with a GIF's blocks walked to tell whether it moves.
+  - Google's pages disagree on two things: Demand Gen's square logo is 128 in one table and 144 in
+    another (128 is used), and the policy page lists PNG and JPG while the API page adds GIF (GIF is
+    taken). Demand Gen's 150 KB logo limit is for uploaded display ads, not image assets.
+  - `fitFor(media, shapes)` is for the launch builders (GA9, GA10): refused when it fits none of the
+    shapes the ad needs, a warning naming those it misses.
+- [x] GA6.3 Pictures uploaded as image assets (`AssetService`, the bytes in the request), giving a
   resource name; an asset Google already has (the same bytes) is reused.
-- [ ] GA6.4 Importing the image assets already in an account, the assets of existing ads, and the
+  *Done.*
+  - `assets:mutate` with `imageAsset.data`, base64 in JSON (v26's discovery: `format: byte`).
+  - Google keeps one image asset per picture in an account. The same bytes under the same name come
+    back as the asset it has. Under another name, Google refuses with
+    `assetError.CANNOT_MODIFY_ASSET_NAME`. The docs say the new name is "dropped silently", and
+    the forum says the error; the module handles both. On the error it asks again with the name of
+    the mirror's asset of the same size and dimensions; until the mirror has that asset, it waits.
+  - Names are the library's name and the start of the MD5, so two pictures never clash on a name.
+  - The module does not send bytes an account already has from another library row.
+  - Uploading is the module's first write, so **GA11.1's change log is brought forward**:
+    `changes.js` writes `ga_changes` rows with `origin` `module` (new nullable columns: `status`,
+    `service`, `request`, `answer`, `request_id`, `login_customer_id`, `ended_at`), one per operation.
+    A picture's bytes are never kept. GA11.1 has what is left: the screens, and `who` for a person.
+  - Uploads are not checked with `validateOnly` first: an image asset spends nothing and is not
+    served until an ad uses it. The hand check uses `validateOnly`, so nothing is made in the real
+    account.
+- [x] GA6.4 Importing the image assets already in an account, the assets of existing ads, and the
   images of a brief (`mk_briefs.images`).
-- [ ] GA6.5 Tests: a picture, a logo, a picture that fits no shape, an import.
+  *Done*, with no call to Google:
+  - An account's assets come from the mirror, which reads every asset, those of its ads included.
+  - **Pictures come in without their files** (decision taken here, after GA2.6): Google keeps them
+    on `tpc.googlesyndication.com`, not one of the module's hosts. Each comes in ready at its
+    account, checked from what Google says of it. A picture Google uses as a `LOGO` or
+    `LANDSCAPE_LOGO` comes in as a logo. To use one in another account, a person gives its row a
+    file.
+  - Bringing the bytes in would mean adding that host to the network permission, which an admin
+    must grant on upgrade. That is for later, if asked.
+  - YouTube video assets become `ga_videos`.
+  - A brief's images are written to the store. The client's picture with the same bytes is not kept
+    twice.
+  - An account import waits for the mirror's first whole read.
+- [x] GA6.5 Tests: a picture, a logo, a picture that fits no shape, an import.
+  *Done.* `test/media.test.mjs`, 9 tests, with an in-memory file store (`test/fake-files.mjs`, Meta's)
+  and pictures made byte by byte (`test/media-files.mjs`):
+  - probing;
+  - every shape, and pictures that fit none;
+  - the change log;
+  - YouTube ids;
+  - uploads with the same bytes and another client's file;
+  - Google's asset under another name, and a new file;
+  - a picture Google refuses;
+  - an account import and a brief import;
+  - videos.
+
+  `scripts/hand-check.mjs` adds a plain 1200 × 628 PNG, checked, and its upload checked with
+  `validateOnly`. **Google takes it** (hand check, 8 December 2026): the PNG fits
+  `MARKETING_IMAGE` and `assets:mutate` answers the `validateOnly` upload with no error. A full run
+  of the script costs 40 operations.
 
 # GA7 — Tracking and conversion actions
 
@@ -743,6 +816,8 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 - [ ] GA11.1 `ga_changes`: every write to Google — who, which object, the operations (without
   credentials), before and after, Google's answer per operation, and when; written before the call,
   completed after; the changes Google's change history shows that this module did not make (GA4.3).
+  *Begun in GA6* (GA6.3): `changes.js` writes the module's own writes, one row per operation.
+  What is left: the screens, and `who` for a person's change.
 - [ ] GA11.2 Approving a launch: an admin, a user of a spend approver role (decision 6), or the client
   in the portal when the client's setting asks for it (GA16). The action `google_ads_approve`; what was
   approved is a fingerprint. A change to an approved launch sends it back to draft.

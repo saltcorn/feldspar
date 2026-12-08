@@ -2,7 +2,7 @@
   "name": "@saltcorn/feldspar-google-ads",
   "language": "javascript",
   "title": "Google ads",
-  "description": "For an agency running Google Search and Display ads for its clients, from the instance it runs its ads from. It connects to the agency's Google Ads manager account with a service account's key, lists the client accounts under it, watches over the credentials and accounts, and keeps each client account's campaigns, ads, keywords and assets in tables, with Google's policy review and history of changes. with what they cost and did by day. Being built: launches come in a later version.",
+  "description": "For an agency running Google Search and Display ads for its clients, from the instance it runs its ads from. It connects to the agency's Google Ads manager account with a service account's key, lists the client accounts under it, watches over the credentials and accounts, and keeps each client account's campaigns, ads, keywords and assets in tables, with Google's policy review and history of changes, with what they cost and did by day, and keeps a media library of pictures, logos and YouTube videos for ads. Being built: launches come in a later version.",
   "supplies": [
     "Settings for the Google Ads API: the version every call uses (v26), the access level of the agency's Google Cloud project, the agency's manager account, an OAuth client for agencies that cannot use a service account key (its secret kept secret), and the roles whose users may approve spending, the conversion actions kept as columns, the days read again for late conversions and how far back a new account's results are fetched.",
     "Four tables, written by admins only: ga_clients (the agency's clients, with their spending limits and targets), ga_connections (Google credentials: a service account's JSON key, kept secret), ga_accounts (the Google Ads accounts they reach) and ga_alerts (what needs a person's attention).",
@@ -10,6 +10,8 @@
     "The mirror of each Google Ads account with a client, in fifteen tables written by the service sync: ga_campaigns (type, status, budget, bidding and targets, networks, dates, final URL suffix and tracking template), ga_budgets, ga_bidding_strategies (portfolio strategies), ga_ad_groups, ga_ads (headlines, descriptions, final URLs, ad strength, and Google's policy review, so a disapproved or limited ad says why in refused_because), ga_asset_groups (Performance Max), ga_assets (text, pictures, YouTube videos, sitelinks, callouts, snippets) and ga_asset_links (where each is used, with an ad's performance label), ga_keywords (match type, bids, quality score and its parts), ga_negatives (of ad groups, campaigns and shared lists), ga_shared_sets and ga_shared_set_campaigns (shared lists and the campaigns using them), ga_conversion_actions, ga_labels and ga_recommendations (Google's, shown and never applied; the account's auto-applied ones are on its row). Each row keeps Google's whole answer as JSON; rows are never deleted, and what Google no longer has is marked so.",
     "A service, sync, that reads each account with a client: all of it daily, and what Google lists as changed every quarter of an hour (hourly at Explorer access, to spare its operations). Accounts take turns, so a large one does not hold up the others, and a read stopped by Google's quota goes on where it stopped, after a restart too. It also keeps ga_changes: the changes Google's history shows that the module did not make (in the Google Ads web interface, by auto-applied recommendations, by another tool), with who made them as Google says; Google keeps 30 days of it and leaves out Google Ads Editor's changes.",
     "What each client account's ads cost and did, by day, in four tables written by the service insights: ga_insights (each ad by day and network, Performance Max by asset group: cost, impressions, clicks, interactions, conversions and their value, video views, and a count and value column for each conversion action the settings name, such as those Visits sends to), ga_campaign_days (each campaign's day with its impression share and what it lost to budget and to rank, on Search and Display apart), ga_keyword_days (each keyword's day with its quality score that day) and ga_search_terms (what people searched for, by day, ad group and matched keyword, and whether it is already a keyword or a negative; Google leaves out terms too few people searched for). Yesterday and today are read every hour (every three at Explorer access), the last 30 days (a setting) again daily because Google adds late conversions to the day of the click, and a new account's history is fetched a week at a time, 13 months back (a setting; Google keeps 37). Days are the account's, money is in micros with the account's currency.",
+    "A media library: ga_media (pictures and logos, kept in the file store google-ads-media, which is made on install unless one of that name exists, each checked against Google's specifications: JPEG, PNG or still GIF of up to 5120 KB, and the shapes Google takes, landscape 1.91:1, square, portrait 4:5 and tall 9:16 pictures, square and 4:1 logos, each with its minimum size; a picture that fits none of its kind's shapes is refused), ga_media_uploads (a picture at an account as an image asset: add a row to upload it, and Google's resource name is kept there; a picture Google already has is not made twice), ga_media_imports (add a row to bring in an account's image and YouTube video assets, as the mirror has them, or a brief's images) and ga_videos (YouTube videos by id or address, which is how Google Ads takes films, with the title Google Ads gives).",
+    "A service, media, that checks each new picture or logo, uploads it to the accounts asked for, keeps YouTube videos by id, and brings in what an import asks for. Every write the module sends to Google, a picture's upload the first, is kept in ga_changes (origin module) before it is sent and completed with Google's answer, without credentials and without a picture's bytes.",
     "Before connecting: the agency needs a Google Ads manager account with each client's account linked under it, and a Google Cloud project with the Google Ads API enabled and Explorer access at least (Basic, which needs the project's brand verified, for Keyword Planner and for more than a few accounts). Make a service account in that project, with a JSON key, and add its email as a user of the manager account (Standard access). Keep it apart from Visits' Data Manager credentials: these can spend money.",
     "Read-only access to four tables of the Marketing module, named in its settings (mk_results, mk_param_results, mk_briefs and mk_properties), so that an ad's cost can later be put beside the visits and sales it brought. Install Marketing first, and save this module's settings once so it may read them."
   ],
@@ -37,12 +39,17 @@
     "ga_insights",
     "ga_campaign_days",
     "ga_keyword_days",
-    "ga_search_terms"
+    "ga_search_terms",
+    "ga_media",
+    "ga_media_uploads",
+    "ga_media_imports",
+    "ga_videos"
   ],
   "services": [
     "health",
     "sync",
-    "insights"
+    "insights",
+    "media"
   ],
   "installs": [],
   "permissions": {

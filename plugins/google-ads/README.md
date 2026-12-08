@@ -8,8 +8,8 @@ which asks the clients' sites (properties) for landing pages and collects their 
 for the Google Ads API, **connections** to Google, the **Google Ads accounts** they reach, the
 agency's **clients**, **alerts** when credentials or accounts need a person, and a **mirror** of
 each client account's campaigns, ads, keywords and assets, with Google's history of changes made
-outside the module, and **results by day**: what each ad, campaign, keyword and search term cost
-and did (below). What it will do next, in order: hold pictures and logos, build Search, Display, Performance Max and Demand Gen campaigns
+outside the module, **results by day**: what each ad, campaign, keyword and search term cost
+and did, and a **media library** of pictures, logos and YouTube videos (below). What it will do next, in order: build Search, Display, Performance Max and Demand Gen campaigns
 as drafts a person approves before anything is spent, raise more alerts, put spend beside results,
 and give each client a portal of their own.
 
@@ -219,6 +219,60 @@ put beside what the Marketing module counted.
 - A report Google refuses is written in `results_problem` and the others are read; Google's quota
   leaves a read where it stopped.
 
+## The media library
+
+Pictures and logos for responsive display ads, Performance Max and Demand Gen, and YouTube videos.
+The service `media` looks after them.
+
+| table | what it holds |
+|---|---|
+| `ga_media` | a picture or a logo (`kind`), its file in the store `google-ads-media`, its client (empty for the agency's own), and what the checks found: format, size in pixels and bytes, shape, the shapes it fits, and why it cannot be used if it cannot |
+| `ga_media_uploads` | a picture at an account, as an image asset. Add a row (the file and the account) to upload it; Google's resource name is kept there |
+| `ga_media_imports` | bring in an account's image and YouTube video assets, or a brief's images. Add a row with the account, or with the brief's id and a client |
+| `ga_videos` | a YouTube video, by its id or address: Google Ads takes films only as YouTube videos. Its title comes from an account's video asset of it, once the mirror has one; its length and shape are a person's to give |
+
+The file store `google-ads-media` is made on install, on the data directory, unless there is one of
+that name already: make one first to keep the files elsewhere.
+
+**Google's specifications**, as `checks.js` has them (December 2026; change them there when Google
+does). A picture or logo is a JPEG, PNG or still GIF of up to 5120 KB, and within 1% of one of these
+shapes, at least the size given:
+
+| shape (Google's name) | ratio | at least | used by |
+|---|---|---|---|
+| landscape (`MARKETING_IMAGE`) | 1.91:1 | 600 × 314 | Display, Performance Max, Demand Gen |
+| square (`SQUARE_MARKETING_IMAGE`) | 1:1 | 300 × 300 | Display, Performance Max, Demand Gen |
+| portrait (`PORTRAIT_MARKETING_IMAGE`) | 4:5 | 480 × 600 | Performance Max, Demand Gen |
+| tall portrait (`TALL_PORTRAIT_MARKETING_IMAGE`) | 9:16 | 600 × 1067 | Demand Gen |
+| square logo (`LOGO`) | 1:1 | 128 × 128 | Display, Performance Max, Demand Gen |
+| landscape logo (`LANDSCAPE_LOGO`) | 4:1 | 512 × 128 | Display, Performance Max |
+
+A picture that fits none of its kind's shapes, an animated GIF, another format, or a file too large
+is refused when it is checked, with the reason on its row, and is never uploaded. Google itself
+checks the shape only when a picture goes into an ad; the module checks it before.
+
+- **Uploads.** A picture is sent whole, as an image asset, and written in the change log first.
+  Google keeps one asset per picture in an account: the same bytes sent again come back as the asset
+  it has, under the name it has, so a picture is never made twice. The module does not even send
+  the same bytes twice to one account. Google refusing the picture (its format, its size) fails the
+  upload at once, with Google's words; a passing failure is tried again a quarter of an hour later.
+- **A new file** on a row is checked again, and its accounts get the new picture.
+- **Imports call Google for nothing.** An account's image assets come from the mirror, which reads
+  every asset of the account, so those of its ads are among them. They come in **without their
+  files**, ready at that account, checked from what Google says of them (a picture Google uses as a
+  logo is a logo). The module does not download them: Google keeps them on
+  `tpc.googlesyndication.com`, which is not one of its network hosts. To use one in another account,
+  give its row a file. A brief's images are written to the store; a picture the client has already
+  (the same bytes) is not kept twice.
+
+### The change log
+
+Every write the module sends to Google is a row of `ga_changes` per operation, with `origin`
+`module`: who it was for, the operation without credentials (a picture's bytes are kept as their
+length), written as `sending` before it is sent, then `done` with what Google made, `refused` with
+Google's errors, or `unknown` when no answer came and it may have been made. The changes made outside
+the module (`origin` `outside`) are in the same table.
+
 ## How it talks to Google
 
 `gads.js` is the module's one client for the Google Ads API, over REST (`googleads.googleapis.com/v26/…`).
@@ -295,7 +349,8 @@ address.
 with `validateOnly`, which makes nothing. It also mirrors the account as the service `sync` does,
 whole and then its changes, into a database in memory, and prints how many rows each table got,
 and then reads its results of the last 7 days as the service `insights` does, with the account's
-first conversion action as a column. Whoever holds the key runs it on their own machine; what it
+first conversion action as a column. Last, it makes a plain landscape PNG, checks it as the media
+library does, and checks its upload as an image asset with `validateOnly`. Whoever holds the key runs it on their own machine; what it
 prints holds no secret:
 
 ```

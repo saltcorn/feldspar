@@ -21,13 +21,13 @@ test("the manifest lists the tables and services the code declares, each table n
   for (const t of tables) assert.ok(t.name.startsWith("ga_"), t.name);
 });
 
-test("every field is a type the server knows, a reference to a table there is, or a secret", () => {
+test("every field is a type the server knows, a reference to a table there is, a secret or a file", () => {
   const names = new Set([...tables.map((t) => t.name), "users"]);
   for (const t of tables) {
     assert.deepEqual([t.min_role_read, t.min_role_write], [1, 1], `${t.name} is the admins'`);
     const fields = new Set(t.fields.map((f) => f.name));
     for (const f of t.fields) {
-      const kinds = [f.type && "type", f.references && "references", f.secret && "secret"].filter(Boolean);
+      const kinds = [f.type && "type", f.references && "references", f.secret && "secret", f.file_store && "file_store"].filter(Boolean);
       assert.equal(kinds.length, 1, `${t.name}.${f.name}`);
       if (f.type) assert.ok(TYPES.has(f.type), `${t.name}.${f.name}: ${f.type}`);
       if (f.references) assert.ok(names.has(f.references), `${t.name}.${f.name}`);
@@ -38,4 +38,7 @@ test("every field is a type the server knows, a reference to a table there is, o
   }
   const conn = tables.find((t) => t.name === "ga_connections");
   assert.deepEqual(conn.fields.filter((f) => f.secret).map((f) => f.name), ["credentials"]);
+  // The media library's files are in its own store, which the server makes on install.
+  const files = tables.flatMap((t) => t.fields.filter((f) => f.file_store).map((f) => `${t.name}.${f.name} ${f.file_store}:${f.file_folder}`));
+  assert.deepEqual(files, ["ga_media.file google-ads-media:media"]);
 });

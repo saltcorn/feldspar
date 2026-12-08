@@ -258,4 +258,4 @@ async function start(ctx, extra) {
   };
 }
 
-module.exports = { FULL_MS, CHANGES_MS, CHANGES_SLOW_MS, READS_PER_TURN, due, newJob, turn, sweep, start, changesEvery };
+module.exports = { FULL_MS, CHANGES_MS, CHANGES_SLOW_MS, READS_PER_TURN, due, newJob, turn, sweep, start, changesEvery, mirrored };

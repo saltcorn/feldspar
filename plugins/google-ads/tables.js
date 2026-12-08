@@ -1,8 +1,9 @@
 // **The module's tables**: the agency's clients, the connections (one set of Google credentials
 // each), the Google Ads accounts they reach, and alerts (TODO-google-ads GA3.1); and the mirror of
 // each client account (GA4.1): its campaigns and what they are made of, Google's change history and
-// recommendations. Every table is an admin's to read and write; the client portal's read rules come
-// with the portal.
+// recommendations; results by day (GA5); and the media library (GA6): pictures and logos in a file
+// store, their uploads to accounts as image assets, imports, and YouTube videos. Every table is an
+// admin's to read and write; the client portal's read rules come with the portal.
 //
 // Every mirror table has the same columns besides its own (`MIRRORED`): the account, Google's
 // resource name (unique) and id, the whole row as Google gave it (`data`), whether Google still has
@@ -16,6 +17,14 @@
 "use strict";
 
 const ADMIN = { min_role_read: 1, min_role_write: 1 };
+
+/** Where the media library keeps its files (§15.1d): a store of this name is made on install when
+ * there is none, on the data directory; make one of the name first to keep them elsewhere. */
+const MEDIA_STORE = "google-ads-media";
+const MEDIA_FOLDER = "media";
+
+/** What an upload of a picture to an account (`ga_media_uploads.status`) goes through. */
+const UPLOAD_STATES = ["wanted", "ready", "failed"];
 
 /** The kinds of credentials a connection holds (`ga_connections.kind`). */
 const CONNECTION_KINDS = ["service_account", "refresh_token"];
@@ -384,6 +393,109 @@ const PERFORMANCE_TABLES = performanceTables.map((t) => t.name);
 /** The mirror tables' names, in the order a whole read fills them. */
 const MIRROR_TABLES = mirrorTables.map((t) => t.name);
 
+// The media library (GA6): pictures and logos in a file store, checked against Google's
+// specifications, uploaded to an account as image assets when an ad uses them; and YouTube videos,
+// which are how Google Ads takes films.
+const mediaTables = [
+  {
+    name: "ga_media",
+    label: "Google ads media library",
+    description:
+      "Pictures and logos for ads, each checked against Google's specifications when added. Add one by giving it a file, and say whether it is a picture or a logo; " +
+      "it is uploaded to an account as an image asset when asked (Google ads media uploads), or brought in from one (Google ads media imports).",
+    fields: [
+      { name: "name", type: "text", required: true, label: "Name" },
+      { name: "file", file_store: MEDIA_STORE, file_folder: MEDIA_FOLDER, label: "File", description: "A JPEG, PNG or still GIF of up to 5120 KB" },
+      { name: "kind", type: "text", required: true, default: "picture", label: "Kind", description: "picture (landscape, square, portrait or tall) or logo (square or 4:1)" },
+      { name: "client", references: "ga_clients", label: "Client", description: "Whose it is. Empty for the agency's own, usable for any client" },
+      text("format", "Format", "jpeg, png, gif, or what else it turned out to be"),
+      text("content_type", "Content type"),
+      int("width", "Width", "In pixels, as shown (a photo taken on its side is turned)"),
+      int("height", "Height", "In pixels, as shown"),
+      text("ratio", "Shape", "1.91:1, 1:1, 4:5, 9:16, 4:1, or what it is"),
+      int("size", "Size", "In bytes"),
+      bool("animated", "Animated", "A GIF that moves, which Google refuses"),
+      text("md5", "Fingerprint", "The MD5 of its bytes, so the same picture is not kept or uploaded twice"),
+      json("checks", "Checks", "Against Google's specifications: errors, its shape, and per shape whether it fits and why not"),
+      json("fits", "Fits", "The shapes it fits, by Google's names: MARKETING_IMAGE (landscape), SQUARE_MARKETING_IMAGE, PORTRAIT_MARKETING_IMAGE, TALL_PORTRAIT_MARKETING_IMAGE, LOGO, LANDSCAPE_LOGO"),
+      text("problem", "Problem", "Why it cannot be used in an ad at all, or could not be checked"),
+      text("checked_file", "Checked file", "The file the checks are of; a new file is checked again"),
+      text("checked_kind", "Checked as", "The kind the checks are of; a new kind is checked again"),
+      time("checked_at", "Checked"),
+      text("image_url", "At Google", "Where Google keeps a picture brought in from an account without its file"),
+      text("source", "From", "upload, account (an account's image asset, brought in without its file) or brief"),
+      text("source_id", "Source id", "The image asset's resource name, or the brief's image, it was brought in from"),
+      text("notes", "Notes"),
+    ],
+    indexes: [["client"], ["md5"], ["source", "source_id"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_media_uploads",
+    label: "Google ads media uploads",
+    description:
+      "A picture of the media library at one account, as an image asset. Add a row (file and account) to upload it; the service media does the rest. " +
+      "A picture Google already has (the same bytes) is not made twice: Google's asset is used.",
+    fields: [
+      { name: "media", references: "ga_media", required: true, label: "File" },
+      { name: "account", references: "ga_accounts", required: true, label: "Account" },
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: UPLOAD_STATES.join(", ") },
+      text("asset_resource", "Image asset", "Google's resource name of the image asset: customers/<customer id>/assets/<id>"),
+      { name: "asset", references: "ga_assets", label: "In the mirror", description: "The asset's row in the mirror, once it has been read" },
+      bool("reused", "Google had it", "The asset was there already: the same picture, uploaded before or made in Google Ads"),
+      text("problem", "Problem", "Why it is not uploaded"),
+      int("attempts", "Attempts", "Uploads that failed for a passing reason; it stops after five"),
+      time("requested_at", "Asked for"),
+      time("uploaded_at", "Uploaded"),
+    ],
+    unique: [["media", "account"]],
+    indexes: [["status"], ["account", "asset_resource"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_media_imports",
+    label: "Google ads media imports",
+    description:
+      "Bringing pictures, logos and YouTube videos into the media library: an account's image and video assets (those of its ads among them), as the mirror has them, " +
+      "or a brief's images. Add a row with the account, or with a brief and a client. An account's pictures come without their files: they can be used in that account.",
+    fields: [
+      { name: "account", references: "ga_accounts", label: "Account", description: "Bring in its image and YouTube video assets" },
+      text("brief", "Brief", "The id of a brief in the Marketing module's briefs, whose images to bring in"),
+      { name: "client", references: "ga_clients", label: "Client", description: "Whose they are; the account's client when empty" },
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: "wanted, done or failed" },
+      int("found", "Found"),
+      int("added", "Added", "New in the library; the others it had already"),
+      text("problem", "Problem", "What could not be brought in, and why"),
+      time("requested_at", "Asked for"),
+      time("done_at", "Done"),
+    ],
+    indexes: [["status"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_videos",
+    label: "Google ads YouTube videos",
+    description:
+      "Films for ads, which Google Ads takes only as YouTube videos: add one by its id or its YouTube address. " +
+      "Its title is filled from an account's video asset when one has it; uploading to YouTube is not done here.",
+    fields: [
+      { name: "youtube_id", type: "text", required: true, unique: true, label: "YouTube video", description: "The video's id (11 characters), or its address, which the service media turns into the id" },
+      text("name", "Name", "What the agency calls it"),
+      { name: "client", references: "ga_clients", label: "Client", description: "Whose it is. Empty for the agency's own" },
+      text("title", "Title", "Its title on YouTube, as Google Ads gives it"),
+      { name: "length", type: "float", label: "Length", description: "In seconds, as a person gives it: Google Ads does not say, and Performance Max wants at least 10" },
+      text("orientation", "Shape", "landscape (16:9), square (1:1) or portrait (9:16), as a person gives it"),
+      text("thumbnail_url", "Thumbnail", "YouTube's still of it, for the screens to show"),
+      text("problem", "Problem", "Why it cannot be used, such as an id that is not one"),
+      time("checked_at", "Checked"),
+      text("source", "From", "added, or account (an account's video asset)"),
+      text("notes", "Notes"),
+    ],
+    indexes: [["client"]],
+    ...ADMIN,
+  },
+];
+
 const tables = [
   {
     name: "ga_clients",
@@ -494,7 +606,8 @@ const tables = [
     name: "ga_changes",
     label: "Google ads changes",
     description:
-      "Changes to the accounts: those Google's change history shows that this module did not make (in the Google Ads web interface, by Google's auto-applied recommendations, by another tool), " +
+      "Changes to the accounts: every write this module sends to Google (origin module: one row per operation, written before it is sent and completed with Google's answer), " +
+      "and those Google's change history shows that this module did not make (origin outside: in the Google Ads web interface, by Google's auto-applied recommendations, by another tool), " +
       "with who made them as Google says. Google keeps 30 days of history and leaves out Google Ads Editor's changes.",
     fields: [
       { name: "account", references: "ga_accounts", label: "Account" },
@@ -511,12 +624,21 @@ const tables = [
       text("campaign_resource", "Campaign", "The resource name of the campaign it is in"),
       text("ad_group_resource", "Ad group", "The resource name of the ad group it is in"),
       { name: "event", type: "text", unique: true, label: "Google's event", description: "The change history event's resource name" },
-      { name: "changed_at", type: "timestamp", required: true, label: "When" },
+      { name: "changed_at", type: "timestamp", required: true, label: "When", description: "For the module's own, when it was sent" },
+      // The module's own writes (GA11.1, brought forward by GA6: uploading a picture is its first).
+      text("status", "Outcome", "The module's own: sending, done, refused, or unknown when no answer came and it may have been done"),
+      text("service", "Service", "The module's own: Google's service it was sent to (assets, campaigns, googleAds, …)"),
+      json("request", "Sent", "The module's own: the operation, without credentials, a picture's bytes kept as their length"),
+      json("answer", "Google's answer", "The module's own: what Google made (its resource name), or its errors"),
+      text("request_id", "Google's request id"),
+      text("login_customer_id", "Through", "The manager account the write went through"),
+      time("ended_at", "Answered", "The module's own: when Google answered"),
     ],
-    indexes: [["account", "changed_at"], ["object"]],
+    indexes: [["account", "changed_at"], ["object"], ["status"]],
     ...ADMIN,
   },
   ...performanceTables,
+  ...mediaTables,
 ];
 
 /** The columns of the conversion actions the settings keep as columns (`conversion_columns`). */
@@ -543,4 +665,6 @@ function tablesFor(configuration) {
   return tables.map((t) => (t.name === "ga_insights" ? { ...t, fields: [...t.fields, ...conversionFields(columns)] } : t));
 }
 
-module.exports = { CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, tables, tablesFor, conversionFields };
+const MEDIA_TABLES = mediaTables.map((t) => t.name);
+
+module.exports = { CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, MEDIA_TABLES, MEDIA_STORE, MEDIA_FOLDER, UPLOAD_STATES, tables, tablesFor, conversionFields };

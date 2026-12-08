@@ -22,6 +22,10 @@
 // - `insights.js`: the service `insights` (GA5): what each client account's ads, asset groups,
 //   campaigns, keywords and search terms cost and did, by day, read hourly, read again daily while
 //   Google may still add late conversions, and fetched back for a new account.
+// - `media.js`, `probe.js`, `checks.js` and `changes.js`: the service `media` (GA6): the media
+//   library's pictures and logos checked against Google's specifications and uploaded as image
+//   assets, through the change log (`ga_changes`, the module's own writes); YouTube videos by id;
+//   imports from an account's assets and a brief's images.
 
 "use strict";
 
@@ -51,6 +55,11 @@ module.exports = {
       description:
         "Keeps what each client account's ads, Performance Max asset groups, campaigns (with impression share), keywords (with the day's quality score) and search terms cost and did, by day: yesterday and today hourly (every three hours at Explorer access), the days late conversions may change again daily, and a new account's history fetched a week at a time",
       start: (ctx) => require("./insights.js").start(ctx),
+    },
+    media: {
+      description:
+        "Checks each picture and logo of the media library against Google's specifications, uploads it to the accounts asked for as an image asset (using the asset Google already has of the same picture), keeps YouTube videos by id, and brings in an account's image and video assets or a brief's images",
+      start: (ctx) => require("./media.js").start(ctx),
     },
   },
 };

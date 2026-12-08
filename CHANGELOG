@@ -2,6 +2,56 @@
 
 Changes in reverse chronological order.
 
+## Google ads, the media library (TODO-google-ads GA6)
+
+On the `google-ads` branch only; no core change. A fourth service, `media`, keeps pictures, logos
+and YouTube videos for ads, and uploads pictures to accounts as image assets.
+
+- **Tables (GA6.1).** In `tables.js`, all add-only:
+  - `ga_media`: a picture or logo, with its file in the store `google-ads-media` (made on install
+    when there is none), its client and what the checks found.
+  - `ga_media_uploads`: a picture at an account, unique on the file and the account. Adding a row
+    asks for the upload, and Google's resource name is kept there.
+  - `ga_media_imports`: brings in an account's assets or a brief's images.
+  - `ga_videos`: a YouTube video by its id or address.
+  - `ga_changes` gains nullable columns for the module's own writes.
+- **Checks (GA6.2).** `probe.js` is Meta ads' cut to pictures, and also tells whether a GIF moves.
+  `checks.js` holds Google's specifications, checked on 8 December 2026:
+  - JPEG, PNG or still GIF, of up to 5120 KB.
+  - The shapes within 1%, each with its minimum size: landscape 1.91:1, square, portrait 4:5 and
+    tall 9:16 for pictures; square and 4:1 for logos.
+  - A picture that fits none of its kind's shapes is refused, with the reason.
+  - `fitFor` is ready for the launch builders.
+- **Uploads (GA6.3).**
+  - The whole picture goes to `assets:mutate`, base64 in JSON.
+  - Bytes an account already has are not sent again.
+  - When Google already has the picture under another name (`CANNOT_MODIFY_ASSET_NAME`), the
+    upload asks again with the name of the mirror's asset of the same size, and gets that asset.
+  - Google refusing the picture fails the upload at once. A passing failure is tried again, five
+    times at most.
+  - A new file on a row is checked again and uploaded again.
+- **The change log (GA11.1, brought forward).** `changes.js` is the `cfg.changes` the client
+  needs before it will write. It writes one `ga_changes` row per operation, with `origin` `module`:
+  - `sending` before the call, then `done`, `refused` or `unknown`;
+  - with Google's answer;
+  - never with credentials or a picture's bytes.
+- **Imports (GA6.4)** call Google for nothing:
+  - An account's image assets come from the mirror, without their files, because Google's image
+    host is not one of the module's hosts. They are ready at that account, and a picture used as a
+    logo comes in as a logo.
+  - YouTube video assets become `ga_videos`.
+  - A brief's images are written to the store, once per client.
+- **Videos.** An address becomes the id, and YouTube's still is named for the screens. The title
+  comes from the mirror. The length is a person's to give.
+- **Tests (GA6.5).**
+  - `test/media.test.mjs` has 9 tests, with `test/fake-files.mjs` (Meta's) and pictures made byte
+    by byte (`test/media-files.mjs`).
+  - The table test accepts file fields.
+  - 76 of 76 module tests pass, and `bundled_catalog` passes 18 of 18.
+  - `scripts/hand-check.mjs` adds a real 1200 × 628 PNG, checked and its upload sent with
+    `validateOnly`. Run against the real account on 8 December 2026, Google took the upload with
+    no error; nothing was made.
+
 ## Google ads, results by day (TODO-google-ads GA5)
 
 On the `google-ads` branch only; no core change. A third service, `insights`, keeps what each
