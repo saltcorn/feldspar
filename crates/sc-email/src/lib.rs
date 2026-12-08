@@ -131,6 +131,21 @@ impl Email {
         }
     }
 
+    /// An account email ([`sc_config::account_email`]) to `to`: from the
+    /// application's own sender where it names one, otherwise `default_from`.
+    pub fn account(
+        made: sc_config::AccountEmail,
+        default_from: Mailbox,
+        to: Vec<Mailbox>,
+    ) -> Email {
+        let mut email = Email::new(made.sender.unwrap_or(default_from));
+        email.to = to;
+        email.subject = made.message.subject;
+        email.text = made.message.text;
+        email.html = made.message.html;
+        email
+    }
+
     /// What has to be true before a message can be sent at all.
     ///
     /// Separate from the transport so an action can run it while an admin is

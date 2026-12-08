@@ -2,6 +2,52 @@
 
 Changes in reverse chronological order.
 
+## Account emails: editable templates per locale and per application
+
+An admin can now set the wording of the mails Feldspar sends about a user's account in
+Settings → Email → **Account emails**. There are three: the **initial password** (the sign-in
+details sent from the Users screen), the **invitation** (a link to set a first password) and the
+**password reset**. Each has a subject, a text body and an optional HTML body, with placeholders
+`{{email}}`, `{{app_name}}`, `{{link}}`, `{{valid_for}}` and, for the initial password,
+`{{password}}`. A template is stored per locale, for every application or for one application. An
+application can also have its own sender. The editor has a preview, a "Send test mail to me"
+button (sent through the stored SMTP settings to the admin's own address, with `[Test]` before the
+subject) and "Reset to default".
+
+Which text a message uses (`sc_config::AccountEmails::resolve`): for each locale in turn (the
+recipient's `language`, then the instance's default locale, then English, each by full tag and
+then by language alone), the application's template, then the instance's, then the built-in text.
+English and German are built in. A link template must contain `{{link}}`, the initial password
+must contain `{{password}}`, and an unknown placeholder is refused on save. In the HTML body each
+value is HTML-escaped. If the stored templates cannot be read, the message is sent with the
+built-in text and a warning is logged.
+
+Where they are used:
+- Users screen, "send the password by email" (`sendCredentialsEmail`): the initial password. The
+  request has a new optional `app`, which the dialog fills from the sign-in target, so the chosen
+  application's wording and sender are used.
+- Users screen, "send a set-password / reset link" (`sendPasswordEmail`): the invitation and the
+  reset.
+- An application's `forgot-password`: the reset. This replaces the fixed "Reset your password"
+  text.
+- An application's `invite`, **when the call writes no `subject`, `body` or `html`**: the
+  invitation, for the application the link opens (`AppDirectory::app_identity`). A call that writes
+  its own message is unchanged, and a `from` in the call still wins over the application's sender.
+
+The built-in English texts keep the subjects the admin mails had ("Set your password for <app>",
+"Reset your password for <app>"). The initial password's subject is now "Your sign-in details for
+<app>", and the app's own reset and invitation now name the application. Storage is one internal
+config key, `account_emails` (JSON). It is additive, so no migration is needed.
+
+Code: `sc_config::account_emails` (model, built-ins, rendering, storage), `sc_email::Email::account`,
+`sc_auth::user_language`, `RestProvider::with_application_name`, the endpoints in
+`sc_api::admin::account_emails` with their handlers in `sc_server::handlers::account_emails`, and
+the screen `ui/admin/src/screens/AccountEmails.tsx` (model in `accountEmails.ts`, German strings
+added). Tests: the unit tests in `sc_config::account_emails`,
+`the_password_emails_use_the_admins_templates` (sc-server `account_links`),
+`an_applications_mails_use_the_admins_templates` (sc-server `app_invite`) and
+`accountEmails.test.ts`.
+
 ## OAuth consent flow: `scope` is optional
 
 `oauth.begin` (a module action's consent flow and application code's) no longer requires

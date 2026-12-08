@@ -32,7 +32,6 @@ use sc_auth::{
     SessionScope, User, user_email,
 };
 use sc_catalog::{Catalog, PublicBaseUrl, PublicOrigin};
-use sc_email::Email;
 use sc_error::{Error, Result};
 use sc_expr::html::SafeHtml;
 use sc_expr::safe_html;
@@ -96,26 +95,15 @@ impl PasswordEmail {
         }
     }
 
-    fn message(self, app: &str, to: &str, link: &str) -> (String, String) {
+    fn template(self) -> (sc_config::AccountEmailKind, sc_config::Validity) {
         match self {
             PasswordEmail::Initial => (
-                format!("Set your password for {app}"),
-                format!(
-                    "You have an account ({to}) for {app}.\n\n\
-                     To choose your password and sign in, open this link:\n\n{link}\n\n\
-                     The link works once, and expires in {} days.\n",
-                    sc_auth::INVITE_TTL_DAYS
-                ),
+                sc_config::AccountEmailKind::Invitation,
+                sc_config::Validity::Days(sc_auth::INVITE_TTL_DAYS),
             ),
             PasswordEmail::Forgot => (
-                format!("Reset your password for {app}"),
-                format!(
-                    "An administrator sent you this link to reset the password for {to}.\n\n\
-                     To choose a new password, open it:\n\n{link}\n\n\
-                     The link works once, and expires in {} minutes. Until you use it, \
-                     your password does not change.\n",
-                    sc_auth::RESET_TTL_MINUTES
-                ),
+                sc_config::AccountEmailKind::PasswordReset,
+                sc_config::Validity::Minutes(sc_auth::RESET_TTL_MINUTES),
             ),
         }
     }
@@ -187,13 +175,27 @@ pub(crate) async fn send_password_email(
             Error::config("this server has no mail transport; configure Settings → Email")
         })?;
     // Everything that can refuse comes before a token exists.
-    let mut email = Email::new(mailer.sender().await?);
-    email.to = sc_email::parse_recipients(&to)?;
+    let recipients = sc_email::parse_recipients(&to)?;
+    let sender = mailer.sender().await?;
     let token = sc_auth::issue_password_token(catalog, user.id(), kind.purpose()).await?;
     let link = base.join(&format!("{SET_PASSWORD_ROUTE}#token={token}"));
-    let (subject, text) = kind.message(&app.name, &to, &link);
-    email.subject = subject;
-    email.text = Some(text);
+    let (template, valid_for) = kind.template();
+    let app_id = app.id.0.to_string();
+    let made = sc_config::account_email(
+        catalog,
+        template,
+        Some(&app_id),
+        sc_auth::user_language(user),
+        &sc_config::Placeholders {
+            email: to.clone(),
+            app_name: app.name.clone(),
+            link,
+            valid_for: Some(valid_for),
+            password: None,
+        },
+    )
+    .await;
+    let email = sc_email::Email::account(made, sender, recipients);
     mailer.send(&email).await?;
     Ok(to)
 }

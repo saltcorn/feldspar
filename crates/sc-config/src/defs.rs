@@ -267,6 +267,15 @@ pub fn internal_defs() -> &'static [ConfigDef] {
                 )
                 .label("External identity providers"),
             ),
+            // The account emails' templates and senders, each checked by
+            // `account_emails::checked` when it is saved.
+            ConfigDef::new(
+                FormField::new(
+                    crate::account_emails::ACCOUNT_EMAILS,
+                    sc_types::BasicType::Json,
+                )
+                .label("Account email templates"),
+            ),
         ]
         .into_iter()
         // The base maps: the Analytics UI's Settings page edits them, not a tab.

@@ -1093,6 +1093,8 @@ function CredentialsDialog({
       const result = await api.sendCredentialsEmail(credentials.id, {
         password: credentials.password,
         url,
+        // The application's own wording and sender, where it has them.
+        app: targetKey && targetKey !== ADMIN_SIGN_IN_TARGET ? targetKey : null,
       });
       setSentTo(result.sent_to);
     } catch (err) {

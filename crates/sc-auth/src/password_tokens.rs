@@ -737,6 +737,15 @@ pub fn user_email(user: &User) -> Option<&str> {
     }
 }
 
+/// The account's language (`language` column), when it has one: what its
+/// account emails are written in.
+pub fn user_language(user: &User) -> Option<&str> {
+    match user.get(crate::COL_LANGUAGE) {
+        Some(Value::Text(lang)) if !lang.trim().is_empty() => Some(lang.trim()),
+        _ => None,
+    }
+}
+
 /// What the database stores in place of the token: its SHA-256, hex-encoded.
 fn token_hash(token: &str) -> String {
     Sha256::digest(token.as_bytes())
