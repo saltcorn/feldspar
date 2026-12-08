@@ -11,7 +11,10 @@
 // service sync does, and reads its results of the last 7 days as the service insights does, with
 // its first conversion action kept as a column. A picture made here (a plain landscape PNG) is
 // checked as the media library checks one, and its upload as an image asset checked with
-// validateOnly, as the service media sends it. Nothing is written anywhere.
+// validateOnly, as the service media sends it. Then the account's tagging and conversion actions
+// are checked as the service tracking checks them (with its two searches), and the fix it would
+// send for auto-tagging and the account's final URL suffix is checked with validateOnly. Nothing is
+// written anywhere.
 
 import { readFileSync } from "node:fs";
 import zlib from "node:zlib";
@@ -25,6 +28,7 @@ const health = require("../connections.js");
 const sync = require("../sync.js");
 const insights = require("../insights.js");
 const media = require("../media.js");
+const tracking = require("../tracking.js");
 const { probe } = require("../probe.js");
 const { check } = require("../checks.js");
 const { MIRROR_TABLES, PERFORMANCE_TABLES, tablesFor } = require("../tables.js");
@@ -58,8 +62,10 @@ await step("Discovery, as the health service lists accounts", async () => {
   reachedThrough = found.accounts.get(customer)?.login_customer_id ?? null;
   return { accounts: [...found.accounts.values()], notes: found.notes, complete: found.complete };
 });
+let accountColumns = {};
 await step("The account's settings and billing, as the health service reads an account with a client", async () => {
   const { columns, read_problem } = await health.readAccount(cfg, { customer_id: customer, login_customer_id: reachedThrough, name: null });
+  accountColumns = columns;
   return { ...columns, read_problem };
 });
 let timeZone = "UTC";
@@ -156,6 +162,25 @@ await step("Results of the last 7 days, as the service insights reads them (in m
   const rows = Object.fromEntries(PERFORMANCE_TABLES.map((t) => [t, db.data[t].length]));
   const { results_window_at, results_recent_at, results_backfill_to, results_problem } = a;
   return { conversion_action: action ? action.name : null, rows, account: { results_window_at, results_recent_at, results_backfill_to, results_problem } };
+});
+await step("Tagging and conversion actions, as the service tracking checks them (in memory, two searches)", async () => {
+  const { auto_tagging, tracking_url_template, final_url_suffix, name } = accountColumns;
+  await db.ga_accounts.where({ id: db.data.ga_accounts[0].id }).update({ auto_tagging: auto_tagging ?? null, tracking_url_template: tracking_url_template ?? null, final_url_suffix: final_url_suffix ?? null, name: name ?? null });
+  const settings = settingsOf({ ...context.configuration, visits_actions: db.data.ga_conversion_actions.map((a) => a.name).slice(0, 1).join("\n") });
+  const found = await tracking.checkAccount(db, cfg, db.data.ga_accounts[0], settings, Date.now());
+  return {
+    ...found,
+    goals: { campaign_goals: db.data.ga_campaign_goals.length, goal_configs: db.data.ga_goal_configs.length, custom_goals: db.data.ga_custom_goals.length },
+    actions: db.data.ga_conversion_actions.map(({ name, type, primary_for_goal, last_conversion_date, last_received_at }) => ({ name, type, primary_for_goal, last_conversion_date, last_received_at })),
+    campaigns: db.data.ga_campaigns.map(({ name, tracking_problem, conversions_note }) => ({ name, tracking_problem, conversions_note })),
+  };
+});
+await step("Auto-tagging and Visits' final URL suffix set on the account, as a fix would send them, checked with validateOnly (nothing is changed)", async () => {
+  const acct = db.data.ga_accounts[0];
+  const plan = await tracking.planFix(db, { account: acct.id, auto_tagging: true, set_suffix: true }, acct);
+  if (plan.refused) return { refused: plan.refused };
+  const answer = await gads.mutate(customer, "googleAds", [plan.operation], cfg, { validate_only: true, ...(reachedThrough ? { login: reachedThrough } : {}) });
+  return { operation: plan.operation, answer };
 });
 await step("Ads Google disapproved or limited, in words", async () => db.data.ga_ads.filter((a) => a.refused_because).map((a) => ({ ad: a.google_id, refused_because: a.refused_because })));
 console.log(`\nOperations counted: ${cfg.quota ? cfg.quota.used() : require("../quota.js").shared.used()}`);

@@ -33,6 +33,7 @@ const DEFAULTS = Object.freeze({
   oauth_client_secret: "",
   approver_roles: "",
   conversion_columns: "",
+  visits_actions: "",
   conversion_window_days: 30,
   backfill_months: 13,
   results_table: "mk_results",
@@ -83,6 +84,14 @@ const SETTINGS_FIELDS = [
     fieldview: "textarea",
     sublabel:
       "One per line, a column name and the conversion action's name in Google Ads with = between, like purchase = Purchase (Visits). Each gets two columns in the results by day, conv_purchase and conv_purchase_value. Name the actions Visits sends conversions to. At most 10",
+  },
+  {
+    name: "visits_actions",
+    label: "Conversion actions Visits sends to",
+    type: "String",
+    fieldview: "textarea",
+    sublabel:
+      "One action name per line, as in Google Ads. Each must be at every client account, of the kind Visits can send to (an import of conversions from clicks), and primary, and the module says when one is not. Empty: the actions kept as columns above",
   },
   {
     name: "conversion_window_days",
@@ -287,6 +296,7 @@ function settingsOf(configuration) {
     oauth_client_secret: typeof c.oauth_client_secret === "string" ? c.oauth_client_secret : "",
     approver_roles: roleIds(c.approver_roles),
     conversion_columns: conversionColumns(c.conversion_columns),
+    visits_actions: visitsActions(c.visits_actions, c.conversion_columns),
     conversion_window_days: wholeNumber("conversion_window_days", c.conversion_window_days, 1, MAX_WINDOW_DAYS),
     backfill_months: wholeNumber("backfill_months", c.backfill_months, 0, MAX_BACKFILL_MONTHS),
     results_table: pick("results_table"),
@@ -294,6 +304,13 @@ function settingsOf(configuration) {
     briefs_table: pick("briefs_table"),
     properties_table: pick("properties_table"),
   };
+}
+
+/** The conversion actions Visits sends to: a name a line, or else the actions kept as columns. */
+function visitsActions(value, columns) {
+  const names = [...new Set(text(value).split(/\r?\n/).map((l) => l.trim()).filter(Boolean))];
+  if (names.length) return names;
+  return [...new Set(conversionColumns(columns).map((c) => c.action))];
 }
 
 /**
@@ -317,5 +334,6 @@ module.exports = {
   configuration_workflow,
   settingsOf,
   conversionColumns,
+  visitsActions,
   reads,
 };

@@ -51,6 +51,9 @@ const RESOURCES = {
   change_event: "Resources__ChangeEvent",
   keyword_view: "Resources__KeywordView",
   search_term_view: "Resources__SearchTermView",
+  campaign_conversion_goal: "Resources__CampaignConversionGoal",
+  conversion_goal_campaign_config: "Resources__ConversionGoalCampaignConfig",
+  custom_conversion_goal: "Resources__CustomConversionGoal",
   metrics: "Common__Metrics",
   segments: "Common__Segments",
 };

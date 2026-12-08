@@ -42,6 +42,10 @@ const FIELDS = Object.freeze({
     "level",
   ],
   billing_setup: ["id", "status", "start_date_time", "end_date_time"],
+  // Which conversion actions a campaign bids on (GA7.4).
+  campaign_conversion_goal: ["resource_name", "campaign", "category", "origin", "biddable"],
+  conversion_goal_campaign_config: ["resource_name", "campaign", "goal_config_level", "custom_conversion_goal"],
+  custom_conversion_goal: ["id", "resource_name", "name", "status", "conversion_actions"],
   // The mirror (GA4): what each table keeps, the whole row as JSON besides.
   label: ["id", "resource_name", "name", "status"],
   conversion_action: [
@@ -297,6 +301,7 @@ const BOOLEAN = new Set([
   "ad_group_criterion.negative",
   "conversion_action.primary_for_goal",
   "conversion_action.include_in_conversions_metric",
+  "campaign_conversion_goal.biddable",
   "campaign.network_settings.target_google_search",
   "campaign.network_settings.target_search_network",
   "campaign.network_settings.target_content_network",

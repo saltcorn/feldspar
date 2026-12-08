@@ -1,9 +1,9 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA6 done, GA6's hand check passed. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA7 done, GA7's hand check passed. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
-connections and accounts, the mirror, results by day, and the media library. GA7 next.**
+connections and accounts, the mirror, results by day, the media library, and tracking. GA8 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -736,24 +736,104 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA7 — Tracking and conversion actions
 
-- [ ] GA7.1 Auto-tagging, the account's tracking template and final URL suffix read into
+- [x] GA7.1 Auto-tagging, the account's tracking template and final URL suffix read into
   `ga_accounts`; `tracking.js` says what is wrong: auto-tagging off, a suffix missing or not WA7.3's, a
   tracking template that would drop or rewrite the `utm_` parameters.
-- [ ] GA7.2 The final URL suffix set on every campaign the module makes (decision 10); a launch
+  *Done.*
+  - The health service already read the three into `ga_accounts` (GA3).
+  - The service `tracking` (`tracking.js`) checks each account the mirror reads, daily and after
+    each whole read.
+  - A campaign's suffix is its own, or else the account's, and is checked against WA7.3's
+    parameter by parameter. Other parameters are left alone, and encoded braces are taken.
+  - An ad's or asset group's own suffix replaces the campaign's, so those are checked too.
+  - A template must contain `{lpurl}` (or one of its forms), and must not set `utm_` parameters of
+    its own.
+  - **Where problems go:** on the rows (`tracking_problem` on `ga_accounts` and `ga_campaigns`), and
+    in one `tracking` alert per account, which names enabled campaigns only.
+- [x] GA7.2 The final URL suffix set on every campaign the module makes (decision 10); a launch
   without it cannot be saved. Setting it on an existing account or campaign is a change a person asks
   for, logged.
-- [ ] GA7.3 Performance Max: the asset group id in the suffix through a custom parameter
+  *Done*, for what exists before GA8:
+  - `launchProblems` and `suffixFor` are for GA8's launches.
+  - A person asks for a change by adding a row to `ga_tracking_fixes`: auto-tagging on, or a suffix
+    on the account, a campaign or a Performance Max asset group. Left empty, the suffix is Visits'
+    own, keeping the old suffix's other parameters.
+  - Each fix is checked by the module, then by Google (`validateOnly`), then sent through
+    `googleAds:mutate` and logged in `ga_changes` with who asked (`user <id>`).
+  - **What a fix can change:** its update mask names only `autoTaggingEnabled` and `finalUrlSuffix`.
+    Templates stay a person's to change.
+  - The account is checked again at once after a fix.
+- [x] GA7.3 Performance Max: the asset group id in the suffix through a custom parameter
   (*unchecked*: which ValueTrack parameters Performance Max fills, and whether `{_assetgroup}` can be
   set per asset group), which Visits keeps (`keep_params`) and the link reports in
   `mk_param_results`. The README says how to name it in Visits' settings.
-- [ ] GA7.4 Conversion actions (decision 11): per campaign, the actions it bids on, whether each is of
+  *Done, without a custom parameter.* Checked on 8 December 2026 against the API's Performance Max
+  ValueTrack page:
+  - Performance Max fills `{campaignid}`, `{assetgroupid}`, `{network}` (always `x`), `{device}`,
+    `{gclid}` and `{lpurl}`.
+  - It does not fill `{adgroupid}`, `{creative}`, `{keyword}`, `{matchtype}` or `{placement}`.
+  - So a Performance Max campaign's suffix is WA7.3's plus `&assetgroup={assetgroupid}`, which is
+    what `docs/tutorial-visits.md` already says. Its `utm_content` and `utm_term` are not asked for.
+  - Asset groups can have their own suffix and custom parameters (v26), but neither is needed.
+  - The README says to add `assetgroup` to Visits' *URL parameters to keep*.
+- [x] GA7.4 Conversion actions (decision 11): per campaign, the actions it bids on, whether each is of
   the import-from-clicks kind, primary, and when it last received a conversion. Shown as a sentence
   ("this campaign bids on `purchase`; last received 2 days ago").
-- [ ] GA7.5 B2B stages (proposal §10.3): with an action per stage (`lead`, `qualified`,
+  *Done.*
+  - **How a campaign's actions are found** (the campaign goals page): the account's enabled primary
+    actions in each category and origin whose `campaign_conversion_goal` is biddable, plus its custom
+    goal's actions, primary or not.
+  - **The mirror reads three more kinds daily** into new tables: `ga_campaign_goals`,
+    `ga_goal_configs` and `ga_custom_goals`.
+  - **When each action last received a conversion:** read from `metrics.conversion_last_conversion_date`
+    and `…_last_received_request_date_time`, into `ga_conversion_actions`.
+  - **Each campaign's conversions by action in the last 30 days:** read from `segments.conversion_action`.
+  - These are the service's two searches an account a day.
+  - **The sentence** is `conversions_note`, for example `Bids on "purchase" (last received 2 days
+    ago, 12 in the last 30 days).`
+  - **Problems:** bidding on conversions with no action to bid on, or an action that received
+    nothing for 7 days (Google's "no recent conversions" is a week).
+  - **Visits' actions** (a new setting, *Conversion actions Visits sends to*; empty means the
+    columns' actions) must be at the account, `UPLOAD_CLICKS`, and primary.
+  - **Alerts:** one `conversions` alert per account.
+- [x] GA7.5 B2B stages (proposal §10.3): with an action per stage (`lead`, `qualified`,
   `opportunity`, `won`), a suggestion of which should be primary for each campaign, given how many
   arrive a month (*unchecked*: Google's current minimum for conversion-based bidding).
-- [ ] GA7.6 Tests: each tracking problem, a launch without the suffix refused, an action not primary,
+  *Done.*
+  - `ga_clients.conversion_stages` names the action of each stage, first stage first.
+  - Each campaign's `stage_suggestion` is the furthest stage with 30 conversions or more in the
+    last 30 days, or else the stage with the most.
+  - **The 30:** Google's Target CPA page (answer 6268632, 8 December 2026) asks for 30 conversions
+    in 30 days to judge a target, and for 30 a month for steady results. It is guidance, not a gate:
+    Google lets a campaign bid with fewer, so 30 is a constant (`MIN_MONTHLY`), not a refusal.
+  - A change to the stages writes the suggestions again from what was read, without calling Google.
+- [x] GA7.6 Tests: each tracking problem, a launch without the suffix refused, an action not primary,
   an action that received nothing.
+  *Done.* `test/tracking.test.mjs` has 8 tests:
+  - the tagging problems;
+  - a launch without the suffix;
+  - what a campaign bids on, an action not primary, and one that received nothing or never did;
+  - the stages;
+  - the service's rows, alerts, and when it reads again;
+  - fixes refused by the module, refused by Google's check, and sent and logged;
+  - the service's searches naming only fields of v26.
+
+  The mirror test reads the goals. `scripts/hand-check.mjs` runs the tracking check (its two
+  searches and the goals the mirror read) and checks the account's fix with `validateOnly`.
+  **Google takes them** (hand check, 8 December 2026). Google answered all of these with no error:
+  - the three goal kinds;
+  - the metrics on `conversion_action`;
+  - the counts query;
+  - the account's fix, checked with `validateOnly` (`customerOperation`, update mask
+    `autoTaggingEnabled,finalUrlSuffix`).
+
+  The account has no campaigns, so no goal rows came back. Two things learned:
+  - **"Never received" comes as the epoch** on the account's clock (`1970-01-01 01:00:00`), not
+    empty. It is now read as never, with a test.
+  - Google gives its YouTube actions the type `UNKNOWN` in v26. Named as Visits' actions, they are
+    rightly said not to be imports from clicks.
+
+  A full run of the script costs 46 operations.
 
 # GA8 — Launches: Search
 

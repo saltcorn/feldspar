@@ -101,6 +101,9 @@ const mirrorTables = [
     int("click_through_days", "Click window", "Days after a click a conversion is counted"),
     int("view_through_days", "View window", "Days after a view a conversion is counted"),
     text("owner_customer", "Owner", "The account that owns it, when that is a manager"),
+    // Written by the service tracking (GA7.4), not the mirror.
+    text("last_conversion_date", "Last conversion", "The day of the last conversion it counted, in the account's time zone (the service tracking)"),
+    text("last_received_at", "Last received", "When Google last received a conversion for it, on the account's clock: for an import from clicks, when Visits last sent one (the service tracking)"),
   ]),
   mirror("ga_budgets", "Google ads budgets", "Campaign budgets, a shared budget once for all its campaigns.", [
     text("name", "Name"),
@@ -140,6 +143,13 @@ const mirrorTables = [
     text("tracking_url_template", "Tracking template"),
     json("labels", "Labels", "Resource names of its labels (ga_labels)"),
     text("currency", "Currency"),
+    // Written by the service tracking (GA7), not the mirror.
+    text("tracking_problem", "Tracking problem", "What keeps Visits from telling its visits apart: its final URL suffix (its own or the account's), its tracking template, or an ad's or asset group's own (the service tracking)"),
+    json("bids_on", "Bids on", "The names of the conversion actions its bidding counts, from its goals (the service tracking)"),
+    json("conversions_30d", "Conversions in 30 days", "All conversions of each action in the last 30 days, by action name (the service tracking)"),
+    text("conversions_note", "Conversions", "What it bids on and when each last received a conversion, in a sentence (the service tracking)"),
+    text("conversion_problem", "Conversion problem", "Bidding on conversions with no action to bid on, or on one that received nothing lately (the service tracking)"),
+    text("stage_suggestion", "Stage to bid on", "For a client with stages (ga_clients.conversion_stages): which one to make primary for it (the service tracking)"),
   ]),
   mirror("ga_ad_groups", "Google ads ad groups", "Ad groups of Search, Display and other campaigns.", [
     text("name", "Name"),
@@ -258,6 +268,24 @@ const mirrorTables = [
     json("campaigns", "Campaigns", "Resource names of the campaigns it is about"),
     bool("dismissed", "Dismissed"),
     json("impact", "Impact", "Google's estimate of what it would change"),
+  ]),
+  // Which conversion actions each campaign bids on (GA7.4): its goals by category and origin, its
+  // goal config (the account's goals or its own, and a custom goal), and the custom goals.
+  mirror("ga_custom_goals", "Google ads custom goals", "Custom conversion goals: the conversion actions a campaign using one bids on, primary or not.", [
+    text("name", "Name"),
+    text("status", "Status"),
+    json("conversion_actions", "Conversion actions", "Their resource names"),
+  ]),
+  mirror("ga_campaign_goals", "Google ads campaign goals", "Each campaign's conversion goals: whether it bids on the primary actions of a category and origin.", [
+    ...parent("campaign", "ga_campaigns", "Campaign"),
+    text("category", "Category", "PURCHASE, SUBMIT_LEAD_FORM, …"),
+    text("origin", "Origin", "WEBSITE, CALL_FROM_ADS, …"),
+    bool("biddable", "Bid on", "Whether the campaign bids on this category and origin's primary actions"),
+  ]),
+  mirror("ga_goal_configs", "Google ads goal configs", "Whether each campaign uses the account's goals or its own, and its custom goal.", [
+    ...parent("campaign", "ga_campaigns", "Campaign"),
+    text("goal_config_level", "Goals", "CUSTOMER: the account's; CAMPAIGN: its own"),
+    ...parent("custom_goal", "ga_custom_goals", "Custom goal"),
   ]),
 ];
 
@@ -510,6 +538,7 @@ const tables = [
       micros("target_cpa_micros", "Target cost per conversion", "What a conversion (a sale, a lead) should cost at most"),
       { name: "target_roas", type: "float", label: "Target return on ad spend", description: "Conversion value per unit spent, like 4 for 400%" },
       text("brand_terms", "Brand terms", "The client's own names and brands, one per line: searches for them are kept apart from the rest"),
+      text("conversion_stages", "Conversion stages", "For a client whose sales go through stages (lead, qualified, opportunity, won): the conversion action of each, one name a line, first stage first. The module suggests which to bid on"),
       text("notes", "Notes"),
     ],
     ...ADMIN,
@@ -575,6 +604,9 @@ const tables = [
       time("results_window_at", "Late conversions read", "When the days late conversions may still change were last read again"),
       text("results_backfill_to", "Results back to", "The earliest day whose results have been fetched (the account's day); the backfill goes on from before it"),
       text("results_problem", "Results problem", "Why its results could not be read, or what of them could not"),
+      text("tracking_problem", "Tracking problem", "Auto-tagging off, or its final URL suffix or tracking template not what Visits needs (the service tracking)"),
+      text("conversion_problem", "Conversion problem", "A conversion action Visits sends to missing, of the wrong kind or not primary (the service tracking)"),
+      time("tracking_checked_at", "Tracking checked", "When the service tracking last checked it"),
     ],
     indexes: [["client"], ["connection"]],
     ...ADMIN,
@@ -639,6 +671,28 @@ const tables = [
   },
   ...performanceTables,
   ...mediaTables,
+  {
+    name: "ga_tracking_fixes",
+    label: "Google ads tracking fixes",
+    description:
+      "Changes to an account's or campaign's tagging that a person asks for: add a row, and the service tracking checks it with Google, then sends it, logged in ga_changes. " +
+      "Only auto-tagging and the final URL suffix are ever changed: nothing is turned on or off but auto-tagging.",
+    fields: [
+      { name: "account", references: "ga_accounts", required: true, label: "Account" },
+      { name: "campaign", references: "ga_campaigns", label: "Campaign", description: "Empty for the account's own settings" },
+      { name: "asset_group", references: "ga_asset_groups", label: "Asset group", description: "A Performance Max asset group's own suffix" },
+      { name: "auto_tagging", type: "bool", required: true, default: false, label: "Turn on auto-tagging", description: "The account's: Visits needs the gclid" },
+      { name: "set_suffix", type: "bool", required: true, default: true, label: "Set the final URL suffix" },
+      text("final_url_suffix", "Final URL suffix", "Empty: Visits' (with the asset group for Performance Max), keeping any other parameters the old one had"),
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: "wanted, done, refused (by the module or Google, see the problem) or failed" },
+      text("problem", "Problem"),
+      json("sent", "Sent", "What was set"),
+      { name: "requested_by", references: "users", label: "Asked for by" },
+      time("done_at", "Done"),
+    ],
+    indexes: [["status"], ["account"]],
+    ...ADMIN,
+  },
 ];
 
 /** The columns of the conversion actions the settings keep as columns (`conversion_columns`). */

@@ -163,6 +163,15 @@ function account() {
       { recommendationSubscription: { resourceName: rn("recommendationSubscriptions", "KEYWORD"), type: "KEYWORD", status: "ENABLED", createDateTime: "2026-11-01 10:00:00" } },
       { recommendationSubscription: { resourceName: rn("recommendationSubscriptions", "TARGET_CPA_OPT_IN"), type: "TARGET_CPA_OPT_IN", status: "PAUSED" } },
     ],
+    custom_conversion_goal: [
+      { customConversionGoal: { resourceName: rn("customConversionGoals", "5"), id: "5", name: "Sales", status: "ENABLED", conversionActions: [rn("conversionActions", "81")] } },
+    ],
+    campaign_conversion_goal: [
+      { campaignConversionGoal: { resourceName: rn("campaignConversionGoals", "21~PURCHASE~WEBSITE"), campaign: C1, category: "PURCHASE", origin: "WEBSITE", biddable: true } },
+    ],
+    conversion_goal_campaign_config: [
+      { conversionGoalCampaignConfig: { resourceName: rn("conversionGoalCampaignConfigs", "21"), campaign: C1, goalConfigLevel: "CAMPAIGN", customConversionGoal: rn("customConversionGoals", "5") } },
+    ],
     change_status: [],
     change_event: [
       {
@@ -268,6 +277,15 @@ test("a first read fills every table, links each row to its parents and says why
   assert.equal(a.mirror_problem, null);
   assert.equal(a.mirror_job, null);
   assert.deepEqual(a.auto_applied_recommendations, [{ type: "KEYWORD", status: "ENABLED", since: "2026-11-01 10:00:00" }]);
+
+  // Which actions a campaign bids on (GA7.4): its goals and its custom goal, linked.
+  const goalCampaign = row(db, "ga_campaigns", C1);
+  const goal = row(db, "ga_campaign_goals", rn("campaignConversionGoals", "21~PURCHASE~WEBSITE"));
+  assert.deepEqual([goal.campaign, goal.category, goal.origin, goal.biddable], [goalCampaign.id, "PURCHASE", "WEBSITE", true]);
+  const custom = row(db, "ga_custom_goals", rn("customConversionGoals", "5"));
+  assert.deepEqual([custom.name, custom.status, custom.conversion_actions], ["Sales", "ENABLED", [rn("conversionActions", "81")]]);
+  const config = row(db, "ga_goal_configs", rn("conversionGoalCampaignConfigs", "21"));
+  assert.deepEqual([config.campaign, config.goal_config_level, config.custom_goal], [goalCampaign.id, "CAMPAIGN", custom.id]);
 
   const budget = row(db, "ga_budgets", B1);
   assert.deepEqual([budget.amount_micros, budget.currency, budget.campaigns, budget.shared], [20000000, "GBP", 2, false]);

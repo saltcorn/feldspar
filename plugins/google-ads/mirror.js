@@ -1,7 +1,7 @@
 // **The mirror** (TODO-google-ads GA4): what each Google Ads account with a client has — campaigns,
 // budgets, portfolio bidding strategies, ad groups, ads, asset groups, assets and where they are
-// used, keywords, negatives and shared lists, conversion actions, labels and Google's
-// recommendations — kept in the module's tables by the service `sync`, so that reports, rules and
+// used, keywords, negatives and shared lists, conversion actions and each campaign's conversion goals,
+// labels and Google's recommendations — kept in the module's tables by the service `sync`, so that reports, rules and
 // the portal read tables rather than Google, and what Google no longer has is still there.
 //
 // Per account, the service does one of two reads, in turns (`sync.js`):
@@ -447,6 +447,30 @@ const KINDS = {
       return { type: str(c.type), campaigns: list(c.campaigns), dismissed: c.dismissed === true, impact: c.impact || null };
     },
   },
+  // Which conversion actions each campaign bids on (GA7.4). Not in Google's change list: read daily.
+  custom_conversion_goal: {
+    table: "ga_custom_goals",
+    soft: true,
+    columns: (r) => {
+      const c = r.custom_conversion_goal;
+      return { google_id: str(c.id), name: str(c.name), status: str(c.status), conversion_actions: list(c.conversion_actions) };
+    },
+  },
+  campaign_conversion_goal: {
+    table: "ga_campaign_goals",
+    soft: true,
+    parents: { campaign: (r) => r.campaign_conversion_goal.campaign },
+    columns: (r) => {
+      const c = r.campaign_conversion_goal;
+      return { category: str(c.category), origin: str(c.origin), biddable: c.biddable === true };
+    },
+  },
+  conversion_goal_campaign_config: {
+    table: "ga_goal_configs",
+    soft: true,
+    parents: { campaign: (r) => r.conversion_goal_campaign_config.campaign, custom_goal: (r) => r.conversion_goal_campaign_config.custom_conversion_goal },
+    columns: (r) => ({ goal_config_level: str(r.conversion_goal_campaign_config.goal_config_level) }),
+  },
   recommendation_subscription: {
     // Written to the account's row: which recommendations Google applies by itself (decision 13).
     account: true,
@@ -468,6 +492,7 @@ const PARENT_TABLE = {
   ad: "ga_ads",
   asset: "ga_assets",
   shared_set: "ga_shared_sets",
+  custom_goal: "ga_custom_goals",
 };
 
 /** The order of a whole read: parents before their children. */
@@ -493,6 +518,9 @@ const ORDER = [
   "ad_group_ad_asset_view",
   "recommendation",
   "recommendation_subscription",
+  "custom_conversion_goal",
+  "campaign_conversion_goal",
+  "conversion_goal_campaign_config",
 ];
 
 for (const [name, kind] of Object.entries(KINDS)) {

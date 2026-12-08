@@ -9,7 +9,8 @@ for the Google Ads API, **connections** to Google, the **Google Ads accounts** t
 agency's **clients**, **alerts** when credentials or accounts need a person, and a **mirror** of
 each client account's campaigns, ads, keywords and assets, with Google's history of changes made
 outside the module, **results by day**: what each ad, campaign, keyword and search term cost
-and did, and a **media library** of pictures, logos and YouTube videos (below). What it will do next, in order: build Search, Display, Performance Max and Demand Gen campaigns
+and did, a **media library** of pictures, logos and YouTube videos, and **tracking**: whether each
+account is tagged for Visits and what each campaign bids on (below). What it will do next, in order: build Search, Display, Performance Max and Demand Gen campaigns
 as drafts a person approves before anything is spent, raise more alerts, put spend beside results,
 and give each client a portal of their own.
 
@@ -70,6 +71,7 @@ a refresh token also ends after six months unused, or when its person leaves.
 | Manager account's customer id | — | the agency's manager account, like `123-456-7890`, through which the clients' accounts are reached (sent as `login-customer-id`). Empty when the service account was added to each client's account directly |
 | Roles that may approve spending | — | role ids, with commas between, whose users may approve a launch and turn it on, besides admins. Empty: admins only |
 | Conversion actions kept as columns | — | one per line, a column name and a conversion action's name in Google Ads, like `purchase = Purchase (Visits)`. Each gets two columns in `ga_insights`, `conv_purchase` and `conv_purchase_value`. Name the actions Visits sends conversions to. At most 10 |
+| Conversion actions Visits sends to | — | one action name per line. The service `tracking` checks that each is at every client account, an import of conversions from clicks, and primary. Empty: the actions kept as columns |
 | Days read again for late conversions | `30` | 1 to 90: the last days whose results are read again daily (below). Make it the longest conversion window of the accounts' actions |
 | Months of results to fetch for a new account | `13` | 0 to 37: how far back a newly connected account's results by day are fetched |
 | OAuth client id | — | only for an agency whose organisation forbids service account keys, which signs in as a person instead |
@@ -142,6 +144,7 @@ connection.
 | `ga_shared_sets`, `ga_shared_set_campaigns` | Shared lists (negative keyword lists and others) and the campaigns using them |
 | `ga_assets`, `ga_asset_links` | Assets (text, pictures, YouTube videos, sitelinks, callouts, snippets) and where each is used: the account, a campaign, an ad group, an asset group or an ad, with an ad's performance label |
 | `ga_conversion_actions`, `ga_labels` | Conversion actions (whether each is primary, its windows) and labels |
+| `ga_campaign_goals`, `ga_goal_configs`, `ga_custom_goals` | Which conversion actions each campaign bids on: its goals by category and origin, whether it uses the account's goals or its own, and its custom goal |
 | `ga_recommendations` | Google's recommendations. Shown, never applied |
 | `ga_changes` | Changes Google's history shows that the module did not make, with who made them as Google says |
 
@@ -273,6 +276,72 @@ length), written as `sending` before it is sent, then `done` with what Google ma
 Google's errors, or `unknown` when no answer came and it may have been made. The changes made outside
 the module (`origin` `outside`) are in the same table.
 
+## Tracking and conversion actions
+
+Visits counts an ad's visits and sends its conversions back to Google (through its Data Manager
+destination; this module never sends a conversion). For that, every ad must be tagged, and every
+campaign that bids on conversions must bid on actions that receive them. **The service `tracking`**
+checks each account the mirror reads, daily and after each whole read, with two searches: when each
+conversion action last received a conversion, and each campaign's conversions by action in the last
+30 days.
+
+**Tagging.**
+
+- **Auto-tagging** must be on: Visits sends conversions by the `gclid` Google adds to each click.
+- **Every campaign needs the final URL suffix** Visits reads. It can be the campaign's own, or else the account's:
+
+  ```
+  utm_source=google&utm_medium=cpc&utm_id={campaignid}&utm_content={creative}&utm_term={adgroupid}
+  ```
+
+  These give the campaign, the ad and the ad group.
+- **A Performance Max campaign** has no ads or ad groups. Google fills `{campaignid}` and
+  `{assetgroupid}` there, but not `{creative}` or `{adgroupid}`. So its suffix needs
+  `&assetgroup={assetgroupid}` added, which needs no custom parameter.
+- **In Visits:** add `assetgroup` to the setting *URL parameters to keep*. The marketing link then
+  reports results by asset group in `mk_param_results`.
+- **Ads and asset groups with a suffix of their own** replace the campaign's, so they are checked too.
+- **A tracking template** must contain `{lpurl}`, and must not set `utm_` parameters of its own.
+
+**Conversions.** Each campaign gets a sentence in `conversions_note`, such as `Bids on "purchase"
+(last received 2 days ago, 12 in the last 30 days).`
+
+- **What a campaign bids on** (`bids_on`): the account's enabled primary actions, in each category
+  and origin its goals bid on, plus the actions of its custom goal, primary or not.
+- **It is a problem** (`conversion_problem`) when a campaign bids on conversions but has no action
+  to bid on, or when an action it bids on received nothing for 7 days.
+- **The actions Visits sends to** (the setting *Conversion actions Visits sends to*; empty means the
+  actions kept as columns) must be at the account, of the kind Visits can send to (an import of
+  conversions from clicks, `UPLOAD_CLICKS`), and primary. Anything else is written in the account's
+  `conversion_problem`.
+
+**Stages.** Some clients' sales go through stages, such as lead, qualified, opportunity and won. Give
+such a client the conversion action of each stage in `ga_clients.conversion_stages`, one per line,
+first stage first.
+
+- Each of the client's campaigns is then told, in `stage_suggestion`, the furthest stage with 30
+  conversions or more in the last 30 days, the number Google asks for so that its bidding can learn.
+- When no stage has 30, it suggests the stage with the most.
+- Making the stage primary is a person's job, in Google Ads.
+
+**Alerts.** What is wrong is on the rows: `tracking_problem` and `conversion_problem` on
+`ga_accounts` and `ga_campaigns`. Each account also gets one alert for tagging (`tracking`) and one
+for conversions (`conversions`). The alerts name enabled campaigns only; a paused campaign's problems
+are on its row.
+
+**Fixes.** To have the module turn on auto-tagging or set a suffix, add a row to `ga_tracking_fixes`:
+
+- **What it changes:** the account, a campaign, or a Performance Max asset group.
+- **The suffix:** leave it empty for Visits' own (with the asset group for Performance Max). Any
+  other parameters the old suffix had are kept after it.
+- **How it is sent:** the module checks it, then Google checks it (`validateOnly`), and then it is
+  sent and logged in `ga_changes`, with who asked.
+- **What it never touches:** only auto-tagging and the final URL suffix are changed. Nothing is
+  turned on or off, and templates are a person's to change in Google Ads.
+
+Campaigns the module makes itself (launches, later) carry the suffix from the start. A launch
+without it cannot be saved.
+
 ## How it talks to Google
 
 `gads.js` is the module's one client for the Google Ads API, over REST (`googleads.googleapis.com/v26/…`).
@@ -350,8 +419,10 @@ with `validateOnly`, which makes nothing. It also mirrors the account as the ser
 whole and then its changes, into a database in memory, and prints how many rows each table got,
 and then reads its results of the last 7 days as the service `insights` does, with the account's
 first conversion action as a column. Last, it makes a plain landscape PNG, checks it as the media
-library does, and checks its upload as an image asset with `validateOnly`. Whoever holds the key runs it on their own machine; what it
-prints holds no secret:
+library does, and checks its upload as an image asset with `validateOnly`. Then it checks the
+account's tagging and conversion actions as the service `tracking` does. It also checks, with
+`validateOnly`, the fix that would turn on auto-tagging and set Visits' suffix on the account.
+Whoever holds the key runs it on their own machine; what it prints holds no secret:
 
 ```
 node scripts/hand-check.mjs <service-account-key.json> <customer id> [manager's customer id]

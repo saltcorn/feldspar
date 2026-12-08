@@ -2,6 +2,76 @@
 
 Changes in reverse chronological order.
 
+## Google ads, tracking and conversion actions (TODO-google-ads GA7)
+
+On the `google-ads` branch only; no core change. A fifth service, `tracking`, checks that each
+client account is tagged for Visits and what each campaign bids on, and sets auto-tagging or a suffix
+when a person asks.
+
+- **Checked against Google's documentation on 8 December 2026:**
+  - **Performance Max's ValueTrack page:** Google fills `{campaignid}` and `{assetgroupid}`, but not
+    `{creative}` or `{adgroupid}`. So the asset group goes in the suffix as
+    `assetgroup={assetgroupid}`, with no custom parameter (GA7.3). The Visits tutorial already says so.
+  - **The campaign goals page:** a campaign bids on the primary actions of each category and origin
+    its `campaign_conversion_goal` rows bid on. It also bids on its custom goal's actions, primary
+    or not.
+- **The mirror** reads three more kinds daily, each into a new mirror table:
+  - `campaign_conversion_goal` into `ga_campaign_goals`;
+  - `conversion_goal_campaign_config` into `ga_goal_configs`;
+  - `custom_conversion_goal` into `ga_custom_goals`.
+
+  Each is soft: if Google refuses it, that is noted and the rest is read. The fields fixture gains
+  their fields (`scripts/fields-from-discovery.mjs`, the same revision).
+- **Tables.** All changes are add-only: the three mirror tables, and `ga_tracking_fixes`. Nullable
+  columns are added to:
+  - `ga_accounts`: `tracking_problem`, `conversion_problem`, `tracking_checked_at`;
+  - `ga_campaigns`: `tracking_problem`, `bids_on`, `conversions_30d`, `conversions_note`,
+    `conversion_problem`, `stage_suggestion`;
+  - `ga_conversion_actions`: `last_conversion_date`, `last_received_at`;
+  - `ga_clients`: `conversion_stages`.
+
+  A new setting, *Conversion actions Visits sends to*, names those actions. When it is empty, the
+  actions kept as columns are used.
+- **Tagging (GA7.1), in `tracking.js`.** It reports:
+  - auto-tagging off;
+  - a final URL suffix missing, or not WA7.3's (checking the campaign's own, or else the account's);
+  - a Performance Max suffix without `assetgroup={assetgroupid}`;
+  - an ad's or asset group's own suffix that is wrong;
+  - a tracking template without `{lpurl}`, or with `utm_` parameters of its own.
+- **Launches and fixes (GA7.2).**
+  - `launchProblems` is ready for GA8, so that a launch without the suffix cannot be saved.
+  - A row of `ga_tracking_fixes` turns on auto-tagging, or sets the suffix of an account, a campaign
+    or an asset group. Left empty, the suffix is Visits' own, keeping the old suffix's other
+    parameters.
+  - Each fix is checked by the module, then by Google (`validateOnly`), then sent through the change
+    log with who asked.
+  - Its update names only `auto_tagging_enabled` and `final_url_suffix`.
+- **Conversion actions (GA7.4).**
+  - Each campaign gets what it bids on and a sentence: when each action last received a conversion,
+    and how many it had in the last 30 days.
+  - Bidding on conversions with no action to bid on is a problem, and so is an action that received
+    nothing for 7 days.
+  - Visits' actions are checked: whether each is missing, not `UPLOAD_CLICKS`, or not primary.
+  - It costs two searches an account a day.
+- **Stages (GA7.5).** For a client with `conversion_stages`, each campaign is told the furthest
+  stage with 30 conversions in 30 days, which is Google's guidance for Target CPA. When none has 30,
+  the stage with the most.
+- **Alerts.** Each account gets one `tracking` alert and one `conversions` alert, which name only
+  enabled campaigns. Every problem is also on its row.
+- **Tests (GA7.6).**
+  - `test/tracking.test.mjs` has 8 tests: each tagging problem; a launch without the suffix; what a
+    campaign bids on; an action that is not primary or received nothing; the stages; the service's
+    rows, alerts and schedule; and fixes refused by the module, refused by Google's check, and sent
+    and logged; and that the service's searches name only fields of v26.
+  - The mirror test reads the goals.
+  - 84 of 84 module tests pass, and `bundled_catalog` passes 18 of 18.
+  - `scripts/hand-check.mjs` adds the tracking check and the account fix, checked with
+    `validateOnly`. Run against the real account on 8 December 2026:
+    - Google took every new search, and the fix checked with `validateOnly`. Nothing was changed.
+    - Google gives "never received" as the epoch on the account's clock, which is now read as never
+      (tested).
+    - The run costs 46 operations.
+
 ## Google ads, the media library (TODO-google-ads GA6)
 
 On the `google-ads` branch only; no core change. A fourth service, `media`, keeps pictures, logos
