@@ -1191,6 +1191,7 @@ name = "claude-haiku-4-5"
 | `--secure-cookies` | set the `Secure` attribute on session/CSRF cookies (use behind HTTPS) | off |
 | `--base-domain <domain>` | domain that applications are served under: an app with subdomain `blog` is served at `blog.<domain>` | `localhost` if bound to loopback without TLS, else none (app routing off) |
 | `--extra-base-domain <domain>` | a further domain the same applications answer under (repeatable): `blog.<domain>` is the app `blog` too | none |
+| `--insecure-tls-host <host>` | outbound HTTPS to this host skips TLS certificate verification (repeatable; `insecure_tls_hosts` in `feldspar.toml`): a host name, `*.domain`, an address or a network such as `10.0.0.0/8`. For internal systems with self-signed or expired certificates; applies to `fetch()` in code, the `fetch` action and agents' HTTP tool | none (every certificate verified) |
 | `--code-workers <n>` | V8 isolates serving `run_js_code` trigger bodies | `2` |
 | `--code-max-inflight <n>` | runs each of those isolates keeps resident at once | `256` |
 | `--python <auto\|off>` | whether this process starts its Python interpreter (never in a binary built without the `python` feature) | `auto` |

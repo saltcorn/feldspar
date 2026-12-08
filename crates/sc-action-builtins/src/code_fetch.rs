@@ -57,9 +57,12 @@ const METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OP
 ///
 /// Cheap: the client is cloned from the action's, so the connection pool and the
 /// TLS configuration are shared and a body's first request pays for no
-/// handshake the server has already made.
+/// handshake the server has already made. A host the operator listed in
+/// `insecure_tls_hosts` is reached without verifying its certificate
+/// ([`sc_net::Outbound`], issue #82): a setting of the server, not an option of
+/// `fetch()`, so nothing a body or its input says can turn verification off.
 pub(crate) struct CodeFetchHost {
-    client: reqwest::Client,
+    client: sc_net::Outbound,
     /// The trigger this body belongs to, so a failure names it the way every
     /// other failure of a firing does.
     trigger: String,
@@ -70,7 +73,7 @@ pub(crate) struct CodeFetchHost {
 }
 
 impl CodeFetchHost {
-    pub(crate) fn new(client: reqwest::Client, trigger: impl Into<String>) -> CodeFetchHost {
+    pub(crate) fn new(client: sc_net::Outbound, trigger: impl Into<String>) -> CodeFetchHost {
         CodeFetchHost {
             client,
             trigger: trigger.into(),
@@ -116,7 +119,7 @@ impl FetchHost for CodeFetchHost {
 
         let mut send = self
             .client
-            .request(method.clone(), url.clone())
+            .request(method.clone(), url.clone())?
             .timeout(timeout)
             .headers(headers);
         if let Some(body) = parse_body(&request)? {
@@ -204,7 +207,7 @@ impl CodeFetchHost {
              time limit)"
                 .to_owned()
         } else {
-            e.to_string()
+            format!("failed: {}", sc_net::transport_failure(url, e))
         };
         Error::invalid(format!("trigger `{}`: {method} {url} {what}", self.trigger))
     }

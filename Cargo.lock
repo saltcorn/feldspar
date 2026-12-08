@@ -9977,9 +9977,12 @@ dependencies = [
 name = "sc-net"
 version = "0.1.11-dev"
 dependencies = [
+ "rcgen",
  "reqwest",
+ "rustls",
  "sc-error",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

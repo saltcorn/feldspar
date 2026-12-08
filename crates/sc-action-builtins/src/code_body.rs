@@ -263,7 +263,7 @@ impl<'a> Hosts<'a> {
     pub fn new(
         ctx: &'a ActionContext<'a>,
         evaluator: Option<&Arc<dyn JsEvaluator>>,
-        client: reqwest::Client,
+        client: sc_net::Outbound,
     ) -> Hosts<'a> {
         // Whose authority a handle the body neither narrowed nor widened
         // carries. A trigger is server-side configuration and acts as the
@@ -424,7 +424,7 @@ impl<'a> Hosts<'a> {
 /// handshake every time a trigger runs. Holding one of these is how a caller
 /// gets that without naming `reqwest` itself.
 pub struct CodeSurfaces {
-    client: reqwest::Client,
+    client: sc_net::Outbound,
 }
 
 impl CodeSurfaces {

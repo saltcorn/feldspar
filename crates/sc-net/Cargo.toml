@@ -26,6 +26,12 @@ test-listener = []
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
+# `tests/tls_exceptions.rs`: a self-signed HTTPS server on loopback, so the
+# certificate exceptions are tested against a real handshake. All three are
+# already in the tree (`rustls` pinned, `tokio-rustls` via `reqwest`).
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 
 [lints]
 workspace = true

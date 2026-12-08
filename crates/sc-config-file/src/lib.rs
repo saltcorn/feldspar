@@ -48,6 +48,9 @@
 //! https_port = 8443                # only when TLS is not on 443
 //! public_https_port = 443          # only when browsers reach HTTPS on another
 //!                                  # port than https_port (a port forward)
+//! insecure_tls_hosts = ["*.intra.example.com", "10.0.0.0/8"]
+//!                                  # outbound HTTPS to these hosts skips the
+//!                                  # certificate check (fetch, agents)
 //! max_upload_bytes = "50G"         # --max-upload-bytes; default 256M
 //! secure_cookies = true
 //! ssl_mode = "letsencrypt"         # pins the TLS settings; the admin UI shows
@@ -228,6 +231,16 @@ pub struct Environment {
     /// `--public-https-port`. It is what the public URLs carry, and it says
     /// the deployment is reached over HTTPS.
     pub public_https_port: Option<u16>,
+    /// Hosts an outbound request reaches **without verifying their TLS
+    /// certificate** — `--insecure-tls-host`, once per entry: an internal
+    /// system with a self-signed or expired certificate that a code body's
+    /// `fetch()`, the `fetch` action or an agent's HTTP tool must still reach
+    /// (issue #82). A host name, a `*.` wildcard, an address or a network;
+    /// see `sc_net::TlsExceptions`. Kept here, with the operator, rather than
+    /// in the database, so neither an application nor a backup restored into
+    /// another deployment can turn verification off.
+    #[serde(default)]
+    pub insecure_tls_hosts: Vec<String>,
     /// The TLS settings, pinned on this host — `ssl_mode`, `acme_contact_email`,
     /// `acme_directory_url`, `redirect_http_to_https` and `ssl_extra_domains`,
     /// the `_fd_config` keys of the same names (design §13.5). This first one is
@@ -973,6 +986,25 @@ test_template = "saltcorn_template"
         let file = parse("[environments.production]\ndatabase = \"a\"\n").expect("parse");
         assert_eq!(file.environments["production"].public_https_port, None);
         assert!(parse("[environments.production]\npublic_https_port = 70000\n").is_err());
+    }
+
+    #[test]
+    fn an_environment_may_list_insecure_tls_hosts() {
+        let file = parse(
+            "[environments.production]\ndatabase = \"a\"\n\
+             insecure_tls_hosts = [\"*.camdata.de\", \"10.0.0.0/8\"]\n",
+        )
+        .expect("parse");
+        assert_eq!(
+            file.environments["production"].insecure_tls_hosts,
+            ["*.camdata.de", "10.0.0.0/8"]
+        );
+        let file = parse("[environments.production]\ndatabase = \"a\"\n").expect("parse");
+        assert!(
+            file.environments["production"]
+                .insecure_tls_hosts
+                .is_empty()
+        );
     }
 
     #[test]

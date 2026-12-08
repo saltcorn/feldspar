@@ -2,6 +2,41 @@
 
 Changes in reverse chronological order.
 
+## Outbound HTTPS without certificate checks for listed internal hosts (issue #82)
+
+Reported from the hub: 7 of 37 Check-MK systems (internal firewalls `fw-*.camdata.de:8081`, expired
+certificates) could not be reached from a code body's `fetch()`. The error was only `error sending
+request for url (…)`, and there was no way to skip the check. Saltcorn 1 reached the same hosts with
+`rejectUnauthorized: false`.
+
+New host setting `insecure_tls_hosts` in a `feldspar.toml` environment, or `serve
+--insecure-tls-host H` (repeatable). It lists the hosts for which outbound HTTPS skips TLS
+certificate verification. An entry is a host name (`fw-bca.camdata.de`), a wildcard
+(`*.camdata.de`: every name under it, not the apex), an address (`10.1.2.3`) or a network
+(`10.0.0.0/8`). Addresses and networks match only a URL that names an address; a name is not
+resolved for this. A bare `*`, a port, a scheme or a path is refused when the server starts. The
+list belongs to the operator: it is not an option of `fetch()`, not stored in the database, and
+nothing a body, a row or a model writes can change it. `serve` logs the list when it is not empty.
+With no list, nothing changes.
+
+It applies to `fetch()` in JS and Python code bodies, the `fetch` action (except a URL whose host
+comes from data, which still goes through the public-only client), and an agent's HTTP tool when its
+policy opens the private network. `sc_net::Outbound` is the client pair behind these: the verifying
+client as before, and a client that skips verification, built on first use and chosen only for a
+URL on the list. A redirect that the unverified client follows must also be on the list, or the
+request fails. The existing SSRF guards are unchanged.
+
+When a certificate is refused, the error now says so, with the verifier's reason, and names the
+setting (`the TLS certificate of fw-bca.camdata.de was not accepted (invalid peer certificate:
+Expired) …`). Other transport errors now give their whole chain of causes instead of only `error
+sending request`.
+
+Tests: `crates/sc-net/tests/tls_exceptions.rs` (a self-signed HTTPS server on loopback: a listed
+address gets the endpoint's 401, an unlisted one fails with the certificate message, a redirect off
+the list is refused, and the process-wide list is read at each request); unit tests for entry
+matching and parsing in `sc_net::tls_exceptions`; `insecure_tls_hosts_are_collected_and_checked_as_parsed`
+(sc-server config); `an_environment_may_list_insecure_tls_hosts` (sc-config-file).
+
 ## Public HTTPS port for links behind a port forward
 
 Reported from an instance that serves TLS itself on 8443 behind a firewall forwarding 443 to it:

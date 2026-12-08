@@ -29,6 +29,10 @@
 //!   fails the request instead of holding it. `reqwest::Client::new` and
 //!   `builder` are disallowed elsewhere (`clippy.toml`).
 //!
+//! - [`TlsExceptions`] and [`Outbound`]: the hosts the operator listed in
+//!   `insecure_tls_hosts`, whose certificate is not verified, and the client
+//!   pair that skips verification for them and for nothing else (issue #82).
+//!
 //! What may be reached *besides* the public internet — an agent's allow-list,
 //! an MCP server or agent whose definition opens the private network — is the
 //! caller's policy and stays with the caller; this crate only answers "public
@@ -38,6 +42,13 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
+
+mod tls_exceptions;
+
+pub use tls_exceptions::{
+    Outbound, SETTING as TLS_EXCEPTIONS_SETTING, TlsExceptions, certificate_hint,
+    certificate_refused, set_tls_exceptions, tls_exceptions, transport_failure,
+};
 
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};

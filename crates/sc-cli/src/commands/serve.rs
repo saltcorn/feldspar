@@ -71,6 +71,16 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
     // same order of authority the database settings follow, expressed as
     // argument order rather than as a second merge to keep in step.
     let mut config = ServerConfig::from_args(serving_defaults(&db).iter().chain(&server_args))?;
+    // The hosts outbound HTTPS does not verify (issue #82), installed before
+    // anything that could send a request is built, and said out loud: an
+    // operator should see in the log which certificates go unchecked.
+    let insecure_tls = sc_net::TlsExceptions::parse(&config.insecure_tls_hosts)?;
+    if !insecure_tls.is_empty() {
+        eprintln!(
+            "feldspar: TLS certificates are NOT verified for outbound requests to: {insecure_tls}"
+        );
+    }
+    sc_net::set_tls_exceptions(insecure_tls);
     // When the binary was built with the admin bundle (the default — see
     // `build.rs`) and no explicit `--static-dir` was given, serve that bundle.
     if config.static_dir.is_none() {
@@ -602,6 +612,10 @@ pub(crate) fn serving_defaults(db: &DbConfig) -> Vec<String> {
     if let Some(port) = serving.public_https_port() {
         flags.push("--public-https-port".to_owned());
         flags.push(port.to_string());
+    }
+    for host in serving.insecure_tls_hosts() {
+        flags.push("--insecure-tls-host".to_owned());
+        flags.push(host.to_owned());
     }
     if let Some(browser) = serving.browser() {
         flags.push("--browser".to_owned());
