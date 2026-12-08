@@ -392,7 +392,6 @@ describe("the sidebar and the Tools screen", () => {
       "Views",
       "Pages",
       "Library",
-      "Checklists",
       "Application settings",
     ]);
   });
@@ -410,15 +409,17 @@ describe("the sidebar and the Tools screen", () => {
       "Build",
       "Build Android APK",
       "Coding agent",
+      "Checklists",
     ]);
     // However many targets: the sidebar does not grow.
-    expect(sidebarLinks(react.id, all)).toHaveLength(3);
+    expect(sidebarLinks(react.id, all)).toHaveLength(2);
   });
 
-  it("lights up Tools on the screen and on a module's screen, which is one of its tools", () => {
+  it("lights up Tools on the screen and on the screens its tools open here", () => {
     const tools = sidebarLinks(react.id, appNavLinks(react, null, admin))[0];
     expect(linkActive(tools, "/applications/a1/tools")).toBe(true);
     expect(linkActive(tools, "/applications/a1/m/app-constructor/plan")).toBe(true);
+    expect(linkActive(tools, "/applications/a1/checklists")).toBe(true);
     expect(linkActive(tools, "/applications/a1/views")).toBe(false);
   });
 });

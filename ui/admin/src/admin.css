@@ -88,6 +88,19 @@ div.navbar-brand>a>div {
   text-decoration: none;
 }
 
+/* The sidebar's section titles (Data, Automation, …): smaller, as written
+   rather than in capitals, with more room between the sections. Tabler's own
+   selectors, which set these on the nav list, so these come later and win. */
+.navbar-vertical.navbar-expand-lg .navbar-nav {
+  --tblr-sidebar-section-title-font-size: 0.8125rem;
+  --tblr-sidebar-section-title-margin-top: 1.5rem;
+}
+
+.navbar-vertical.navbar-expand-lg .navbar-nav .nav-section-title {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
 div.navbar-brand>a>div>div>div.saltcorn-label {
   font-size: 12px;
   font-weight: 200;

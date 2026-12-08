@@ -2197,7 +2197,7 @@
   "A new chat with the agent that builds this application.": "与构建此应用的代理开始新对话。",
   "Rewrite this application's generated client, hooks and schema from its current definition, then build it": "根据当前定义重写此应用生成的客户端、钩子和模式，然后构建它",
   "A screen a module adds for this application.": "模块为此应用添加的页面。",
-  "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "您可以对此应用执行的操作：打开它、编辑其代码、构建它，以及模块为它添加的页面。",
+  "What you can do with this application: open it, edit its code, build and check it, and the screens modules add for it.": "您可以对此应用执行的操作：打开它、编辑其代码、构建并检查它，以及模块为它添加的页面。",
   "Search application settings": "搜索应用设置",
   "Other tabs": "其他标签页",
   "File store settings": "文件存储设置",
@@ -2205,5 +2205,6 @@
   "Could not run {op}.": "无法运行 {op}。",
   "This store has no source control.": "此存储没有源代码管理。",
   "Could not load the file store.": "无法加载文件存储。",
-  "That file store no longer exists.": "该文件存储已不存在。"
+  "That file store no longer exists.": "该文件存储已不存在。",
+  "Steps that check the application works, run by hand or after each build.": "检查应用是否正常运行的步骤，可手动运行，也可在每次构建后运行。"
 }

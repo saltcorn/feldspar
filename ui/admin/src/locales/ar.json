@@ -2327,7 +2327,7 @@
   "A new chat with the agent that builds this application.": "محادثة جديدة مع الوكيل الذي يبني هذا التطبيق.",
   "Rewrite this application's generated client, hooks and schema from its current definition, then build it": "إعادة كتابة العميل والخطافات والمخطط المُولَّدة لهذا التطبيق من تعريفه الحالي، ثم بناؤه",
   "A screen a module adds for this application.": "شاشة تضيفها وحدة لهذا التطبيق.",
-  "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "ما يمكنك فعله بهذا التطبيق: فتحه، وتحرير شيفرته، وبناؤه، والشاشات التي تضيفها الوحدات له.",
+  "What you can do with this application: open it, edit its code, build and check it, and the screens modules add for it.": "ما يمكنك فعله بهذا التطبيق: فتحه، وتحرير شيفرته، وبناؤه وفحصه، والشاشات التي تضيفها الوحدات له.",
   "Search application settings": "البحث في إعدادات التطبيق",
   "Other tabs": "علامات تبويب أخرى",
   "File store settings": "إعدادات مخزن الملفات",
@@ -2335,5 +2335,6 @@
   "Could not run {op}.": "تعذّر تشغيل {op}.",
   "This store has no source control.": "لا يحتوي هذا المخزن على إدارة الإصدارات.",
   "Could not load the file store.": "تعذّر تحميل مخزن الملفات.",
-  "That file store no longer exists.": "لم يعد مخزن الملفات هذا موجودًا."
+  "That file store no longer exists.": "لم يعد مخزن الملفات هذا موجودًا.",
+  "Steps that check the application works, run by hand or after each build.": "خطوات تتحقق من أن التطبيق يعمل، تُشغَّل يدويًا أو بعد كل بناء."
 }

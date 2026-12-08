@@ -217,8 +217,8 @@ export function appNavLinks(
 }
 
 /** The links that *do* something with an application, or open something
- * beside it — open it, edit its code, start its coding agent, build it, a
- * module's screen for it — rather than being one of its parts. They are on its
+ * beside it — open it, edit its code, start its coding agent, build it, check
+ * it, a module's screen for it — rather than being one of its parts. They are on its
  * Tools screen (`screens/ApplicationTools.tsx`), not in the sidebar, which
  * would grow with every target and every module's screen. */
 export const TOOL_LINK_IDS: ReadonlySet<AppNavLink["id"]> = new Set<AppNavLink["id"]>([
@@ -229,6 +229,7 @@ export const TOOL_LINK_IDS: ReadonlySet<AppNavLink["id"]> = new Set<AppNavLink["
   "chat",
   "build",
   "target",
+  "checklists",
 ]);
 
 /** The links on an application's Tools screen, out of {@link appNavLinks}. */
@@ -237,12 +238,12 @@ export function toolLinks(links: AppNavLink[]): AppNavLink[] {
 }
 
 /** The sidebar's links for an application: its Tools screen first, then its
- * parts. Tools lights up on the screen itself and on a module's screen, which
- * is one of its tools. */
+ * parts. Tools lights up on the screen itself and on the screens its tools
+ * open here: a module's screen, and the checklists. */
 export function sidebarLinks(appId: string, links: AppNavLink[]): AppNavLink[] {
   const base = `/applications/${encodeURIComponent(appId)}`;
   return [
-    { id: "tools", label: "Tools", href: `#${base}/tools`, matches: [`${base}/tools`, `${base}/m`] },
+    { id: "tools", label: "Tools", href: `#${base}/tools`, matches: [`${base}/tools`, `${base}/m`, `${base}/checklists`] },
     ...links.filter((link) => !TOOL_LINK_IDS.has(link.id)),
   ];
 }

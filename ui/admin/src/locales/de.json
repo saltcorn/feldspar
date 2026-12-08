@@ -2223,7 +2223,7 @@
   "A new chat with the agent that builds this application.": "Ein neuer Chat mit dem Agenten, der diese Anwendung baut.",
   "Rewrite this application's generated client, hooks and schema from its current definition, then build it": "Den generierten Client, die Hooks und das Schema dieser Anwendung aus ihrer aktuellen Definition neu schreiben und sie dann bauen",
   "A screen a module adds for this application.": "Eine Seite, die ein Modul für diese Anwendung hinzufügt.",
-  "What you can do with this application: open it, edit its code, build it, and the screens modules add for it.": "Was Sie mit dieser Anwendung tun können: sie öffnen, ihren Code bearbeiten, sie bauen, und die Seiten, die Module für sie hinzufügen.",
+  "What you can do with this application: open it, edit its code, build and check it, and the screens modules add for it.": "Was Sie mit dieser Anwendung tun können: sie öffnen, ihren Code bearbeiten, sie bauen und prüfen, und die Seiten, die Module für sie hinzufügen.",
   "Search application settings": "Anwendungseinstellungen durchsuchen",
   "Other tabs": "Andere Tabs",
   "File store settings": "Dateispeicher-Einstellungen",
@@ -2231,5 +2231,6 @@
   "Could not run {op}.": "{op} konnte nicht ausgeführt werden.",
   "This store has no source control.": "Dieser Speicher hat keine Versionsverwaltung.",
   "Could not load the file store.": "Der Dateispeicher konnte nicht geladen werden.",
-  "That file store no longer exists.": "Dieser Dateispeicher existiert nicht mehr."
+  "That file store no longer exists.": "Dieser Dateispeicher existiert nicht mehr.",
+  "Steps that check the application works, run by hand or after each build.": "Schritte, die prüfen, ob die Anwendung funktioniert, von Hand oder nach jedem Build ausgeführt."
 }

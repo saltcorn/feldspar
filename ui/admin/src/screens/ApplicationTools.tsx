@@ -1,6 +1,7 @@
 // An application's Tools: everything one can *do* with it, or open beside it,
 // rather than one of its parts — open it, edit its code, start its coding
-// agent, build it and each of its targets, and the screens modules add for it.
+// agent, build it and each of its targets, check it, and the screens modules
+// add for it.
 //
 // These used to be sidebar links, which grew with every build target and every
 // module's screen; the sidebar now has one link here (`sidebarLinks` in
@@ -39,6 +40,7 @@ type AgentItem = ListAgentsResponse[number];
 const GROUPS: { title: (t: Translate) => string; ids: AppNavLink["id"][] }[] = [
   { title: (t) => t("Open and edit"), ids: ["app-link", "edit-code", "claude", "chat"] },
   { title: (t) => t("Build"), ids: ["build", "target"] },
+  { title: (t) => t("Check"), ids: ["checklists"] },
   { title: (t) => t("From modules"), ids: ["module"] },
 ];
 
@@ -93,7 +95,7 @@ export function ApplicationTools({ appId }: { appId: string }) {
       <PageHeader crumbs={applicationCrumbs(t, appId, app?.name ?? null)} title={t("Tools")} />
       <PageBody>
         <p className="text-secondary">
-          <T text="What you can do with this application: open it, edit its code, build it, and the screens modules add for it." />
+          <T text="What you can do with this application: open it, edit its code, build and check it, and the screens modules add for it." />
         </p>
         {loadError && (
           <Alert variant="danger">
@@ -233,6 +235,8 @@ export function toolDescription(link: AppNavLink, t: Translate): string | undefi
       if (readiness?.from_environment?.length) return readiness.from_environment.join(" ");
       return undefined;
     }
+    case "checklists":
+      return t("Steps that check the application works, run by hand or after each build.");
     case "module":
       // The module's own sentence; the general one for a module that has none.
       return link.description ?? t("A screen a module adds for this application.");

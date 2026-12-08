@@ -19,11 +19,11 @@ Changes in reverse chronological order.
 ## An application's Tools
 
 - The application's tools moved out of the sidebar into a new **Tools** view: the application link, Edit
-  code, the coding agent, Build, each build target, and the screens modules add (Plan & build). The sidebar
-  keeps the application's parts (Views, Pages, Library, Checklists, Application settings) and one Tools
+  code, the coding agent, Build, each build target, Checklists, and the screens modules add (Plan & build).
+  The sidebar keeps the application's parts (Views, Pages, Library, Application settings) and one Tools
   link, so it stays the same length however many targets and module screens an application has. Tools
-  stays lit while a module's screen is open.
-- Tools groups them under Open and edit, Build, and From modules. A line at the top says what the view is
+  stays lit while a module's screen or the checklists are open.
+- Tools groups them under Open and edit, Build, Check, and From modules. A line at the top says what the view is
   for. Each row is clickable and says in a line what it does; a build target says what it still needs, or
   which build host builds it.
 - A module's screen can say what it is for: `admin_screens` entries take a `description`, shown under the
