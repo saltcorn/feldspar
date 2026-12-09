@@ -10,9 +10,10 @@ agency's **clients**, **alerts** when credentials or accounts need a person, and
 each client account's campaigns, ads, keywords and assets, with Google's history of changes made
 outside the module, **results by day**: what each ad, campaign, keyword and search term cost
 and did, a **media library** of pictures, logos and YouTube videos, and **tracking**: whether each
-account is tagged for Visits and what each campaign bids on (below). What it will do next, in order: build Search, Display, Performance Max and Demand Gen campaigns
-as drafts a person approves before anything is spent, raise more alerts, put spend beside results,
-and give each client a portal of their own.
+account is tagged for Visits and what each campaign bids on, and **launches**: new Search campaigns
+as drafts, checked by the module and by Google before a person approves them (below). What it will
+do next, in order: Display, Performance Max and Demand Gen launches, approving and publishing them,
+more alerts, spend beside results, and a portal for each client.
 
 It imports nothing from the Feldspar repository, and nothing from the Meta ads module.
 
@@ -339,8 +340,87 @@ are on its row.
 - **What it never touches:** only auto-tagging and the final URL suffix are changed. Nothing is
   turned on or off, and templates are a person's to change in Google Ads.
 
-Campaigns the module makes itself (launches, later) carry the suffix from the start. A launch
+Campaigns the module makes itself (launches, below) carry the suffix from the start. A launch
 without it cannot be saved.
+
+## Launches
+
+A new campaign starts as a **draft** in the module's tables, is checked by the module and by Google,
+and is approved by a person before anything is made at Google. For now launches are **Search**
+campaigns; Display, Performance Max and Demand Gen come in a later version, and app campaigns are
+refused (every ad sends people to a landing page). Publishing an approved launch also comes later.
+
+**The rows of a launch:**
+
+- `ga_launches`: the campaign. Its client and account, its goal (`sales`, `leads` or `traffic`),
+  its daily budget, its bidding (`MAXIMIZE_CONVERSIONS` with an optional target cost per
+  conversion, `MAXIMIZE_CONVERSION_VALUE` with an optional target return on ad spend,
+  `MAXIMIZE_CLICKS` with an optional highest cost per click, or `MANUAL_CPC`), search partners and
+  display expansion (both off unless ticked), locations and excluded locations (Google's geo target
+  constant ids, like `[2826]` for the United Kingdom), languages (language constant ids, like
+  `[1000]` for English), its first and last day and its hours in the week (the account's time
+  zone), the negative keyword lists it uses, and the answer to Google's question whether it is
+  political advertising aimed at the European Union, which a person must give.
+- `ga_launch_groups`: its ad groups, each with a bid for `MANUAL_CPC`.
+- `ga_launch_ads`: responsive search ads, at most 3 an ad group. Each has 3 to 15 headlines of up to
+  30 characters and 2 to 4 descriptions of up to 90, which Google combines, and two path parts of up
+  to 15. A character of Chinese, Japanese or Korean counts as two. A headline or description can be
+  pinned to a position (`{"text": "…", "pin": 1}`), which is allowed and warned about: Google has
+  fewer ways to combine the ad. Its final URL is a brief's live page (`brief`, the id of a brief in
+  `mk_briefs`), or one given in `final_url`, without `utm_` parameters of its own.
+- `ga_launch_keywords`: keywords of an ad group with their match type (`EXACT`, `PHRASE` or
+  `BROAD`), and negatives of an ad group or, with no ad group, of the whole campaign. A keyword has
+  up to 80 characters and 10 words, and none of the symbols Google refuses.
+- `ga_launch_assets`: sitelinks (link text of up to 25 characters, two lines of up to 35, a final
+  URL or brief), callouts (up to 25), structured snippets (one of Google's headers, 3 to 10 values
+  of up to 25), the business name, and a picture or logo of the media library, for the campaign or
+  one ad group.
+- `ga_negative_lists`: negative keywords kept once, a client's or every client's, one a line as
+  Google writes them (`jobs` broad, `"bakery jobs"` phrase, `[careers]` exact). A launch that uses
+  one uses the account's shared list of the same name, or makes it.
+
+**The module's checks.** The service `launches` checks a draft whenever it or one of its parts
+changes, and every five minutes besides, and writes what it finds in `problems` on the launch,
+each naming the row and field it is about. An **error** stops the launch from being approved; a
+**warning** does not. Besides Google's limits above, it checks:
+
+- **The client's limits:** a daily budget over the client's daily budget limit is an error, and so
+  is a campaign that could spend more than the client's monthly limit in a calendar month, with
+  what the client's accounts have spent this month (from `ga_campaign_days`). Google may spend up
+  to twice the daily budget on a day, but at most 30.4 days' worth in a month, so a month counts
+  the budget for each day the campaign runs in it, up to 30.4. Without an end, the month it starts
+  and the next are counted.
+- **The currency:** a client's limits in another currency than the account's mean nothing can be
+  launched from that account, since the limits could not be applied.
+- **The account:** auto-tagging must be on, so that Visits can send conversions; a tracking template
+  that would drop Visits' parameters is a warning. The campaign always gets Visits' final URL suffix
+  (`final_url_suffix` shows it), and nothing can leave it out.
+- **The schedule:** a first or last day in the past, or an end before the start.
+- **Bidding:** bidding on conversions needs an enabled primary conversion action in the account; it
+  is a warning when none of the actions Visits sends to is primary there, or when a sales or leads
+  campaign bids for clicks.
+- **Another client's brand:** a keyword that contains another client's brand term (one of
+  `ga_clients.brand_terms`) is a warning: two of the agency's clients would bid against each other.
+  The client's own brand terms, negatives, and a keyword that is only part of a term (`bakery`
+  against "Roadrunner Bakery") are not.
+- **A brief whose page is not published yet** holds the launch at draft (`held_because`); a retired
+  or refused one is an error.
+
+**Check with Google.** Tick `check_requested` on a launch with no errors. The service uploads its
+pictures and logos to the account first (the check waits for them, a minute at a time), and then
+sends every operation that would make the launch in one request with `validateOnly`, which makes
+nothing and is not a change in `ga_changes`. Google's errors and **policy findings** go on the rows
+they are about, in `google_problems`: the policy's topics for an ad, and for a keyword the policy's
+name, the text it found and whether an exemption could be asked for. `check_result` says what was
+found in a sentence. Google gives no ad strength before an ad exists; it is read from the mirror
+once the launch is made. A business name or logo needs the advertiser to be verified by Google: on
+an account that is not, Google refuses to link it (`CUSTOMER_NOT_VERIFIED`), and the check says so
+on the asset's row.
+
+**What would be made.** The budget, then the campaign (`PAUSED`), its locations, languages, hours and
+negatives, its negative lists, its ad groups (`PAUSED`), their keywords, its ads (`PAUSED`), and its
+assets, linked to the campaign or an ad group. A campaign, ad group or ad that is paused shows
+nothing and spends nothing until a person turns it on.
 
 ## How it talks to Google
 
@@ -421,7 +501,9 @@ and then reads its results of the last 7 days as the service `insights` does, wi
 first conversion action as a column. Last, it makes a plain landscape PNG, checks it as the media
 library does, and checks its upload as an image asset with `validateOnly`. Then it checks the
 account's tagging and conversion actions as the service `tracking` does. It also checks, with
-`validateOnly`, the fix that would turn on auto-tagging and set Visits' suffix on the account.
+`validateOnly`, the fix that would turn on auto-tagging and set Visits' suffix on the account, and
+a Search launch (a daily budget of 1.00 in the account's currency, starting in a week, paused), as
+the service `launches` checks one, printing the module's problems and Google's objections by row.
 Whoever holds the key runs it on their own machine; what it prints holds no secret:
 
 ```

@@ -13,8 +13,10 @@
 // checked as the media library checks one, and its upload as an image asset checked with
 // validateOnly, as the service media sends it. Then the account's tagging and conversion actions
 // are checked as the service tracking checks them (with its two searches), and the fix it would
-// send for auto-tagging and the account's final URL suffix is checked with validateOnly. Nothing is
-// written anywhere.
+// send for auto-tagging and the account's final URL suffix is checked with validateOnly. Last, a
+// Search launch (an ad group, a responsive search ad, keywords, negatives, a negative list and
+// assets) is checked as the service launches checks one, by the module and then by Google with
+// validateOnly, its objections shown by the row they are about. Nothing is written anywhere.
 
 import { readFileSync } from "node:fs";
 import zlib from "node:zlib";
@@ -29,6 +31,7 @@ const sync = require("../sync.js");
 const insights = require("../insights.js");
 const media = require("../media.js");
 const tracking = require("../tracking.js");
+const launches = require("../launches.js");
 const { probe } = require("../probe.js");
 const { check } = require("../checks.js");
 const { MIRROR_TABLES, PERFORMANCE_TABLES, tablesFor } = require("../tables.js");
@@ -181,6 +184,51 @@ await step("Auto-tagging and Visits' final URL suffix set on the account, as a f
   if (plan.refused) return { refused: plan.refused };
   const answer = await gads.mutate(customer, "googleAds", [plan.operation], cfg, { validate_only: true, ...(reachedThrough ? { login: reachedThrough } : {}) });
   return { operation: plan.operation, answer };
+});
+await step("A Search launch, checked by the module and then by Google with validateOnly (nothing is made)", async () => {
+  const acct = db.data.ga_accounts[0];
+  await db.ga_accounts.where({ id: acct.id }).update({ currency: accountColumns.currency ?? null, auto_tagging: accountColumns.auto_tagging ?? null });
+  const list = await db.ga_negative_lists.insert({ name: `Feldspar hand check ${Date.now()}`, keywords: 'jobs\n"bakery jobs"\n[careers]' });
+  const launch = await db.ga_launches.insert({
+    name: `Feldspar hand check ${Date.now()}`, client: acct.client, account: acct.id, type: "search", goal: "traffic", daily_budget_micros: 1000000,
+    bidding: "MAXIMIZE_CLICKS", max_cpc_micros: 500000, locations: [2826], languages: [1000], ad_schedule: [{ day: "MONDAY", from: 9, to: 17 }],
+    start_date: gaql.shiftDay(gaql.todayIn(timeZone), 7), end_date: gaql.shiftDay(gaql.todayIn(timeZone), 37), eu_political_ads: false, negative_lists: [list.id],
+  });
+  const group = await db.ga_launch_groups.insert({ launch: launch.id, name: "Sourdough" });
+  await db.ga_launch_ads.insert({
+    launch: launch.id, group: group.id, final_url: "https://www.example.com/",
+    headlines: [{ text: "Fresh Sourdough Daily", pin: 1 }, "Baked Every Morning", "Order Online Today", "Free Local Delivery"],
+    descriptions: ["Slow-fermented loaves from our ovens to your table.", "Order by 8pm for delivery tomorrow morning."],
+    path1: "bread", path2: "sourdough",
+  });
+  for (const [text, match_type, negative] of [["sourdough bread", "PHRASE", false], ["buy sourdough", "EXACT", false], ["free", "BROAD", true]]) {
+    await db.ga_launch_keywords.insert({ launch: launch.id, group: group.id, text, match_type, negative });
+  }
+  await db.ga_launch_keywords.insert({ launch: launch.id, text: "recipe", match_type: "PHRASE", negative: true });
+  for (const a of [
+    { kind: "sitelink", text: "Our Bread", description1: "Sourdough, rye and spelt", description2: "Baked fresh every day", final_url: "https://www.example.com/bread" },
+    { kind: "sitelink", text: "Delivery", final_url: "https://www.example.com/delivery" },
+    { kind: "callout", text: "Free Delivery" },
+    { kind: "callout", text: "Organic Flour" },
+    { kind: "structured_snippet", header: "Types", snippet_values: ["Sourdough", "Rye", "Spelt"] },
+    { kind: "business_name", text: "Hand Check Bakery" },
+  ]) {
+    await db.ga_launch_assets.insert({ launch: launch.id, ...a });
+  }
+  const settings = settingsOf(context.configuration);
+  const model = await launches.load(db, settings, await db.ga_launches.where({ id: launch.id }).first(), Date.now());
+  const reviewed = launches.review(model);
+  const module = reviewed.problems.map((p) => `${p.severity} ${p.table}.${p.field}: ${p.message}`);
+  if (launches.errorsIn(reviewed.problems).length) return { module };
+  const { operations, about } = launches.operationsOf(model, reviewed);
+  try {
+    await gads.mutate(customer, "googleAds", operations, cfg, { validate_only: true, ...(reachedThrough ? { login: reachedThrough } : {}) });
+    return { module, operations: operations.length, google: "nothing to object to" };
+  } catch (e) {
+    if (!(e instanceof gads.GoogleAdsError)) throw e;
+    const google = e.errors.map((x) => ({ about: x.operation !== null ? about[x.operation] : null, kind: x.operation !== null ? Object.keys(operations[x.operation])[0] : null, ...launches.objection(x) }));
+    return { module, operations: operations.length, google };
+  }
 });
 await step("Ads Google disapproved or limited, in words", async () => db.data.ga_ads.filter((a) => a.refused_because).map((a) => ({ ad: a.google_id, refused_because: a.refused_because })));
 console.log(`\nOperations counted: ${cfg.quota ? cfg.quota.used() : require("../quota.js").shared.used()}`);

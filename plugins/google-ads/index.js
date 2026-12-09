@@ -29,6 +29,10 @@
 // - `tracking.js`: the service `tracking` (GA7): whether each account is tagged for Visits
 //   (auto-tagging, final URL suffixes, tracking templates), which conversion actions each campaign
 //   bids on and when they last received one, the stage to bid on, and the fixes a person asks for.
+// - `launches.js`: the service `launches` (GA8): new Search campaigns as drafts (`ga_launches` and
+//   its ad groups, ads, keywords and assets), checked by the module whenever they change (Google's
+//   limits, the client's spending limits, another client's brand terms) and with Google
+//   (`validateOnly`) when asked, Google's objections and policy findings written on the rows.
 
 "use strict";
 
@@ -68,6 +72,11 @@ module.exports = {
       description:
         "Checks each client account's tagging for Visits daily and after each whole read (auto-tagging, the final URL suffix of the account, campaigns, ads and asset groups, tracking templates) and which conversion actions each campaign bids on and when each last received one, suggests the stage to bid on, raising an alert for each problem, and sets auto-tagging or a suffix when a person asks (ga_tracking_fixes), logged",
       start: (ctx) => require("./tracking.js").start(ctx),
+    },
+    launches: {
+      description:
+        "Checks each draft launch (a new Search campaign with its ad groups, responsive search ads, keywords, negatives and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows",
+      start: (ctx) => require("./launches.js").start(ctx),
     },
   },
 };

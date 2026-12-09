@@ -1,9 +1,10 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA7 done, GA7's hand check passed. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA8 done, GA8's hand check passed. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
-connections and accounts, the mirror, results by day, the media library, and tracking. GA8 next.**
+connections and accounts, the mirror, results by day, the media library, tracking, and Search
+launches checked with Google. GA9 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -837,30 +838,99 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA8 — Launches: Search
 
-- [ ] GA8.1 Tables `ga_launches` (client, account, name, type, goal, budget, bidding strategy and
+- [x] GA8.1 Tables `ga_launches` (client, account, name, type, goal, budget, bidding strategy and
   target, networks, locations and languages, schedule, status: draft, approved, publishing,
   published, failed, live, ended; who approved and when, and the version approved),
   `ga_launch_groups` (an ad group, or an asset group for GA10), `ga_launch_ads`, `ga_launch_keywords`
   (text, match type, ad group or campaign, negative or not) and `ga_launch_assets` (sitelinks,
   callouts, structured snippets, pictures, logos, at campaign or group level). Problems and Google's
   objections on the rows. App campaigns are refused (decision 3).
-- [ ] GA8.2 The landing address from a brief, as MA6.2: a brief's `live_url` is the final URL; a brief
+  *Done,* in `tables.js`, with `launches.js` (the service `launches`).
+  - `ga_launches` has: goal (`sales`, `leads`, `traffic`); a daily budget in micros; bidding, one of
+    `MAXIMIZE_CONVERSIONS` (optional target CPA), `MAXIMIZE_CONVERSION_VALUE` (optional target ROAS),
+    `MAXIMIZE_CLICKS` (optional ceiling) or `MANUAL_CPC`; search partners and display expansion, off
+    by default; locations, excluded locations and languages as Google's constant ids; location
+    presence; first and last day and hours in the week; `eu_political_ads`; `negative_lists`;
+    `final_url_suffix` (Visits', set by the service).
+  - **Found:** Google asks every new campaign `containsEuPoliticalAdvertising` (v26). A launch
+    leaves it empty until a person answers; empty is an error.
+  - The module's problems are one list on the launch (`problems`), each naming its table, row and
+    field; Google's objections are on each row (`google_problems`). `ga_launch_groups` are ad groups
+    only: asset groups come with GA10.
+  - Display, Performance Max, Demand Gen and Video are "a later version"; `app` is refused.
+  - **Paused:** the campaign, its ad groups and its ads are made `PAUSED` (decision 5). Keywords and
+    asset links are made enabled, since they cannot serve without an enabled ad group. GA11's
+    turning on enables the campaign, ad groups and ads together.
+- [x] GA8.2 The landing address from a brief, as MA6.2: a brief's `live_url` is the final URL; a brief
   not yet live holds the launch at draft; a final URL with `utm_` parameters of its own is an error.
-- [ ] GA8.3 Responsive search ads: 3 to 15 headlines of up to 30 characters, 2 to 4 descriptions of up
+  *Done,* for ads and sitelinks: `held_because` on the launch while a brief is not published; a
+  retired or refused brief is an error. A launch that is held is not sent to Google.
+- [x] GA8.3 Responsive search ads: 3 to 15 headlines of up to 30 characters, 2 to 4 descriptions of up
   to 90, the two display path parts (*unchecked*: today's limits, and how characters are counted for
   wide scripts). Pinning allowed and warned about.
-- [ ] GA8.4 Keywords with their match types; negatives per ad group, per campaign, and shared lists per
+  *Done.* **Checked 9 December 2026** (Help Center, "About responsive search ads"): the limits as
+  written, paths up to 15 characters, and a double-width character (Chinese, Japanese, Korean)
+  counting as two. At most 3 enabled responsive search ads in an ad group. Also checked:
+  - a headline or description written twice;
+  - pins to a position that is not there;
+  - pins that leave headline 1 or 2, or description 1, with nothing to fill it;
+  - path 2 without path 1, and a path with a space or slash.
+- [x] GA8.4 Keywords with their match types; negatives per ad group, per campaign, and shared lists per
   client (or across clients where the agency chooses).
-- [ ] GA8.5 A draft keyword that matches **another client's brand terms** (`ga_clients.brand_terms`) is
+  *Done.*
+  - Keywords: up to 80 characters and 10 words, without the symbols Google refuses, and no quotes or
+    brackets (the match type is a column). A negative of the same words as a keyword is a warning.
+  - `ga_negative_lists`: a client's, or every client's (no client), one keyword a line in Google's
+    notation. A launch makes a shared list of the list's name in its account, or uses the account's
+    list of that name (from the mirror), as it is.
+- [x] GA8.5 A draft keyword that matches **another client's brand terms** (`ga_clients.brand_terms`) is
   a warning: two of the agency's clients (or of a team's products) should not bid against each other.
-- [ ] GA8.6 "Check with Google": the launch's operations sent with `validateOnly`, Google's errors and
+  *Done.* A keyword matches when it contains a term's words in order, case and punctuation aside
+  (`acme sourdough` has `Acme`; `wile e coyote bread` has `Wile E. Coyote`). A keyword that is only
+  part of a term (`bakery` of "Roadrunner Bakery") is not counted: it is a common word. Negatives
+  and the client's own terms are not checked.
+- [x] GA8.6 "Check with Google": the launch's operations sent with `validateOnly`, Google's errors and
   **policy findings** written on the rows they concern; ad strength read back where the API gives it
   before publishing (*unchecked*), and after publishing from the mirror.
-- [ ] GA8.7 Limits checked before anything is sent, as MA6.5: the client's daily and monthly limits,
+  *Done.*
+  - The pictures and logos are uploaded to the account first (`ga_media_uploads`); the check waits
+    for them.
+  - Then every operation goes in one `googleAds:mutate` with `validateOnly`, with temporary resource
+    names, in the order publishing will send them (`operationsOf`). A check is not a change: nothing
+    goes in `ga_changes`.
+  - Each of Google's errors names its operation, so it is written to that row. A policy finding on
+    an ad keeps its topics; a policy violation on a keyword keeps its policy name, the text and
+    whether it is exemptible.
+  - **Found (v26):** Google gives **no ad strength before an ad exists**. It is a field of
+    `ad_group_ad` and `asset_group` only, with no service that rates a draft. `ga_launch_ads` has an
+    `ad_strength` column, filled from the mirror once GA11 makes the ad.
+- [x] GA8.7 Limits checked before anything is sent, as MA6.5: the client's daily and monthly limits,
   the account's currency, a schedule in the past, a campaign that bids on conversions with no
   conversion action fit for it (GA7.4).
-- [ ] GA8.8 Tests: a valid Search launch, each limit, the character limits, a brand-term clash,
+  *Done.*
+  - **The month:** the daily budget for each day the campaign runs in it, at most 30.4 days' worth
+    (Google's monthly charge limit), plus what the client's accounts in that currency spent this
+    month (`ga_campaign_days`). With no end, this month and the next. Days are the account's.
+  - **Conversions:** bidding on conversions needs an enabled primary action in the account. It is a
+    warning when none of the actions Visits sends to is primary there.
+  - **Also:** auto-tagging off is an error (decision 10); a tracking template problem, or a sales or
+    leads campaign bidding for clicks, is a warning.
+- [x] GA8.8 Tests: a valid Search launch, each limit, the character limits, a brand-term clash,
   Google's objections and a policy finding from a recorded `validateOnly` answer.
+  *Done.* `test/launches.test.mjs` has 8 tests. Besides those asked for, it checks that every field
+  the operations name is a field of v26 (the fields fixture), and the service's review: problems,
+  suffix, final URLs, version, and an approval taken back by a change.
+  `scripts/hand-check.mjs` adds a Search launch (a budget of 1.00, starting in a week), checked by
+  the module and by Google with `validateOnly`.
+  **Google takes it** (hand check, 9 December 2026): 28 operations in one `validateOnly` request (the
+  budget, the paused campaign with its dates, EU declaration and suffix, criteria, a new negative
+  list, an ad group, keywords, a responsive search ad with a pin, and assets). Google objected to one
+  thing, which the module matched to its row:
+  - **A business name needs a verified advertiser.** Linking it to the campaign was refused with
+    `assetLinkError.CUSTOMER_NOT_VERIFIED` (Google's advertiser verification, answer 9703665). The
+    hand-check account is not verified. A business name or logo on an unverified account is Google's
+    objection to show, not the module's to guess.
+  A full run of the script now costs 76 operations.
 
 # GA9 — Launches: Display (banner ads)
 

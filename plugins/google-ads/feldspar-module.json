@@ -2,7 +2,7 @@
   "name": "@saltcorn/feldspar-google-ads",
   "language": "javascript",
   "title": "Google ads",
-  "description": "For an agency running Google Search and Display ads for its clients, from the instance it runs its ads from. It connects to the agency's Google Ads manager account with a service account's key, lists the client accounts under it, watches over the credentials and accounts, and keeps each client account's campaigns, ads, keywords and assets in tables, with Google's policy review and history of changes, with what they cost and did by day, keeps a media library of pictures, logos and YouTube videos for ads, and checks that each account is tagged for Visits and what each campaign bids on. Being built: launches come in a later version.",
+  "description": "For an agency running Google Search and Display ads for its clients, from the instance it runs its ads from. It connects to the agency's Google Ads manager account with a service account's key, lists the client accounts under it, watches over the credentials and accounts, and keeps each client account's campaigns, ads, keywords and assets in tables, with Google's policy review and history of changes, with what they cost and did by day, keeps a media library of pictures, logos and YouTube videos for ads, and checks that each account is tagged for Visits and what each campaign bids on, and builds new Search campaigns as drafts, checked by the module and by Google before a person approves them. Being built: publishing, Display and Performance Max launches come in a later version.",
   "supplies": [
     "Settings for the Google Ads API: the version every call uses (v26), the access level of the agency's Google Cloud project, the agency's manager account, an OAuth client for agencies that cannot use a service account key (its secret kept secret), and the roles whose users may approve spending, the conversion actions kept as columns, the days read again for late conversions and how far back a new account's results are fetched.",
     "Four tables, written by admins only: ga_clients (the agency's clients, with their spending limits and targets), ga_connections (Google credentials: a service account's JSON key, kept secret), ga_accounts (the Google Ads accounts they reach) and ga_alerts (what needs a person's attention).",
@@ -13,6 +13,7 @@
     "A media library: ga_media (pictures and logos, kept in the file store google-ads-media, which is made on install unless one of that name exists, each checked against Google's specifications: JPEG, PNG or still GIF of up to 5120 KB, and the shapes Google takes, landscape 1.91:1, square, portrait 4:5 and tall 9:16 pictures, square and 4:1 logos, each with its minimum size; a picture that fits none of its kind's shapes is refused), ga_media_uploads (a picture at an account as an image asset: add a row to upload it, and Google's resource name is kept there; a picture Google already has is not made twice), ga_media_imports (add a row to bring in an account's image and YouTube video assets, as the mirror has them, or a brief's images) and ga_videos (YouTube videos by id or address, which is how Google Ads takes films, with the title Google Ads gives).",
     "A service, media, that checks each new picture or logo, uploads it to the accounts asked for, keeps YouTube videos by id, and brings in what an import asks for. Every write the module sends to Google, a picture's upload the first, is kept in ga_changes (origin module) before it is sent and completed with Google's answer, without credentials and without a picture's bytes.",
     "A service, tracking, that checks each client account daily and after each whole read for what Visits needs: auto-tagging on, and the final URL suffix utm_source=google&utm_medium=cpc&utm_id={campaignid}&utm_content={creative}&utm_term={adgroupid} (with &assetgroup={assetgroupid} for Performance Max) on every campaign, its own or the account's, and on ads and asset groups that have their own, and tracking templates that keep {lpurl} and set no utm_ parameters. It says which conversion actions each campaign bids on and when each last received a conversion, checks that the actions Visits sends to (a setting) are at the account, imports of conversions from clicks and primary, and, for a client whose sales go through stages (ga_clients.conversion_stages), suggests the furthest stage with 30 conversions a month to bid on. What it finds is on the rows of ga_accounts and ga_campaigns, and raised as alerts. Add a row to ga_tracking_fixes to have it turn auto-tagging on or set a suffix: checked with Google first, then sent and logged in ga_changes; nothing else is ever changed.",
+    "Launches, new Search campaigns as drafts: ga_launches (the campaign: client, account, goal, daily budget, bidding and its targets, search partners and display expansion, locations, languages, dates and hours, the EU political advertising question Google asks, and negative keyword lists), ga_launch_groups (its ad groups), ga_launch_ads (responsive search ads: 3 to 15 headlines of up to 30 characters and 2 to 4 descriptions of up to 90, which may be pinned, two path parts, and a brief whose live page is the final URL), ga_launch_keywords (with match types; negatives of an ad group or the whole campaign), ga_launch_assets (sitelinks, callouts, structured snippets, a business name, and pictures and logos of the media library) and ga_negative_lists (negative keywords kept once, a client's or every client's). A service, launches, checks each draft whenever it changes and writes its problems on the launch: Google's limits (a Chinese, Japanese or Korean character counts as two), the client's daily budget limit and monthly spending limit (with what was spent this month), the account's currency, auto-tagging and Visits' final URL suffix (always set), a start in the past, conversion bidding with no conversion action to bid on, and, as a warning, a keyword that is another client's brand term. A brief whose page is not published holds the launch at draft. Tick Check with Google and it sends the whole launch to Google with validateOnly, which makes nothing, and writes Google's objections and policy findings on the rows they are about. Campaigns, ad groups and ads are made paused; publishing comes in a later version. App campaigns are refused.",
     "Before connecting: the agency needs a Google Ads manager account with each client's account linked under it, and a Google Cloud project with the Google Ads API enabled and Explorer access at least (Basic, which needs the project's brand verified, for Keyword Planner and for more than a few accounts). Make a service account in that project, with a JSON key, and add its email as a user of the manager account (Standard access). Keep it apart from Visits' Data Manager credentials: these can spend money.",
     "Read-only access to four tables of the Marketing module, named in its settings (mk_results, mk_param_results, mk_briefs and mk_properties), so that an ad's cost can later be put beside the visits and sales it brought. Install Marketing first, and save this module's settings once so it may read them."
   ],
@@ -48,14 +49,21 @@
     "ga_media_uploads",
     "ga_media_imports",
     "ga_videos",
-    "ga_tracking_fixes"
+    "ga_tracking_fixes",
+    "ga_launches",
+    "ga_launch_groups",
+    "ga_launch_ads",
+    "ga_launch_keywords",
+    "ga_launch_assets",
+    "ga_negative_lists"
   ],
   "services": [
     "health",
     "sync",
     "insights",
     "media",
-    "tracking"
+    "tracking",
+    "launches"
   ],
   "installs": [],
   "permissions": {

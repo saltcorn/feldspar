@@ -524,6 +524,156 @@ const mediaTables = [
   },
 ];
 
+// Launches (GA8): a new campaign and what it is made of, first a draft in these tables, checked by the
+// module and with Google (`validateOnly`) before a person approves it; nothing here runs until then.
+
+/** What a launch goes through (`ga_launches.status`). */
+const LAUNCH_STATES = ["draft", "approved", "publishing", "published", "failed", "live", "ended"];
+
+/** Google's objections to a row, as the service launches writes them. */
+const googleProblems = () =>
+  json("google_problems", "Google's objections", "What Google said when the launch was checked (validateOnly): each error's message, code and field, and the policy it found, if any");
+
+const launchTables = [
+  {
+    name: "ga_launches",
+    label: "Google ads launches",
+    description:
+      "A new campaign, as a draft: its client and account, type, goal, daily budget, bidding, networks, locations, languages and dates. " +
+      "Its ad groups, ads, keywords and assets are in the tables that follow. The service launches checks it whenever it changes (problems), " +
+      "and with Google when Check with Google is ticked; a person approves it before anything is made, and it is made paused.",
+    fields: [
+      { name: "name", type: "text", required: true, label: "Name", description: "The campaign's name at Google" },
+      { name: "client", references: "ga_clients", label: "Client" },
+      { name: "account", references: "ga_accounts", label: "Account", description: "The client's Google Ads account it is made in" },
+      { name: "type", type: "text", required: true, default: "search", label: "Type", description: "search. Display, Performance Max and Demand Gen come later; app campaigns are refused" },
+      text("goal", "Goal", "sales, leads or traffic: what it is for, which its bidding should suit"),
+      micros("daily_budget_micros", "Daily budget", "The campaign's average daily budget; Google may spend up to twice it on a day, and at most 30.4 days' worth in a month"),
+      text("bidding", "Bidding", "MAXIMIZE_CONVERSIONS, MAXIMIZE_CONVERSION_VALUE, MAXIMIZE_CLICKS or MANUAL_CPC"),
+      micros("target_cpa_micros", "Target cost per conversion", "With MAXIMIZE_CONVERSIONS: optional"),
+      float("target_roas", "Target return on ad spend", "With MAXIMIZE_CONVERSION_VALUE: optional, like 4 for 400%"),
+      micros("max_cpc_micros", "Highest cost per click", "With MAXIMIZE_CLICKS, its ceiling (optional); with MANUAL_CPC, the ad groups' bid unless they have their own"),
+      { name: "search_partners", type: "bool", required: true, default: false, label: "Search partners", description: "Show on Google's search partners' sites too" },
+      { name: "display_expansion", type: "bool", required: true, default: false, label: "Display expansion", description: "Show on the Display Network too, when Google thinks it will do well there" },
+      json("locations", "Locations", "Google's geo target constant ids, like [2826] for the United Kingdom"),
+      json("excluded_locations", "Excluded locations", "Geo target constant ids where it must not show"),
+      { name: "location_presence", type: "text", required: true, default: "presence", label: "Location means", description: "presence: people in the locations; or presence_or_interest: people in them or interested in them" },
+      json("languages", "Languages", "Google's language constant ids, like [1000] for English; empty for every language"),
+      text("start_date", "Start", "YYYY-MM-DD in the account's time zone; empty to start when it is turned on"),
+      text("end_date", "End", "YYYY-MM-DD in the account's time zone, the last day it runs; empty for no end"),
+      json("ad_schedule", "Hours", 'When in the week it shows, in the account\'s time zone, like [{"day": "MONDAY", "from": 9, "to": 17}]; empty for always'),
+      bool("eu_political_ads", "EU political advertising", "Whether it is political advertising aimed at the European Union, which Google asks of every new campaign: say yes or no"),
+      json("negative_lists", "Negative keyword lists", "Ids of Google ads negative keyword lists to use"),
+      text("final_url_suffix", "Final URL suffix", "Visits' tagging, set by the module and always sent: it cannot be left out"),
+      { name: "status", type: "text", required: true, default: "draft", label: "Status", description: LAUNCH_STATES.join(", ") },
+      json("problems", "Problems", "What the module finds wrong with it and its parts, errors (which stop an approval) and warnings, each naming the row and field"),
+      text("held_because", "Held because", "Why it cannot leave draft yet, such as a brief whose page is not published"),
+      text("version", "Version", "A fingerprint of everything an approval covers"),
+      { name: "check_requested", type: "bool", required: true, default: false, label: "Check with Google", description: "Tick to have Google check the whole launch without making anything (validateOnly)" },
+      time("checked_at", "Checked with Google"),
+      text("check_result", "Google's check", "What the last check with Google found, in a sentence"),
+      googleProblems(),
+      { name: "approved_by", references: "users", label: "Approved by" },
+      time("approved_at", "Approved"),
+      text("approved_version", "Approved version", "The version approved; a change after it takes the approval back"),
+      text("notes", "Notes"),
+    ],
+    indexes: [["status"], ["client"], ["account"], ["check_requested"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_launch_groups",
+    label: "Google ads launch ad groups",
+    description: "The ad groups of a launch: each has its ads and keywords. Names are unique within a launch.",
+    fields: [
+      { name: "launch", references: "ga_launches", required: true, label: "Launch" },
+      { name: "name", type: "text", required: true, label: "Name" },
+      micros("max_cpc_micros", "Bid", "Its cost per click bid, with MANUAL_CPC; the launch's when empty"),
+      googleProblems(),
+      text("notes", "Notes"),
+    ],
+    indexes: [["launch"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_launch_ads",
+    label: "Google ads launch ads",
+    description:
+      "Responsive search ads of a launch's ad groups: 3 to 15 headlines of up to 30 characters and 2 to 4 descriptions of up to 90, which Google combines, " +
+      "and two display path parts of up to 15. A character of Chinese, Japanese or Korean counts as two. The landing page is a brief's, or a final URL.",
+    fields: [
+      { name: "launch", references: "ga_launches", required: true, label: "Launch" },
+      { name: "group", references: "ga_launch_groups", label: "Ad group" },
+      text("name", "Name", "What the agency calls it; Google does not show it"),
+      json("headlines", "Headlines", 'Texts, or {"text": "…", "pin": 1} to pin one to position 1, 2 or 3 (which Google shows less freely)'),
+      json("descriptions", "Descriptions", 'Texts, or {"text": "…", "pin": 1} to pin one to position 1 or 2'),
+      text("path1", "Path 1", "Shown after the domain in the ad's address"),
+      text("path2", "Path 2", "Shown after path 1"),
+      text("brief", "Brief", "The id of a brief in the Marketing module's briefs: its live page is the final URL"),
+      text("final_url", "Final URL", "Where it sends people, without utm_ parameters; filled from the brief when it has one"),
+      googleProblems(),
+      text("ad_strength", "Ad strength", "Google's, from the mirror once it is made: Google gives none before"),
+      text("notes", "Notes"),
+    ],
+    indexes: [["launch"], ["group"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_launch_keywords",
+    label: "Google ads launch keywords",
+    description: "Keywords of a launch's ad groups, and negatives of an ad group or of the whole campaign (no ad group).",
+    fields: [
+      { name: "launch", references: "ga_launches", required: true, label: "Launch" },
+      { name: "group", references: "ga_launch_groups", label: "Ad group", description: "Empty for a negative of the whole campaign" },
+      { name: "text", type: "text", required: true, label: "Keyword", description: "Up to 80 characters and 10 words" },
+      { name: "match_type", type: "text", required: true, default: "PHRASE", label: "Match type", description: "EXACT, PHRASE or BROAD" },
+      { name: "negative", type: "bool", required: true, default: false, label: "Negative", description: "A search it must not show for" },
+      micros("max_cpc_micros", "Bid", "Its own cost per click bid, with MANUAL_CPC"),
+      googleProblems(),
+    ],
+    indexes: [["launch"], ["group"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_launch_assets",
+    label: "Google ads launch assets",
+    description:
+      "What a launch's ads show besides their text, for the whole campaign or one ad group: sitelinks, callouts, structured snippets, pictures and logos " +
+      "of the media library, and the business name.",
+    fields: [
+      { name: "launch", references: "ga_launches", required: true, label: "Launch" },
+      { name: "group", references: "ga_launch_groups", label: "Ad group", description: "Empty for the whole campaign" },
+      { name: "kind", type: "text", required: true, label: "Kind", description: "sitelink, callout, structured_snippet, picture, logo or business_name" },
+      text("text", "Text", "A sitelink's link text or a callout (up to 25 characters), or the business name (up to 25)"),
+      text("description1", "Description 1", "A sitelink's first line, up to 35 characters"),
+      text("description2", "Description 2", "A sitelink's second line, up to 35 characters"),
+      text("final_url", "Final URL", "Where a sitelink sends people"),
+      text("brief", "Brief", "A brief whose live page a sitelink sends people to"),
+      text("header", "Header", "A structured snippet's header, one of Google's: Brands, Types, Service catalog, …"),
+      json("snippet_values", "Values", "A structured snippet's values: 3 to 10, of up to 25 characters"),
+      { name: "media", references: "ga_media", label: "Picture or logo", description: "From the media library; uploaded to the account when the launch is checked" },
+      googleProblems(),
+    ],
+    indexes: [["launch"], ["group"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_negative_lists",
+    label: "Google ads negative keyword lists",
+    description:
+      "Negative keywords kept once and used by many launches: a client's, or the agency's for every client (no client). " +
+      "A launch that uses one makes it a shared list in its account, or uses the account's list of the same name.",
+    fields: [
+      { name: "name", type: "text", required: true, unique: true, label: "Name", description: "The shared list's name in each account" },
+      { name: "client", references: "ga_clients", label: "Client", description: "Whose it is; empty for every client's" },
+      text("keywords", "Keywords", 'One a line, as Google writes them: a word or words for broad match, "in quotes" for phrase, [in brackets] for exact'),
+      text("notes", "Notes"),
+    ],
+    indexes: [["client"]],
+    ...ADMIN,
+  },
+];
+
 const tables = [
   {
     name: "ga_clients",
@@ -693,6 +843,7 @@ const tables = [
     indexes: [["status"], ["account"]],
     ...ADMIN,
   },
+  ...launchTables,
 ];
 
 /** The columns of the conversion actions the settings keep as columns (`conversion_columns`). */
@@ -721,4 +872,4 @@ function tablesFor(configuration) {
 
 const MEDIA_TABLES = mediaTables.map((t) => t.name);
 
-module.exports = { CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, MEDIA_TABLES, MEDIA_STORE, MEDIA_FOLDER, UPLOAD_STATES, tables, tablesFor, conversionFields };
+module.exports = { LAUNCH_STATES, CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, MEDIA_TABLES, MEDIA_STORE, MEDIA_FOLDER, UPLOAD_STATES, tables, tablesFor, conversionFields };

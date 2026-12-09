@@ -2,6 +2,50 @@
 
 Changes in reverse chronological order.
 
+## Google ads, Search launches (TODO-google-ads GA8)
+
+On the `google-ads` branch only; no core change. A sixth service, `launches`, checks new Search
+campaigns drafted in the module's tables, by the module's rules and by Google with `validateOnly`.
+Nothing is made at Google yet: approving and publishing are GA11.
+
+- **Checked against Google on 9 December 2026** (v26 discovery document, revision 20261118, and the
+  Help Center's "About responsive search ads"):
+  - a responsive search ad has 3 to 15 headlines of up to 30 characters, 2 to 4 descriptions of up
+    to 90, and two paths of up to 15; a character of Chinese, Japanese or Korean counts as two; at
+    most 3 enabled responsive search ads in an ad group;
+  - **no ad strength before an ad exists**: in v26 it is only a field of `ad_group_ad` and
+    `asset_group` (and of recommendations), with no service that rates a draft. It will be read from
+    the mirror once a launch is made;
+  - a new campaign states `containsEuPoliticalAdvertising`, so a launch asks a person;
+  - campaign dates are `startDateTime` and `endDateTime`, `yyyy-MM-dd HH:mm:ss` in the account's
+    time zone.
+- **Tables**, all new: `ga_launches`, `ga_launch_groups`, `ga_launch_ads`, `ga_launch_keywords`,
+  `ga_launch_assets` and `ga_negative_lists`.
+- **The module's checks** (`launches.js`, `review`), whenever a draft or one of its parts changes,
+  and every five minutes: Google's limits on ads, keywords and assets; pins that leave a position
+  unfillable; the client's daily budget limit and monthly spending limit, with what the client spent
+  this month (`ga_campaign_days`) and Google's 30.4 days' worth a month; the account's currency,
+  auto-tagging and tracking template; a schedule in the past; conversion bidding with no enabled
+  primary conversion action; a brief not yet published (holds the launch); and, as a warning, a
+  keyword containing another client's brand term (GA8.5). Visits' final URL suffix is always set.
+  Errors and warnings go in `ga_launches.problems`, each naming its row and field. A change after
+  an approval takes the approval back.
+- **Check with Google** (`check_requested`): the launch's pictures and logos are uploaded to the
+  account (`ga_media_uploads`), then every operation that would make it goes in one
+  `googleAds:mutate` with `validateOnly`, temporary resource names linking them. Each of Google's
+  errors is written to the row its operation is about (`google_problems`), with the policy topics of
+  a policy finding, or a keyword's policy, text and whether it is exemptible. The campaign, its ad
+  groups and its ads would be made `PAUSED`; a negative keyword list uses the account's shared list
+  of the same name, or makes one.
+- **Tests:** `test/launches.test.mjs`, 8 tests (a valid launch and its operations, the operations'
+  fields against v26, the character limits, each limit, brand terms, a brief holding a launch, the
+  service's review, and a check with Google's recorded objections and policy findings). 92 module
+  tests pass. `scripts/hand-check.mjs` adds a Search launch checked with `validateOnly`.
+- **Hand check (9 December 2026):** Google took the launch's 28 operations with `validateOnly`,
+  except one: linking the business name was refused with `assetLinkError.CUSTOMER_NOT_VERIFIED`,
+  because the hand-check account's advertiser is not verified. The module wrote it on the asset's
+  row. A full run of the script costs 76 operations.
+
 ## Google ads, tracking and conversion actions (TODO-google-ads GA7)
 
 On the `google-ads` branch only; no core change. A fifth service, `tracking`, checks that each
