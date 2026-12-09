@@ -9981,6 +9981,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "sc-error",
+ "sc-net",
  "tokio",
  "tokio-rustls",
 ]
@@ -10014,6 +10015,7 @@ dependencies = [
  "sc-files",
  "sc-model",
  "sc-module",
+ "sc-net",
  "sc-proc",
  "sc-query",
  "sc-test-harness",

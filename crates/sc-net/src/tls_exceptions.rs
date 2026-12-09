@@ -30,6 +30,14 @@
 //! nothing — one that skips verification, chosen only for a URL on the list.
 //! A redirect that client follows must land on the list too; one that leaves
 //! it is refused rather than followed unverified.
+//!
+//! The list is the operator's default. An administrator's own code may also
+//! turn verification off for **one request** ([`Verify::Skip`], a code body's
+//! `fetch(url, { rejectUnauthorized: false })`, the follow-up to #82): that
+//! request goes out on a third client, built on first use like the second,
+//! that skips verification for every host and follows the whole redirect chain
+//! within the usual limit, because the administrator asked for the request and
+//! not for a host.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -268,9 +276,25 @@ impl Source {
 /// [`client_builder`], then built.
 type Make = dyn Fn(reqwest::ClientBuilder) -> Result<reqwest::Client> + Send + Sync;
 
+/// Whether one request verifies the server's certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Verify {
+    /// Verify, unless the operator's list covers the URL: what every request
+    /// does unless its caller says otherwise.
+    #[default]
+    Listed,
+    /// Do not verify, whatever the list says, and on every redirect hop. Only
+    /// for a request an administrator wrote (a code body's `fetch()` with
+    /// `rejectUnauthorized: false`).
+    Skip,
+}
+
 struct Inner {
     verified: reqwest::Client,
     unverified: OnceLock<std::result::Result<reqwest::Client, String>>,
+    /// The client for [`Verify::Skip`]: no verification and no list check on a
+    /// redirect. Built on first use.
+    forced: OnceLock<std::result::Result<reqwest::Client, String>>,
     make: Box<Make>,
     redirects: Redirects,
     source: Source,
@@ -323,6 +347,7 @@ impl Outbound {
             inner: Arc::new(Inner {
                 verified,
                 unverified: OnceLock::new(),
+                forced: OnceLock::new(),
                 make,
                 redirects,
                 source,
@@ -348,6 +373,37 @@ impl Outbound {
     /// chooses.
     pub fn request(&self, method: reqwest::Method, url: Url) -> Result<reqwest::RequestBuilder> {
         Ok(self.client_for(&url)?.request(method, url))
+    }
+
+    /// A request to `url` with verification chosen by `verify`:
+    /// [`Verify::Listed`] is [`request`](Self::request), and [`Verify::Skip`]
+    /// goes out unverified, to this host and to every host a redirect leads to.
+    ///
+    /// The client for `Skip` is built by the same `make` as the others, so
+    /// whatever `make` sets (a resolver, a timeout) is set on it too.
+    pub fn request_with(
+        &self,
+        method: reqwest::Method,
+        url: Url,
+        verify: Verify,
+    ) -> Result<reqwest::RequestBuilder> {
+        match verify {
+            Verify::Listed => self.request(method, url),
+            Verify::Skip => Ok(self.forced()?.request(method, url)),
+        }
+    }
+
+    fn forced(&self) -> Result<reqwest::Client> {
+        let built = self.inner.forced.get_or_init(|| {
+            let builder = client_builder()
+                .tls_danger_accept_invalid_certs(true)
+                .redirect(match self.inner.redirects {
+                    Redirects::None => reqwest::redirect::Policy::none(),
+                    Redirects::Follow(max) => reqwest::redirect::Policy::limited(max),
+                });
+            (self.inner.make)(builder).map_err(|e| e.to_string())
+        });
+        built.clone().map_err(Error::config)
     }
 
     fn unverified(&self) -> Result<reqwest::Client> {

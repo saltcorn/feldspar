@@ -59,8 +59,11 @@ const METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OP
 /// TLS configuration are shared and a body's first request pays for no
 /// handshake the server has already made. A host the operator listed in
 /// `insecure_tls_hosts` is reached without verifying its certificate
-/// ([`sc_net::Outbound`], issue #82): a setting of the server, not an option of
-/// `fetch()`, so nothing a body or its input says can turn verification off.
+/// ([`sc_net::Outbound`], issue #82). Beyond the list, the body itself may turn
+/// verification off for one request — `rejectUnauthorized: false` in
+/// JavaScript, `verify=False` in Python — because the body is written by an
+/// administrator: the request's `reject_unauthorized`, and
+/// [`sc_net::Verify::Skip`] for it and every redirect it follows.
 pub(crate) struct CodeFetchHost {
     client: sc_net::Outbound,
     /// The trigger this body belongs to, so a failure names it the way every
@@ -94,6 +97,7 @@ impl FetchHost for CodeFetchHost {
         )?;
         let headers = parse_headers(request.get("headers"))?;
         let timeout = parse_timeout(request.get("timeout_ms"));
+        let verify = parse_verify(request.get("reject_unauthorized"))?;
 
         // On behalf of a checklist run: kept, not made, and answered with an
         // empty `200` — there is nothing to answer with.
@@ -119,7 +123,7 @@ impl FetchHost for CodeFetchHost {
 
         let mut send = self
             .client
-            .request(method.clone(), url.clone())?
+            .request_with(method.clone(), url.clone(), verify)?
             .timeout(timeout)
             .headers(headers);
         if let Some(body) = parse_body(&request)? {
@@ -206,6 +210,12 @@ impl CodeFetchHost {
             "timed out (a request is bounded by what is left of this code's own \
              time limit)"
                 .to_owned()
+        } else if let Some(reason) = sc_net::certificate_refused(e) {
+            format!(
+                "failed: {}. Or, for this request only, pass `rejectUnauthorized: false` \
+                 to fetch() (Python: `verify=False`)",
+                sc_net::certificate_hint(url, &reason)
+            )
         } else {
             format!("failed: {}", sc_net::transport_failure(url, e))
         };
@@ -294,6 +304,20 @@ fn parse_body(request: &Json) -> Result<Option<Vec<u8>>> {
     Ok(Some(body.clone().into_bytes()))
 }
 
+/// Whether the request verifies the server's certificate: absent or `true` is
+/// [`sc_net::Verify::Listed`] (the operator's list decides), `false` is
+/// [`sc_net::Verify::Skip`]. Anything else is refused: the guest checks this
+/// too, but the seam is a boundary and the guest is not trusted.
+fn parse_verify(raw: Option<&Json>) -> Result<sc_net::Verify> {
+    match raw {
+        None | Some(Json::Bool(true)) => Ok(sc_net::Verify::Listed),
+        Some(Json::Bool(false)) => Ok(sc_net::Verify::Skip),
+        Some(other) => Err(Error::invalid(format!(
+            "fetch(): `rejectUnauthorized` is true or false, not {other}"
+        ))),
+    }
+}
+
 /// The wall clock for one request.
 ///
 /// Already clamped to what is left of the run by `sc_expr`'s op, so this is a
@@ -378,6 +402,24 @@ mod tests {
         );
         assert!(parse_body(&json!({ "body": 7 })).is_err());
         assert!(parse_body(&json!({ "body": "not base64!", "body_base64": true })).is_err());
+    }
+
+    #[test]
+    fn reject_unauthorized_is_a_boolean_or_nothing() {
+        assert_eq!(parse_verify(None).unwrap(), sc_net::Verify::Listed);
+        assert_eq!(
+            parse_verify(Some(&json!(true))).unwrap(),
+            sc_net::Verify::Listed
+        );
+        assert_eq!(
+            parse_verify(Some(&json!(false))).unwrap(),
+            sc_net::Verify::Skip
+        );
+        // Not coerced: the guest is not trusted to have checked.
+        for bad in [json!(0), json!("false"), Json::Null, json!({})] {
+            let msg = parse_verify(Some(&bad)).unwrap_err().to_string();
+            assert!(msg.contains("rejectUnauthorized"), "{bad}: {msg}");
+        }
     }
 
     #[test]

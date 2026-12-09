@@ -45,8 +45,11 @@ use std::time::Duration;
 
 mod tls_exceptions;
 
+#[cfg(feature = "test-tls-server")]
+pub mod test_tls;
+
 pub use tls_exceptions::{
-    Outbound, SETTING as TLS_EXCEPTIONS_SETTING, TlsExceptions, certificate_hint,
+    Outbound, SETTING as TLS_EXCEPTIONS_SETTING, TlsExceptions, Verify, certificate_hint,
     certificate_refused, set_tls_exceptions, tls_exceptions, transport_failure,
 };
 

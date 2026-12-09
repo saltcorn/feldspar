@@ -7,65 +7,15 @@
     reason = "test code: it drives its own server and tasks"
 )]
 
-use std::sync::Arc;
-
 use reqwest::{Method, Url};
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use sc_net::{Outbound, Redirects, TlsExceptions};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-
-/// A self-signed HTTPS server on `127.0.0.1` that answers every request with
-/// `answer` (a status line and headers); its port.
-async fn self_signed_server(answer: String) -> u16 {
-    let own = rcgen::generate_simple_self_signed(vec!["fw.test".to_owned()]).unwrap();
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![own.cert.der().clone()],
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(own.key_pair.serialize_der())),
-    )
-    .unwrap();
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let acceptor = acceptor.clone();
-            let answer = answer.clone();
-            tokio::spawn(async move {
-                // A client that refuses the certificate ends it here.
-                let Ok(mut tls) = acceptor.accept(stream).await else {
-                    return;
-                };
-                let mut seen = Vec::new();
-                let mut buf = [0u8; 1024];
-                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match tls.read(&mut buf).await {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => seen.extend_from_slice(&buf[..n]),
-                    }
-                }
-                let _ = tls.write_all(answer.as_bytes()).await;
-                let _ = tls.shutdown().await;
-            });
-        }
-    });
-    port
-}
+use sc_net::test_tls::{UNAUTHORIZED, redirect_to, self_signed_server};
+use sc_net::{Outbound, Redirects, TlsExceptions, Verify};
 
 fn plain(builder: reqwest::ClientBuilder) -> sc_error::Result<reqwest::Client> {
     builder
         .build()
         .map_err(|e| sc_error::Error::config(e.to_string()))
 }
-
-const UNAUTHORIZED: &str =
-    "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
 
 #[tokio::test]
 async fn a_listed_host_is_reached_and_an_unlisted_one_is_refused_by_its_certificate() {
@@ -114,11 +64,7 @@ async fn an_unverified_request_is_not_followed_off_the_list() {
     // The listed host redirects to a name that is not on the list: following
     // it would send the request there unverified.
     let port = self_signed_server(String::new()).await;
-    let redirecting = self_signed_server(format!(
-        "HTTP/1.1 302 Found\r\nlocation: https://localhost:{port}/\r\ncontent-length: 0\r\n\
-         connection: close\r\n\r\n"
-    ))
-    .await;
+    let redirecting = self_signed_server(redirect_to(&format!("https://localhost:{port}/"))).await;
     let client = Outbound::with_exceptions(
         plain,
         Redirects::Follow(10),
@@ -147,4 +93,79 @@ fn the_process_list_is_empty_until_the_server_installs_one() {
     // sees it.
     assert!(client.skips_verification(&url));
     sc_net::set_tls_exceptions(TlsExceptions::default());
+}
+
+#[tokio::test]
+async fn a_request_that_skips_verification_reaches_a_host_not_on_the_list() {
+    // `rejectUnauthorized: false` from a code body: the list is empty, and the
+    // request still gets the endpoint's own 401.
+    let port = self_signed_server(UNAUTHORIZED.to_owned()).await;
+    let url = Url::parse(&format!(
+        "https://127.0.0.1:{port}/check_mk/api/1.0/version"
+    ))
+    .unwrap();
+    let client =
+        Outbound::with_exceptions(plain, Redirects::Follow(10), TlsExceptions::default()).unwrap();
+    assert!(!client.skips_verification(&url));
+    let response = client
+        .request_with(Method::GET, url.clone(), Verify::Skip)
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 401);
+
+    // The default, on the same client, still verifies.
+    let e = client
+        .request_with(Method::GET, url.clone(), Verify::Listed)
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    let said = sc_net::transport_failure(&url, &e);
+    assert!(said.contains("was not accepted"), "{said}");
+}
+
+#[tokio::test]
+async fn a_request_that_skips_verification_follows_its_whole_redirect_chain() {
+    // Unlike the list's client, which refuses a hop off the list: the request
+    // was asked for unverified, so every hop is.
+    let target = self_signed_server(UNAUTHORIZED.to_owned()).await;
+    let redirecting =
+        self_signed_server(redirect_to(&format!("https://localhost:{target}/landed"))).await;
+    let client = Outbound::with_exceptions(
+        plain,
+        Redirects::Follow(10),
+        TlsExceptions::parse(&["127.0.0.1"]).unwrap(),
+    )
+    .unwrap();
+    let url = Url::parse(&format!("https://127.0.0.1:{redirecting}/")).unwrap();
+    let response = client
+        .request_with(Method::GET, url, Verify::Skip)
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 401);
+    assert_eq!(
+        response.url().as_str(),
+        format!("https://localhost:{target}/landed")
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_skips_verification_keeps_the_redirect_limit() {
+    // A relative `location` sends every request back to the same server: a
+    // loop, which must end at the limit rather than run forever.
+    let looping = self_signed_server(redirect_to("/again")).await;
+    let client =
+        Outbound::with_exceptions(plain, Redirects::Follow(3), TlsExceptions::default()).unwrap();
+    let url = Url::parse(&format!("https://127.0.0.1:{looping}/")).unwrap();
+    let e = client
+        .request_with(Method::GET, url, Verify::Skip)
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert!(e.is_redirect(), "{}", sc_error::format_causes(&e));
 }

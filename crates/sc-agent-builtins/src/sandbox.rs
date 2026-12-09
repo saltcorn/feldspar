@@ -304,6 +304,7 @@ impl FetchHost for SandboxFetch {
                 headers.append(name, value);
             }
         }
+        refuse_unverified(&request)?;
         if request.get("body_base64") == Some(&Json::Bool(true)) {
             return Err(Error::invalid(
                 "fetch(): this code may send a text or JSON body, not bytes",
@@ -366,9 +367,38 @@ impl FetchHost for SandboxFetch {
     }
 }
 
+/// Refuse `rejectUnauthorized: false`: an administrator's own code may turn
+/// certificate verification off for a request, but this code was written by a
+/// model, perhaps after reading a page that told it what to write. Only the
+/// operator's `insecure_tls_hosts` list applies here, through [`HttpClient`].
+/// Refused rather than ignored, so the model reads why and the request is not
+/// silently sent verified.
+fn refuse_unverified(request: &Json) -> Result<()> {
+    match request.get("reject_unauthorized") {
+        None | Some(Json::Bool(true)) => Ok(()),
+        Some(_) => Err(Error::auth(
+            "fetch(): `rejectUnauthorized` cannot be turned off in code a model wrote; \
+             certificates are verified here except for the hosts the server's operator \
+             listed in `insecure_tls_hosts`",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_written_code_cannot_skip_certificate_verification() {
+        assert!(refuse_unverified(&json!({ "url": "https://x.test/" })).is_ok());
+        assert!(refuse_unverified(&json!({ "reject_unauthorized": true })).is_ok());
+        for bad in [json!(false), json!(0), json!("false")] {
+            let msg = refuse_unverified(&json!({ "reject_unauthorized": bad }))
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains("model wrote"), "{bad}: {msg}");
+        }
+    }
 
     #[test]
     fn table_access_is_named_in_a_configuration() {
