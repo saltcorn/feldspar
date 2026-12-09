@@ -107,14 +107,24 @@ pub(super) fn register(set: &mut EndpointSet) {
 
     set.register(
         Endpoint::new(ids::CREATE_USER, Method::Post, api().lit("users"))
-            .input(user_input_schema())
+            .input(create_user_input_schema())
             // The row, plus the password if one was generated because the admin
-            // left it blank — the only moment it is readable (§7.1).
+            // left it blank — the only moment it is readable (§7.1). With
+            // `invite_app`, no password: `invitation` says where the link to
+            // choose one went, or why it did not (the account exists either
+            // way, and the row menu's "Send password email…" invites again).
             .output(TypeSchema::struct_of([
                 StructField::new("user", user_row_schema()),
                 StructField::new(
                     "generated_password",
                     TypeSchema::optional(TypeSchema::text()),
+                ),
+                StructField::new(
+                    "invitation",
+                    TypeSchema::optional(TypeSchema::struct_of([
+                        StructField::new("sent_to", TypeSchema::optional(TypeSchema::text())),
+                        StructField::new("error", TypeSchema::optional(TypeSchema::text())),
+                    ])),
                 ),
             ])),
     );
@@ -550,7 +560,11 @@ fn role_schema() -> TypeSchema {
 }
 
 fn user_input_schema() -> TypeSchema {
-    TypeSchema::struct_of([
+    TypeSchema::struct_of(user_input_fields())
+}
+
+fn user_input_fields() -> Vec<StructField> {
+    vec![
         StructField::new("email", TypeSchema::text()),
         StructField::new("password", TypeSchema::optional(TypeSchema::text())),
         StructField::new("role", TypeSchema::int()),
@@ -560,5 +574,18 @@ fn user_input_schema() -> TypeSchema {
         // the form's "Site default" option sends (§16.1).
         StructField::new("language", TypeSchema::optional(TypeSchema::text())),
         StructField::new("extra", TypeSchema::optional(TypeSchema::json())),
-    ])
+    ]
+}
+
+/// [`user_input_schema`], plus `invite_app` (issue #80): an application's id to
+/// create the account **without a password** and email it a link to choose one
+/// there, as the row menu's "Send password email…" does. `password` must then
+/// be blank.
+fn create_user_input_schema() -> TypeSchema {
+    let mut fields = user_input_fields();
+    fields.push(StructField::new(
+        "invite_app",
+        TypeSchema::optional(TypeSchema::text()),
+    ));
+    TypeSchema::struct_of(fields)
 }

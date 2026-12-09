@@ -17,15 +17,27 @@ reqwest.workspace = true
 # `lookup_host`: the process's resolution (`getaddrinfo`, which `sc-dns`
 # intercepts in a static build), filtered here rather than replaced.
 tokio = { workspace = true, features = ["net"] }
+# The `test-tls-server` feature's self-signed HTTPS server, so the certificate
+# rules are tested against a real handshake. All three are already in the tree
+# (`rustls` pinned, `tokio-rustls` via `reqwest`).
+rcgen = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"], optional = true }
 
 [features]
 # `PublicAddr::test_listener`: a test's own loopback listener taken as a public
 # address, so the pinning itself can be tested. Enabled by dev-dependencies
 # only, which a normal build never unifies into.
 test-listener = []
+# `sc_net::test_tls::self_signed_server`: a self-signed HTTPS server on
+# loopback, for the certificate tests here and in the crates whose code-body
+# `fetch()` takes `rejectUnauthorized` (sc-action-builtins, sc-python). Enabled
+# by dev-dependencies only.
+test-tls-server = ["dep:rcgen", "dep:rustls", "dep:tokio-rustls", "tokio/rt", "tokio/io-util"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
+sc-net = { path = ".", features = ["test-tls-server"] }
 
 [lints]
 workspace = true

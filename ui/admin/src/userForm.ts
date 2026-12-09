@@ -168,6 +168,21 @@ export function userBody(form: UserForm): {
   };
 }
 
+/**
+ * The create body. With `inviteApp` (an application's id) the account is made
+ * **without a password** and emailed a link to choose one on that application
+ * (issue #80), so the password box's value is not sent: a password typed before
+ * the box was ticked would only make the server refuse.
+ */
+export function createUserBody(
+  form: UserForm,
+  inviteApp: string | null,
+): ReturnType<typeof userBody> & { invite_app?: string } {
+  const body = userBody(form);
+  if (!inviteApp) return body;
+  return { ...body, password: "", invite_app: inviteApp };
+}
+
 /** Credentials to hand over out of band: whose they are and what they are. */
 export type Credentials = { id: string; email: string; password: string };
 

@@ -586,6 +586,9 @@ The browser comes back to `return_to`, with `?oauth_error=…` when something fa
 const res = await fetch("https://api.example.com/rates", { method: "POST", body: { day: 1 } });
 if (!res.ok) throw new Error(`rates: ${res.status}`);  // a bad status does not throw by itself
 const { usd } = await res.json();                     // an object body is sent as JSON
+// an internal host with a self-signed or expired certificate: skip the check for this
+// request (and its redirects) only; true or leaving it out verifies
+const fw = await fetch("https://fw.internal.example:8081/api/version", { rejectUnauthorized: false });
 
 const f = fs("myFileStore").open("reports/summary.json");  // a file store an admin connected
 if (await f.exists()) { const data = await f.json(); }       // also .text(), .bytes(), .stat()

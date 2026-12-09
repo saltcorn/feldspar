@@ -9521,6 +9521,11 @@ Neither action is offered as an MCP tool.
   link opens a built-in, unbranded one, `/_feldspar/set-password`, on the application's host. It
   signs in through `apply_session`, so the second factor and the access settings apply. The links
   the REST API sends still open the application's own page.
+  *Add user* (`createUser`) can send the same `initial` email: with `invite_app` (an application's
+  id) the account is created without a password (`create_invited_user`), and the check of the
+  application, its admission of the new account, the address and the mail transport runs
+  (`PasswordMail::prepare`) before the row is inserted. A send that fails after that leaves the
+  account and reports `invitation.error`; the menu's action invites again.
 - *Create impersonation link* (`createImpersonationLink`): off unless `impersonation_links`
   (Settings → Authentication) is on. The link opens `/_feldspar/impersonate`, works once, for 5
   minutes, on one application, and is spent by a click on the confirmation page, not by opening

@@ -692,3 +692,103 @@ async fn the_password_emails_use_the_admins_templates() -> sc_error::Result<()> 
     assert_eq!(list["senders"][0]["from"], "Notes Support <help@example.com>");
     Ok(())
 }
+
+/// Issue #80: "Add user" with `invite_app` creates the account without a
+/// password and mails a set-initial-password link to that application, which
+/// signs the new user in with the password they choose.
+#[tokio::test]
+async fn add_user_can_invite_instead_of_setting_a_password() -> sc_error::Result<()> {
+    let fx = setup().await?;
+    let mut admin = Browser::admin(&fx).await;
+    let answer = admin
+        .post(
+            "/api/users",
+            json!({
+                "email": "bea@example.com",
+                "role": i64::from(MEMBER),
+                "invite_app": fx.ids["notes"].to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.text);
+    let body = answer.json();
+    assert_eq!(body["generated_password"], Value::Null);
+    assert_eq!(body["invitation"]["sent_to"], "bea@example.com");
+    assert_eq!(body["invitation"]["error"], Value::Null);
+    let id = Uuid::parse_str(body["user"]["id"].as_str().unwrap()).unwrap();
+    assert!(!sc_auth::user_has_password(&fx.catalog, id).await?);
+    let sent = fx.mailer.sent();
+    assert_eq!(sent.last().unwrap().subject, "Set your password for notes");
+    assert_eq!(sent.last().unwrap().to[0].address, "bea@example.com");
+
+    let token = mailed_token(&fx);
+    let mut bea = Browser::new(&fx, NOTES).await;
+    let done = bea
+        .form(
+            "/_feldspar/set-password",
+            format!("token={token}&password=bea-pass&repeat=bea-pass"),
+        )
+        .await;
+    assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.text);
+    assert_eq!(bea.whoami().await.as_deref(), Some("bea@example.com"));
+    assert!(
+        authenticate(&fx.catalog, "bea@example.com", "bea-pass")
+            .await?
+            .is_some()
+    );
+    Ok(())
+}
+
+/// What refuses an invitation refuses it before the account exists: a
+/// password given as well, and an application the new role may not use.
+#[tokio::test]
+async fn a_refused_invitation_creates_no_account() -> sc_error::Result<()> {
+    let fx = setup().await?;
+    let mut admin = Browser::admin(&fx).await;
+    for (app, password, says) in [
+        ("notes", "typed-one", "without one"),
+        ("staff", "", "may not use"),
+    ] {
+        let answer = admin
+            .post(
+                "/api/users",
+                json!({
+                    "email": "cy@example.com",
+                    "password": password,
+                    "role": i64::from(MEMBER),
+                    "invite_app": fx.ids[app].to_string(),
+                }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.text);
+        assert!(answer.text.contains(says), "{}", answer.text);
+    }
+    let unknown = admin
+        .post(
+            "/api/users",
+            json!({
+                "email": "cy@example.com",
+                "role": i64::from(MEMBER),
+                "invite_app": Uuid::new_v4().to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.text);
+    assert!(
+        sc_auth::load_user_by_email(&fx.catalog, "cy@example.com")
+            .await?
+            .is_none()
+    );
+    assert!(fx.mailer.sent().is_empty());
+    // Without `invite_app`, "Add user" is what it was: a generated password.
+    let plain = admin
+        .post(
+            "/api/users",
+            json!({ "email": "cy@example.com", "role": i64::from(MEMBER) }),
+        )
+        .await;
+    assert_eq!(plain.status, StatusCode::CREATED, "{}", plain.text);
+    assert!(plain.json()["generated_password"].is_string());
+    assert!(plain.json().get("invitation").is_none());
+    Ok(())
+}

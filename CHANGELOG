@@ -102,6 +102,116 @@ Changes in reverse chronological order.
 - Code: `ui/admin/src/settingsSearch.ts` (the matching), `settingsPlaces`, `modulePlaces` and `SearchResults` in
   `screens/Settings.tsx`. Tests: `settingsSearch.test.ts`. Strings in all five languages.
 
+## `fetch()` in code bodies takes `rejectUnauthorized: false` (follow-up to issue #82)
+
+The operator reopened #82: a host list in the server's configuration does not work for a hub and an
+ops agent that call many internal and customer hosts, some only by address. Code can now skip
+certificate verification for one request, with Node's option name, so code ported from Saltcorn 1
+(`https.Agent({ rejectUnauthorized: false })`) keeps working:
+
+```js
+const res = await fetch("https://fw-bca.camdata.de:8081/prod/check_mk/api/1.0/version", {
+  headers: { accept: "application/json" },
+  rejectUnauthorized: false,
+});
+```
+
+- JavaScript: `rejectUnauthorized` is a new `fetch()` option. `false` skips verification (expired,
+  self-signed, wrong name) for this request; `true` or leaving it out verifies as before, and
+  `insecure_tls_hosts` still applies. Any other value (`0`, `"false"`, `null`) is a `TypeError`;
+  nothing is coerced.
+- Python: `fetch(url, verify=False)` (`requests`' spelling) or `rejectUnauthorized=False`. Each
+  must be a `bool`; giving both with different values is a `TypeError`.
+- Works wherever an administrator's code runs `fetch()`: triggers, code queries in either language,
+  code libraries, `run_code`, and Python plugin modules' actions. The host checks the value again
+  (`code_fetch.rs`) and does not trust the guest.
+- The option covers the **whole redirect chain** of the request, within the usual redirect limit.
+  This differs from `insecure_tls_hosts`, whose client still refuses a hop off the list.
+- When a certificate is refused, a code body's error now also says that `rejectUnauthorized: false`
+  (Python: `verify=False`) skips the check for one request.
+- Nothing else about what a body can reach changes: a code body's `fetch()` reaches the network the
+  server can reach, as before.
+- Not in scope: code a **model** wrote (`generate_js`, the agents' code sandbox) is refused with an
+  error if it passes `rejectUnauthorized: false`, because its requests are not an administrator's.
+  The agents' HTTP tool and the `fetch` action do not take the option; they keep only the operator
+  list.
+
+The request format between guest and host (`sc_expr::FetchHost`) has a new optional field,
+`reject_unauthorized`, sent only as `false`; requests without it are unchanged. `sc_net::Outbound`
+has `request_with(method, url, Verify)`: `Verify::Skip` uses a third client, built on first use
+with the same `make` closure, that accepts any certificate and follows redirects with the normal
+limit and no list check. `sc_net` has a `test-tls-server` feature with the self-signed HTTPS server
+the tests share (`sc_net::test_tls`).
+
+Tests: `crates/sc-net/tests/tls_exceptions.rs` (a skipped request reaches an unlisted host and gets
+its 401 while the default fails on the certificate; it follows a redirect to another unlisted
+self-signed host; the redirect limit holds); `reject_unauthorized_is_a_boolean_and_reaches_the_host_only_when_false`
+(sc-expr); `reject_unauthorized_false_reaches_a_host_with_a_certificate_that_fails`
+(sc-action-builtins `code_fetch`, a JS body against a self-signed server: 401, the certificate
+error naming the option, and a `TypeError` for `"false"`, `0` and `null`);
+`verify_false_reaches_a_host_with_a_certificate_that_fails` (sc-python `python_fetch`, the same in
+Python); `reject_unauthorized_is_a_boolean_or_nothing` (sc-action-builtins `code_fetch`);
+`model_written_code_cannot_skip_certificate_verification` (sc-agent-builtins `sandbox`).
+
+## "Add user" can send an invitation instead of a password (issue #80)
+
+The Users screen's **Add user** dialog has a new box, **Send an invitation email with a link to choose
+a password**. When it is ticked, the password field is replaced by an **Application** select (the same
+list as "Send password email…"). The account is created **without a password**, and the user gets
+the "set initial password" mail for that application: the Account emails invitation template, a
+link to the application's `/_feldspar/set-password` page, valid 7 days. Nobody has to pass a
+password on, and the user chooses their own. The row menu's "Send password email…" sends a new
+link.
+
+API: `createUser` takes an optional `invite_app` (an application's id). With it, `password` must be
+blank, and the answer has `invitation: { sent_to, error }` instead of a generated password.
+Everything that can refuse the mail is checked before the account is inserted, so a refused
+invitation creates no account. That covers an unknown or stopped application, one the new role may
+not use, no mail transport, and a bad address. If the mail transport fails after the account is
+inserted, the account stays and `invitation.error` says why, and the screen shows a warning that
+points to "Send password email…". Without `invite_app`, nothing changes.
+
+`account_links::send_password_email` is now `PasswordMail::prepare` (checks only, no token) followed
+by `send`, and `sc_auth::create_invited_user` is public. Tests:
+`add_user_can_invite_instead_of_setting_a_password` and `a_refused_invitation_creates_no_account`
+(sc-server `account_links`); `createUserBody` in `ui/admin/src/userForm.test.ts`.
+
+## Outbound HTTPS without certificate checks for listed internal hosts (issue #82)
+
+Reported from the hub: 7 of 37 Check-MK systems (internal firewalls `fw-*.camdata.de:8081`, expired
+certificates) could not be reached from a code body's `fetch()`. The error was only `error sending
+request for url (…)`, and there was no way to skip the check. Saltcorn 1 reached the same hosts with
+`rejectUnauthorized: false`.
+
+New host setting `insecure_tls_hosts` in a `feldspar.toml` environment, or `serve
+--insecure-tls-host H` (repeatable). It lists the hosts for which outbound HTTPS skips TLS
+certificate verification. An entry is a host name (`fw-bca.camdata.de`), a wildcard
+(`*.camdata.de`: every name under it, not the apex), an address (`10.1.2.3`) or a network
+(`10.0.0.0/8`). Addresses and networks match only a URL that names an address; a name is not
+resolved for this. A bare `*`, a port, a scheme or a path is refused when the server starts. The
+list belongs to the operator: it is not stored in the database, and nothing a body, a row or a
+model writes can change it. (A code body can now also turn verification off for its own requests,
+with `rejectUnauthorized: false`; see the entry above. That does not change the list.) `serve` logs the list when it is not empty.
+With no list, nothing changes.
+
+It applies to `fetch()` in JS and Python code bodies, the `fetch` action (except a URL whose host
+comes from data, which still goes through the public-only client), and an agent's HTTP tool when its
+policy opens the private network. `sc_net::Outbound` is the client pair behind these: the verifying
+client as before, and a client that skips verification, built on first use and chosen only for a
+URL on the list. A redirect that the unverified client follows must also be on the list, or the
+request fails. The existing SSRF guards are unchanged.
+
+When a certificate is refused, the error now says so, with the verifier's reason, and names the
+setting (`the TLS certificate of fw-bca.camdata.de was not accepted (invalid peer certificate:
+Expired) …`). Other transport errors now give their whole chain of causes instead of only `error
+sending request`.
+
+Tests: `crates/sc-net/tests/tls_exceptions.rs` (a self-signed HTTPS server on loopback: a listed
+address gets the endpoint's 401, an unlisted one fails with the certificate message, a redirect off
+the list is refused, and the process-wide list is read at each request); unit tests for entry
+matching and parsing in `sc_net::tls_exceptions`; `insecure_tls_hosts_are_collected_and_checked_as_parsed`
+(sc-server config); `an_environment_may_list_insecure_tls_hosts` (sc-config-file).
+
 ## Public HTTPS port for links behind a port forward
 
 Reported from an instance that serves TLS itself on 8443 behind a firewall forwarding 443 to it:

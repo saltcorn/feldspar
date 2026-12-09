@@ -92,6 +92,13 @@ impl Serving<'_> {
         self.section.and_then(|s| s.https_port)
     }
 
+    /// The hosts outbound HTTPS reaches without verifying their certificate.
+    pub fn insecure_tls_hosts(&self) -> &[String] {
+        self.section
+            .map(|s| s.insecure_tls_hosts.as_slice())
+            .unwrap_or_default()
+    }
+
     /// The port browsers reach HTTPS on, if the file gave one apart from the
     /// port it is served on.
     pub fn public_https_port(&self) -> Option<u16> {
