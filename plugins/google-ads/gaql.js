@@ -196,6 +196,12 @@ const FIELDS = Object.freeze({
   shared_set: ["id", "resource_name", "name", "type", "status", "member_count", "reference_count"],
   shared_criterion: ["resource_name", "criterion_id", "shared_set", "type", "keyword.text", "keyword.match_type"],
   campaign_shared_set: ["resource_name", "campaign", "shared_set", "status"],
+  // The account's own exclusions (GA9.3): content it is never shown beside, and placements.
+  customer_negative_criterion: ["id", "resource_name", "type", "content_label.type", "placement.url", "youtube_channel.channel_id", "placement_list.shared_set"],
+  // Targeting searches (GA9.2): Google's audience segments and topics, and where an account's ads showed.
+  user_interest: ["user_interest_id", "resource_name", "name", "taxonomy_type", "user_interest_parent", "launched_to_all"],
+  topic_constant: ["id", "resource_name", "path", "topic_constant_parent"],
+  group_placement_view: ["resource_name", "placement", "placement_type", "display_name", "target_url"],
   asset: [
     "id",
     "resource_name",
@@ -311,6 +317,7 @@ const BOOLEAN = new Set([
   "campaign_criterion.negative",
   "ad_group_ad_asset_view.enabled",
   "recommendation.dismissed",
+  "user_interest.launched_to_all",
 ]);
 
 const FIELD_NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;

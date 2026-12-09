@@ -319,7 +319,7 @@ test("the client's limits and the other checks before anything is sent", async (
   ]);
   await reset();
   assert.deepEqual(await errs({ type: "app" }), ["ga_launches.type: App campaigns are not launched here: every ad sends people to a landing page"]);
-  assert.deepEqual(await errs({ type: "display" }), ["ga_launches.type: Display launches come in a later version of the module: only search for now"]);
+  assert.deepEqual(await errs({ type: "performance_max" }), ["ga_launches.type: Performance Max launches come in a later version of the module: only search and display for now"]);
   await reset();
   assert.deepEqual(await errs({ eu_political_ads: null }), ["ga_launches.eu_political_ads: Say whether it is political advertising aimed at the European Union: Google asks it of every new campaign"]);
   await reset();

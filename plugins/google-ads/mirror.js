@@ -370,6 +370,22 @@ const KINDS = {
     parents: { shared_set: (r) => r.campaign_shared_set.shared_set, campaign: (r) => r.campaign_shared_set.campaign },
     columns: (r) => ({ status: str(r.campaign_shared_set.status) }),
   },
+  // The account's own exclusions (GA9.3): content labels and placements its ads never show beside,
+  // whatever the campaign. Read by the whole read only: `change_status` does not list them.
+  customer_negative_criterion: {
+    table: "ga_account_exclusions",
+    columns: (r) => {
+      const c = r.customer_negative_criterion;
+      return {
+        google_id: str(c.id),
+        type: str(c.type),
+        content_label: str(c.content_label && c.content_label.type),
+        placement: str(c.placement && c.placement.url),
+        youtube_channel: str(c.youtube_channel && c.youtube_channel.channel_id),
+        placement_list: str(c.placement_list && c.placement_list.shared_set),
+      };
+    },
+  },
   asset: {
     table: "ga_assets",
     change: "ASSET",
@@ -510,6 +526,7 @@ const ORDER = [
   "shared_set",
   "shared_criterion",
   "campaign_shared_set",
+  "customer_negative_criterion",
   "asset",
   "customer_asset",
   "campaign_asset",

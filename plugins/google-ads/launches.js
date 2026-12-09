@@ -1,8 +1,9 @@
-// **Launches** (TODO-google-ads GA8): a new Search campaign, its ad groups, responsive search ads,
-// keywords, negatives and assets, first a draft in the module's tables (`ga_launches`,
-// `ga_launch_groups`, `ga_launch_ads`, `ga_launch_keywords`, `ga_launch_assets`), checked before a
-// person approves it and before anything is made at Google. Display, Performance Max and Demand Gen
-// come later; app campaigns are refused (decision 3).
+// **Launches** (TODO-google-ads GA8, GA9): a new Search campaign, its ad groups, responsive search
+// ads, keywords, negatives and assets, or a new Display campaign, its ad groups, responsive display
+// ads and their targeting, first a draft in the module's tables (`ga_launches`, `ga_launch_groups`,
+// `ga_launch_ads`, `ga_launch_keywords`, `ga_launch_assets`, `ga_launch_targets`), checked before a
+// person approves it and before anything is made at Google. What is particular to Display is in
+// `display.js`. Performance Max and Demand Gen come later; app campaigns are refused (decision 3).
 //
 // Two things happen to a draft, both in the service `launches`:
 //
@@ -34,6 +35,8 @@
 //
 // What publishing will send (GA11) is built here, by `operationsOf`, so that what Google checked is
 // what is made. The campaign, its ad groups and its ads are made `PAUSED` (decision 5).
+//
+// The service also answers targeting searches and applies brand safety (`targeting.js`).
 
 "use strict";
 
@@ -44,6 +47,8 @@ const { settingsOf } = require("./settings.js");
 const { fitFor } = require("./checks.js");
 const { changeLog } = require("./changes.js");
 const tracking = require("./tracking.js");
+const display = require("./display.js");
+const targeting = require("./targeting.js");
 
 const MINUTE_MS = 60 * 1000;
 const ROWS = 1000;
@@ -58,13 +63,13 @@ const passing = (e) => !!(e && (e.rate_limited || e.transient || e.unanswered ||
 const has = (row, k) => row[k] !== null && row[k] !== undefined && row[k] !== "";
 const join = (items, word = "and") => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} ${word} ${items[items.length - 1]}`);
 
-/** The campaign types a launch may be: Search now; the others are later milestones. */
-const TYPES = { search: "SEARCH" };
-const LATER = { display: "Display", performance_max: "Performance Max", demand_gen: "Demand Gen", video: "Video" };
+/** The campaign types a launch may be: Search and Display now; the others are later milestones. */
+const TYPES = { search: "SEARCH", display: "DISPLAY" };
+const LATER = { performance_max: "Performance Max", demand_gen: "Demand Gen", video: "Video" };
 const REFUSED = { app: "App campaigns are not launched here: every ad sends people to a landing page" };
 
 const GOALS = ["sales", "leads", "traffic"];
-/** The bidding a Search launch may have, and what each is at Google. */
+/** The bidding a launch may have, and what each is at Google. */
 const BIDDING = {
   MAXIMIZE_CONVERSIONS: "maximizeConversions",
   MAXIMIZE_CONVERSION_VALUE: "maximizeConversionValue",
@@ -120,11 +125,7 @@ const list = (value) => {
   return Array.isArray(v) ? v : v === null || v === undefined || v === "" ? [] : [v];
 };
 
-/** An ad's headlines or descriptions: `[{ text, pin }]`, a text alone being unpinned. */
-const textsOf = (value) =>
-  list(value)
-    .map((t) => (typeof t === "string" ? { text: t.trim(), pin: null } : t && typeof t.text === "string" ? { text: t.text.trim(), pin: t.pin ?? null } : null))
-    .filter((t) => t && t.text);
+const { textsOf } = display;
 
 /** Whether a character is double width (Chinese, Japanese, Korean and their punctuation), which Google counts as two. */
 function wide(cp) {
@@ -279,6 +280,40 @@ function landingProblem(url) {
 // The module's checks
 //
 
+/** What is wrong with a responsive search ad's texts and paths. `A(severity, field, message)` writes on its row. */
+function searchAdProblems(ad, A) {
+  const position = (what, n) => `${what === "headline" ? "headline" : "description"} position ${n}`;
+  for (const field of ["headlines", "descriptions"]) {
+    const r = RSA[field];
+    const t = textsOf(ad[field]);
+    if (t.length < r.min) A("error", field, `A responsive search ad needs at least ${r.min} ${r.what}s; it has ${t.length}`);
+    if (t.length > r.max) A("error", field, `A responsive search ad has at most ${r.max} ${r.what}s; it has ${t.length}`);
+    for (const x of t) if (widthOf(x.text) > r.width) A("error", field, `"${x.text}" is ${widthOf(x.text)} characters as Google counts them: a ${r.what} has at most ${r.width}`);
+    const seen = new Set();
+    for (const x of t) {
+      const k = x.text.toLowerCase();
+      if (seen.has(k)) A("error", field, `"${x.text}" is there twice: Google wants each ${r.what} once`);
+      seen.add(k);
+    }
+    const pinned = t.filter((x) => x.pin !== null);
+    const badPin = pinned.filter((x) => !(Number.isInteger(Number(x.pin)) && Number(x.pin) >= 1 && Number(x.pin) <= r.pins));
+    if (badPin.length) A("error", field, `A ${r.what} is pinned to position 1${r.pins === 3 ? ", 2 or 3" : " or 2"}`);
+    else if (pinned.length) {
+      A("warning", field, `${pinned.length === 1 ? `A ${r.what} is` : `${pinned.length} ${r.what}s are`} pinned: Google has fewer ways to combine the ad, which lowers its ad strength`);
+      // Every position must be fillable: by a pinned text, or by an unpinned one of its own.
+      const free = t.length - pinned.length;
+      const open = [];
+      for (let n = 1; n <= r.pins; n++) if (!pinned.some((x) => Number(x.pin) === n)) open.push(n);
+      // Google needs headlines 1 and 2 and description 1 at least; positions after are filled when they can be.
+      const needed = open.filter((n) => n <= r.pins - 1);
+      if (free < needed.length) A("error", field, `Not every position can be filled: ${join(needed.map((n) => position(r.what, n)))} ${needed.length === 1 ? "has" : "have"} no pinned ${r.what} and too few unpinned ones are left`);
+    }
+  }
+  for (const k of ["path1", "path2"]) if (has(ad, k) && widthOf(ad[k]) > RSA.path) A("error", k, `A path is at most ${RSA.path} characters; "${ad[k]}" is ${widthOf(ad[k])}`);
+  if (has(ad, "path2") && !has(ad, "path1")) A("error", "path2", "Path 2 needs path 1");
+  for (const k of ["path1", "path2"]) if (has(ad, k) && /[\s/]/.test(ad[k])) A("error", k, "A path is one word, without spaces or slashes");
+}
+
 /**
  * Everything the module finds wrong with a launch, from its rows: `{ problems, held, urls, suffix,
  * version }`. `problems` are `{ severity: "error" | "warning", table, id, name, field, message }`;
@@ -297,8 +332,10 @@ function review(model) {
 
   // The kind of campaign.
   if (REFUSED[launch.type]) err("type", REFUSED[launch.type]);
-  else if (LATER[launch.type]) err("type", `${LATER[launch.type]} launches come in a later version of the module: only search for now`);
-  else if (!TYPES[launch.type]) err("type", `The type must be search, not ${JSON.stringify(launch.type)}`);
+  else if (LATER[launch.type]) err("type", `${LATER[launch.type]} launches come in a later version of the module: only search and display for now`);
+  else if (!TYPES[launch.type]) err("type", `The type must be search or display, not ${JSON.stringify(launch.type)}`);
+  const isDisplay = launch.type === "display";
+  const channel = TYPES[launch.type] || "SEARCH";
 
   // The client and its account.
   if (!client) err("client", "The launch has no client");
@@ -315,8 +352,8 @@ function review(model) {
     else if (account.auto_tagging === null || account.auto_tagging === undefined) warn("account", "Whether the account's auto-tagging is on is not known yet");
     for (const p of tracking.templateProblems(account.tracking_url_template)) warn("account", `The account's tracking template ${p}`);
   }
-  const suffix = tracking.suffixFor(TYPES[launch.type] || "SEARCH");
-  for (const p of tracking.launchProblems({ channel_type: TYPES[launch.type] || "SEARCH", final_url_suffix: suffix })) err("final_url_suffix", `The campaign's ${p}`);
+  const suffix = tracking.suffixFor(channel);
+  for (const p of tracking.launchProblems({ channel_type: channel, final_url_suffix: suffix })) err("final_url_suffix", `The campaign's ${p}`);
 
   // The goal and bidding.
   if (!has(launch, "goal")) err("goal", `Say what it is for: ${join(GOALS, "or")}`);
@@ -358,8 +395,14 @@ function review(model) {
   }
   for (const k of ["target_cpa_micros", "max_cpc_micros"]) if (has(launch, k) && !(Number.isInteger(Number(launch[k])) && Number(launch[k]) > 0)) err(k, "An amount is a whole number of micros, more than nothing");
 
-  // Networks.
-  if (launch.display_expansion) warn("display_expansion", "With display expansion on, the ads show on the Display Network too, where clicks convert differently");
+  // Networks, and who a Display launch reaches.
+  if (isDisplay) {
+    if (launch.search_partners) err("search_partners", "Search partners are for Search launches: a Display launch shows on the Display Network");
+    if (launch.display_expansion) err("display_expansion", "Display expansion is for Search launches: a Display launch is on the Display Network already");
+  } else {
+    if (launch.display_expansion) warn("display_expansion", "With display expansion on, the ads show on the Display Network too, where clicks convert differently");
+    if (launch.optimized_targeting) err("optimized_targeting", "Optimised targeting is for Display launches");
+  }
 
   // Where and when.
   const ids = (k) => list(launch[k]);
@@ -383,7 +426,8 @@ function review(model) {
   else if (launch.eu_political_ads) warn("eu_political_ads", "Political advertising aimed at the European Union: Google will not show it in the EU");
 
   // Negative keyword lists.
-  for (const id of list(launch.negative_lists)) {
+  if (isDisplay && list(launch.negative_lists).length) err("negative_lists", "Negative keyword lists are for Search launches: exclude a Display launch's audiences, topics and sites in its targeting, and sensitive content in the client's brand safety");
+  else for (const id of list(launch.negative_lists)) {
     const l = model.lists.get(Number(id));
     if (!l) err("negative_lists", `There is no negative keyword list ${id}`);
     else if (client && l.client !== null && l.client !== undefined && l.client !== client.id) err("negative_lists", `The negative keyword list "${l.name}" is another client's`);
@@ -408,44 +452,16 @@ function review(model) {
     if (bidding === "MANUAL_CPC" && !has(g, "max_cpc_micros") && !has(launch, "max_cpc_micros")) G("error", "max_cpc_micros", "With MANUAL_CPC, the ad group needs a bid, or the launch a highest cost per click");
     const mine = ads.filter((a) => a.group === g.id);
     if (!mine.length) G("error", null, "The ad group needs an ad");
-    if (mine.length > ADS_PER_GROUP) G("error", null, `An ad group has at most ${ADS_PER_GROUP} responsive search ads`);
-    if (!keywords.some((k) => k.group === g.id && !k.negative)) G("error", null, "The ad group needs a keyword");
+    if (!isDisplay && mine.length > ADS_PER_GROUP) G("error", null, `An ad group has at most ${ADS_PER_GROUP} responsive search ads`);
+    if (!isDisplay && !keywords.some((k) => k.group === g.id && !k.negative)) G("error", null, "The ad group needs a keyword");
   }
 
   // Ads.
-  const position = (what, n) => `${what === "headline" ? "headline" : "description"} position ${n}`;
   for (const ad of ads) {
     const A = at("ga_launch_ads", ad);
     if (!groupIds.has(ad.group)) A("error", "group", "The ad needs one of the launch's ad groups");
-    for (const field of ["headlines", "descriptions"]) {
-      const r = RSA[field];
-      const t = textsOf(ad[field]);
-      if (t.length < r.min) A("error", field, `A responsive search ad needs at least ${r.min} ${r.what}s; it has ${t.length}`);
-      if (t.length > r.max) A("error", field, `A responsive search ad has at most ${r.max} ${r.what}s; it has ${t.length}`);
-      for (const x of t) if (widthOf(x.text) > r.width) A("error", field, `"${x.text}" is ${widthOf(x.text)} characters as Google counts them: a ${r.what} has at most ${r.width}`);
-      const seen = new Set();
-      for (const x of t) {
-        const k = x.text.toLowerCase();
-        if (seen.has(k)) A("error", field, `"${x.text}" is there twice: Google wants each ${r.what} once`);
-        seen.add(k);
-      }
-      const pinned = t.filter((x) => x.pin !== null);
-      const badPin = pinned.filter((x) => !(Number.isInteger(Number(x.pin)) && Number(x.pin) >= 1 && Number(x.pin) <= r.pins));
-      if (badPin.length) A("error", field, `A ${r.what} is pinned to position 1${r.pins === 3 ? ", 2 or 3" : " or 2"}`);
-      else if (pinned.length) {
-        A("warning", field, `${pinned.length === 1 ? `A ${r.what} is` : `${pinned.length} ${r.what}s are`} pinned: Google has fewer ways to combine the ad, which lowers its ad strength`);
-        // Every position must be fillable: by a pinned text, or by an unpinned one of its own.
-        const free = t.length - pinned.length;
-        const open = [];
-        for (let n = 1; n <= r.pins; n++) if (!pinned.some((x) => Number(x.pin) === n)) open.push(n);
-        // Google needs headlines 1 and 2 and description 1 at least; positions after are filled when they can be.
-        const needed = open.filter((n) => n <= r.pins - 1);
-        if (free < needed.length) A("error", field, `Not every position can be filled: ${join(needed.map((n) => position(r.what, n)))} ${needed.length === 1 ? "has" : "have"} no pinned ${r.what} and too few unpinned ones are left`);
-      }
-    }
-    for (const k of ["path1", "path2"]) if (has(ad, k) && widthOf(ad[k]) > RSA.path) A("error", k, `A path is at most ${RSA.path} characters; "${ad[k]}" is ${widthOf(ad[k])}`);
-    if (has(ad, "path2") && !has(ad, "path1")) A("error", "path2", "Path 2 needs path 1");
-    for (const k of ["path1", "path2"]) if (has(ad, k) && /[\s/]/.test(ad[k])) A("error", k, "A path is one word, without spaces or slashes");
+    if (isDisplay) display.adProblems(ad, model, A, widthOf);
+    else searchAdProblems(ad, A);
     // Where it sends people.
     const brief = has(ad, "brief") ? model.briefs.get(String(ad.brief)) : null;
     const landing = landingOf(ad, brief, model.briefsReadable !== false);
@@ -459,11 +475,22 @@ function review(model) {
     urls.set(`ga_launch_ads:${ad.id}`, landing.url);
   }
 
+  // Targeting, and brand safety (Display).
+  if (isDisplay) {
+    display.targetProblems(model, at, groupIds);
+    display.reachProblems(model, warn, at);
+    display.safetyProblems(model, warn);
+  } else for (const t of model.targets || []) at("ga_launch_targets", t)("error", "kind", "Audiences, topics and placements are for Display launches: a Search launch is targeted by its keywords");
+
   // Keywords and negatives.
   const others = model.otherClients || [];
   const seen = new Set();
   for (const k of keywords) {
     const K = at("ga_launch_keywords", k);
+    if (isDisplay) {
+      K("error", "text", "A Display launch has no keywords here: it is targeted by audiences, topics and placements");
+      continue;
+    }
     const text = String(k.text || "").trim();
     if (has(k, "group") && !groupIds.has(k.group)) K("error", "group", "The keyword's ad group is not one of the launch's");
     if (!has(k, "group") && !k.negative) K("error", "group", "A keyword belongs to an ad group; only a negative can be the whole campaign's");
@@ -492,6 +519,10 @@ function review(model) {
   const kinds = new Map();
   for (const a of assets) {
     const X = at("ga_launch_assets", a);
+    if (isDisplay) {
+      X("error", "kind", "A Display launch's ads carry their business name, pictures and logos themselves: give them on the ad");
+      continue;
+    }
     if (has(a, "group") && !groupIds.has(a.group)) X("error", "group", "The asset's ad group is not one of the launch's");
     if (!ASSET_KINDS.includes(a.kind)) {
       X("error", "kind", `The kind is one of ${join(ASSET_KINDS, "or")}`);
@@ -547,6 +578,8 @@ function review(model) {
   if ((kinds.get("logo") || 0) > 1) err(null, "A campaign has one logo");
 
   const result = { problems, held: held.length ? [...new Set(held)].join("; ") : null, urls, suffix };
+  // The sketch of each Display ad at Google's shapes (GA9.4): Google gives no preview of one.
+  result.sketches = new Map(isDisplay ? ads.map((a) => [a.id, display.sketchOf(a, model)]) : []);
   result.version = versionOf(model, urls);
   return result;
 }
@@ -611,11 +644,17 @@ function versionOf(model, urls) {
       end_date: L.end_date || null, ad_schedule: list(L.ad_schedule), eu_political_ads: L.eu_political_ads ?? null,
       negative_lists: list(L.negative_lists).map(Number),
       lists: list(L.negative_lists).map((id) => keywordsOfList(model.lists.get(Number(id)))),
+      optimized_targeting: !!L.optimized_targeting,
     },
     groups: groups.map((g) => [g.id, g.name, num(g.max_cpc_micros)]),
-    ads: ads.map((a) => [a.id, num(a.group), textsOf(a.headlines), textsOf(a.descriptions), a.path1 || null, a.path2 || null, urls.get(`ga_launch_ads:${a.id}`) ?? null]),
+    ads: ads.map((a) => [
+      a.id, num(a.group), textsOf(a.headlines), textsOf(a.descriptions), a.path1 || null, a.path2 || null, urls.get(`ga_launch_ads:${a.id}`) ?? null,
+      a.long_headline || null, a.business_name || null, a.call_to_action || null, list(a.pictures).map(Number), list(a.logos).map(Number), list(a.videos).map(Number),
+      a.main_color || null, a.accent_color || null,
+    ]),
     keywords: keywords.map((k) => [k.id, num(k.group), k.text, k.match_type, !!k.negative, num(k.max_cpc_micros)]),
     assets: assets.map((a) => [a.id, num(a.group), a.kind, a.text || null, a.description1 || null, a.description2 || null, a.header || null, list(a.snippet_values), num(a.media), urls.get(`ga_launch_assets:${a.id}`) ?? null]),
+    targets: (model.targets || []).map((t) => [t.id, num(t.group), t.kind, t.google_id ?? null, t.url || null, t.name || null, list(t.members), !!t.negative]),
   });
 }
 
@@ -644,9 +683,14 @@ function biddingOf(launch) {
  * `uploads` maps a media library id to its image asset at the account (`ga_media_uploads.asset_resource`).
  * `sharedSets` maps a negative list's name to the account's shared list of that name, when the
  * account has one (the mirror's): it is used as it is, and otherwise made from the module's list.
+ * `videoAssets` maps a YouTube id to the account's video asset of it (the mirror's), made when there
+ * is none. `customAudiences` maps a custom segment's targeting row to its custom audience at the
+ * account: Google makes those with another service, so one without is left out, and listed in `left`.
  */
-function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new Map() } = {}) {
+function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new Map(), videoAssets = new Map(), customAudiences = new Map() } = {}) {
   const { launch, account, groups, ads, keywords, assets } = model;
+  const isDisplay = launch.type === "display";
+  const left = [];
   const cid = account.customer_id;
   let n = 0;
   const temp = (collection) => `customers/${cid}/${collection}/${-++n}`;
@@ -670,9 +714,11 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
     resourceName: campaign,
     name: launch.name,
     status: "PAUSED",
-    advertisingChannelType: "SEARCH",
+    advertisingChannelType: TYPES[launch.type],
     campaignBudget: budget,
-    networkSettings: { targetGoogleSearch: true, targetSearchNetwork: !!launch.search_partners, targetContentNetwork: !!launch.display_expansion, targetPartnerSearchNetwork: false },
+    networkSettings: isDisplay
+      ? { targetGoogleSearch: false, targetSearchNetwork: false, targetContentNetwork: true, targetPartnerSearchNetwork: false }
+      : { targetGoogleSearch: true, targetSearchNetwork: !!launch.search_partners, targetContentNetwork: !!launch.display_expansion, targetPartnerSearchNetwork: false },
     geoTargetTypeSetting: { positiveGeoTargetType: launch.location_presence === "presence_or_interest" ? "PRESENCE_OR_INTEREST" : "PRESENCE", negativeGeoTargetType: "PRESENCE" },
     [bidField]: bidValue,
     finalUrlSuffix: reviewed.suffix,
@@ -713,7 +759,8 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
   for (const g of groups) {
     const rn = temp("adGroups");
     groupName.set(g.id, rn);
-    const body = { resourceName: rn, campaign, name: g.name, status: "PAUSED", type: "SEARCH_STANDARD" };
+    const body = { resourceName: rn, campaign, name: g.name, status: "PAUSED", type: isDisplay ? "DISPLAY_STANDARD" : "SEARCH_STANDARD" };
+    if (isDisplay) body.optimizedTargetingEnabled = !!launch.optimized_targeting;
     const bid = has(g, "max_cpc_micros") ? g.max_cpc_micros : launch.bidding === "MANUAL_CPC" ? launch.max_cpc_micros : null;
     if (launch.bidding === "MANUAL_CPC" && bid !== null && bid !== undefined) body.cpcBidMicros = String(bid);
     add(g, "ga_launch_groups", { adGroupOperation: { create: body } });
@@ -724,15 +771,40 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
     else if (launch.bidding === "MANUAL_CPC" && has(k, "max_cpc_micros")) body.cpcBidMicros = String(k.max_cpc_micros);
     add(k, "ga_launch_keywords", { adGroupCriterionOperation: { create: body } });
   }
+  // A Display ad group's targeting.
+  for (const t of (model.targets || []).filter((t) => groupName.has(t.group))) {
+    const criterion = display.criterionOf(t, cid, customAudiences);
+    if (!criterion) {
+      left.push(t);
+      continue;
+    }
+    add(t, "ga_launch_targets", { adGroupCriterionOperation: { create: { adGroup: groupName.get(t.group), status: "ENABLED", ...(t.negative ? { negative: true } : {}), ...criterion } } });
+  }
   const pinOf = (field, pin) => (pin === null || pin === undefined ? {} : { pinnedField: `${field === "headlines" ? "HEADLINE" : "DESCRIPTION"}_${Number(pin)}` });
+  const videos = new Map(); // ga_videos id → its asset at the account
   for (const ad of ads.filter((a) => groupName.has(a.group))) {
+    const url = reviewed.urls.get(`ga_launch_ads:${ad.id}`);
+    if (isDisplay) {
+      // Each YouTube video as the account's video asset: the one it has, or one made here.
+      for (const id of list(ad.videos).map(Number)) {
+        const v = model.videos.get(id);
+        if (!v || videos.has(id)) continue;
+        let asset = videoAssets.get(v.youtube_id);
+        if (!asset) {
+          asset = temp("assets");
+          add(ad, "ga_launch_ads", { assetOperation: { create: { resourceName: asset, youtubeVideoAsset: { youtubeVideoId: v.youtube_id } } } });
+        }
+        videos.set(id, asset);
+      }
+      add(ad, "ga_launch_ads", { adGroupAdOperation: { create: { adGroup: groupName.get(ad.group), status: "PAUSED", ad: display.adOf(ad, model, url, uploads, videos) } } });
+      continue;
+    }
     const rsa = {
       headlines: textsOf(ad.headlines).map((t) => ({ text: t.text, ...pinOf("headlines", t.pin) })),
       descriptions: textsOf(ad.descriptions).map((t) => ({ text: t.text, ...pinOf("descriptions", t.pin) })),
     };
     if (has(ad, "path1")) rsa.path1 = ad.path1;
     if (has(ad, "path2")) rsa.path2 = ad.path2;
-    const url = reviewed.urls.get(`ga_launch_ads:${ad.id}`);
     add(ad, "ga_launch_ads", { adGroupAdOperation: { create: { adGroup: groupName.get(ad.group), status: "PAUSED", ad: { finalUrls: [url], responsiveSearchAd: rsa } } } });
   }
 
@@ -766,7 +838,7 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
     if (has(a, "group") && groupName.has(a.group)) add(a, "ga_launch_assets", { adGroupAssetOperation: { create: { adGroup: groupName.get(a.group), asset, fieldType } } });
     else add(a, "ga_launch_assets", { campaignAssetOperation: { create: { campaign, asset, fieldType } } });
   }
-  return { operations, about };
+  return { operations, about, left };
 }
 
 /** One of Google's errors as it is kept on a row: its message, code and field, and the policy it found. */
@@ -824,9 +896,16 @@ async function load(db, settings, launch, now) {
   const ads = await allRows(db.ga_launch_ads, of);
   const keywords = await allRows(db.ga_launch_keywords, of);
   const assets = await allRows(db.ga_launch_assets, of);
+  const targets = await allRows(db.ga_launch_targets, of);
   const media = new Map();
-  const mediaIds = [...new Set(assets.map((a) => a.media).filter((v) => v !== null && v !== undefined))];
+  const mediaIds = [...new Set([...assets.map((a) => a.media).filter((v) => v !== null && v !== undefined), ...display.mediaOf(ads)])];
   if (mediaIds.length) for (const m of await db.ga_media.where({ id: { in: mediaIds } }).limit(ROWS).rows()) media.set(m.id, m);
+  const videos = new Map();
+  const videoIds = [...new Set(ads.flatMap((a) => list(a.videos).map(Number)).filter(Number.isInteger))];
+  if (videoIds.length) for (const v of await db.ga_videos.where({ id: { in: videoIds } }).limit(ROWS).rows()) videos.set(v.id, v);
+  // Brand safety (GA9.3): the client's settings, and the account's own exclusions as the mirror has them.
+  const safety = client ? await db.ga_brand_safety.where({ client: client.id }).first() : null;
+  const exclusions = account ? await allRows(db.ga_account_exclusions, { account: account.id }) : [];
   const lists = new Map();
   const listIds = list(launch.negative_lists).map(Number).filter(Number.isInteger);
   if (listIds.length) for (const l of await db.ga_negative_lists.where({ id: { in: listIds } }).limit(ROWS).rows()) lists.set(l.id, l);
@@ -848,7 +927,7 @@ async function load(db, settings, launch, now) {
     today = gaql.todayIn("UTC", now);
   }
   return {
-    launch, client, account, groups, ads, keywords, assets, media, lists, briefs,
+    launch, client, account, groups, ads, keywords, assets, targets, media, videos, safety: safety || null, exclusions, lists, briefs,
     briefsReadable: !!briefTable || !named.length,
     actions,
     visitsActions: settings.visits_actions || [],
@@ -859,7 +938,7 @@ async function load(db, settings, launch, now) {
 }
 
 /** The order problems are shown in: errors first, then by where they are. */
-const RANK = { ga_launches: 0, ga_launch_groups: 1, ga_launch_ads: 2, ga_launch_keywords: 3, ga_launch_assets: 4 };
+const RANK = { ga_launches: 0, ga_launch_groups: 1, ga_launch_ads: 2, ga_launch_targets: 3, ga_launch_keywords: 4, ga_launch_assets: 5 };
 const sorted = (problems) =>
   [...problems].sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1) || RANK[a.table] - RANK[b.table] || (a.id ?? 0) - (b.id ?? 0));
 
@@ -880,6 +959,10 @@ async function reviewLaunch(db, settings, launch, now) {
       const want = result.urls.get(`${table}:${row.id}`) ?? null;
       if (has(row, "brief") && want && row.final_url !== want) await db[table].where({ id: row.id }).update({ final_url: want });
     }
+  }
+  for (const ad of model.ads) {
+    const sketch = result.sketches.get(ad.id) ?? null;
+    if (!same(ad.sketch, sketch)) await db.ga_launch_ads.where({ id: ad.id }).update({ sketch });
   }
   const problems = sorted(result.problems);
   const change = {};
@@ -904,14 +987,26 @@ async function mediaAtAccount(db, model, now) {
   const ready = new Map();
   const failed = new Map();
   let waiting = 0;
-  for (const a of model.assets) {
-    if (!["picture", "logo"].includes(a.kind) || !model.media.has(a.media) || ready.has(a.media) || failed.has(a.media)) continue;
-    const up = await requestUpload(db, a.media, model.account.id, now);
-    if (up.status === "ready" && up.asset_resource) ready.set(a.media, up.asset_resource);
-    else if (up.status === "failed") failed.set(a.media, up.problem || "Its upload failed");
+  const wanted = [...model.assets.filter((a) => ["picture", "logo"].includes(a.kind)).map((a) => a.media), ...(model.launch.type === "display" ? display.mediaOf(model.ads) : [])];
+  for (const id of wanted) {
+    if (!model.media.has(id) || ready.has(id) || failed.has(id)) continue;
+    const up = await requestUpload(db, id, model.account.id, now);
+    if (up.status === "ready" && up.asset_resource) ready.set(id, up.asset_resource);
+    else if (up.status === "failed") failed.set(id, up.problem || "Its upload failed");
     else waiting += 1;
   }
   return { ready, waiting, failed };
+}
+
+/** The account's YouTube video assets, by YouTube id, as the mirror has them. */
+async function videoAssetsOf(db, model) {
+  const out = new Map();
+  const wanted = [...model.videos.values()].map((v) => v.youtube_id).filter(Boolean);
+  if (!wanted.length) return out;
+  for (const a of await db.ga_assets.where({ account: model.account.id, youtube_video_id: { in: wanted } }).limit(ROWS).rows()) {
+    if (a.at_google !== false && !out.has(a.youtube_video_id)) out.set(a.youtube_video_id, a.resource_name);
+  }
+  return out;
 }
 
 /** The account's negative keyword lists, by name, as the mirror has them. */
@@ -952,13 +1047,24 @@ async function checkLaunch(db, settings, launch, cfg, now) {
     const k = `${table}:${id}`;
     found.set(k, [...(found.get(k) || []), o]);
   };
-  for (const a of model.assets) if (media.failed.has(a.media)) put("ga_launch_assets", a.id, { message: `${model.media.get(a.media).name} did not reach the account: ${media.failed.get(a.media)}` });
-
-  const { operations, about } = operationsOf(model, reviewed, { uploads: media.ready, sharedSets: await sharedSetsOf(db, model.account) });
   let count = 0;
-  try {
-    await gads.mutate(model.account.customer_id, "googleAds", operations, cfg, { validate_only: true, login: model.account.login_customer_id || null });
-  } catch (e) {
+  const didNotReach = (id) => `${model.media.get(id).name} did not reach the account: ${media.failed.get(id)}`;
+  for (const a of model.assets) {
+    if (media.failed.has(a.media)) {
+      put("ga_launch_assets", a.id, { message: didNotReach(a.media) });
+      count += 1;
+    }
+  }
+  if (model.launch.type === "display") {
+    for (const ad of model.ads) {
+      for (const id of display.mediaOf([ad]).filter((id) => media.failed.has(id))) {
+        put("ga_launch_ads", ad.id, { message: didNotReach(id) });
+        count += 1;
+      }
+    }
+  }
+  /** Google's objections to one request, each on the row its operation is of. */
+  const objected = (e, about) => {
     if (passing(e) || !(e instanceof gads.GoogleAdsError)) throw e;
     const errs = e.errors && e.errors.length ? e.errors : [{ message: said(e), code: e.codes?.[0] || null }];
     for (const x of errs) {
@@ -966,13 +1072,34 @@ async function checkLaunch(db, settings, launch, cfg, now) {
       put(row ? row.table : "ga_launches", row ? row.id : launch.id, objection(x));
       count += 1;
     }
+  };
+  const opts = { validate_only: true, login: model.account.login_customer_id || null };
+
+  const { operations, about, left } = operationsOf(model, reviewed, {
+    uploads: media.ready,
+    sharedSets: await sharedSetsOf(db, model.account),
+    videoAssets: await videoAssetsOf(db, model),
+  });
+  try {
+    await gads.mutate(model.account.customer_id, "googleAds", operations, cfg, opts);
+  } catch (e) {
+    objected(e, about);
   }
-  count += media.failed.size ? model.assets.filter((a) => media.failed.has(a.media)).length : 0;
+  // Custom segments are made with their own service, so they are checked on their own; their link to
+  // the ad group cannot be checked before they exist, and is checked when the launch is published.
+  if (left.length) {
+    try {
+      await gads.mutate(model.account.customer_id, "customAudiences", left.map((t) => display.customAudienceOf(t, model.launch)), cfg, opts);
+    } catch (e) {
+      objected(e, left.map((t) => ({ table: "ga_launch_targets", id: t.id })));
+    }
+  }
 
   // Every row's objections, written fresh (an empty list: Google found nothing).
   const rows = [
     ["ga_launch_groups", model.groups],
     ["ga_launch_ads", model.ads],
+    ["ga_launch_targets", model.targets],
     ["ga_launch_keywords", model.keywords],
     ["ga_launch_assets", model.assets],
   ];
@@ -984,10 +1111,12 @@ async function checkLaunch(db, settings, launch, cfg, now) {
   }
   const policy = [...found.values()].flat().filter((o) => o.policy).length;
   const warnings = reviewed.problems.length;
+  const sent = operations.length + left.length;
+  const segments = left.length ? `; ${left.length === 1 ? "a custom segment was" : `${left.length} custom segments were`} checked on its own, and is linked to its ad group when published` : "";
   return await finish(
     count
-      ? `Google objected to ${count === 1 ? "one thing" : `${count} things`}${policy ? `, ${policy === 1 ? "one of them a policy finding" : `${policy} of them policy findings`}` : ""}: see Google's objections on the launch and its parts`
-      : `Google found nothing to object to in ${operations.length} operations${warnings ? ` (the module has ${warnings === 1 ? "a warning" : `${warnings} warnings`})` : ""}`,
+      ? `Google objected to ${count === 1 ? "one thing" : `${count} things`}${policy ? `, ${policy === 1 ? "one of them a policy finding" : `${policy} of them policy findings`}` : ""}: see Google's objections on the launch and its parts${segments}`
+      : `Google found nothing to object to in ${sent} operations${warnings ? ` (the module has ${warnings === 1 ? "a warning" : `${warnings} warnings`})` : ""}${segments}`,
     { google_problems: found.get(`ga_launches:${launch.id}`) || [] },
   );
 }
@@ -1004,13 +1133,20 @@ async function reachOf(db, settings, context) {
     acct && byId.has(acct.id)
       ? gads.connection(settings, conns.get(acct.connection).credentials, { ...context.extra, changes: changeLog(db, { who: "launches service", now: context.extra.now }) })
       : null;
-  return { cfg };
+  return { cfg, accounts: byId };
 }
 
-const newContext = (configuration, log, extra) => ({ configuration, log, extra: extra || {}, dirty: new Set(), waits: new Map(), reviewedAt: null, stopped: () => false });
+const newContext = (configuration, log, extra) => ({
+  configuration, log, extra: extra || {}, dirty: new Set(), waits: new Map(), reviewedAt: null, catalogs: new Map(), stopped: () => false,
+});
 
 /** The tables the service watches, and the launch a change to each concerns. */
-const WATCHED = ["ga_launches", "ga_launch_groups", "ga_launch_ads", "ga_launch_keywords", "ga_launch_assets", "ga_negative_lists"];
+const WATCHED = [
+  "ga_launches", "ga_launch_groups", "ga_launch_ads", "ga_launch_keywords", "ga_launch_assets", "ga_launch_targets", "ga_negative_lists",
+  "ga_brand_safety", "ga_account_exclusions", "ga_targeting_searches",
+];
+/** Tables whose change may concern any launch: every draft is reviewed again. */
+const EVERY_LAUNCH = ["ga_negative_lists", "ga_brand_safety", "ga_account_exclusions"];
 
 /** A change to a watched table by someone else: its launch is reviewed at the next pass. Answers whether it gives the service work. */
 function heard(context, table, change) {
@@ -1018,7 +1154,8 @@ function heard(context, table, change) {
   const row = change.row || change.old;
   if (!row) return false;
   if (table === "ga_launches") context.dirty.add(row.id);
-  else if (table === "ga_negative_lists") context.reviewedAt = null;
+  else if (EVERY_LAUNCH.includes(table)) context.reviewedAt = null;
+  else if (table === "ga_targeting_searches") return row.status === "wanted";
   else {
     if (has(row, "launch")) context.dirty.add(row.launch);
     if (change.old && has(change.old, "launch") && change.old.launch !== row.launch) context.dirty.add(change.old.launch);
@@ -1026,9 +1163,17 @@ function heard(context, table, change) {
   return true;
 }
 
-/** One pass: reviews, then checks with Google. Answers `{ more }`: whether it stopped part way. */
+/**
+ * One pass: brand safety applied and targeting searches answered (`targeting.js`), reviews, then
+ * checks with Google. Answers `{ more }`: whether it stopped part way.
+ */
 async function pass(db, context, now = Date.now()) {
   const settings = settingsOf(context.configuration);
+  const reach = await reachOf(db, settings, context);
+  await targeting.checkSettings(db);
+  // Applied first, so the reviews that follow see what was added.
+  if ((await targeting.applyAll(db, context, reach, now)).more) return { more: true };
+  if ((await targeting.answerSearches(db, context, reach, now)).more) return { more: true };
   const full = context.reviewedAt === null || now - context.reviewedAt >= INTERVAL_MS;
   const ids = full ? (await db.ga_launches.where({ status: { in: REVIEWED } }).limit(ROWS).rows()).map((l) => l.id) : [...context.dirty];
   if (full) context.reviewedAt = now;
@@ -1043,7 +1188,6 @@ async function pass(db, context, now = Date.now()) {
       context.log.error(`google-ads: could not review the launch ${launch.name}: ${said(e)}`);
     }
   }
-  const reach = await reachOf(db, settings, context);
   for (const launch of await db.ga_launches.where({ check_requested: true }).limit(ROWS).rows()) {
     if (context.stopped()) return { more: true };
     const key = `check:${launch.id}`;

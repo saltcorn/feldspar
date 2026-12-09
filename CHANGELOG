@@ -2,6 +2,52 @@
 
 Changes in reverse chronological order.
 
+## Google ads, Display launches (TODO-google-ads GA9)
+
+On the `google-ads` branch only; no core change. The service `launches` now also checks Display
+campaigns of responsive display ads, answers targeting searches, and keeps each client's brand
+safety exclusions at its accounts. Nothing is made at Google from a launch yet (GA11).
+
+- **Checked against Google on 9 December 2026** (v26 discovery document, revision 20261118):
+  - a responsive display ad has 1 to 5 headlines of up to 30 characters, a required long headline
+    of up to 90, 1 to 5 descriptions of up to 90, the business name (25), a call to action (30), at
+    least one landscape and one square picture and at most 15 together, at most 5 logos (square and
+    4:1 together), at most 5 YouTube videos, and both colours or neither;
+  - **no preview of a responsive display ad**: `GenerateShareablePreviews` takes Performance Max
+    asset groups and some YouTube ads only, and answers `UNSUPPORTED_AD_TYPE` for responsive search
+    and display ads. So each ad gets a sketch, labelled as the module's;
+  - custom segments are made with `customAudiences:mutate`: `googleAds:mutate` has no operation for
+    them, so a launch checks them on their own;
+  - optimised targeting is `ad_group.optimized_targeting_enabled`; account-level exclusions are
+    `customer_negative_criterion` (content labels, placements, YouTube channels, placement lists).
+- **Tables:** new `ga_launch_targets` (segments, custom segments, topics and sites per ad group, or
+  excluded), `ga_targeting_searches`, `ga_brand_safety` (per client) and the mirror table
+  `ga_account_exclusions`. New columns, all nullable or with a default: `ga_launches.optimized_targeting`,
+  and on `ga_launch_ads` the display ad's `long_headline`, `business_name`, `call_to_action`,
+  `pictures`, `logos`, `videos`, `main_color`, `accent_color` and `sketch`.
+- **The module's checks** (`display.js`): Google's limits above; each picture or logo in the shape
+  it fits, and refused when it fits none; videos checked and the client's; targeting rows; Search's
+  parts (keywords, negative lists, assets, search partners, display expansion) refused on a Display
+  launch; optimised targeting and an ad group with no targeting said plainly as warnings; and the
+  client's brand safety against the account's exclusions, a warning when something is missing.
+- **What would be made:** a `DISPLAY` campaign on the Display Network only, `DISPLAY_STANDARD` ad
+  groups with optimised targeting as the launch says, their targeting criteria, a YouTube video
+  asset where the account has none of that video, and the ad, all paused as before.
+- **Targeting searches** (`targeting.js`): segments (affinity and in-market `user_interest`) and
+  topics (`topic_constant`) are read whole at most once a day and searched in the module; placements
+  are the sites the account's ads showed on in the last 30 days (`group_placement_view`).
+- **Brand safety Apply:** adds what each of the client's accounts lacks, as account-level
+  exclusions, checked with `validateOnly` first, sent through the change log, and written into the
+  mirror at once. Nothing is removed.
+- **The mirror** reads `customer_negative_criterion` in its whole read (one more search a day per
+  account).
+- **Tests:** `test/display.test.mjs`, 7 tests: a valid Display launch and its operations (every
+  field a field of v26), a picture of the wrong shape and the other limits, targeting and optimised
+  targeting, a launch without the client's exclusions and Apply, the sketch, Check with Google with a
+  custom segment Google objects to, and the targeting searches against the fake Google. The fields
+  fixture gained the resources read and written. `scripts/hand-check.mjs` adds the searches and a
+  Display launch checked with `validateOnly`.
+
 ## Google ads, Search launches (TODO-google-ads GA8)
 
 On the `google-ads` branch only; no core change. A sixth service, `launches`, checks new Search

@@ -1,10 +1,10 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA8 done, GA8's hand check passed. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA9 done, their hand checks passed. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
 connections and accounts, the mirror, results by day, the media library, tracking, and Search
-launches checked with Google. GA9 next.**
+and Display launches checked with Google. GA10 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -934,21 +934,71 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA9 — Launches: Display (banner ads)
 
-- [ ] GA9.1 Display campaigns with responsive display ads: up to 5 headlines of up to 30 characters, a
+- [x] GA9.1 Display campaigns with responsive display ads: up to 5 headlines of up to 30 characters, a
   long headline, up to 5 descriptions, the business name, landscape and square pictures, logos, and
   optional YouTube videos (*unchecked*: today's counts and limits). The pictures from the media
   library (GA6), checked for the shapes the ad needs.
-- [ ] GA9.2 Targeting: locations and languages; audience segments (affinity, in-market, custom
+  *Done* (`display.js`). **Checked 9 December 2026** (v26 `ResponsiveDisplayAdInfo`): 1 to 5
+  headlines (30), a required long headline (90), 1 to 5 descriptions (90), the business name (25),
+  a call to action (30), at least one landscape (1.91:1) and one square picture and at most 15
+  together, at most 5 logos (square and 4:1 together), at most 5 YouTube videos, and both colours
+  or neither. The display ad's parts are columns of `ga_launch_ads` (`pictures`, `logos` and `videos`
+  are library ids). Each picture or logo goes where the shape it fits says; one that fits neither is
+  refused. A video the account has as an asset already is used; otherwise the launch makes one.
+- [x] GA9.2 Targeting: locations and languages; audience segments (affinity, in-market, custom
   segments from keywords and URLs); topics and placements; optimised targeting on or off, said plainly
   in the builder. Searches for segments, topics and placements as rows, answered by the service, as
   MA6.3's targeting searches.
-- [ ] GA9.3 Brand safety (proposal §10.4): account-level content exclusions and placement exclusion
+  *Done.*
+  - `ga_launch_targets`, per ad group: `segment` (`user_interest`), `custom_segment`, `topic`,
+    `placement` (sites), each negative to exclude.
+  - **Found (v26):** custom segments are made with `customAudiences:mutate`, which `googleAds:mutate`
+    has no operation for. So Check with Google validates them on their own, and their criterion is
+    left out until they exist (GA11 makes them first).
+  - Optimised targeting is `ad_group.optimized_targeting_enabled`, off unless the launch ticks it.
+    The builder (GA16) will show the warnings: on, and an ad group with no targeting, either way.
+  - `ga_targeting_searches`: segments and topics are read whole at most daily and searched in the
+    module, one operation each. Google has no placement search, so a placement search gives the sites
+    the account's ads showed on in 30 days (`group_placement_view`), and the words when they are a
+    site.
+- [x] GA9.3 Brand safety (proposal §10.4): account-level content exclusions and placement exclusion
   lists set once per client and checked on every Display, Performance Max and Demand Gen launch; a
   launch to an account without them is a warning.
-- [ ] GA9.4 Previews: Google's ad previews where the API gives them (*unchecked*); otherwise the
+  *Done.*
+  - `ga_brand_safety`, one row per client: content labels (v26 `ContentLabelType`) and sites.
+  - The mirror reads the accounts' `customer_negative_criterion` into `ga_account_exclusions`.
+  - A Display launch to an account lacking some of them, or for a client with none, gets a warning.
+  - Apply adds what each of the client's accounts lacks, after `validateOnly`, through the change log;
+    it never removes anything. The sites go in as single account-level placements, not as a shared
+    placement list (`NEGATIVE_PLACEMENTS` shared set and `placement_list`): one fewer thing to keep in
+    step, and the mirror reads both.
+  - GA10's launches use the same check.
+- [x] GA9.4 Previews: Google's ad previews where the API gives them (*unchecked*); otherwise the
   builder shows the parts at each shape, labelled as a sketch and not Google's rendering.
-- [ ] GA9.5 Tests: a valid Display launch, a picture of the wrong shape, a launch without exclusions,
+  *Done.* **Found (v26):** `customers:generateShareablePreviews` takes Performance Max asset groups
+  and some YouTube ads only (and needs them made). A responsive search or display ad is
+  `UNSUPPORTED_AD_TYPE`. So each Display ad has `sketch`, the parts at a landscape banner, a square
+  or tall banner, a native ad and a text ad, written by the review with a note that it is not
+  Google's rendering. GA10 can use shareable previews for an asset group once it is published.
+- [x] GA9.5 Tests: a valid Display launch, a picture of the wrong shape, a launch without exclusions,
   a targeting search.
+  *Done.* `test/display.test.mjs` has 7 tests: those four, targeting and optimised targeting, the
+  sketch, and Check with Google with a custom segment Google objects to. `scripts/hand-check.mjs`
+  adds the three searches and a Display launch, its pictures sent as image assets in the same
+  `validateOnly` request, its custom segment, and the exclusions Apply would add.
+  **Google takes it** (hand check, 9 December 2026). Three searches found real segments (Cooking
+  Enthusiasts 90800, …) and topics (Food & Drink / Cooking & Recipes 122, …); the account had shown
+  no ads, so the placement search found nothing. Google accepted the Display launch's 13 operations in
+  one `validateOnly` request: three image assets made in the same request, a paused `DISPLAY`
+  campaign, a `DISPLAY_STANDARD` ad group with optimised targeting off, a segment, a topic and a site,
+  and the responsive display ad. It also accepted the custom segment (`customAudiences:mutate`, on
+  its own) and the two content labels Apply would add. Its one objection was
+  `criterionError.INVALID_FORMAT_FOR_PLACEMENT_URL`, on the excluded site and the brand safety site.
+  Both were `gossip.example`, while `www.example.com` in the same request was taken, so the cause is
+  the reserved `.example` top-level domain, not the form the module sends (a host without a scheme).
+  The script now uses `gossip.example.net`. The module does not check top-level domains: that is
+  Google's objection to show. The mirror found one account exclusion already there. A full run costs
+  95 operations.
 
 # GA10 — Launches: Performance Max and Demand Gen
 

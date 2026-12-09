@@ -347,8 +347,9 @@ without it cannot be saved.
 
 A new campaign starts as a **draft** in the module's tables, is checked by the module and by Google,
 and is approved by a person before anything is made at Google. For now launches are **Search**
-campaigns; Display, Performance Max and Demand Gen come in a later version, and app campaigns are
-refused (every ad sends people to a landing page). Publishing an approved launch also comes later.
+campaigns and **Display** campaigns (below); Performance Max and Demand Gen come in a later version,
+and app campaigns are refused (every ad sends people to a landing page). Publishing an approved
+launch also comes later.
 
 **The rows of a launch:**
 
@@ -415,12 +416,55 @@ name, the text it found and whether an exemption could be asked for. `check_resu
 found in a sentence. Google gives no ad strength before an ad exists; it is read from the mirror
 once the launch is made. A business name or logo needs the advertiser to be verified by Google: on
 an account that is not, Google refuses to link it (`CUSTOMER_NOT_VERIFIED`), and the check says so
-on the asset's row.
+on the asset's row. A Display launch's custom segments are checked on their own (Google makes them
+with another service), and their link to the ad group when the launch is published.
 
 **What would be made.** The budget, then the campaign (`PAUSED`), its locations, languages, hours and
 negatives, its negative lists, its ad groups (`PAUSED`), their keywords, its ads (`PAUSED`), and its
 assets, linked to the campaign or an ad group. A campaign, ad group or ad that is paused shows
 nothing and spends nothing until a person turns it on.
+
+### Display launches
+
+A launch of `type` `display` is a campaign of **responsive display ads**: the banners Google makes,
+in every shape a site asks for, from pictures, logos and text, on the Google Display Network's sites
+and apps. It uses the same tables, with these differences:
+
+- **The ads** (`ga_launch_ads`) have 1 to 5 headlines of up to 30 characters, a long headline of up
+  to 90, 1 to 5 descriptions of up to 90, the business name (up to 25), an optional call to action
+  (up to 30), pictures of the media library (`pictures`: at least one landscape, 1.91:1, and one
+  square, at most 15), logos (`logos`: square or 4:1, at most 5; none is a warning), YouTube videos
+  of the library (`videos`, at most 5), and a main and an accent colour (both or neither). Each
+  picture or logo goes into the ad in the shape it fits; one that fits neither shape the ad takes is
+  refused, as is a logo given as a picture. Texts are not pinned, and there are no paths.
+- **Targeting** is per ad group, in `ga_launch_targets`: Google's audience segments (`segment`,
+  affinity and in-market, by Google's id), custom segments (`custom_segment`: a name and words or
+  sites, `[{"type": "KEYWORD", "value": "sourdough starter"}, {"type": "URL", "value":
+  "bread.example"}]`), topics (`topic`, by Google's id) and sites (`placement`), each of them excluded
+  instead with `negative`. **Optimised targeting** (`optimized_targeting` on the launch) is off
+  unless ticked: on, Google shows the ads to people beyond those chosen, and the launch says so; an
+  ad group with no targeting is a warning that says who it reaches, either way.
+- **Targeting searches.** Add a row to `ga_targeting_searches` with an account, a kind and words:
+  `segment` and `topic` search Google's audience segments and topics by name (read whole through the
+  account at most once a day, one operation each); `placement` gives the sites the account's ads
+  showed on in the last 30 days, and the words themselves when they are a site's address. The
+  service writes what it finds in `results`, to copy into `ga_launch_targets`.
+- Keywords, negative keyword lists, the launch's assets, search partners and display expansion are
+  Search's, and an error on a Display launch.
+- **The sketch.** Google gives no preview of a responsive display ad (its shareable previews are
+  for Performance Max and some YouTube ads), so each Display ad has a `sketch`: which picture, logo
+  and texts go into a landscape banner, a square or tall banner, a native ad and a text ad. It is
+  the module's, labelled so, not Google's rendering: Google picks, crops and combines for itself.
+
+**Brand safety.** `ga_brand_safety` keeps, once per client, what its Display ads (and, later,
+Performance Max and Demand Gen ads) must never be shown beside: Google's content labels
+(`excluded_content`, like `["SEXUALLY_SUGGESTIVE", "TRAGEDY", "PROFANITY", "PARKED_DOMAIN"]`) and
+sites (`excluded_placements`, one a line). They are kept at each of the client's accounts as the
+account's own exclusions, which the mirror reads into `ga_account_exclusions`. A Display launch to
+an account that lacks some of them, or for a client with no settings, has a warning: the agency
+decides. Tick `apply_requested` and the service adds to each of the client's accounts what it lacks,
+checked with Google first and kept in `ga_changes`; `apply_result` says what it did, account by
+account. Nothing is ever removed, and an exclusion only narrows where ads show.
 
 ## How it talks to Google
 
@@ -504,6 +548,11 @@ account's tagging and conversion actions as the service `tracking` does. It also
 `validateOnly`, the fix that would turn on auto-tagging and set Visits' suffix on the account, and
 a Search launch (a daily budget of 1.00 in the account's currency, starting in a week, paused), as
 the service `launches` checks one, printing the module's problems and Google's objections by row.
+Then it answers three targeting searches (Google's audience segments and topics, and the account's
+sites) and checks a Display launch the same way: a responsive display ad whose pictures and logo
+are made by the script and sent as image assets in the same `validateOnly` request, targeting a
+segment and a topic the searches found, a site and an excluded site, with its custom segment checked
+on its own, and the brand safety exclusions Apply would add to the account.
 Whoever holds the key runs it on their own machine; what it prints holds no secret:
 
 ```

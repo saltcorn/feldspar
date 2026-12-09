@@ -54,6 +54,11 @@ const RESOURCES = {
   campaign_conversion_goal: "Resources__CampaignConversionGoal",
   conversion_goal_campaign_config: "Resources__ConversionGoalCampaignConfig",
   custom_conversion_goal: "Resources__CustomConversionGoal",
+  customer_negative_criterion: "Resources__CustomerNegativeCriterion",
+  user_interest: "Resources__UserInterest",
+  topic_constant: "Resources__TopicConstant",
+  group_placement_view: "Resources__GroupPlacementView",
+  custom_audience: "Resources__CustomAudience",
   metrics: "Common__Metrics",
   segments: "Common__Segments",
 };

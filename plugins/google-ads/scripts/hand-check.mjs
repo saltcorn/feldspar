@@ -16,7 +16,12 @@
 // send for auto-tagging and the account's final URL suffix is checked with validateOnly. Last, a
 // Search launch (an ad group, a responsive search ad, keywords, negatives, a negative list and
 // assets) is checked as the service launches checks one, by the module and then by Google with
-// validateOnly, its objections shown by the row they are about. Nothing is written anywhere.
+// validateOnly, its objections shown by the row they are about. Then targeting searches are answered
+// as the service launches answers them (Google's audience segments and topics, and the sites the
+// account's ads showed on), and a Display launch (a responsive display ad with pictures and a logo
+// made here, sent as image assets in the same validateOnly request; a segment and a topic the
+// searches found, a site, an excluded site, and a custom segment, checked on its own) is checked the
+// same way, with the brand safety exclusions Apply would add. Nothing is written anywhere.
 
 import { readFileSync } from "node:fs";
 import zlib from "node:zlib";
@@ -32,6 +37,8 @@ const insights = require("../insights.js");
 const media = require("../media.js");
 const tracking = require("../tracking.js");
 const launches = require("../launches.js");
+const targeting = require("../targeting.js");
+const display = require("../display.js");
 const { probe } = require("../probe.js");
 const { check } = require("../checks.js");
 const { MIRROR_TABLES, PERFORMANCE_TABLES, tablesFor } = require("../tables.js");
@@ -229,6 +236,87 @@ await step("A Search launch, checked by the module and then by Google with valid
     const google = e.errors.map((x) => ({ about: x.operation !== null ? about[x.operation] : null, kind: x.operation !== null ? Object.keys(operations[x.operation])[0] : null, ...launches.objection(x) }));
     return { module, operations: operations.length, google };
   }
+});
+const found = {};
+await step("Targeting searches, as the service launches answers them (three searches: segments and topics read whole, and the account's sites)", async () => {
+  const acct = db.data.ga_accounts[0];
+  await db.ga_accounts.where({ id: acct.id }).update({ time_zone: timeZone });
+  const tctx = { catalogs: new Map() };
+  const out = {};
+  for (const [kind, query] of [["segment", "cooking"], ["topic", "cooking"], ["placement", "news"]]) {
+    const search = await db.ga_targeting_searches.insert({ account: acct.id, kind, query });
+    await targeting.answer(db, tctx, search, { ...acct, time_zone: timeZone }, cfg, Date.now());
+    const row = await db.ga_targeting_searches.where({ id: search.id }).first();
+    found[kind] = row.results || [];
+    out[kind] = { status: row.status, problem: row.problem, count: found[kind].length, first: found[kind].slice(0, 3) };
+  }
+  return out;
+});
+await step("A Display launch, checked by the module and then by Google with validateOnly (nothing is made)", async () => {
+  const acct = db.data.ga_accounts[0];
+  const stamp = Date.now();
+  const files = [
+    ["Hand check landscape", "picture", plainPng(1200, 628, [240, 200, 120])],
+    ["Hand check square", "picture", plainPng(600, 600, [200, 160, 90])],
+    ["Hand check logo", "logo", plainPng(300, 300, [60, 60, 60])],
+  ];
+  const pics = [];
+  for (const [name, kind, bytes] of files) pics.push({ row: await db.ga_media.insert({ name, kind, checks: check({ ...probe(bytes), size: bytes.length }, kind) }), bytes });
+  await db.ga_brand_safety.insert({ client: acct.client, excluded_content: ["TRAGEDY", "SEXUALLY_SUGGESTIVE"], excluded_placements: "gossip.example.net" });
+  const launch = await db.ga_launches.insert({
+    name: `Feldspar hand check display ${stamp}`, client: acct.client, account: acct.id, type: "display", goal: "traffic", daily_budget_micros: 1000000,
+    bidding: "MAXIMIZE_CLICKS", locations: [2826], languages: [1000], start_date: gaql.shiftDay(gaql.todayIn(timeZone), 7), eu_political_ads: false,
+  });
+  const group = await db.ga_launch_groups.insert({ launch: launch.id, name: "Bread lovers" });
+  await db.ga_launch_ads.insert({
+    launch: launch.id, group: group.id, final_url: "https://www.example.com/",
+    headlines: ["Fresh Sourdough Daily", "Baked Every Morning"], long_headline: "Slow-fermented sourdough, baked every morning and delivered to your door",
+    descriptions: ["Order by 8pm for delivery tomorrow morning."], business_name: "Hand Check Bakery",
+    pictures: [pics[0].row.id, pics[1].row.id], logos: [pics[2].row.id],
+  });
+  const target = (more) => db.ga_launch_targets.insert({ launch: launch.id, group: group.id, ...more });
+  if (found.segment?.[0]) await target({ kind: "segment", google_id: found.segment[0].google_id, name: found.segment[0].name });
+  if (found.topic?.[0]) await target({ kind: "topic", google_id: found.topic[0].google_id, name: found.topic[0].name });
+  await target({ kind: "placement", url: "www.example.com" });
+  await target({ kind: "placement", url: "gossip.example.net", negative: true });
+  await target({ kind: "custom_segment", name: `Feldspar hand check ${stamp}`, members: [{ type: "KEYWORD", value: "sourdough starter" }, { type: "URL", value: "www.example.com" }] });
+  const settings = settingsOf(context.configuration);
+  const model = await launches.load(db, settings, await db.ga_launches.where({ id: launch.id }).first(), Date.now());
+  const reviewed = launches.review(model);
+  const module = reviewed.problems.map((p) => `${p.severity} ${p.table}.${p.field}: ${p.message}`);
+  if (launches.errorsIn(reviewed.problems).length) return { module };
+  // The pictures go as image assets in the same request, by temporary names, where the service would have uploaded them first.
+  const uploads = new Map(pics.map((m, i) => [m.row.id, `customers/${customer}/assets/${-1001 - i}`]));
+  const images = pics.map((m) => ({ assetOperation: { create: { resourceName: uploads.get(m.row.id), ...media.imageOperation(`${m.row.name} ${stamp}`, m.bytes).create } } }));
+  const { operations, about, left } = launches.operationsOf(model, reviewed, { uploads });
+  const all = [...images, ...operations];
+  const login = reachedThrough ? { login: reachedThrough } : {};
+  const objections = (e, of) => {
+    if (!(e instanceof gads.GoogleAdsError)) throw e;
+    return e.errors.map((x) => ({ about: x.operation !== null ? of(x.operation) : null, ...launches.objection(x) }));
+  };
+  const out = { module, operations: all.length, sketch: reviewed.sketches.values().next().value?.formats.map((f) => f.format) };
+  try {
+    await gads.mutate(customer, "googleAds", all, cfg, { validate_only: true, ...login });
+    out.google = "nothing to object to";
+  } catch (e) {
+    out.google = objections(e, (i) => (i < images.length ? { image: pics[i].row.name } : { ...about[i - images.length], kind: Object.keys(all[i])[0] }));
+  }
+  try {
+    await gads.mutate(customer, "customAudiences", left.map((t) => display.customAudienceOf(t, model.launch)), cfg, { validate_only: true, ...login });
+    out.custom_segments = `${left.length}: nothing to object to`;
+  } catch (e) {
+    out.custom_segments = objections(e, (i) => ({ table: "ga_launch_targets", id: left[i]?.id }));
+  }
+  const missing = display.missingAt(display.safetyOf(model.safety), model.exclusions);
+  const ops = display.exclusionOperations(missing);
+  try {
+    if (ops.length) await gads.mutate(customer, "googleAds", ops, cfg, { validate_only: true, ...login });
+    out.brand_safety = { would_add: missing, google: "nothing to object to" };
+  } catch (e) {
+    out.brand_safety = { would_add: missing, google: objections(e, (i) => ops[i]) };
+  }
+  return out;
 });
 await step("Ads Google disapproved or limited, in words", async () => db.data.ga_ads.filter((a) => a.refused_because).map((a) => ({ ad: a.google_id, refused_because: a.refused_because })));
 console.log(`\nOperations counted: ${cfg.quota ? cfg.quota.used() : require("../quota.js").shared.used()}`);

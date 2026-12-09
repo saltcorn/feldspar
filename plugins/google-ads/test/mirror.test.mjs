@@ -137,6 +137,10 @@ function account() {
     shared_set: [{ sharedSet: { resourceName: S1, id: "61", name: "Brand negatives", type: "NEGATIVE_KEYWORDS", status: "ENABLED", memberCount: "1", referenceCount: "1" } }],
     shared_criterion: [{ sharedCriterion: { resourceName: rn("sharedCriteria", "61~54"), criterionId: "54", sharedSet: S1, type: "KEYWORD", keyword: { text: "cheap", matchType: "BROAD" } } }],
     campaign_shared_set: [{ campaignSharedSet: { resourceName: rn("campaignSharedSets", "21~61"), campaign: C1, sharedSet: S1, status: "ENABLED" } }],
+    customer_negative_criterion: [
+      { customerNegativeCriterion: { resourceName: rn("customerNegativeCriteria", "71"), id: "71", type: "CONTENT_LABEL", contentLabel: { type: "TRAGEDY" } } },
+      { customerNegativeCriterion: { resourceName: rn("customerNegativeCriteria", "72"), id: "72", type: "PLACEMENT", placement: { url: "gossip.example" } } },
+    ],
     asset: [
       { asset: { resourceName: AS1, id: "101", type: "SITELINK", finalUrls: ["https://bakery.example/hours"], sitelinkAsset: { linkText: "Opening hours" }, policySummary: { approvalStatus: "APPROVED" } } },
       {

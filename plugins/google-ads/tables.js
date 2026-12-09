@@ -223,6 +223,18 @@ const mirrorTables = [
     ...parent("campaign", "ga_campaigns", "Campaign"),
     text("status", "Status"),
   ]),
+  mirror(
+    "ga_account_exclusions",
+    "Google ads account exclusions",
+    "What each account's ads are never shown beside, in any campaign: content labels (sensitive content), sites, YouTube channels and placement exclusion lists.",
+    [
+      text("type", "Type", "CONTENT_LABEL, PLACEMENT, YOUTUBE_CHANNEL, PLACEMENT_LIST, …"),
+      text("content_label", "Content", "Google's content label, like SEXUALLY_SUGGESTIVE or TRAGEDY"),
+      text("placement", "Site", "A site or app placement, by its address"),
+      text("youtube_channel", "YouTube channel", "A YouTube channel's id"),
+      text("placement_list", "Exclusion list", "A placement exclusion list's resource name"),
+    ],
+  ),
   mirror("ga_negatives", "Google ads negative keywords", "Negative keywords, of an ad group, a campaign, or a shared list.", [
     text("level", "Of", "ad_group, campaign or list"),
     text("text", "Keyword"),
@@ -546,7 +558,7 @@ const launchTables = [
       { name: "name", type: "text", required: true, label: "Name", description: "The campaign's name at Google" },
       { name: "client", references: "ga_clients", label: "Client" },
       { name: "account", references: "ga_accounts", label: "Account", description: "The client's Google Ads account it is made in" },
-      { name: "type", type: "text", required: true, default: "search", label: "Type", description: "search. Display, Performance Max and Demand Gen come later; app campaigns are refused" },
+      { name: "type", type: "text", required: true, default: "search", label: "Type", description: "search or display (banner ads on Google's Display Network). Performance Max and Demand Gen come later; app campaigns are refused" },
       text("goal", "Goal", "sales, leads or traffic: what it is for, which its bidding should suit"),
       micros("daily_budget_micros", "Daily budget", "The campaign's average daily budget; Google may spend up to twice it on a day, and at most 30.4 days' worth in a month"),
       text("bidding", "Bidding", "MAXIMIZE_CONVERSIONS, MAXIMIZE_CONVERSION_VALUE, MAXIMIZE_CLICKS or MANUAL_CPC"),
@@ -564,6 +576,14 @@ const launchTables = [
       json("ad_schedule", "Hours", 'When in the week it shows, in the account\'s time zone, like [{"day": "MONDAY", "from": 9, "to": 17}]; empty for always'),
       bool("eu_political_ads", "EU political advertising", "Whether it is political advertising aimed at the European Union, which Google asks of every new campaign: say yes or no"),
       json("negative_lists", "Negative keyword lists", "Ids of Google ads negative keyword lists to use"),
+      {
+        name: "optimized_targeting",
+        type: "bool",
+        required: true,
+        default: false,
+        label: "Optimised targeting",
+        description: "Display: let Google show the ads to people beyond the audiences chosen, where it expects conversions. Off, the ads go only to the audiences, topics and placements given",
+      },
       text("final_url_suffix", "Final URL suffix", "Visits' tagging, set by the module and always sent: it cannot be left out"),
       { name: "status", type: "text", required: true, default: "draft", label: "Status", description: LAUNCH_STATES.join(", ") },
       json("problems", "Problems", "What the module finds wrong with it and its parts, errors (which stop an approval) and warnings, each naming the row and field"),
@@ -599,8 +619,10 @@ const launchTables = [
     name: "ga_launch_ads",
     label: "Google ads launch ads",
     description:
-      "Responsive search ads of a launch's ad groups: 3 to 15 headlines of up to 30 characters and 2 to 4 descriptions of up to 90, which Google combines, " +
-      "and two display path parts of up to 15. A character of Chinese, Japanese or Korean counts as two. The landing page is a brief's, or a final URL.",
+      "The ads of a launch's ad groups. A Search launch's are responsive search ads: 3 to 15 headlines of up to 30 characters and 2 to 4 descriptions of up to 90, " +
+      "which Google combines, and two display path parts of up to 15. A Display launch's are responsive display ads: 1 to 5 headlines, a long headline, 1 to 5 descriptions, " +
+      "the business name, pictures, logos and YouTube videos, which Google makes into banners of every shape. A character of Chinese, Japanese or Korean counts as two. " +
+      "The landing page is a brief's, or a final URL.",
     fields: [
       { name: "launch", references: "ga_launches", required: true, label: "Launch" },
       { name: "group", references: "ga_launch_groups", label: "Ad group" },
@@ -613,6 +635,16 @@ const launchTables = [
       text("final_url", "Final URL", "Where it sends people, without utm_ parameters; filled from the brief when it has one"),
       googleProblems(),
       text("ad_strength", "Ad strength", "Google's, from the mirror once it is made: Google gives none before"),
+      // A responsive display ad's own parts (GA9): Google makes banners of every shape from them.
+      text("long_headline", "Long headline", "Display: up to 90 characters, shown where there is room for it"),
+      text("business_name", "Business name", "Display: the advertiser's name, up to 25 characters"),
+      text("call_to_action", "Call to action", "Display: optional, up to 30 characters, like Shop now; Google chooses when empty"),
+      json("pictures", "Pictures", "Display: ids of media library pictures, at least one landscape (1.91:1) and one square, at most 15"),
+      json("logos", "Logos", "Display: ids of media library logos, square or 4:1, at most 5"),
+      json("videos", "Videos", "Display: ids of YouTube videos of the media library (ga_videos), at most 5"),
+      text("main_color", "Main colour", "Display: like #1a73e8, with the accent colour; empty to let Google choose"),
+      text("accent_color", "Accent colour", "Display: like #ffffff, with the main colour"),
+      json("sketch", "Sketch", "Display: the parts at each shape Google makes, as the module sketches them: not Google's rendering, which the API does not give for these ads"),
       text("notes", "Notes"),
     ],
     indexes: [["launch"], ["group"]],
@@ -655,6 +687,63 @@ const launchTables = [
       googleProblems(),
     ],
     indexes: [["launch"], ["group"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_launch_targets",
+    label: "Google ads launch targeting",
+    description:
+      "Who a Display launch's ad groups are shown to, and where: audience segments (Google's affinity and in-market segments), custom segments (people who search " +
+      "for words or visit sites like those given), topics and placements (sites). Negative to exclude. Find Google's ids with Google ads targeting searches.",
+    fields: [
+      { name: "launch", references: "ga_launches", required: true, label: "Launch" },
+      { name: "group", references: "ga_launch_groups", label: "Ad group" },
+      { name: "kind", type: "text", required: true, label: "Kind", description: "segment, custom_segment, topic or placement" },
+      text("google_id", "Google's id", "A segment's user interest id or a topic's id, from a targeting search"),
+      text("url", "Site", "A placement: a site's address, like news.example or https://news.example/food"),
+      text("name", "Name", "What it is: a segment's or topic's name; a custom segment's name at Google"),
+      json("members", "Custom segment", 'A custom segment\'s words and sites: [{"type": "KEYWORD", "value": "sourdough starter"}, {"type": "URL", "value": "https://bread.example"}]'),
+      { name: "negative", type: "bool", required: true, default: false, label: "Exclude", description: "Exclude these people or sites instead" },
+      googleProblems(),
+    ],
+    indexes: [["launch"], ["group"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_targeting_searches",
+    label: "Google ads targeting searches",
+    description:
+      "Add a row to find what a Display launch can target: Google's audience segments (segment), topics (topic), or the sites an account's ads showed on " +
+      "in the last 30 days (placement). The service launches answers it in results.",
+    fields: [
+      { name: "account", references: "ga_accounts", required: true, label: "Account", description: "The account to search through" },
+      { name: "kind", type: "text", required: true, default: "segment", label: "Kind", description: "segment, topic or placement" },
+      { name: "query", type: "text", required: true, label: "Words", description: "What to look for, like baking or cooking" },
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: "wanted, done or failed" },
+      json("results", "Results", "What Google has: each with its id (or address) and name, to copy into Google ads launch targeting"),
+      time("answered_at", "Answered"),
+      text("problem", "Problem"),
+    ],
+    indexes: [["status"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_brand_safety",
+    label: "Google ads brand safety",
+    description:
+      "What a client's Display, Performance Max and Demand Gen ads must never be shown beside, set once per client and kept at each of its accounts as the account's own exclusions. " +
+      "Every such launch is checked against it; tick Apply to add what an account lacks (checked with Google first, and kept in ga_changes).",
+    fields: [
+      { name: "client", references: "ga_clients", required: true, unique: true, label: "Client" },
+      json("excluded_content", "Content excluded", "Google's content labels, like [\"SEXUALLY_SUGGESTIVE\", \"TRAGEDY\", \"PROFANITY\", \"PARKED_DOMAIN\"]"),
+      text("excluded_placements", "Sites excluded", "One site a line, like gossip.example"),
+      { name: "apply_requested", type: "bool", required: true, default: false, label: "Apply", description: "Tick to add to each of the client's accounts what it lacks; nothing is removed" },
+      { name: "requested_by", references: "users", label: "Asked by" },
+      time("applied_at", "Applied"),
+      text("apply_result", "Result", "What the last Apply did, account by account"),
+      json("problems", "Problems", "What is wrong with these settings"),
+      text("notes", "Notes"),
+    ],
     ...ADMIN,
   },
   {
