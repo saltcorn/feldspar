@@ -8,6 +8,7 @@ import { MCP_ENABLED } from "./mcpTokens";
 import { modulePlaces, settingsPlaces } from "./screens/Settings";
 import { panelId } from "./settingsPanels";
 import type { ListModulesResponse } from "./client";
+import { format } from "./i18n";
 import type { SettingSpec } from "./settingsSaving";
 
 const field = (name: string, label: string, extra: Partial<SettingSpec> = {}): SettingSpec => ({
@@ -152,7 +153,7 @@ describe("modulePlaces", () => {
         id: "m1",
         name: "app-constructor",
         location: "@feldspar/app-constructor",
-        config_spec: [field("model", "Planning model")],
+        config_spec: [field("model", "Planning model", { section: "Models" })],
         actions: [{ name: "publish_mqtt", description: "Publishes a row" }],
         functions: [],
         admin_screens: [{ label: "Plan & build" }],
@@ -165,14 +166,21 @@ describe("modulePlaces", () => {
       { id: "b2", name: "@feldspar/app-constructor", title: "App Constructor", description: "", supplies: [], installed: true },
     ],
   } as unknown as ListModulesResponse;
-  const places = modulePlaces(list, identity);
+  const places = modulePlaces(list, format);
   const find = (query: string) => searchSettings([], query, places).places.map((p) => [p.title, p.detail, p.target]);
 
   it("finds an installed module by its name, package or what it supplies", () => {
-    const hit = [["app-constructor", undefined, "module-card-m1"]];
-    expect(find("constructor")).toEqual(hit);
-    expect(find("planning model")).toEqual(hit);
-    expect(find("plan build")).toEqual(hit);
+    const hit = ["app-constructor", undefined, "module-card-m1"];
+    expect(find("publish mqtt")).toEqual([hit]);
+    expect(find("plan build")).toEqual([hit]);
+    // Its name is in both titles: the module, and its settings.
+    expect(find("constructor")).toEqual([hit, ["app-constructor settings", undefined, "module-settings-m1"]]);
+  });
+
+  it("finds a module's settings by their labels and headings, and opens them", () => {
+    const settings = [["app-constructor settings", undefined, "module-settings-m1"]];
+    expect(find("planning model")).toEqual(settings);
+    expect(find("models")).toEqual(settings);
   });
 
   it("finds a bundled module not installed yet, and says so", () => {
@@ -182,7 +190,7 @@ describe("modulePlaces", () => {
   });
 
   it("finds nothing before the list has come", () => {
-    expect(modulePlaces(null, identity)).toEqual([]);
+    expect(modulePlaces(null, format)).toEqual([]);
   });
 });
 

@@ -66,7 +66,7 @@ export const LINK_ICONS: Record<AppNavLink["id"], ReactNode> = {
   translations: <IconLanguage />,
   checklists: <IconListCheck />,
   settings: <IconSettings />,
-  tools: <IconTool />,
+  actions: <IconTool />,
 };
 
 function storedAppId(): string | null {

@@ -12,4 +12,8 @@ export type Translate = Translator["t"];
 export type PanelHeading = {
   title: (t: Translate) => string;
   subtitle?: (t: Translate) => string;
+  /** The id of the element a search result scrolls to. Only needed when the
+   * panel isn't shown as soon as its tab opens, like the Modules tab's
+   * Available list or its Install button. */
+  target?: string;
 };

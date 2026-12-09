@@ -153,7 +153,7 @@ export const onboardingEffects: OnboardingFx = {
   async constructApplication({ name, agent }) {
     if (!constructorState(await api.listModules()).installed) {
       throw new Error(
-        "Plan & build is the App Constructor module, which is not installed. Install it first (Settings → Modules → Bundled modules).",
+        "Plan & build is the App Constructor module, which is not installed. Install it first (Settings → Modules → Available).",
       );
     }
     const app = await onboardingEffects.createApplication({ name, framework: REACT });

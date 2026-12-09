@@ -260,7 +260,7 @@ export const ONBOARDING = flow<OnboardingFx>({
     }),
     "ai-app-install": say({
       title: t("Install the App Constructor"),
-      note: t("Outside this guide, it is installed under Settings → Modules → Bundled modules."),
+      note: t("Outside this guide, it is installed under Settings → Modules → Available."),
       text: t("Plan & build comes with Saltcorn as the App Constructor module, which is not installed yet. Installing it adds its tables, the Plan & build screen on each React application, and the agents that plan and build."),
       buttons: [{ label: t("Install the App Constructor"), go: "ai-app-installing" }],
     }),
@@ -339,7 +339,7 @@ export const ONBOARDING = flow<OnboardingFx>({
     }),
     "ai-claude-install": say({
       title: t("Install Claude Code on the server"),
-      text: t("{app} is created and selected in the sidebar, and Claude Code is switched on, but this server has no claude program to run. Install it on the server as the user Saltcorn runs as, with Claude Code's native installer: curl -fsSL https://claude.ai/install.sh | bash. In the Docker image, run that inside the container with docker exec (see the operations guide, Docker image). It goes into the home directory, where Saltcorn finds it with no setting. Otherwise give the path of an installed claude under Settings → Development → Claude Code executable. Then Coding agent, in the application's Tools, opens it in the IDE."),
+      text: t("{app} is created and selected in the sidebar, and Claude Code is switched on, but this server has no claude program to run. Install it on the server as the user Saltcorn runs as, with Claude Code's native installer: curl -fsSL https://claude.ai/install.sh | bash. In the Docker image, run that inside the container with docker exec (see the operations guide, Docker image). It goes into the home directory, where Saltcorn finds it with no setting. Otherwise give the path of an installed claude under Settings → Development → Claude Code executable. Then Coding agent, in the application's Actions, opens it in the IDE."),
       buttons: [
         { label: t("Open the Development settings"), go: finish({ to: "/settings/development" }) },
         { label: t("Close"), variant: "secondary", go: finish() },

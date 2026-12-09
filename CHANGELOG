@@ -2,6 +2,32 @@
 
 Changes in reverse chronological order.
 
+## Settings → Modules: a list, and a page per module
+
+- The Modules tab no longer shows every module in full on one long page. It has two views: **Installed**,
+  one row per module (name, state, version, what it supplies in a line, and a badge when it has problems or
+  asks for permissions), and **Available**, the modules that ship with Saltcorn and aren't installed yet. Installing a
+  package by name is a button that opens its form in a dialog.
+- A row opens the module's page, with **Overview**, **Settings** and **Permissions** tabs. The Overview starts
+  with what the module is for, in a sentence (a bundled module's catalog description, another's from its
+  `package.json`; now `description` in the modules list), and a line of counts, "Tables 8", "Services 1", each
+  scrolling to that list. Below it, what it supplies is sorted into Automation (actions, functions, services,
+  webhooks, routes), Data (tables, tables it reads, table, stream and model providers) and Applications
+  (frameworks, their build targets with what each needs on the machine, e.g. React Native's Android and iOS
+  builds, screens, application settings, page scripts, view patterns, agent traits), a card each, every entry
+  with its description under it (a table's and an agent trait's label and description come from the module's
+  declarations: `table_details`, `agent_trait_details` and `frameworks` in the modules list) and long lists
+  cut to five with "Show all". Reinstall (for a bundled module) and Remove are in the page's header. Settings
+  with headings (React Native's Android, iOS, Expo EAS) fold per heading, the first one open. Leaving with
+  settings not applied asks first. Clicking the Modules tab again goes back to the list.
+- The catalog's cards are shorter: what installing grants stays in view, and the rest (downloads, tables,
+  services, webhooks) is under Details.
+- Search in Settings opens the right view: a module's name opens its row, a setting's label opens its settings
+  with every fold open (a separate "<module> settings" result), a bundled module its card.
+- Code: `ui/admin/src/screens/ModulesTab.tsx`; `viewFor`, `settingGroups` and `bundledEntryOf` in `modules.ts`;
+  `modulePlaces` in `screens/Settings.tsx`. Tests in `modules.test.ts` and `settingsSearch.test.ts`. New
+  strings in all five languages.
+
 ## Search in an application's settings
 
 - An application's settings have a search box beside their tabs (`/` focuses it, Esc clears it), like
@@ -16,22 +42,23 @@ Changes in reverse chronological order.
   CSS Custom Highlight API), with Settings' rule (`foundIn` in `settingsSearch.ts`); `keepInView.ts` is
   shared with Settings. Tests in `settingsSearch.test.ts` and `ApplicationTabs.test.tsx`.
 
-## An application's Tools
+## An application's Actions
 
-- The application's tools moved out of the sidebar into a new **Tools** view: the application link, Edit
+- The application's tools moved out of the sidebar into a new **Actions** view: the application link, Edit
   code, the coding agent, Build, each build target, Checklists, and the screens modules add (Plan & build).
-  The sidebar keeps the application's parts (Views, Pages, Library, Application settings) and one Tools
-  link, so it stays the same length however many targets and module screens an application has. Tools
+  The sidebar keeps the application's parts (Views, Pages, Library, Settings) and one Actions
+  link, so it stays the same length however many targets and module screens an application has. Actions
   stays lit while a module's screen or the checklists are open.
-- Tools groups them under Open and edit, Build, Check, and From modules. A line at the top says what the view is
+- Actions groups them under Open and edit, Build, Check, and From modules. A line at the top says what the view is
   for. Each row is clickable and says in a line what it does; a build target says what it still needs, or
   which build host builds it.
 - A module's screen can say what it is for: `admin_screens` entries take a `description`, shown under the
-  screen's label on Tools (App Constructor's Plan & build has one). A screen without one gets a general line.
-- Code: `ui/admin/src/screens/ApplicationTools.tsx` (route `/applications/<id>/tools`), `toolLinks` and
-  `sidebarLinks` in `appNav.ts`; the screen's `description` goes from `module-host.mjs` through
-  `AdminScreenManifest` to the modules API. Which tools an application has is still `appNavLinks`'s answer.
-  Tests in `appNav.test.ts` and `module_apps.rs`. New strings in all five languages.
+  screen's label on Actions (App Constructor's Plan & build has one). A screen without one gets a general line.
+- Code: `ui/admin/src/screens/ApplicationActions.tsx` (route `/applications/<id>/actions`; `/tools` still
+  opens it), `actionLinks` and `sidebarLinks` in `appNav.ts`; the screen's `description` goes from
+  `module-host.mjs` through `AdminScreenManifest` to the modules API. Which actions an application has is
+  still `appNavLinks`'s answer. Tests in `appNav.test.ts` and `module_apps.rs`. New strings in all five
+  languages.
 
 ## Empty lists explain themselves
 

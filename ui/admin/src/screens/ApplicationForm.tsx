@@ -972,7 +972,7 @@ export function ApplicationForm({
       case "targets":
         // Each build target's own settings, as the framework declared them —
         // no target-specific code here either. They are saved with the
-        // application and used by the target's next build; its row in Tools
+        // application and used by the target's next build; its row in Actions
         // only starts it.
         if (deferSettings) return null;
         return settings.targets.map((target) => {
@@ -1650,7 +1650,7 @@ export function ApplicationForm({
                   </option>
                 </Form.Select>
                 <Form.Text muted>
-                  <T text="What Coding agent, in this application's Tools, opens: Claude Code in the IDE's terminal, in this application's directory, or a new chat with the application's built-in coding agent." />
+                  <T text="What Coding agent, in this application's Actions, opens: Claude Code in the IDE's terminal, in this application's directory, or a new chat with the application's built-in coding agent." />
                   {!claudeAvailable(stored) && stored.claude.reason && (
                     <> {t("Claude Code: {reason}.", { reason: stored.claude.reason })}</>
                   )}

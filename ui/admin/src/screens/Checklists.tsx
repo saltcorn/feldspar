@@ -167,7 +167,7 @@ export function Checklists({ appId }: { appId: string | null }) {
       )}
       {!appId && (
         <p className="text-secondary">
-          <T text="Checklists with no application check data only: rows, triggers and the API. An application's checklists are in that application's Tools." />
+          <T text="Checklists with no application check data only: rows, triggers and the API. An application's checklists are in that application's Actions." />
         </p>
       )}
 

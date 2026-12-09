@@ -324,6 +324,79 @@ fn redacted_provider_config(backend: &str, config: &sc_types::Attrs) -> sc_types
     }
 }
 
+/// A framework a module supplies, for its page: its name and sentence, and its
+/// build targets, each with its label and what the machine needs for it (an
+/// OS, a program, a variable) — read from the declaration, which is JSON
+/// (`FrameworkManifest::targets`), leniently: a target declared wrong is shown
+/// by its key, and the framework's own load reports the mistake.
+fn framework_json(framework: &sc_module::FrameworkManifest) -> Json {
+    let targets: Vec<Json> = framework
+        .targets
+        .as_object()
+        .map(|targets| {
+            targets
+                .iter()
+                .map(|(name, target)| {
+                    let needs: Vec<&str> = target
+                        .get("requires")
+                        .and_then(Json::as_array)
+                        .map(|requires| {
+                            requires
+                                .iter()
+                                .filter_map(|r| {
+                                    ["os", "command", "env"]
+                                        .iter()
+                                        .find_map(|key| r.get(*key).and_then(Json::as_str))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    json!({
+                        "name": name,
+                        "label": target.get("label").and_then(Json::as_str).unwrap_or(name),
+                        "needs": needs,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "name": framework.name,
+        "label": framework.label,
+        "description": framework.description,
+        "targets": targets,
+    })
+}
+
+/// What a module says it is for, for the top of its page: the bundled
+/// catalog's description when it is a bundled one, else the `description` in
+/// its own `package.json`. `None` for a Python module and a package that has
+/// none: the page then starts with what it supplies.
+async fn module_description(
+    services: &crate::ModuleServices,
+    module: &sc_module::Module,
+) -> Option<String> {
+    if let Some(entry) = services
+        .bundled()
+        .modules()
+        .iter()
+        .find(|entry| entry.name == module.name)
+    {
+        return Some(entry.description.clone());
+    }
+    if module.language != sc_module::ModuleLanguage::JavaScript {
+        return None;
+    }
+    let file = services
+        .installer()
+        .package_dir(&module.name)
+        .join("package.json");
+    let text = tokio::fs::read_to_string(file).await.ok()?;
+    let json: Json = serde_json::from_str(&text).ok()?;
+    let description = json.get("description")?.as_str()?.trim();
+    (!description.is_empty()).then(|| description.to_owned())
+}
+
 /// What `listModules` answers: the installed modules, the bundled catalog, and
 /// whether npm, python and pip are here to install more.
 ///
@@ -334,12 +407,16 @@ pub(crate) async fn list_modules_json(services: &crate::ModuleServices, locale: 
     let mut modules: Vec<Json> = Vec::new();
     for m in set.modules().iter() {
         let warnings = services.page_script_warnings(m).await;
-        modules.push(module_json(
+        let mut json = module_json(
             m,
             &services.service_statuses(&m.module.name),
             &warnings,
             locale,
-        ));
+        );
+        json["description"] = module_description(services, &m.module)
+            .await
+            .map_or(Json::Null, Json::from);
+        modules.push(json);
     }
     // Installed is by **package name**, which is what the row is
     // keyed by: a bundled module installed from a checkout, from a
@@ -570,6 +647,19 @@ fn module_json(
         // The tables it declares (TODO-imap M4): created when it loaded, and
         // kept when it is uninstalled.
         "tables": loaded.table_names(),
+        // The same tables with what the module says each is: its label and
+        // description, for the module's page.
+        "table_details": loaded
+            .table_declarations()
+            .into_iter()
+            .map(|decl| {
+                json!({
+                    "name": decl.name.trim(),
+                    "label": decl.label,
+                    "description": decl.description,
+                })
+            })
+            .collect::<Vec<_>>(),
         // The application tables it reads because its settings name them
         // (TODO-payments P4.1): a plans table, say. Read only.
         "reads": loaded.read_names(),
@@ -651,6 +741,33 @@ fn module_json(
         // And the agent traits its agent skills become: what the agent form
         // offers beside the built-in traits.
         "agent_traits": loaded.agent_skill_names(),
+        // The application frameworks it supplies, each with the builds it
+        // offers beside the web bundle (an Android APK, an iOS app), for the
+        // module's page. As its settings make them: a target a module setting
+        // switches on is listed once it is on.
+        "frameworks": loaded
+            .manifest
+            .as_ref()
+            .map(|manifest| manifest.frameworks.iter().map(framework_json).collect::<Vec<_>>())
+            .unwrap_or_default(),
+        // The same traits with the label and line the trait picker shows.
+        "agent_trait_details": loaded
+            .manifest
+            .as_ref()
+            .map(|manifest| {
+                manifest
+                    .agent_skills
+                    .iter()
+                    .map(|skill| {
+                        json!({
+                            "name": skill.name,
+                            "label": skill.label,
+                            "description": skill.description,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
         // What it adds to the admin: fields on an application's settings form
         // and screens (TODO-app-constructor AC12.4, AC12.9).
         "application_settings": application_settings_json(loaded),
@@ -1133,3 +1250,44 @@ fn admin_caller(admin: &crate::admin_session::Admin) -> sc_catalog::AdminPrincip
 mod coverage_tests;
 #[cfg(test)]
 mod typed_tests;
+
+#[cfg(test)]
+mod framework_json_tests {
+    use super::*;
+
+    /// A framework's targets, as a module's page lists them: label and what
+    /// each needs; a target with no label is shown by its key.
+    #[test]
+    fn a_frameworks_targets_are_listed_with_what_they_need() {
+        let framework: sc_module::FrameworkManifest = serde_json::from_value(json!({
+            "name": "react-native",
+            "label": "React Native",
+            "description": "Apps from one project.",
+            "targets": {
+                "android": {
+                    "label": "Android APK",
+                    "requires": [{ "env": "ANDROID_HOME", "directory": true, "hint": "…" }],
+                },
+                "ios": {
+                    "label": "iOS app",
+                    "requires": [{ "os": "macos" }, { "command": "xcodebuild" }],
+                },
+                "web_zip": {},
+            },
+        }))
+        .unwrap();
+        assert_eq!(
+            framework_json(&framework),
+            json!({
+                "name": "react-native",
+                "label": "React Native",
+                "description": "Apps from one project.",
+                "targets": [
+                    { "name": "android", "label": "Android APK", "needs": ["ANDROID_HOME"] },
+                    { "name": "ios", "label": "iOS app", "needs": ["macos", "xcodebuild"] },
+                    { "name": "web_zip", "label": "web_zip", "needs": [] },
+                ],
+            })
+        );
+    }
+}

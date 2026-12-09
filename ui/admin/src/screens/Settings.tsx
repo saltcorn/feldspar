@@ -90,7 +90,7 @@ import { panelId, SECTION_PANELS, type PanelContext } from "../settingsPanels";
 import { matchRanges, optionTexts, queryWords, searchSettings, type SearchPlace, type SearchResult } from "../settingsSearch";
 import { AdminMove } from "./AdminMove";
 import { BACKUP_TAB_HEADINGS, BackupTab } from "./BackupTab";
-import { bundledCardId, moduleCardId, MODULES_TAB_HEADINGS, ModulesTab } from "./ModulesTab";
+import { bundledCardId, moduleCardId, moduleSettingsId, MODULES_TAB_HEADINGS, ModulesTab } from "./ModulesTab";
 import { Checklists } from "./Checklists";
 import { SYSTEM_TAB_HEADINGS, SystemTab } from "./SystemTab";
 import { T, useT } from "../i18n";
@@ -258,6 +258,8 @@ export function Settings({ requestedTab = null }: { requestedTab?: string | null
   // scroll to once the tab a search result opened is showing.
   const [query, setQuery] = useState("");
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
+  // Clicks on the Modules tab, each of which takes it back to its list.
+  const [modulesHome, setModulesHome] = useState(0);
   // The modules, for the search: read when a search starts, once.
   const [moduleList, setModuleList] = useState<ListModulesResponse | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -509,7 +511,12 @@ export function Settings({ requestedTab = null }: { requestedTab?: string | null
                   className={`nav-link${!searching && tab === entry.id ? " active" : ""}`}
                   role="tab"
                   aria-selected={!searching && tab === entry.id}
-                  onClick={() => openTab(entry.id)}
+                  onClick={() => {
+                    // The Modules tab clicked again goes back to its list
+                    // from a module's page.
+                    if (entry.id === MODULES_TAB) setModulesHome((n) => n + 1);
+                    openTab(entry.id);
+                  }}
                 >
                   {entry.label}
                 </button>
@@ -593,7 +600,7 @@ export function Settings({ requestedTab = null }: { requestedTab?: string | null
           </TabPanel>
         ))}
         <TabPanel id={MODULES_TAB} showing={searching ? "" : tab}>
-          <ModulesTab />
+          <ModulesTab reveal={focusTarget} home={modulesHome} />
         </TabPanel>
         <TabPanel id={CHECKLISTS_TAB} showing={searching ? "" : tab}>
           <Checklists appId={null} />
@@ -877,34 +884,55 @@ export function settingsPlaces(
   for (const [tab, tabLabel, headings] of fixed) {
     places.push({ tab, tabLabel, title: tabLabel });
     for (const heading of headings) {
-      if (heading.title(t) !== tabLabel) places.push(place(tab, tabLabel, heading));
+      if (heading.title(t) !== tabLabel) places.push(place(tab, tabLabel, heading, heading.target));
     }
   }
   return places;
 }
 
 /** The modules, for the search: each installed one, found by its name, its
- * package and what it supplies (its settings, actions, functions, screens), and
- * each bundled one not installed yet, by its title and description. Each opens
- * the Modules tab on its card. */
-export function modulePlaces(list: ListModulesResponse | null, t: (text: string) => string): SearchPlace[] {
+ * package and what it supplies (actions, functions, screens), which opens its
+ * row in the list; its settings, found by their labels, which open its
+ * settings; and each bundled one not installed yet, by its title and
+ * description, which opens its card in the catalog. */
+export function modulePlaces(
+  list: ListModulesResponse | null,
+  t: (text: string, args?: Record<string, string>) => string,
+): SearchPlace[] {
   if (!list) return [];
   const tabLabel = t("Modules");
-  const installed = list.modules.map((module) => ({
-    tab: MODULES_TAB,
-    tabLabel,
-    title: module.name,
-    keywords: [
-      module.location,
-      ...module.config_spec.flatMap((field) => [field.label, ...(field.option_labels ?? [])]),
-      ...module.actions.flatMap((action) => [action.name, action.description]),
-      ...module.functions.map((fn) => fn.name),
-      ...module.admin_screens.map((screen) => screen.label),
-      ...module.application_settings.map((setting) => setting.label),
-      ...module.agent_traits,
-    ].join(" "),
-    target: moduleCardId(module.id),
-  }));
+  const installed = list.modules.flatMap((module): SearchPlace[] => {
+    const own: SearchPlace = {
+      tab: MODULES_TAB,
+      tabLabel,
+      title: module.name,
+      keywords: [
+        module.location,
+        ...module.actions.flatMap((action) => [action.name, action.description]),
+        ...module.functions.map((fn) => fn.name),
+        ...module.admin_screens.map((screen) => screen.label),
+        ...module.application_settings.map((setting) => setting.label),
+        ...module.agent_traits,
+      ].join(" "),
+      target: moduleCardId(module.id),
+    };
+    const settings = module.config_spec.flatMap((field) => [
+      field.label,
+      field.section ?? "",
+      ...(field.option_labels ?? []),
+    ]);
+    if (settings.length === 0) return [own];
+    return [
+      own,
+      {
+        tab: MODULES_TAB,
+        tabLabel,
+        title: t("{name} settings", { name: module.name }),
+        keywords: settings.join(" "),
+        target: moduleSettingsId(module.id),
+      },
+    ];
+  });
   const available = list.bundled
     .filter((entry) => !entry.installed)
     .map((entry) => ({

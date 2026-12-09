@@ -72,7 +72,7 @@ import { Agents } from "./screens/Agents";
 import { Applications } from "./screens/Applications";
 import { ApplicationForm } from "./screens/ApplicationForm";
 import { ApplicationLibrary } from "./screens/ApplicationLibrary";
-import { ApplicationTools } from "./screens/ApplicationTools";
+import { ApplicationActions } from "./screens/ApplicationActions";
 import { ApplicationTranslations } from "./screens/Translations";
 import { ApplicationViews } from "./screens/ApplicationViews";
 import { ChecklistDetail } from "./screens/ChecklistDetail";
@@ -919,9 +919,10 @@ function Screen({ route, user }: { route: string; user: CurrentUser }) {
       />
     );
   }
-  const toolsMatch = path.match(/^\/applications\/([^/]+)\/tools$/);
-  if (toolsMatch) {
-    return <ApplicationTools appId={decodeURIComponent(toolsMatch[1])} />;
+  // `/tools` is the Actions screen's old address, kept for old links.
+  const actionsMatch = path.match(/^\/applications\/([^/]+)\/(?:actions|tools)$/);
+  if (actionsMatch) {
+    return <ApplicationActions appId={decodeURIComponent(actionsMatch[1])} />;
   }
   const libraryMatch = path.match(/^\/applications\/([^/]+)\/library$/);
   if (libraryMatch) {

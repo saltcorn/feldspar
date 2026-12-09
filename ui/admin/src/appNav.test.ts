@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { toolDescription } from "./screens/ApplicationTools";
+import { actionDescription } from "./screens/ApplicationActions";
 
 import {
   appIdFromRoute,
@@ -19,7 +19,7 @@ import {
   linkKey,
   onApplicationsList,
   sidebarLinks,
-  toolLinks,
+  actionLinks,
 } from "./appNav";
 
 /** A Claude Code session can start for it. */
@@ -88,7 +88,7 @@ describe("the current application's sidebar links", () => {
       "Build",
       "Coding agent",
       "Checklists",
-      "Application settings",
+      "Settings",
     ]);
     const edit = links[1];
     expect(edit.href).toBe("/ide/?store=code");
@@ -127,7 +127,7 @@ describe("the current application's sidebar links", () => {
       "Build",
       "Coding agent",
       "Checklists",
-      "Application settings",
+      "Settings",
     ]);
   });
 
@@ -207,7 +207,7 @@ describe("the current application's sidebar links", () => {
       "Pages",
       "Library",
       "Checklists",
-      "Application settings",
+      "Settings",
     ]);
   });
 
@@ -361,7 +361,7 @@ describe("the stored coding-agent choice", () => {
 });
 
 
-describe("the sidebar and the Tools screen", () => {
+describe("the sidebar and the Actions screen", () => {
   const screens = [
     {
       module: "m",
@@ -378,32 +378,32 @@ describe("the sidebar and the Tools screen", () => {
   it("describes a module's screen in its module's words, or in general when it has none", () => {
     const t = (text: string) => text;
     const [plan] = appNavLinks(react, null, admin, screens).filter((l) => l.id === "module");
-    expect(toolDescription(plan, t)).toBe("Plans the application and builds it.");
+    expect(actionDescription(plan, t)).toBe("Plans the application and builds it.");
     const silent = appNavLinks(react, null, admin, [{ ...screens[0], description: "" }]);
-    expect(toolDescription(silent.find((l) => l.id === "module")!, t)).toBe(
+    expect(actionDescription(silent.find((l) => l.id === "module")!, t)).toBe(
       "A screen a module adds for this application.",
     );
   });
 
-  it("keeps the sidebar to the application's parts, with Tools first", () => {
+  it("keeps the sidebar to the application's parts, with Actions first", () => {
     const all = appNavLinks(saltcornUi, "build-crm", admin, screens);
     expect(sidebarLinks(saltcornUi.id, all).map((l) => l.label)).toEqual([
-      "Tools",
+      "Actions",
       "Views",
       "Pages",
       "Library",
-      "Application settings",
+      "Settings",
     ]);
   });
 
-  it("puts everything one does with the application on its Tools screen", () => {
+  it("puts everything one does with the application on its Actions screen", () => {
     const android = {
       name: "android",
       label: "Android APK",
       readiness: { ready: true, missing: [], from_environment: [] },
     };
     const all = appNavLinks({ ...react, targets: [android] }, "build-todo", admin);
-    expect(toolLinks(all).map((l) => l.label)).toEqual([
+    expect(actionLinks(all).map((l) => l.label)).toEqual([
       "Application link",
       "Edit code",
       "Build",
@@ -415,11 +415,13 @@ describe("the sidebar and the Tools screen", () => {
     expect(sidebarLinks(react.id, all)).toHaveLength(2);
   });
 
-  it("lights up Tools on the screen and on the screens its tools open here", () => {
-    const tools = sidebarLinks(react.id, appNavLinks(react, null, admin))[0];
-    expect(linkActive(tools, "/applications/a1/tools")).toBe(true);
-    expect(linkActive(tools, "/applications/a1/m/app-constructor/plan")).toBe(true);
-    expect(linkActive(tools, "/applications/a1/checklists")).toBe(true);
-    expect(linkActive(tools, "/applications/a1/views")).toBe(false);
+  it("lights up Actions on the screen and on the screens its actions open here", () => {
+    const actions = sidebarLinks(react.id, appNavLinks(react, null, admin))[0];
+    expect(linkActive(actions, "/applications/a1/actions")).toBe(true);
+    // Its old address, which old links still open.
+    expect(linkActive(actions, "/applications/a1/tools")).toBe(true);
+    expect(linkActive(actions, "/applications/a1/m/app-constructor/plan")).toBe(true);
+    expect(linkActive(actions, "/applications/a1/checklists")).toBe(true);
+    expect(linkActive(actions, "/applications/a1/views")).toBe(false);
   });
 });

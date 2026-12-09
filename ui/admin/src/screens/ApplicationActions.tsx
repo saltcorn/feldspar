@@ -1,11 +1,11 @@
-// An application's Tools: everything one can *do* with it, or open beside it,
+// An application's Actions: everything one can *do* with it, or open beside it,
 // rather than one of its parts — open it, edit its code, start its coding
 // agent, build it and each of its targets, check it, and the screens modules
 // add for it.
 //
 // These used to be sidebar links, which grew with every build target and every
 // module's screen; the sidebar now has one link here (`sidebarLinks` in
-// `appNav.ts`). Which tools an application has is still `appNavLinks`'s answer,
+// `appNav.ts`). Which actions an application has is still `appNavLinks`'s answer,
 // so this screen and the old links cannot disagree.
 
 import { useEffect, useState, type ReactNode } from "react";
@@ -23,7 +23,7 @@ import {
   targetNotReadyNotice,
   useAppActions,
 } from "../appActions";
-import { appNavLinks, builderAgentFor, linkKey, toolLinks, type AppNavLink } from "../appNav";
+import { appNavLinks, builderAgentFor, linkKey, actionLinks, type AppNavLink } from "../appNav";
 import { LINK_ICONS } from "../AppSidebar";
 import { applicationCrumbs } from "../breadcrumbs";
 import type { ListAgentsResponse, ListApplicationsResponse } from "../client";
@@ -36,7 +36,7 @@ import type { Translate } from "../panelHeading";
 type AppItem = ListApplicationsResponse[number];
 type AgentItem = ListAgentsResponse[number];
 
-/** The groups the tools are shown in, in order, by the kinds of link in each. */
+/** The groups the actions are shown in, in order, by the kinds of link in each. */
 const GROUPS: { title: (t: Translate) => string; ids: AppNavLink["id"][] }[] = [
   { title: (t) => t("Open and edit"), ids: ["app-link", "edit-code", "claude", "chat"] },
   { title: (t) => t("Build"), ids: ["build", "target"] },
@@ -44,7 +44,7 @@ const GROUPS: { title: (t: Translate) => string; ids: AppNavLink["id"][] }[] = [
   { title: (t) => t("From modules"), ids: ["module"] },
 ];
 
-export function ApplicationTools({ appId }: { appId: string }) {
+export function ApplicationActions({ appId }: { appId: string }) {
   const { t } = useT();
   const actions = useAppActions();
   const [app, setApp] = useState<AppItem | null>(null);
@@ -58,7 +58,7 @@ export function ApplicationTools({ appId }: { appId: string }) {
     let live = true;
     Promise.all([
       api.listApplications(),
-      // A server without agents or modules simply offers fewer tools.
+      // A server without agents or modules simply offers fewer actions.
       api.listAgents().catch(() => [] as AgentItem[]),
       api
         .listModules()
@@ -88,11 +88,11 @@ export function ApplicationTools({ appId }: { appId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appKey]);
 
-  const links = app ? toolLinks(appNavLinks(app, builderAgentFor(app, agents), window.location, screens)) : [];
+  const links = app ? actionLinks(appNavLinks(app, builderAgentFor(app, agents), window.location, screens)) : [];
 
   return (
     <>
-      <PageHeader crumbs={applicationCrumbs(t, appId, app?.name ?? null)} title={t("Tools")} />
+      <PageHeader crumbs={applicationCrumbs(t, appId, app?.name ?? null)} title={t("Actions")} />
       <PageBody>
         <p className="text-secondary">
           <T text="What you can do with this application: open it, edit its code, build and check it, and the screens modules add for it." />
@@ -136,13 +136,13 @@ export function ApplicationTools({ appId }: { appId: string }) {
   );
 }
 
-/** One tool: its icon, name and what it does, and the button that does it. */
+/** One action: its icon, name and what it does, and the button that does it. */
 function ToolRow({ app, link, busy }: { app: AppItem; link: AppNavLink; busy: boolean }) {
   const { t } = useT();
   // A target this server cannot build yet: it says what is missing, and its
   // button shows that again rather than building.
   const missing = link.target?.readiness.missing ?? [];
-  const description = toolDescription(link, t);
+  const description = actionDescription(link, t);
   const run = () =>
     void (link.target
       ? missing.length
@@ -212,9 +212,9 @@ function ToolRow({ app, link, busy }: { app: AppItem; link: AppNavLink; busy: bo
   );
 }
 
-/** What a tool does, in a sentence; for a build target, what it still needs or
+/** What an action does, in a sentence; for a build target, what it still needs or
  * where it builds. */
-export function toolDescription(link: AppNavLink, t: Translate): string | undefined {
+export function actionDescription(link: AppNavLink, t: Translate): string | undefined {
   switch (link.id) {
     case "app-link":
       return t("The running application, in a new tab.");
