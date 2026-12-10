@@ -1,12 +1,12 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA13 done, their hand checks passed. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA14 done; GA0 to GA13's hand checks passed, GA14's is yet to run (and needs Basic access to see answers). Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
 connections and accounts, the mirror, results by day, the media library, tracking, and Search,
 Display, Performance Max and Demand Gen launches checked with Google, approved, published paused, turned
 on and changed with actions (GA11), results next to spend (GA12), and guidance: rules, alerts and
-emails (GA13). GA14 next.**
+emails (GA13), and help for planning: keyword ideas, forecasts and reach (GA14). GA15 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -1296,14 +1296,50 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA14 — Help for planning
 
-- [ ] GA14.1 Keyword ideas and forecasts (Keyword Planner's `generateKeywordIdeas` and forecasts;
+- [x] GA14.1 Keyword ideas and forecasts (Keyword Planner's `generateKeywordIdeas` and forecasts;
   Basic or Standard access needed, Explorer is refused; 1 request a second per customer; GA0.1),
   from seed keywords or a landing page, for locations
   and languages, stored per client in `ga_keyword_ideas` so the same demand data guides paid and
   organic.
-- [ ] GA14.2 Audience size and reach for a Display or Demand Gen launch, where Google gives it
+  *Done* (`planning.js`, answered by the service `launches` as it answers targeting searches): a row
+  of `ga_keyword_searches` asks, and the answer is written on it.
+  - Ideas come from up to 20 seeds, a URL or a brief's live page, or keywords and a URL together
+    (`keywordAndUrlSeed`). They take up to 10 locations, **one** language (v26's request has a single
+    `language`) and the network.
+  - Up to 500 ideas are kept per search, in `ga_keyword_ideas`, unique on client, words and
+    market (locations, language and network, as a key); a later search updates a row.
+  - Forecasts (`generateKeywordForecastMetrics`) are of a Search launch's keywords by ad group, or
+    of keywords given. **Found in the v26 discovery document:** the forecast campaign takes only
+    bidding, locations, languages and ad groups of keywords (no negatives, no network), and answers
+    the **campaign's** clicks, cost, average CPC, conversions and CPA, not each keyword's. The period
+    must start in the future, within a year: from tomorrow in the account's time zone.
+  - The access level is checked before Google is called (Test and Explorer refused, said plainly);
+    Google's `SERVICE_ACCESS_DENIED` is written with GA2.3's advice.
+  - The 1-a-second spacing is per customer, in the service's context.
+  - `generateKeywordHistoricalMetrics` is not used: ideas carry the same metrics.
+  - *Unchecked against Google until the project has Basic*: the hand check records Google's refusal
+    at Explorer.
+- [x] GA14.2 Audience size and reach for a Display or Demand Gen launch, where Google gives it
   (*unchecked*).
-- [ ] GA14.3 Tests: an idea search stored, a forecast, a search refused for lack of access said plainly.
+  *Done for Demand Gen; Google gives none for Display.* **Found (v26 discovery document):**
+  - The reach planner (`generateReachForecast`, Basic access) has the products
+    `DEMAND_GEN_MAX_CLICKS` and `DEMAND_GEN_MAX_CONVERSIONS` (the latter needs a conversion rate).
+  - Display has no plannable product: the Display Network appears only as a surface of video
+    products. The Audience Insights services describe audiences, not a launch's reach.
+  - **So:** a `reach` search of a Demand Gen launch sends its budget over its days (at most 92), its
+    locations as `plannableLocationIds` and its segments as user interests.
+  - It keeps the reach curve, the point the budget buys and `onTargetAudienceMetrics` (the audience's
+    size on YouTube and by census).
+  - A Display launch is answered that Google gives no forecast for it.
+  - *Still unchecked:* whether geo target ids are taken as plannable location ids
+    (`listPlannableLocations` lists them; its path is outside a customer, and the module does not
+    call it yet).
+- [x] GA14.3 Tests: an idea search stored, a forecast, a search refused for lack of access said plainly.
+  *Done*: `test/planning.test.mjs` (6 tests; 135 in the module): ideas from seeds and a brief stored
+  per client and market, updated when found again, one call a second; a forecast of a Search launch
+  and of keywords given; reach of a Demand Gen launch and none for Display; refused at Explorer
+  without calling Google, and Google's refusal; a quota wait and wrong rows refused; the service's
+  pass. The hand check asks for all three kinds, at Explorer and as if Basic.
 
 # GA15 — Agents
 

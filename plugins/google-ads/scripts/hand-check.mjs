@@ -27,7 +27,10 @@
 // the same way. Then the Search launch is sent as publishing sends it (GA11): its campaign's part
 // alone, and everything with partial failure, a keyword's policy exemption, and the budget, end and
 // pause the actions send, made of the launch's temporary names, all with validateOnly; and the
-// searches that find what a write whose answer never came made are run. Nothing is written anywhere.
+// searches that find what a write whose answer never came made are run. Last, keyword ideas, a
+// keyword forecast and the Demand Gen launch's reach are asked for as the service launches asks
+// (GA14): refused by the module at Explorer access without calling Google, then sent as if the
+// project had Basic, to see Google's answer (its refusal, at Explorer). Nothing is written anywhere.
 
 import { readFileSync } from "node:fs";
 import zlib from "node:zlib";
@@ -45,6 +48,7 @@ const tracking = require("../tracking.js");
 const launches = require("../launches.js");
 const publish = require("../publish.js");
 const targeting = require("../targeting.js");
+const planning = require("../planning.js");
 const display = require("../display.js");
 const { probe } = require("../probe.js");
 const { check } = require("../checks.js");
@@ -455,5 +459,26 @@ await step("A Demand Gen launch (a picture ad and a video ad), checked by the mo
     });
     if (found.segment?.[0]) await db.ga_launch_targets.insert({ launch: launch.id, group: group.id, kind: "segment", google_id: found.segment[0].google_id, name: found.segment[0].name });
   }));
+await step("Keyword ideas, a keyword forecast and a Demand Gen launch's reach, as the service launches asks for them (read-only; refused before Google at Explorer, then asked as if the project had Basic, to see what Google answers)", async () => {
+  const acct = { ...db.data.ga_accounts[0], time_zone: timeZone, login_customer_id: reachedThrough };
+  const reach = { accounts: new Map([[acct.id, acct]]), cfg: () => cfg };
+  const pctx = { planned: new Map() };
+  const demandGen = db.data.ga_launches.find((l) => l.type === "demand_gen");
+  const asks = [
+    { kind: "ideas", keywords: "sourdough bread\nrye bread", url: "https://www.example.com/", locations: [2826], language: 1000 },
+    { kind: "forecast", keywords: "sourdough bread\nrye bread", bidding: "MAXIMIZE_CLICKS", daily_budget_micros: 5000000, locations: [2826], language: 1000, days: 7 },
+    ...(demandGen ? [{ kind: "reach", launch: demandGen.id }] : []),
+  ];
+  const out = [];
+  for (const level of ["explorer", "basic"]) {
+    for (const values of asks) {
+      const search = await db.ga_keyword_searches.insert({ client: acct.client, account: acct.id, ...values });
+      await planning.answer(db, pctx, settingsOf({ ...context.configuration, access_level: level }), search, reach, Date.now());
+      const row = await db.ga_keyword_searches.where({ id: search.id }).first();
+      out.push({ as_if: level, kind: row.kind, status: row.status, problem: row.problem, result: row.result, results: row.results && (row.results.closest ? { ...row.results, closest: row.results.closest.slice(0, 5) } : { ...row.results, curve: undefined }) });
+    }
+  }
+  return { searches: out, ideas_kept: db.data.ga_keyword_ideas.length };
+});
 await step("Ads Google disapproved or limited, in words", async () => db.data.ga_ads.filter((a) => a.refused_because).map((a) => ({ ad: a.google_id, refused_because: a.refused_because })));
 console.log(`\nOperations counted: ${cfg.quota ? cfg.quota.used() : require("../quota.js").shared.used()}`);

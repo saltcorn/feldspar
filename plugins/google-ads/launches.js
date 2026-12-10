@@ -39,7 +39,8 @@
 // What publishing will send (GA11) is built here, by `operationsOf`, so that what Google checked is
 // what is made. The campaign, its ad groups and its ads are made `PAUSED` (decision 5).
 //
-// The service also answers targeting searches and applies brand safety (`targeting.js`).
+// The service also answers targeting searches and applies brand safety (`targeting.js`), and answers
+// keyword searches: ideas, forecasts and reach (`planning.js`).
 
 "use strict";
 
@@ -52,6 +53,7 @@ const { changeLog } = require("./changes.js");
 const tracking = require("./tracking.js");
 const display = require("./display.js");
 const targeting = require("./targeting.js");
+const planning = require("./planning.js");
 const pmax = require("./pmax.js");
 const demandgen = require("./demandgen.js");
 
@@ -1285,13 +1287,13 @@ async function reachOf(db, settings, context) {
 }
 
 const newContext = (configuration, log, extra) => ({
-  configuration, log, extra: extra || {}, dirty: new Set(), waits: new Map(), reviewedAt: null, catalogs: new Map(), stopped: () => false,
+  configuration, log, extra: extra || {}, dirty: new Set(), waits: new Map(), reviewedAt: null, catalogs: new Map(), planned: new Map(), stopped: () => false,
 });
 
 /** The tables the service watches, and the launch a change to each concerns. */
 const WATCHED = [
   "ga_launches", "ga_launch_groups", "ga_launch_ads", "ga_launch_keywords", "ga_launch_assets", "ga_launch_targets", "ga_negative_lists",
-  "ga_brand_safety", "ga_account_exclusions", "ga_targeting_searches",
+  "ga_brand_safety", "ga_account_exclusions", "ga_targeting_searches", "ga_keyword_searches",
 ];
 /** Tables whose change may concern any launch: every draft is reviewed again. */
 const EVERY_LAUNCH = ["ga_negative_lists", "ga_brand_safety", "ga_account_exclusions"];
@@ -1303,7 +1305,7 @@ function heard(context, table, change) {
   if (!row) return false;
   if (table === "ga_launches") context.dirty.add(row.id);
   else if (EVERY_LAUNCH.includes(table)) context.reviewedAt = null;
-  else if (table === "ga_targeting_searches") return row.status === "wanted";
+  else if (table === "ga_targeting_searches" || table === "ga_keyword_searches") return row.status === "wanted";
   else {
     if (has(row, "launch")) context.dirty.add(row.launch);
     if (change.old && has(change.old, "launch") && change.old.launch !== row.launch) context.dirty.add(change.old.launch);
@@ -1312,8 +1314,8 @@ function heard(context, table, change) {
 }
 
 /**
- * One pass: brand safety applied and targeting searches answered (`targeting.js`), reviews, then
- * checks with Google. Answers `{ more }`: whether it stopped part way.
+ * One pass: brand safety applied and targeting searches answered (`targeting.js`), keyword searches
+ * answered (`planning.js`), reviews, then checks with Google. Answers `{ more }`: whether it stopped part way.
  */
 async function pass(db, context, now = Date.now()) {
   const settings = settingsOf(context.configuration);
@@ -1322,6 +1324,8 @@ async function pass(db, context, now = Date.now()) {
   // Applied first, so the reviews that follow see what was added.
   if ((await targeting.applyAll(db, context, reach, now)).more) return { more: true };
   if ((await targeting.answerSearches(db, context, reach, now)).more) return { more: true };
+  // Keyword ideas, forecasts and reach (GA14, `planning.js`).
+  if ((await planning.answerSearches(db, context, settings, reach, now)).more) return { more: true };
   const full = context.reviewedAt === null || now - context.reviewedAt >= INTERVAL_MS;
   const ids = full ? (await db.ga_launches.where({ status: { in: REVIEWED } }).limit(ROWS).rows()).map((l) => l.id) : [...context.dirty];
   if (full) context.reviewedAt = now;

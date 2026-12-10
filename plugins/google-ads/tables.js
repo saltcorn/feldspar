@@ -2,7 +2,8 @@
 // each), the Google Ads accounts they reach, and alerts (TODO-google-ads GA3.1); and the mirror of
 // each client account (GA4.1): its campaigns and what they are made of, Google's change history and
 // recommendations; results by day (GA5); and the media library (GA6): pictures and logos in a file
-// store, their uploads to accounts as image assets, imports, and YouTube videos. Every table is an
+// store, their uploads to accounts as image assets, imports, and YouTube videos; launches; and help
+// for planning (GA14): keyword searches and each client's keyword ideas. Every table is an
 // admin's to read and write; the client portal's read rules come with the portal.
 //
 // Every mirror table has the same columns besides its own (`MIRRORED`): the account, Google's
@@ -968,6 +969,75 @@ const launchTables = [
   },
 ];
 
+/** Help for planning (GA14): keyword ideas and forecasts, and reach, asked for and kept. */
+const planningTables = [
+  {
+    name: "ga_keyword_searches",
+    label: "Google ads keyword searches",
+    description:
+      "Add a row to ask Google's planners, and the service launches answers it: keyword ideas (ideas) from seed keywords, a landing page or a brief, kept in ga_keyword_ideas; " +
+      "a keyword forecast (forecast) of a Search launch or of keywords given here; or how many people a Demand Gen launch would reach (reach). " +
+      "Keyword Planner and the reach planner need the Google Cloud project's Basic or Standard access.",
+    fields: [
+      { name: "client", references: "ga_clients", label: "Client", description: "Whose it is; the launch's when empty" },
+      { name: "account", references: "ga_accounts", label: "Account", description: "The account to ask through; the launch's, or the client's first, when empty" },
+      { name: "kind", type: "text", required: true, default: "ideas", label: "Kind", description: "ideas, forecast or reach" },
+      text("keywords", "Keywords", "Ideas: up to 20 seed keywords; a forecast without a launch: the keywords to forecast. One a line"),
+      text("url", "Landing page", "Ideas: a page for Google to read for ideas, with or without keywords"),
+      text("brief", "Brief", "Ideas: the id of a brief in the Marketing module's briefs, whose live page is read instead"),
+      { name: "launch", references: "ga_launches", label: "Launch", description: "A forecast of a Search launch's keywords, or the reach of a Demand Gen launch, with its budget, bidding, locations and languages" },
+      json("locations", "Locations", "Google's geo target constant ids, like [2826] for the United Kingdom (ideas: at most 10; empty for everywhere); a launch's when empty"),
+      json("language", "Language", "Google's language constant id, like 1000 for English; ideas take one, and empty is every language; a launch's when empty"),
+      text("network", "Network", "Ideas: search (Google's results) or search_and_partners; search when empty"),
+      text("match_type", "Match type", "A forecast of keywords given here: EXACT, PHRASE or BROAD; PHRASE when empty"),
+      text("bidding", "Bidding", "A forecast: MAXIMIZE_CLICKS, MANUAL_CPC or MAXIMIZE_CONVERSIONS; the launch's, or MAXIMIZE_CLICKS, when empty"),
+      micros("daily_budget_micros", "Daily budget", "A forecast or reach: the launch's when empty"),
+      micros("max_cpc_micros", "Highest cost per click", "A forecast: the launch's when empty; needed with MANUAL_CPC"),
+      int("days", "Days", "How many days a forecast or reach covers, from tomorrow or the launch's start: 30 when empty (reach: at most 92)"),
+      float("conversion_rate", "Conversion rate", "Reach of a launch bidding for conversions: the share of clicks expected to convert, like 0.02; Google forecasts its conversions with it"),
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: "wanted, done or failed" },
+      text("result", "Result", "What Google answered, in a sentence"),
+      json("results", "Results", "Ideas: how many were kept and the closest twenty; a forecast: clicks, cost, average cost per click (or conversions) for the days; reach: people reached, the audience's size and Google's reach curve"),
+      time("answered_at", "Answered"),
+      text("problem", "Problem", "Why it was not answered, or what it waits for"),
+      { name: "requested_by", references: "users", label: "Asked by" },
+    ],
+    indexes: [["status"], ["client"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_keyword_ideas",
+    label: "Google ads keyword ideas",
+    description:
+      "What people search for, as Google's Keyword Planner gives it, kept per client: one row per words and market (locations, language and network), updated when a later search finds it again. " +
+      "For paid and organic work alike: the searches a month, how contested the words are for ads, and what the top of the page costs.",
+    fields: [
+      { name: "client", references: "ga_clients", required: true, label: "Client" },
+      { name: "text", type: "text", required: true, label: "Keyword", description: "As Google gives it: one form standing for its close variants" },
+      { name: "market", type: "text", required: true, label: "Market", description: "The locations, language and network the figures are for, as a key" },
+      json("locations", "Locations", "Google's geo target constant ids; empty for everywhere"),
+      int("language", "Language", "Google's language constant id; empty for every language"),
+      text("network", "Network", "GOOGLE_SEARCH, or GOOGLE_SEARCH_AND_PARTNERS"),
+      int("avg_monthly_searches", "Searches a month", "Google's average over the last twelve months"),
+      json("monthly_searches", "Searches by month", 'The last twelve months, like [{"month": "2026-11", "searches": 1900}]'),
+      text("competition", "Competition", "LOW, MEDIUM or HIGH: how contested the words are for ads"),
+      int("competition_index", "Competition index", "0 to 100"),
+      micros("low_bid_micros", "Top of page bid (low)", "What advertisers bid for the top of the page, at the low end (20th percentile)"),
+      micros("high_bid_micros", "Top of page bid (high)", "At the high end (80th percentile)"),
+      micros("average_cpc_micros", "Average cost per click", "Google's, where it gives one"),
+      text("currency", "Currency", "Of the bids: the account's asked through"),
+      json("close_variants", "Close variants", "The seed keywords Google folded into these words"),
+      json("concepts", "Concepts", "Google's grouping of the words, where it gives one"),
+      text("seeds", "Found from", "The seed keywords and page of the search that last found it"),
+      { name: "search", references: "ga_keyword_searches", label: "Search", description: "The search that last found it" },
+      time("found_at", "Found"),
+    ],
+    unique: [["client", "text", "market"]],
+    indexes: [["client"], ["search"]],
+    ...ADMIN,
+  },
+];
+
 const tables = [
   {
     name: "ga_clients",
@@ -1178,6 +1248,7 @@ const tables = [
     ...ADMIN,
   },
   ...launchTables,
+  ...planningTables,
 ];
 
 /** The columns of the conversion actions the settings keep as columns (`conversion_columns`). */

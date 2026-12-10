@@ -45,6 +45,9 @@
 //   the results (`ga_rules`, per client or for all), raising alerts that suggest and never act, new
 //   alerts emailed through a trigger the settings name, and a weekly summary per client
 //   (`ga_summaries`).
+// - `planning.js` (GA14): keyword ideas, keyword forecasts and reach forecasts, asked for in
+//   `ga_keyword_searches` and answered by the service `launches`, each client's ideas kept in
+//   `ga_keyword_ideas`.
 
 "use strict";
 
@@ -89,7 +92,7 @@ module.exports = {
     },
     launches: {
       description:
-        "Checks each draft launch (a new Search, Display, Performance Max or Demand Gen campaign with its ad groups or asset groups, ads, keywords, targeting and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows. Once a person approves a launch, it makes it at Google, paused, in parts, going on where it stopped after a failure without making anything twice; it turns a launch on when a person asks, checking the client's limits again, and marks a live launch past its last day ended",
+        "Checks each draft launch (a new Search, Display, Performance Max or Demand Gen campaign with its ad groups or asset groups, ads, keywords, targeting and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows. Once a person approves a launch, it makes it at Google, paused, in parts, going on where it stopped after a failure without making anything twice; it turns a launch on when a person asks, checking the client's limits again, and marks a live launch past its last day ended. It also answers targeting searches and keyword searches: keyword ideas, kept per client, keyword forecasts of a Search launch and reach forecasts of a Demand Gen launch, from Google's Keyword Planner and reach planner (Basic access or better)",
       start: (ctx) => require("./launches.js").start(ctx),
     },
     guidance: {

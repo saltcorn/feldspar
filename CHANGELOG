@@ -2,6 +2,46 @@
 
 Changes in reverse chronological order.
 
+## Google ads, help for planning: keyword ideas, forecasts and reach (TODO-google-ads GA14)
+
+On the `google-ads` branch only; no core change. The service `launches` now answers keyword
+searches too (`planning.js`), as it answers targeting searches: a row asks, the answer is written
+on it. Nothing is changed at Google.
+
+- **New tables** (additive): `ga_keyword_searches` (the requests: ideas, forecast or reach, with
+  their seeds, launch, locations, language, network, bidding, budget and days; the answer in
+  `result` and `results`, or a `problem`) and `ga_keyword_ideas` (each client's ideas, unique on
+  client, words and market, the market being the locations, language and network as a key).
+- **Keyword ideas** (`generateKeywordIdeas`): from up to 20 seed keywords, a landing page or a
+  brief's live page, or keywords and a page together; up to 10 locations, one language, Google's
+  search network with or without partners; adult ideas left out. Up to 500 kept per search, with
+  searches a month (and by month for the last twelve), competition and its index, the low and high
+  top-of-page bids and the account's currency, the seeds that found them and Google's close
+  variants. A later search for the same market updates a row rather than adding one.
+- **Keyword forecasts** (`generateKeywordForecastMetrics`): a Search launch's keywords by ad group
+  (negatives left out: v26's forecast takes none), or keywords given with a match type, with the
+  launch's or the row's bidding (maximise clicks with its ceiling, manual CPC with its bid, or
+  maximise conversions), daily budget, locations and languages, from tomorrow in the account's time
+  zone (or the launch's start) for 30 days or the row's, ending at the launch's end. Google
+  forecasts the whole campaign only (clicks, cost, average CPC; conversions and CPA when bidding for
+  them).
+- **Reach** (GA14.2; `generateReachForecast`): a Demand Gen launch's reach with its daily budget
+  over its days (at most 92), its locations as plannable location ids, and its audience segments as
+  user interests, as `DEMAND_GEN_MAX_CLICKS`, or `DEMAND_GEN_MAX_CONVERSIONS` when it bids for
+  conversions and the row gives a conversion rate (which Google requires for that product). The
+  answer keeps the point of Google's reach curve the budget buys, the curve, and the audience's size
+  on YouTube and by census. v26's reach planner has no Display product (Display reaches the planner
+  only as a surface of video products), so a Display launch is answered that Google gives no
+  forecast for it. Whether Google takes geo target ids as plannable location ids is unchecked until
+  the project has Basic access.
+- **Access, said plainly** (GA14.3): at Test or Explorer access a search is refused before Google is
+  called, naming the level and what to apply for; Google's `SERVICE_ACCESS_DENIED` is written with
+  its advice and not tried again. Keyword Planner's one call a second per customer is kept by the
+  service (`context.planned`). A quota refusal leaves the search waiting.
+- Tests: `test/planning.test.mjs` (6 tests; 135 in the module). The hand check asks for ideas, a
+  forecast and the Demand Gen launch's reach, first at Explorer (refused by the module) and then as
+  if the project had Basic, to record Google's answer.
+
 ## Google ads, guidance: rules and alerts (TODO-google-ads GA13)
 
 On the `google-ads` branch only; no core change. A new service, `guidance` (`guidance.js`), runs

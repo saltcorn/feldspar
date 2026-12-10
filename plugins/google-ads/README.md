@@ -17,8 +17,9 @@ by a person, **made at Google paused** and **turned on** by a person, with **cha
 (pause, resume, budget, end, targets, keywords) as actions for people and triggers, and **results
 next to spend**: each ad's cost beside the visits and sales Visits counted, by day, week and month,
 and the landing page each ad sends to, and **guidance**: rules that raise alerts and suggest what to
-do, emailed with a weekly summary per client (below). What it will do next, in order: help for
-planning (Keyword Planner), agent skills, and a portal for each client.
+do, emailed with a weekly summary per client, and **help for planning**: keyword ideas kept per
+client, keyword forecasts and the reach of a Demand Gen launch (below). What it will do next, in
+order: agent skills, and a portal for each client.
 
 It imports nothing from the Feldspar repository, and nothing from the Meta ads module.
 
@@ -678,6 +679,40 @@ the same media library and copy as Display and Performance Max.
 - Keywords, negative keyword lists, the launch's assets, search partners and display expansion are
   Search's.
 
+## Help for planning: keyword ideas, forecasts and reach
+
+Add a row to **Google ads keyword searches** (`ga_keyword_searches`) and the service `launches` asks
+Google's planners, writing the answer on the row (`result` in a sentence, `results` in full) or why
+there is none (`problem`). Nothing is changed at Google. Three kinds:
+
+- **ideas**: Keyword Planner's ideas from up to 20 seed keywords (`keywords`, one a line), a landing
+  page (`url`, or `brief` for a brief's live page), or both; for up to 10 locations (Google's geo
+  target constant ids, empty for everywhere), one language (empty for every language) and Google's
+  search network, with its partners (`network`: `search_and_partners`) or not. Up to 500 ideas are
+  kept in **Google ads keyword ideas** (`ga_keyword_ideas`), per client: each with its searches a
+  month (averaged, and for each of the last twelve months), how contested it is for ads, and the
+  top-of-page bids at the low and high end, in the account's currency. One row per words and market
+  (locations, language and network): a later search that finds the same words for the same market
+  updates them. The table is for paid and organic work alike, since what people search for is the
+  same for both. The row shows the twenty closest.
+- **forecast**: what keywords would get in the days ahead (`days`, 30 when empty, from tomorrow in
+  the account's time zone or from the launch's start): a Search launch's (`launch`: its keywords by
+  ad group, bidding, daily budget, highest cost per click, locations and languages, each of which
+  the row may change), or keywords given (with their `match_type`, `bidding`, and a daily budget).
+  Google forecasts the whole campaign: clicks, cost and the average cost per click, or conversions
+  and the cost of one when it bids for conversions; not each keyword.
+- **reach**: how many people a Demand Gen launch would reach with its daily budget over its days (or
+  `days`, at most 92), in its locations (Google's reach planner wants them in one country) and
+  audience segments, and the audience's size on YouTube and by census. A launch bidding for
+  conversions is forecast for conversions when the row gives a `conversion_rate`. Google's reach
+  planner has no Display product, so a Display launch is answered that there is no forecast for it.
+
+Keyword Planner and the reach planner need the Cloud project's **Basic** or **Standard** access. At
+Test or Explorer access (the module's setting) a search is refused at once, saying so, without
+calling Google; if Google refuses one anyway, its words and what to do are written the same way.
+Google allows one Keyword Planner call a second for each account, and the service spaces them. A
+search Google's quota stops waits five minutes, or as long as Google says, and goes on.
+
 ## Approving, publishing and changing what runs
 
 Nothing spends money without a person (decision 5). A launch goes to Google in three steps, the
@@ -846,6 +881,10 @@ are made by the script too, and the video is a public YouTube video given by id.
 launch is sent as publishing sends it: its campaign's part alone, and everything with partial failure,
 a keyword's policy exemption, and a budget, an end and a pause as the actions send them, all with
 `validateOnly`; and the searches that find what a write whose answer never came made are run.
+Last, keyword ideas, a keyword forecast and the Demand Gen launch's reach are asked for as the
+service `launches` asks: first at Explorer access, which the module refuses without calling Google,
+then as if the project had Basic, to show what Google answers (its refusal, while the project has
+Explorer). They only read.
 Whoever holds the key runs it on their own machine; what it prints holds no secret:
 
 ```
