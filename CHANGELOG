@@ -2,6 +2,55 @@
 
 Changes in reverse chronological order.
 
+## Google ads, the agency's screen and the client portal (TODO-google-ads GA16)
+
+On the `google-ads` branch only; no core change. Shaped like Meta ads' MA11.
+
+- **The screen, *Google ads*** (`screen.js`, `screens.js`): one admin screen opened from the card,
+  plain DOM served as an ES module by the route `/screen.js`, over JSON routes for admins only.
+  - **Tabs:** clients (limits, people, accounts found without a client given one or hidden, *Look
+    again*), tracking (tagging, conversion actions, campaign goals, and a fix asked of the tracking
+    service), media (upload, YouTube videos, imports), launches, search terms, recommendations,
+    alerts, the change log, and the portal.
+  - **The launch builder** for Search, Display, Performance Max and Demand Gen. Texts are counted
+    as typed, as Google counts them, against each type's limits; a Search headline ending `[1]` is
+    pinned. Each part shows the module's problems as it finds them now, and Google's objections and
+    policy findings. Check with Google, Approve, Turn on, policy exemptions and the agency's
+    comments are buttons.
+  - **No route calls Google**: a route's tables keep the keys hidden. Search terms' **Add** and
+    **Exclude** are rows of `ga_requests` (new kind `add_keyword`, new column `via`), made by the
+    launches service as the admin's; the change log names the admin alone, not "through an agent".
+  - **The builder saves as a person** (`drafts.PERSON`): the same fields as an agent, and the same
+    refusals. A person also changes an approved or failed launch, and adds to a launch at Google,
+    but not its campaign's settings; what Google has is not removed here. An agent still changes
+    drafts only.
+  - **The change log** marks the changes Google's history shows were made outside the module.
+- **Ownership** (`tables.js`): new tables `ga_client_users` (member, client, may approve) and
+  `ga_launch_reviews`, and `ga_clients.client_approves`. Read rules through
+  `ga_client_usersↃclient` on the 17 tables the portal reads, so a client's people read their own
+  client's rows only; the connections, accounts, change log and requests stay the admins'. A rule is
+  set when a table is made: the README gives each, for tables made before.
+- **Approvals in the portal** (`portal.js`): the launches service takes each review. A comment is
+  kept. An approval approves the launch as the person (`publish.approveAs`, "(in the portal)") only
+  when the client approves in the portal, the person may approve, and the launch is the version they
+  were shown. Turning on stays the agency's.
+- **The portal project** (`portal-project.js`, `apps: build`): React pages written into an
+  application and built. They show results by week and month, running ads (Search as text, Display
+  and Performance Max as their parts with Google's pictures), launches with Comment and Approve, and
+  landing pages.
+  - **Beside Meta ads' portal:** the pages are in `src/google-ads/` with their own routes under
+    `/google-ads`. The application's `src/routes.tsx` is written only while it is the scaffold's or
+    this module's; another module's is kept, and the screen gives the two lines to add.
+  - A file the agency changed is kept unless written over.
+- **Content security** (`csp.pictures`): `img-src` `https://tpc.googlesyndication.com` and
+  `https://i.ytimg.com`, which the portal switches on.
+- **Tests:** `test/portal.test.mjs` (6) and `test/screens.test.mjs` (11), on a shared
+  `test/launch-fixture.mjs`; 159 in all.
+  - The portal tests follow each read rule over two clients' rows.
+  - By hand, not kept: the pages type-check under the scaffold's strict settings and render with
+    sample rows, and the screen mounts in jsdom against the real routes, every tab and a launch of
+    each type. The build with the real npm in a scaffolded application is still to do.
+
 ## Google ads, agents: read, draft, and an admin's changes (TODO-google-ads GA15)
 
 On the `google-ads` branch only; no core change. The module now exports three agent skills

@@ -11,13 +11,14 @@ const { API_VERSION, ACCESS_LEVELS, DEFAULTS, settingsOf, reads } = require("../
 
 const json = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 
-test("the manifest names the package, and asks only for Google's API and token hosts", () => {
+test("the manifest names the package, and asks only for Google's API and token hosts, and to build the client portal", () => {
   const manifest = json("../feldspar-module.json");
   const pkg = json("../package.json");
   assert.equal(manifest.name, pkg.name);
   assert.equal(manifest.name, "@saltcorn/feldspar-google-ads");
   assert.equal(pkg.private, true);
-  assert.deepEqual(manifest.permissions, { net: ["googleads.googleapis.com", "oauth2.googleapis.com"] });
+  // apps: build writes the client portal into an application an admin made (GA16.3).
+  assert.deepEqual(manifest.permissions, { net: ["googleads.googleapis.com", "oauth2.googleapis.com"], apps: ["build"] });
   assert.deepEqual(manifest.installs, []);
   // The defaults reach only hosts the manifest asks for.
   for (const url of [DEFAULTS.api_base_url, DEFAULTS.token_url]) {
@@ -25,8 +26,10 @@ test("the manifest names the package, and asks only for Google's API and token h
   }
 });
 
-test("the plugin declares its settings, its reads, its tables, its services, its actions and its agent skills", () => {
-  assert.deepEqual(Object.keys(plugin).sort(), ["actions", "agent_skills", "configuration_workflow", "onLoad", "reads", "sc_plugin_api_version", "services", "tables"]);
+test("the plugin declares its settings, its reads, its tables, its services, its actions, its agent skills, its screen and the portal's content security", () => {
+  assert.deepEqual(Object.keys(plugin).sort(), [
+    "actions", "admin_screens", "agent_skills", "configuration_workflow", "csp", "onLoad", "reads", "routes", "sc_plugin_api_version", "services", "tables",
+  ]);
   // The actions (GA11): each described, with its payload and answer; none is an agent's tool.
   const actions = plugin.actions({});
   assert.deepEqual(Object.keys(actions), [

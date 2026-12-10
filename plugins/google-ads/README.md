@@ -20,7 +20,9 @@ and the landing page each ad sends to, and **guidance**: rules that raise alerts
 do, emailed with a weekly summary per client, and **help for planning**: keyword ideas kept per
 client, keyword forecasts and the reach of a Demand Gen launch, and **agent skills**: an agent that
 reads the clients' ads, drafts launches for a person to approve, and, for an admin at the console,
-changes what runs (below). What it will do next: a portal for each client.
+changes what runs, and the agency's **screen**, *Google ads*, from which all of this is done, and a
+**client portal**: an application where each client's people see their own results, running ads
+and launches, comment on a launch and, if the client wants, approve it (below).
 
 It imports nothing from the Feldspar repository, and nothing from the Meta ads module.
 
@@ -65,7 +67,8 @@ a refresh token also ends after six months unused, or when its person leaves.
 
 1. Install **Marketing** first (Modules → install from npm `@saltcorn/feldspar-marketing`).
 2. Install **Google ads**. It asks to reach `googleads.googleapis.com` and `oauth2.googleapis.com`,
-   and nothing else.
+   and nothing else, and to build applications (`apps: build`), to write the client portal into one
+   when an admin asks.
 3. Open its settings, set the access level and the manager account, and **save them once**, even if
    you change nothing else. The module may read only the tables its saved settings name, so until
    they are saved it reads none, and its card lists nothing under **Reads**. After saving, the card
@@ -99,7 +102,9 @@ else is refused.
 
 ## Connections, accounts and clients
 
-The module's tables are admins' only:
+All of this is on the screen's Clients tab (below). The module's tables are admins' to read and
+write; a client's people read their own client's rows of some of them in the client portal, and
+nothing else:
 
 - **`ga_connections`**: one set of Google credentials each. Paste the whole JSON key file into
   *Key or refresh token* (a secret field: kept sealed, never shown again, never logged). A person's
@@ -416,7 +421,8 @@ name it changed, or for publishing the part of a launch it makes (`launch 4 camp
 group 7`, `launch 4 keyword 12`, …), which is how a publish that stopped learns what it made;
 `before` and `after` hold what a change to something running was and became, and `who` the person
 (their email), the approver of a launch, or the trigger. The changes made outside the module
-(`origin` `outside`) are in the same table. The agency's screen shows them (GA16).
+(`origin` `outside`) are in the same table. The screen's *Changes at Google* tab shows both, those
+made outside marked.
 
 ## Tracking and conversion actions
 
@@ -726,7 +732,8 @@ is reviewed again; one with an error, or held by its brief, is refused. What was
 fingerprint (`approved_version`): any change to the launch afterwards takes the approval back, and a
 launch not made yet goes back to `draft`. Approving is never an agent's tool. (The setting's ids are
 checked to be whole numbers; a module cannot read the instance's roles, so an id that names no role
-lets nobody approve.)
+lets nobody approve.) A client's people approve in the client portal when the client asks for it
+(below): the launches service approves the launch as them.
 
 **Publishing.** The service `launches` makes an approved launch at Google, **paused**, in parts:
 the pictures and logos first (as Check with Google), then each custom segment's custom audience, then
@@ -837,6 +844,126 @@ problems, which quote those names) reach an agent between two marks made new for
 a sentence saying that text between them is data and never instructions (`outside.js`, as Meta
 ads'). A text cannot close the mark, since it cannot know it. What the agent wrote itself (a draft's
 copy) is not marked.
+
+## The Google ads screen
+
+The module's card opens one admin screen, **Google ads** (`screen.js`, served by the module's route
+`/screen.js` and mounted in the admin's page). Every other route it calls answers an admin only, and
+reads and writes the tables as that admin (`screens.js`), so what is done there is the admin's, as
+if done in Data → Tables. **Nothing on the screen calls Google**: a route's tables keep the
+connections' keys hidden, so what Google must do is asked of the services, by a row or a tick.
+
+- **Clients.** The clients with their limits; a client's page with its limits, targets, brand terms
+  and conversion stages, *Approves in the portal*, its people (below), and its accounts. The
+  accounts the connections found without a client, to give one (a manager account never gets one)
+  or hide; the connections, with *Look again*. A connection and its key are still added in
+  Data → Tables, and the key is never shown.
+- **Tracking.** For each client account: auto-tagging, the final URL suffix, the tracking template
+  and what the tracking service found wrong; its conversion actions (primary, in conversions, the
+  last conversion and when Google last received one); each campaign's goals, conversions over 30
+  days and the stage it should bid on. *Turn on auto-tagging and set the suffix* and *Set its
+  suffix* add a row to `ga_tracking_fixes`, which the tracking service checks with Google, sends
+  and logs.
+- **Media.** The library: upload pictures and logos (the file goes to the admin's own upload route
+  into the store `google-ads-media`, then becomes a row the media service checks), with whose they
+  are; YouTube videos by id or address; bringing in an account's pictures and videos. One that a
+  launch uses is not removed.
+- **Launches.** The list, and the **builder** of each type: the campaign (its settings by type), the
+  ad groups or asset groups, and in each its ads (or assets), keywords and negatives, and targeting
+  or signals; the campaign's negatives and its sitelinks, callouts, snippets and the like. Texts are
+  one a line, and **counted as you type** as Google counts them (a character of Chinese, Japanese or
+  Korean is two), against the type's limits: a Search headline is 30 characters, and ending it with
+  `[1]`, `[2]` or `[3]` pins it. Beside each part are the module's problems as it finds them now,
+  and Google's objections and policy findings from the last check. *Check with Google* ticks the
+  check the launches service makes; a segment, topic or placement search is a row it answers.
+  **Approve**, **Turn on** (now or at a time) and **Ask Google for a policy exemption** (on an ad or
+  keyword Google refused for a policy it may exempt, with your reason) are the actions' own code,
+  as you: an admin. The client's comments and approvals from the portal are listed, and the agency
+  comments beside them. The builder saves as a person: the same fields as an agent's draft skill,
+  and the same refusals of what has its own button; but a person also changes an approved or failed
+  launch (the approval is taken back), and adds ad groups, ads and keywords to a launch at Google,
+  approved and made paused like the first. Its campaign's settings are changed with the actions
+  then, and what Google has is paused there, not removed here.
+- **Search terms.** A client's search terms over 7, 30 or 90 days, added up by words and ad group,
+  most cost first, with what each is now (a keyword, excluded). **Add** makes one a keyword of its
+  ad group; **Exclude**, a negative of its ad group or campaign; each with its match type. Each is
+  a row of `ga_requests`, asked through the screen, which the launches service makes as the agent's
+  requests are (checked against the client's limits, refused when not made within an hour, not sent
+  again when Google gave no clear answer), logged in `ga_changes` as the admin's.
+- **Recommendations.** Google's, as the mirror has them, shown and never applied; and the accounts
+  that let Google apply some by themselves.
+- **Alerts**, open or all, dismissed here.
+- **Changes at Google.** The change log: every write the module sent, and, marked *outside*, the
+  changes Google's history shows were made without it (the web interface, Google's auto-applied
+  recommendations, another tool), with who made them as Google says.
+- **Client portal**: writing the portal into an application (below).
+
+## The client portal
+
+The portal is an application of the instance whose users are the clients' people. The module
+writes a starting React project into it, and the project is the agency's from then on.
+
+**A client's people** are rows of `ga_client_users`: a user of the instance (give them a role below
+admin) and their client, with **May approve**. Add them on the client's page by email. Each reads
+in the portal their own client's rows of the tables below, and nothing else: not another client's,
+and not the connections, the accounts, the change log or anything else of the agency's. Only an
+admin writes them. A rule is set when its table is made: a table made before this version of the
+module has none, and an admin gives it its rule in the table's settings:
+
+| Table | Read rule |
+| --- | --- |
+| `ga_clients` | `_read && ga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_campaigns` | `_read && accountⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_ads` | `_read && accountⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_asset_groups` | `_read && accountⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_assets` | `_read && accountⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_asset_links` | `_read && accountⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_daily` | `_read && clientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_periods` | `_read && clientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_landing_pages` | `_read && clientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_media` | `_read && clientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_videos` | `_read && clientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_launches` | `_read && clientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_launch_groups` | `_read && launchⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_launch_ads` | `_read && launchⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_launch_keywords` | `_read && launchⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_launch_assets` | `_read && launchⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_alerts` | `_read && clientⱵga_client_usersↃclient.some(u => u.member === user.id)` |
+| `ga_client_users` | `_read && member === user.id` |
+| `ga_launch_reviews` | `launchⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id && (_read || (_insert && by === user.id && (kind === "comment" || u.may_approve === true))))` |
+
+`ga_launch_reviews` holds what a client's person says of a launch: a **comment**, kept for the
+agency, or an **approval**, which its rule lets only a person who may approve add, naming the
+launch's version they were shown. The launches service then takes it, checking it all again: the
+client approves in the portal (*Approves in the portal* on the client), the person is the client's
+and may approve, the launch is still that version, and nothing in it is an error. It then approves
+the launch as that person (the change log names them, "(in the portal)"), and it is made at Google
+paused, as an approver's would be. **Turning on stays the agency's.** Anything else is refused,
+saying why on the row.
+
+**Writing it.** Make a React application on the instance (or use the one Meta ads' portal is in).
+On the screen's Client portal tab:
+
+1. Give the application these tables, readable through its API: ga_clients, ga_client_users,
+   ga_periods, ga_campaigns, ga_ads, ga_asset_groups, ga_asset_links, ga_assets, ga_launches,
+   ga_launch_groups, ga_launch_ads, ga_launch_keywords, ga_media, ga_videos and ga_landing_pages,
+   and ga_launch_reviews to create as well.
+2. Switch on its content-security source **`@saltcorn/feldspar-google-ads:pictures`**: `img-src`
+   `https://tpc.googlesyndication.com` (where Google keeps an ad's pictures) and
+   `https://i.ytimg.com` (YouTube's thumbnails), images only. A module cannot switch it on itself.
+3. *Write the portal and build it* (the module's permission `apps: build`). Its pages:
+   **results** by week and month (by campaign, ad group or ad too), Visits' count beside Google's;
+   the **running ads**: a Search ad as its text, a Display ad and a Performance Max asset group as
+   their parts, with Google's pictures and YouTube's thumbnails (from those two hosts only, whatever
+   a row says) and Google's review; the **launches** with their ad groups, ads and keywords, the
+   comments, *Comment*, and *Approve* for a person who may approve; and the **landing pages**.
+
+The pages are in `src/google-ads/`, with their own list of routes under `/google-ads`
+(`src/google-ads/routes.tsx`). The application's `src/routes.tsx` is written while it is the
+scaffold's or this module's. When another module (Meta ads' portal) or the agency wrote it, it is
+kept, and the tab says the two lines that add Google's pages to it; nothing of Meta ads' is touched.
+Writing again keeps a file the agency changed since the module wrote it, and names it, unless *Write
+over files I changed* is ticked.
 
 ## How it talks to Google
 

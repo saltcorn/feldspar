@@ -53,12 +53,21 @@
 //   publishing; and an admin's at the console, turning on, pausing, resuming, budgets, ends and
 //   negatives, which the service `launches` makes (`requests.js`), since an agent's tools have no
 //   credentials. What Google and the clients wrote reaches an agent marked (`outside.js`).
+// - `screens.js` and `screen.js` (GA16.1): the agency's admin screen, *Google ads* — clients and
+//   their accounts and people, tracking and conversion actions, the media library, the launch
+//   builder, search terms with Add and Exclude, recommendations, alerts, the change log — and the
+//   routes it calls, none of which calls Google.
+// - `portal.js` (GA16.2, GA16.3): approvals and comments from the client portal, taken by the
+//   service `launches`; `portal-project.js` writes the portal's starting project into an
+//   application and builds it. A client's people read their client's rows by the tables' read
+//   rules (`tables.js`).
 
 "use strict";
 
 const { configuration_workflow, reads } = require("./settings.js");
 const { tablesFor } = require("./tables.js");
 const agents = require("./agents.js");
+const screens = require("./screens.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
@@ -74,6 +83,18 @@ module.exports = {
   actions: (configuration) => require("./actions.js").actionsFor(configuration),
   // Reading, drafting, and an admin's changes to what runs (GA15).
   agent_skills: agents.skills,
+  // The agency's screen (GA16.1), opened from the module's card, and the routes it calls; one of them
+  // writes the client portal into an application (GA16.3).
+  routes: screens.routes,
+  admin_screens: screens.admin_screens,
+  // The pictures Google keeps for an ad and YouTube's thumbnails, which the client portal shows: an
+  // application switches this on in its settings (GA16.4). The module itself never fetches them.
+  csp: {
+    pictures: {
+      description: "The pictures and logos Google keeps for an ad, and YouTube videos' thumbnails, as the client portal shows a running ad's parts",
+      sources: { "img-src": ["https://tpc.googlesyndication.com", "https://i.ytimg.com"] },
+    },
+  },
   services: {
     health: {
       description:
@@ -102,7 +123,7 @@ module.exports = {
     },
     launches: {
       description:
-        "Checks each draft launch (a new Search, Display, Performance Max or Demand Gen campaign with its ad groups or asset groups, ads, keywords, targeting and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows. Once a person approves a launch, it makes it at Google, paused, in parts, going on where it stopped after a failure without making anything twice; it turns a launch on when a person asks, checking the client's limits again, and marks a live launch past its last day ended. It also answers targeting searches and keyword searches: keyword ideas, kept per client, keyword forecasts of a Search launch and reach forecasts of a Demand Gen launch, from Google's Keyword Planner and reach planner (Basic access or better); and makes the changes to what runs that an admin asked an agent for at the console (ga_requests), as the admin's, within the client's limits, refusing one not made within an hour",
+        "Checks each draft launch (a new Search, Display, Performance Max or Demand Gen campaign with its ad groups or asset groups, ads, keywords, targeting and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows. Once a person approves a launch, it makes it at Google, paused, in parts, going on where it stopped after a failure without making anything twice; it turns a launch on when a person asks, checking the client's limits again, and marks a live launch past its last day ended. It also answers targeting searches and keyword searches: keyword ideas, kept per client, keyword forecasts of a Search launch and reach forecasts of a Demand Gen launch, from Google's Keyword Planner and reach planner (Basic access or better); makes the changes to what runs that an admin asked an agent at the console or the Google ads screen for (ga_requests), as the admin's, within the client's limits, refusing one not made within an hour; and takes the client portal's approvals and comments (ga_launch_reviews), approving a launch as the client's person only when the client approves in the portal, the person may approve, and the launch is as they were shown it",
       start: (ctx) => require("./launches.js").start(ctx),
     },
     guidance: {

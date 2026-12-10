@@ -12,6 +12,14 @@
 // logos and videos (the client's or the agency's own), and the negative keyword lists. Everything
 // else (Google's limits, the client's spending limits, briefs, brand terms) is `review`'s, whose
 // problems each save answers with; the service launches writes them on the rows within seconds.
+//
+// The agency's launch builder (GA16.1) saves through the same functions as a person (`PERSON`), as
+// Meta ads' MA11.1: the same fields, and the same refusals of what is done with a button (approving,
+// Check with Google, an exemption, turning on). A person also changes an approved or failed launch
+// (the service takes the approval back), and adds to a launch at Google: new ad groups, ads and
+// keywords, approved and made paused like the first ones, and a changed ad, which becomes a new
+// ad. Its campaign's own settings are changed with the actions then, and what Google has is paused
+// there rather than removed here.
 
 "use strict";
 
@@ -19,6 +27,11 @@ const { tables } = require("./tables.js");
 
 const ROWS = 1000;
 const has = (v) => v !== null && v !== undefined && v !== "";
+
+/** Who saves: an agent's tool (drafts only), or a person in the launch builder. */
+const AGENT = "agent";
+const PERSON = "person";
+const WHO = { [AGENT]: "an agent", [PERSON]: "the launch builder" };
 const join = (items, word = "and") => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} ${word} ${items[items.length - 1]}`);
 
 /** The fields of each draft table an agent sets. The keys that say which row (`launch`, `id`) are not among them. */
@@ -61,7 +74,7 @@ const KIND = { ga_launches: "launch", ga_launch_groups: "ad group", ga_launch_ad
  * module's, or not a field of the table. `keys` are the arguments that say which row, left out.
  * An empty string is written as nothing.
  */
-function valuesOf(table, args, keys) {
+function valuesOf(table, args, keys, by = AGENT) {
   const out = {};
   for (const [k, v] of Object.entries(args || {})) {
     if (keys.includes(k) || v === undefined) continue;
@@ -69,8 +82,8 @@ function valuesOf(table, args, keys) {
       out[k] = v === "" ? null : v;
       continue;
     }
-    if (WHOSE[k]) throw new Error(`${k} is not something an agent sets: ${WHOSE[k]}`);
-    if (COLUMNS[table].has(k)) throw new Error(`${k} is not something an agent sets: the module and Google write it`);
+    if (WHOSE[k]) throw new Error(`${k} is not something ${WHO[by]} sets: ${WHOSE[k]}`);
+    if (COLUMNS[table].has(k)) throw new Error(`${k} is not something ${WHO[by]} sets: the module and Google write it`);
     const kind = KIND[table];
     throw new Error(`${/^[aeiou]/.test(kind) ? "An" : "A"} ${kind} has no field ${k}: its fields are ${join(AGENT_FIELDS[table], "and")}`);
   }
@@ -113,6 +126,29 @@ async function draftOf(db, id) {
   const launch = await launchOf(db, id);
   if (launch.status !== "draft") throw new Error(`The launch ${launch.name} is ${launch.status}: an agent changes only drafts`);
   return launch;
+}
+
+/**
+ * A launch `by` may change: an agent, a draft (`draftOf`); a person, one not being made at Google
+ * and not ended. Its campaign's own settings (`campaign`) only until it is at Google, but its notes.
+ */
+async function editableOf(db, id, by, campaign = null) {
+  if (by !== PERSON) return await draftOf(db, id);
+  const launch = await launchOf(db, id);
+  if (launch.status === "publishing") throw new Error(`The launch ${launch.name} is being made at Google: change it once that is done`);
+  if (launch.status === "ended") throw new Error(`The launch ${launch.name} has ended: make a new one`);
+  const atGoogle = ["published", "live"].includes(launch.status);
+  if (atGoogle && campaign && Object.keys(campaign).some((k) => k !== "notes")) {
+    throw new Error(`The launch ${launch.name}'s campaign is at Google: change its budget, end and targets with the actions (Pause, Set budget, Set end, Set target)`);
+  }
+  return launch;
+}
+
+/** A part of a launch that Google has, which is not changed or removed here; an ad is changed (it becomes a new one). */
+function notMade(row, what, changing = false) {
+  if (!has(row.resource_name)) return;
+  if (changing && what === "ad") return;
+  throw new Error(`The ${what} ${row.name || row.text || row.id} is at Google: pause or remove it there, with the actions`);
 }
 
 /** The client's account: the one given (its id or customer id), or its only one. */
@@ -176,9 +212,9 @@ async function partOf(db, table, launch, id) {
 }
 
 /** Make a draft launch, or change one: `{ launch, ...fields }`. Answers `{ launch }`, the row as saved. */
-async function saveLaunch(db, args) {
-  const values = valuesOf("ga_launches", args, ["launch"]);
-  const existing = has(args.launch) ? await draftOf(db, args.launch) : null;
+async function saveLaunch(db, args, by = AGENT) {
+  const values = valuesOf("ga_launches", args, ["launch"], by);
+  const existing = has(args.launch) ? await editableOf(db, args.launch, by, values) : null;
   if (!existing && !has(values.name)) throw new Error("A new launch needs a name: the campaign's name at Google");
   const clientGiven = has(values.client) ? await clientOf(db, values.client) : null;
   if (!existing && !clientGiven) throw new Error("A new launch needs its client");
@@ -196,11 +232,12 @@ async function saveLaunch(db, args) {
 }
 
 /** Add an ad group (or asset group) to a draft, or change one: `{ launch, group, ...fields }`. */
-async function saveGroup(db, args) {
-  const launch = await draftOf(db, args.launch);
-  const values = valuesOf("ga_launch_groups", args, ["launch", "group"]);
+async function saveGroup(db, args, by = AGENT) {
+  const launch = await editableOf(db, args.launch, by);
+  const values = valuesOf("ga_launch_groups", args, ["launch", "group"], by);
   if (has(args.group)) {
     const group = await groupOf(db, launch, args.group);
+    notMade(group, "ad group");
     if (Object.keys(values).length) await db.ga_launch_groups.where({ id: group.id }).update(values);
     return { launch, group: group.id };
   }
@@ -210,9 +247,9 @@ async function saveGroup(db, args) {
 }
 
 /** Add an ad (or an asset group's assets) to a draft, or change one: `{ launch, ad, ...fields }`. */
-async function saveAd(db, args) {
-  const launch = await draftOf(db, args.launch);
-  const values = valuesOf("ga_launch_ads", args, ["launch", "ad"]);
+async function saveAd(db, args, by = AGENT) {
+  const launch = await editableOf(db, args.launch, by);
+  const values = valuesOf("ga_launch_ads", args, ["launch", "ad"], by);
   const client = await clientOfLaunch(db, launch);
   if (has(values.group)) values.group = (await groupOf(db, launch, values.group)).id;
   await ownRows(db, "ga_media", [...idsOf(values.pictures, "pictures"), ...idsOf(values.logos, "logos")], client, "picture or logo");
@@ -220,6 +257,8 @@ async function saveAd(db, args) {
   if (has(values.brief)) values.brief = String(values.brief);
   if (has(args.ad)) {
     const ad = await partOf(db, "ga_launch_ads", launch, args.ad);
+    notMade(ad, "ad", true);
+    if (has(ad.resource_name) && has(values.group) && values.group !== ad.group) throw new Error("The ad is at Google in its ad group: make a new ad in the other one");
     if (Object.keys(values).length) await db.ga_launch_ads.where({ id: ad.id }).update(values);
     return { launch, ad: ad.id };
   }
@@ -233,11 +272,12 @@ async function saveAd(db, args) {
  * max_cpc_micros }] }`; no group for a negative of the whole campaign), or change one (`{ launch,
  * keyword, ...fields }`). Answers the ids.
  */
-async function saveKeywords(db, args) {
-  const launch = await draftOf(db, args.launch);
+async function saveKeywords(db, args, by = AGENT) {
+  const launch = await editableOf(db, args.launch, by);
   if (has(args.keyword)) {
-    const values = valuesOf("ga_launch_keywords", args, ["launch", "keyword"]);
+    const values = valuesOf("ga_launch_keywords", args, ["launch", "keyword"], by);
     const row = await partOf(db, "ga_launch_keywords", launch, args.keyword);
+    notMade(row, "keyword");
     if (has(values.group)) values.group = (await groupOf(db, launch, values.group)).id;
     if (has(values.match_type)) values.match_type = String(values.match_type).toUpperCase();
     if (Object.keys(values).length) await db.ga_launch_keywords.where({ id: row.id }).update(values);
@@ -246,10 +286,10 @@ async function saveKeywords(db, args) {
   const { keywords, ...rest } = args;
   if (!Array.isArray(keywords) || !keywords.length) throw new Error("Give keywords: a list of { text, match_type, negative }");
   if (keywords.length > 200) throw new Error("At most 200 keywords at once");
-  const shared = valuesOf("ga_launch_keywords", rest, ["launch"]);
+  const shared = valuesOf("ga_launch_keywords", rest, ["launch"], by);
   const group = has(shared.group) ? (await groupOf(db, launch, shared.group)).id : null;
   const rows = keywords.map((k) => {
-    const values = valuesOf("ga_launch_keywords", typeof k === "string" ? { text: k } : k, []);
+    const values = valuesOf("ga_launch_keywords", typeof k === "string" ? { text: k } : k, [], by);
     if (has(values.group)) throw new Error("Give the ad group once, beside the keywords");
     if (!has(values.text)) throw new Error("A keyword needs its text");
     const negative = values.negative === true;
@@ -262,9 +302,9 @@ async function saveKeywords(db, args) {
 }
 
 /** Add an asset (sitelink, callout, structured snippet, picture, logo or business name) to a draft, or change one: `{ launch, asset, ...fields }`. */
-async function saveAsset(db, args) {
-  const launch = await draftOf(db, args.launch);
-  const values = valuesOf("ga_launch_assets", args, ["launch", "asset"]);
+async function saveAsset(db, args, by = AGENT) {
+  const launch = await editableOf(db, args.launch, by);
+  const values = valuesOf("ga_launch_assets", args, ["launch", "asset"], by);
   const client = await clientOfLaunch(db, launch);
   if (has(values.group)) values.group = (await groupOf(db, launch, values.group)).id;
   if (has(values.media)) {
@@ -274,6 +314,7 @@ async function saveAsset(db, args) {
   if (has(values.brief)) values.brief = String(values.brief);
   if (has(args.asset)) {
     const row = await partOf(db, "ga_launch_assets", launch, args.asset);
+    notMade(row, "asset");
     if (Object.keys(values).length) await db.ga_launch_assets.where({ id: row.id }).update(values);
     return { launch, asset: row.id };
   }
@@ -283,13 +324,14 @@ async function saveAsset(db, args) {
 }
 
 /** Add who an ad group reaches (a segment, custom segment, topic, placement or search theme) to a draft, or change one: `{ launch, target, ...fields }`. */
-async function saveTarget(db, args) {
-  const launch = await draftOf(db, args.launch);
-  const values = valuesOf("ga_launch_targets", args, ["launch", "target"]);
+async function saveTarget(db, args, by = AGENT) {
+  const launch = await editableOf(db, args.launch, by);
+  const values = valuesOf("ga_launch_targets", args, ["launch", "target"], by);
   if (has(values.group)) values.group = (await groupOf(db, launch, values.group)).id;
   if (has(values.google_id)) values.google_id = String(values.google_id);
   if (has(args.target)) {
     const row = await partOf(db, "ga_launch_targets", launch, args.target);
+    notMade(row, "target");
     if (Object.keys(values).length) await db.ga_launch_targets.where({ id: row.id }).update(values);
     return { launch, target: row.id };
   }
@@ -300,21 +342,26 @@ async function saveTarget(db, args) {
 }
 
 /** Remove part of a draft: an ad group (with its ads, keywords, assets and targeting), an ad, a keyword, an asset or a target. */
-async function remove(db, args) {
-  const launch = await draftOf(db, args.launch);
+async function remove(db, args, by = AGENT) {
+  const launch = await editableOf(db, args.launch, by);
   const which = ["group", "ad", "keyword", "asset", "target"].filter((k) => has(args[k]));
   if (which.length !== 1) throw new Error("Say one thing to remove: group, ad, keyword, asset or target, by its id");
   const [k] = which;
   if (k === "group") {
     const group = await groupOf(db, launch, args.group);
+    notMade(group, "ad group");
+    for (const t of ["ga_launch_ads", "ga_launch_keywords", "ga_launch_assets", "ga_launch_targets"]) {
+      for (const r of await db[t].where({ group: group.id }).limit(ROWS).rows()) notMade(r, KIND[t]);
+    }
     for (const t of ["ga_launch_ads", "ga_launch_keywords", "ga_launch_assets", "ga_launch_targets"]) await db[t].where({ group: group.id }).delete();
     await db.ga_launch_groups.where({ id: group.id }).delete();
     return { launch, removed: { group: group.id } };
   }
   const table = { ad: "ga_launch_ads", keyword: "ga_launch_keywords", asset: "ga_launch_assets", target: "ga_launch_targets" }[k];
   const row = await partOf(db, table, launch, args[k]);
+  notMade(row, KIND[table]);
   await db[table].where({ id: row.id }).delete();
   return { launch, removed: { [k]: row.id } };
 }
 
-module.exports = { AGENT_FIELDS, WHOSE, valuesOf, clientOf, accountsOf, launchOf, draftOf, saveLaunch, saveGroup, saveAd, saveKeywords, saveAsset, saveTarget, remove };
+module.exports = { AGENT, PERSON, AGENT_FIELDS, WHOSE, valuesOf, editableOf, clientOf, accountsOf, launchOf, draftOf, saveLaunch, saveGroup, saveAd, saveKeywords, saveAsset, saveTarget, remove };

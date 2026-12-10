@@ -12,13 +12,18 @@
 //
 // A request not made within an hour of being asked (the service was stopped, Google kept asking to
 // wait) is refused rather than made late: the admin asks again if it is still wanted.
+//
+// The agency's screen (GA16.1) asks the same way, for the same reason (a route reads the tables as
+// the admin, without the credentials): a search term added as a keyword (`add_keyword`, which no
+// agent tool asks for) or as a negative. Its requests are `via` screen, and the change log names
+// the admin alone.
 
 "use strict";
 
 const running = require("./running.js");
 const { ADMIN_ROLE } = require("./publish.js");
 const { passing, validDay, MATCH_TYPES } = require("./launches.js");
-const { REQUEST_KINDS } = require("./tables.js");
+const { REQUEST_KINDS, REQUEST_VIA } = require("./tables.js");
 
 const iso = (ms) => new Date(ms).toISOString();
 const ms = (v) => (v === null || v === undefined || v === "" ? null : v instanceof Date ? v.getTime() : Date.parse(v));
@@ -38,26 +43,31 @@ function adminOf(user) {
   return { id: user.id, email: user.email ? String(user.email) : String(user.id) };
 }
 
-/** Who the change log names for a request: the admin, through an agent. */
-const whoOf = (request) => `${request.asked_by_email}, through an agent`;
+/** Who the change log names for a request: the admin, through an agent, or on the screen. */
+const whoOf = (request) => (request.via === "screen" ? String(request.asked_by_email) : `${request.asked_by_email}, through an agent`);
+
+/** The kinds that add something at Google: made again only when Google said nothing was done. */
+const ADDS = { add_negative: "negative", add_keyword: "keyword" };
 
 /**
- * Ask for a change, as the admin `user`, from the agent run `run`: a row of `ga_requests`, which the
- * launches service makes. `args` has the resource name and the change's own values: `amount_micros`
- * for `set_budget`, `end_date` for `set_end`, `text` and `match_type` (or `search_term` and `level`)
- * for `add_negative`. Throws, saying why, for a request it can see is wrong; the limits are checked
- * when it is made.
+ * Ask for a change, as the admin `user`, from the agent run `run` (or `via` the screen): a row of
+ * `ga_requests`, which the launches service makes. `args` has the resource name and the change's own
+ * values: `amount_micros` for `set_budget`, `end_date` for `set_end`, `text` and `match_type` (or
+ * `search_term`, and `level` for a negative) for `add_negative` and `add_keyword`. Throws, saying
+ * why, for a request it can see is wrong; the limits are checked when it is made.
  */
-async function ask(db, user, kind, args = {}, run = null, now = Date.now()) {
+async function ask(db, user, kind, args = {}, run = null, now = Date.now(), via = "agent") {
   const admin = adminOf(user);
   if (!admin) throw new Error("Only an admin, at the admin console, changes what runs at Google, as themselves");
   if (!REQUEST_KINDS.includes(kind)) throw new Error(`Not a change: ${JSON.stringify(kind)}`);
-  const row = { kind, asked_by: admin.id, asked_by_email: admin.email, run: run && has(run.id) ? String(run.id) : null, asked_at: iso(now), status: "wanted" };
-  if (kind === "add_negative" && has(args.search_term)) {
+  if (!REQUEST_VIA.includes(via)) throw new Error(`Not a way of asking: ${JSON.stringify(via)}`);
+  const row = { kind, asked_by: admin.id, asked_by_email: admin.email, run: run && has(run.id) ? String(run.id) : null, via, asked_at: iso(now), status: "wanted" };
+  if (ADDS[kind] && has(args.search_term)) {
     // The search term's words, to its ad group or its campaign: known now, so the request says what it adds.
     const term = await db.ga_search_terms.where({ id: Number(args.search_term) }).first();
     if (!term) throw new Error(`There is no search term ${args.search_term}`);
-    const level = args.level === "campaign" ? "campaign" : "ad_group";
+    // A keyword goes to the ad group the search was for; only a negative may be the campaign's.
+    const level = kind === "add_negative" && args.level === "campaign" ? "campaign" : "ad_group";
     const parent = level === "campaign" ? await db.ga_campaigns.where({ id: term.campaign ?? -1 }).first() : await db.ga_ad_groups.where({ id: term.ad_group ?? -1 }).first();
     if (!parent) throw new Error(`The mirror does not have the search term's ${level === "campaign" ? "campaign" : "ad group"} yet`);
     Object.assign(row, { resource_name: parent.resource_name, text: term.search_term, search_term: term.id, level });
@@ -78,9 +88,12 @@ async function ask(db, user, kind, args = {}, run = null, now = Date.now()) {
   }
   if (kind === "add_negative") {
     if (!["adGroups", "campaigns"].includes(o.collection)) throw new Error("A negative keyword goes to an ad group or a campaign: give its resource name");
+  }
+  if (kind === "add_keyword" && o.collection !== "adGroups") throw new Error("A keyword goes to an ad group: give its resource name, or a search term");
+  if (ADDS[kind]) {
     if (!has(row.text)) row.text = String(args.text ?? "").trim();
-    if (!row.text) throw new Error("Give the negative keyword's words, or a search term");
-    row.match_type = String(args.match_type || "EXACT").toUpperCase();
+    if (!row.text) throw new Error(`Give the ${ADDS[kind] === "negative" ? "negative keyword" : "keyword"}'s words, or a search term`);
+    row.match_type = String(args.match_type || (kind === "add_negative" ? "EXACT" : "PHRASE")).toUpperCase();
     if (!MATCH_TYPES.includes(row.match_type)) throw new Error(`The match type is EXACT, PHRASE or BROAD, not ${JSON.stringify(args.match_type)}`);
   }
   if (kind === "remove_negative") {
@@ -130,6 +143,8 @@ async function make(db, context, request, now) {
       return await running.addKeyword(db, configuration, { parent: rn, text: request.text, match_type: request.match_type, negative: true }, who, extra, now);
     case "remove_negative":
       return await running.removeKeyword(db, configuration, rn, who, extra, now);
+    case "add_keyword":
+      return await running.addKeyword(db, configuration, { parent: rn, text: request.text, match_type: request.match_type, negative: false }, who, extra, now);
     default:
       throw new Error(`Not a change: ${JSON.stringify(request.kind)}`);
   }
@@ -156,15 +171,15 @@ async function doSome(db, context, now) {
       context.waits.delete(key);
     } catch (e) {
       // Google asked to wait, or gave no answer to a change that sets a value (making it twice is
-      // making it once): tried again until the request is an hour old. A negative is added again
-      // only when Google said nothing was done: without an answer it may have been made.
-      const adds = request.kind === "add_negative";
+      // making it once): tried again until the request is an hour old. A keyword or negative is
+      // added again only when Google said nothing was done: without an answer it may have been made.
+      const adds = !!ADDS[request.kind];
       const again = adds ? !!(e && (e.nothing_done || e.rate_limited || e.waiting)) : passing(e);
       if (again) {
         context.waits.set(key, Math.max(Number(e.retry_at) || 0, now + RETRY_MS));
         await db.ga_requests.where({ id: request.id }).update({ problem: `Waiting to go on: ${said(e)}` });
       } else if (adds && passing(e)) {
-        await refuse(`Google gave no clear answer, so the negative may have been added: look at the mirror before asking again. ${said(e)}`);
+        await refuse(`Google gave no clear answer, so the ${ADDS[request.kind]} may have been added: look at the mirror before asking again. ${said(e)}`);
       } else await refuse(said(e));
     }
   }

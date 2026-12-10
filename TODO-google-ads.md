@@ -7,7 +7,8 @@ connections and accounts, the mirror, results by day, the media library, trackin
 Display, Performance Max and Demand Gen launches checked with Google, approved, published paused, turned
 on and changed with actions (GA11), results next to spend (GA12), and guidance: rules, alerts and
 emails (GA13), help for planning: keyword ideas, forecasts and reach (GA14), and agent skills:
-read, draft and an admin's manage (GA15). GA16 next.**
+read, draft and an admin's manage (GA15), and the agency's screen and the client portal (GA16).
+GA17 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -959,7 +960,7 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
     has no operation for. So Check with Google validates them on their own, and their criterion is
     left out until they exist (GA11 makes them first).
   - Optimised targeting is `ad_group.optimized_targeting_enabled`, off unless the launch ticks it.
-    The builder (GA16) will show the warnings: on, and an ad group with no targeting, either way.
+    The builder (GA16) shows the warnings: on, and an ad group with no targeting, either way.
   - `ga_targeting_searches`: segments and topics are read whole at most daily and searched in the
     module, one operation each. Google has no placement search, so a placement search gives the sites
     the account's ads showed on in 30 days (`group_placement_view`), and the words when they are a
@@ -1161,7 +1162,7 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 - [x] GA11.4 Policy exemptions: an ad or keyword refused for an exemptible policy shows the policy and
   a form; a person types the reason and asks, and the request is a logged change. Never a tool.
   *Done* as the action `google_ads_request_exemption` (a person who may approve, a reason of 10
-  characters at least); the form is GA16's. The objection keeps the policy's `key` (an exemption
+  characters at least); the form is on GA16's screen. The objection keeps the policy's `key` (an exemption
   names `policy_name`, not the external name). Sent as v26's `AdGroupCriterionOperation.
   exemptPolicyViolationKeys`, or an ad's `policyValidationParameter` (`ignorablePolicyTopics`, for
   topics not `PROHIBITED`, and keys), with the next check or publish; the exemption is part of the
@@ -1422,23 +1423,122 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA16 — The agency's screen and the client portal
 
-- [ ] GA16.1 One admin screen, *Google ads*, opened from the card, as MA11.1: clients and their
+- [x] GA16.1 One admin screen, *Google ads*, opened from the card, as MA11.1: clients and their
   accounts (with what the connections found, and *Look again*); tracking and conversion actions per
   account; the media library with upload; the launch builder for each campaign type (forms, the
   character counts as people type, problems, Google's objections and policy findings, Check with
   Google, Approve, Turn on, exemption requests); search terms with Add and Exclude; recommendations;
   alerts; the change log, with changes made outside marked.
-- [ ] GA16.2 Ownership: `ga_client_users` (member, client, may approve), and read rules through it on
+  *Done:* `screen.js`, plain DOM served as an ES module by the route `/screen.js`, over JSON routes
+  for admins only (`screens.js`), as Meta ads'. Text is written with `textContent` only.
+  - **No route calls Google.** A route reads the tables as the admin, without the keys, as an
+    agent's tool does. What Google must do is asked of a service: *Look again* (`discover`), a
+    tracking fix (`ga_tracking_fixes`), Check with Google (`check_requested`), a targeting search, a
+    media import.
+  - **Search terms' Add and Exclude** are rows of `ga_requests` (`requests.ask`, `via` screen), as
+    the agent's changes are. New kind `add_keyword` (a search term as a keyword of its ad group; no
+    agent tool asks for it), and a new column `via`. The change log names the admin alone for the
+    screen's, "through an agent" for an agent's. A keyword, like a negative, is not sent again
+    after an unclear answer.
+  - **Approve, Turn on and exemptions** call `publish.js` as the admin (the actions' code), which
+    writes rows only.
+  - **The builder saves through `drafts.js` as a person** (`drafts.PERSON`), as MA11.1. The fields
+    and refusals are an agent's (refused "is not something the launch builder sets").
+    - A person also changes an approved or failed launch, which takes the approval back.
+    - A person adds ad groups, ads and keywords to a launch at Google, and changes an ad there
+      (it becomes a new ad). The campaign's own settings are refused then (but its notes: change
+      them with the actions), and so is changing or removing what Google has.
+    - An agent still changes drafts only.
+  - **Counts:** each text is counted as typed, as Google counts it (wide characters as two), against
+    the launch type's limits, which the route sends from `launches.RSA`, `display.RDA`, `pmax.PMAX`
+    and `demandgen.DG`. A Search headline or description ending in `[1]`–`[3]` is pinned.
+  - **Problems:** beside each part, the module's problems as `review` finds them now (unwritten, as
+    the agents' read does), and its `google_problems`. GA10's optimised-targeting warnings show so.
+  - **Outside changes:** the change log tab marks rows of origin `outside`, with Google's
+    `client_type`, and filters by origin.
+  - **Recommendations** are listed, never applied (decision 9), with the accounts that auto-apply.
+  - Not done: a link to an asset group's **shareable preview** (GA9.4, still not made).
+  - Not done: brand safety and negative keyword lists have no tab; they stay Data → Tables rows.
+  - Checked by hand, not kept (it needs jsdom, which the module will not have once moved out): the
+    screen mounted in jsdom against the real routes and the fixture. Every tab and a launch of each
+    type render without an error; typing a headline updates its count, and saving reaches the row; a
+    search term with markup stays text. How it looks in a real browser is still to see.
+- [x] GA16.2 Ownership: `ga_client_users` (member, client, may approve), and read rules through it on
   the tables a client may see, so a client's users see only their client's rows (the anchored relation
   Meta ads added to core).
-- [ ] GA16.3 The portal: the module writes a starting React project into an application an admin made
+  *Done,* in `tables.js`, Meta's rules with `ga_` names: `_read && <keys>ga_client_usersↃclient.some(u
+  => u.member === user.id)`. No core change.
+  - **The 17 tables with rules:** `ga_clients`; through the account, `ga_campaigns`, `ga_ads`,
+    `ga_asset_groups`, `ga_assets` and `ga_asset_links` (for the running ads' parts and pictures);
+    through the client, `ga_daily`, `ga_periods`, `ga_landing_pages`, `ga_media`, `ga_videos`,
+    `ga_launches` and `ga_alerts`; through the launch, `ga_launch_groups`, `ga_launch_ads`,
+    `ga_launch_keywords` and `ga_launch_assets`.
+  - **Own rules:** `ga_client_users` (a person reads their own rows) and `ga_launch_reviews` (read the
+    reviews of the client's launches; add a comment, or an approval only with may approve; never
+    change one).
+  - **Admins' only:** every other table, the connections, accounts, change log and requests among
+    them.
+  - `ga_clients.client_approves` (*Approves in the portal*), new and nullable.
+  - A rule is set when its table is made, so tables made before GA16 get none. The README lists each
+    for the admin; nothing was released, so no instance has them yet.
+  - The agency's own pictures (no client) are read by no client.
+- [x] GA16.3 The portal: the module writes a starting React project into an application an admin made
   (`apps: build`): spend and results by week and month, the running ads (Search ads as text, Display
   ads as their parts), the launches waiting for the client with Approve and Comment
   (`ga_launch_reviews`), the landing pages. Written beside Meta ads' portal if the same application
   has it, without touching its files (*unchecked*: the scaffold's routes allow two modules' pages).
-- [ ] GA16.4 Content security: a `csp` suggestion for the hosts the portal's images come from.
-- [ ] GA16.5 Tests: a client user reads only their client's rows; approval in the portal requires
+  *Done:* `portal-project.js` and `portal.js`, as MA11.3, and the permission `apps: build`.
+  - **Found** (the scaffold, `crates/sc-app/src/scaffold/files.rs`): the routes do not allow two
+    modules' pages by themselves. They are one list in one file, `src/routes.tsx`, which Meta ads'
+    portal replaces with its own.
+  - So this module's pages are all in `src/google-ads/`, with their own list `googleAdsRoutes`
+    under `/google-ads`.
+  - `src/routes.tsx` is written only while it is the scaffold's or this module's. Another module's
+    (its first line says "written by the … module") or the agency's is kept, even with *overwrite*.
+    The screen then gives the two lines that add Google's pages.
+  - Nothing of Meta ads' is read or written. Meta ads still replaces a scaffold's routes the first
+    time, so writing Meta's portal after Google's replaces Google's routes: Meta ads catching up is
+    for later.
+  - **Pages:**
+    - Results by week and month, by campaign, ad group or ad, Visits' count beside Google's.
+    - Running ads: a Search ad as its text; a Display ad and a Performance Max asset group as their
+      parts, with pictures from `ga_asset_links` and `ga_assets`.
+    - Launches with their groups, ads, keywords and the pictures' names, Comment, and Approve for a
+      person who may approve.
+    - Landing pages.
+  - **Reviews:** taken by the launches service (`portal.doReviews`, woken by a new row).
+    - A comment is kept.
+    - An approval is checked again: the client approves in the portal, the person is the client's
+      and may approve, the version is the one shown, and the launch has no error.
+    - It then approves as `<email> (in the portal)` (`publish.approveAs`); publishing names them in
+      the change log. Turning on stays the agency's.
+  - **The signed-in user's id** is text in the scaffold (`User.id: string`). The portal sends
+    `Number(user.id)` as `by`, a reference to users. (Meta ads sends it as text: worth checking
+    there.)
+- [x] GA16.4 Content security: a `csp` suggestion for the hosts the portal's images come from.
+  *Done:* `pictures`: `img-src` `https://tpc.googlesyndication.com` (image assets, GA2.6) and
+  `https://i.ytimg.com` (thumbnails), images only. The application stores it as
+  `@saltcorn/feldspar-google-ads:pictures`; the admin switches it on, as a module cannot. The pages
+  show pictures only from those two hosts, whatever a row says. No frame: Google gives no preview
+  of a responsive ad to show (GA9.4).
+- [x] GA16.5 Tests: a client user reads only their client's rows; approval in the portal requires
   "may approve"; the portal project builds (with the real npm, by hand, as MA11.5).
+  *Done:* `test/portal.test.mjs` (6) and `test/screens.test.mjs` (11), on `test/launch-fixture.mjs`;
+  159 tests in all.
+  - **Read rules** are followed over two clients' rows of every table, the way core follows
+    `Ⱶ` keys and the `Ↄ` relation. The formula language's own reading is core's, tested there with
+    Meta's rules of the same shape.
+  - **Approvals:** refused for a person who may not approve, another client's, nobody, another
+    version, no version, the agency approving, and an error; done, published paused and logged for
+    one who may.
+  - **The screen:** every route, the portal written, kept, written over, and beside Meta's routes.
+  - **Built by hand, not kept:** the pages type-check under the scaffold's strict settings
+    (TypeScript 5.9 from `ui/builder`; the scaffold asks for 7). The stubs are the scaffold's hook
+    shapes, its `useUser`, and a declared `Navigate`, since `react-router-dom` is not installed here.
+    The pages render with sample rows through `react-dom/server`.
+  - **Not done:** the build with the real npm in a scaffolded application on a running server. Do it
+    by hand with GA18.2's scratch instance: a React application given the tables, the portal
+    written, `tsc --noEmit && vite build`, and a client's person signed in.
 
 # GA17 — Documentation
 

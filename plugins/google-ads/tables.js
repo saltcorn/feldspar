@@ -4,8 +4,11 @@
 // recommendations; results by day (GA5); and the media library (GA6): pictures and logos in a file
 // store, their uploads to accounts as image assets, imports, and YouTube videos; launches; and help
 // for planning (GA14): keyword searches and each client's keyword ideas; and the changes an admin
-// asks an agent for (GA15), made by the service launches. Every table is an
-// admin's to read and write; the client portal's read rules come with the portal.
+// asks an agent for (GA15), made by the service launches; and the client portal's (GA16): each
+// client's people, and their approvals and comments on its launches. Every table is an admin's to
+// read and write. The ones about a client's own ads also have a read rule (GA16.2): the people
+// `ga_client_users` names for the client read its rows in the client portal, and nothing else. A
+// rule is the table's creation's: a table made before it gets none, and the README gives each.
 //
 // Every mirror table has the same columns besides its own (`MIRRORED`): the account, Google's
 // resource name (unique) and id, the whole row as Google gave it (`data`), whether Google still has
@@ -19,6 +22,51 @@
 "use strict";
 
 const ADMIN = { min_role_read: 1, min_role_write: 1 };
+
+/**
+ * The read rule of a table about a client's ads (GA16.2), as Meta ads' MA11.2: a user
+ * `ga_client_users` names for the row's client reads it. `path` is the keys from the row to its
+ * client, each followed by Ⱶ (`clientⱵ`, `accountⱵclientⱵ`, `launchⱵclientⱵ`), and empty for the
+ * client itself. Writes stay an admin's.
+ */
+const membersOf = (path) => `_read && ${path}ga_client_usersↃclient.some(u => u.member === user.id)`;
+
+/** The tables a client's people read in the portal, and the keys from each row to its client. */
+const CLIENT_TABLES = {
+  ga_clients: "",
+  ga_campaigns: "accountⱵclientⱵ",
+  ga_ads: "accountⱵclientⱵ",
+  ga_asset_groups: "accountⱵclientⱵ",
+  ga_assets: "accountⱵclientⱵ",
+  ga_asset_links: "accountⱵclientⱵ",
+  ga_daily: "clientⱵ",
+  ga_periods: "clientⱵ",
+  ga_landing_pages: "clientⱵ",
+  ga_media: "clientⱵ",
+  ga_videos: "clientⱵ",
+  ga_launches: "clientⱵ",
+  ga_launch_groups: "launchⱵclientⱵ",
+  ga_launch_ads: "launchⱵclientⱵ",
+  ga_launch_keywords: "launchⱵclientⱵ",
+  ga_launch_assets: "launchⱵclientⱵ",
+  ga_alerts: "clientⱵ",
+};
+
+/** What a client's person does with a launch in the portal (`ga_launch_reviews.kind`), and what the
+ * service launches makes of it. */
+const REVIEW_KINDS = ["approve", "comment"];
+const REVIEW_STATES = ["new", "done", "refused"];
+
+/**
+ * `ga_launch_reviews`' rule: the client's people read the reviews of its launches, and add their
+ * own, an approval only with "may approve".
+ */
+const REVIEWS_RULE =
+  "launchⱵclientⱵga_client_usersↃclient.some(u => u.member === user.id && " +
+  '(_read || (_insert && by === user.id && (kind === "comment" || u.may_approve === true))))';
+
+/** `ga_client_users`' rule: a person reads their own rows. */
+const CLIENT_USERS_RULE = "_read && member === user.id";
 
 /** Where the media library keeps its files (§15.1d): a store of this name is made on install when
  * there is none, on the data directory; make one of the name first to keep them elsewhere. */
@@ -1039,30 +1087,35 @@ const planningTables = [
   },
 ];
 
-/** The changes to what runs an admin may ask an agent for (GA15.3): made by the service launches. */
-const REQUEST_KINDS = ["pause", "resume", "set_budget", "set_end", "add_negative", "remove_negative"];
+/** The changes to what runs an admin may ask an agent for (GA15.3), and the screen's search terms' Add
+ * and Exclude (GA16.1, add_keyword and add_negative): made by the service launches. */
+const REQUEST_KINDS = ["pause", "resume", "set_budget", "set_end", "add_negative", "remove_negative", "add_keyword"];
+
+/** Where a change was asked (`ga_requests.via`): an agent at the console, or the agency's screen (GA16.1). */
+const REQUEST_VIA = ["agent", "screen"];
 
 /** Agents (GA15): what an admin asked the agent at the console to change, made by the service launches. */
 const agentTables = [
   {
     name: "ga_requests",
-    label: "Google ads changes asked of an agent",
+    label: "Google ads changes asked for",
     description:
-      "Changes to what runs at Google that an admin asked an agent for at the admin console: pausing, resuming, a budget, an end, a negative keyword added or removed. " +
-      "An agent's tools have no credentials, so the service launches makes each, as the admin's, checked against the client's limits and logged in ga_changes; " +
-      "one not made within an hour of being asked is refused.",
+      "Changes to what runs at Google that an admin asked an agent for at the admin console (pausing, resuming, a budget, an end, a negative keyword added or removed), " +
+      "or asked for on the Google ads screen (a search term added as a keyword or a negative). Neither has the credentials, so the service launches makes each, " +
+      "as the admin's, checked against the client's limits and logged in ga_changes; one not made within an hour of being asked is refused.",
     fields: [
       { name: "kind", type: "text", required: true, label: "Change", description: REQUEST_KINDS.join(", ") },
-      { name: "resource_name", type: "text", required: true, label: "Of", description: "The resource name of the campaign, budget, ad group, ad or keyword; for add_negative, the ad group or campaign it goes to" },
+      { name: "resource_name", type: "text", required: true, label: "Of", description: "The resource name of the campaign, budget, ad group, ad or keyword; for add_negative and add_keyword, the ad group or campaign it goes to" },
       micros("amount_micros", "Budget", "set_budget: the campaign's new daily budget"),
       text("end_date", "End", "set_end: the campaign's last day, YYYY-MM-DD in the account's time zone"),
-      text("text", "Negative keyword", "add_negative: its words"),
-      text("match_type", "Match type", "add_negative: EXACT, PHRASE or BROAD"),
-      int("search_term", "Search term", "add_negative: a row of Google ads search terms whose words to add, instead of text"),
+      text("text", "Keyword", "add_negative and add_keyword: its words"),
+      text("match_type", "Match type", "add_negative and add_keyword: EXACT, PHRASE or BROAD"),
+      int("search_term", "Search term", "add_negative and add_keyword: a row of Google ads search terms whose words to add, instead of text"),
       text("level", "Level", "add_negative with a search term: ad_group (its ad group) or campaign"),
       { name: "asked_by", references: "users", label: "Asked by", description: "The admin, who the change log names" },
       text("asked_by_email", "Asked by (email)"),
       text("run", "Agent run", "The agent run it was asked in"),
+      text("via", "Asked through", `${REQUEST_VIA.join(" or ")}; empty is agent`),
       { name: "asked_at", type: "timestamp", required: true, label: "Asked" },
       { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: "wanted, done or refused" },
       json("result", "Result", "What Google now has, and what it was before"),
@@ -1071,6 +1124,50 @@ const agentTables = [
     ],
     indexes: [["status"]],
     ...ADMIN,
+  },
+];
+
+/** The client portal (GA16): each client's people, and what they say of its launches. */
+const portalTables = [
+  {
+    name: "ga_client_users",
+    label: "Google ads client users",
+    description:
+      "Who reads a client's ads, results and launches in the client portal: each a user of the instance (give them a role below admin), " +
+      "and for one client. With \"may approve\", they approve its launches there when the client approves in the portal.",
+    fields: [
+      { name: "member", references: "users", required: true, label: "User" },
+      { name: "client", references: "ga_clients", required: true, label: "Client" },
+      text("email", "Email", "The user's, as the change log names an approval"),
+      { name: "may_approve", type: "bool", required: true, default: false, label: "May approve", description: "Approves the client's launches in the portal" },
+      text("notes", "Notes"),
+    ],
+    unique: [["member", "client"]],
+    indexes: [["client"]],
+    ...ADMIN,
+    ownership: CLIENT_USERS_RULE,
+  },
+  {
+    name: "ga_launch_reviews",
+    label: "Google ads launch reviews",
+    description:
+      "An approval or a comment on a launch by one of its client's people in the client portal, or a comment of the agency's. The service launches approves the launch " +
+      "for an approval when the client approves in the portal, the person may approve, and the launch is as it was shown to them.",
+    fields: [
+      { name: "launch", references: "ga_launches", required: true, label: "Launch" },
+      { name: "kind", type: "text", required: true, label: "Kind", description: REVIEW_KINDS.join(", ") },
+      text("text", "Comment"),
+      text("version", "Version", "The launch's version as it was shown; an approval of another version is refused"),
+      { name: "by", references: "users", required: true, label: "By" },
+      time("at", "At"),
+      { name: "status", type: "text", default: "new", label: "Status", description: REVIEW_STATES.join(", ") },
+      text("problem", "Problem", "Why an approval was refused"),
+      text("by_email", "By (email)", "Filled by the service launches"),
+      time("done_at", "Done"),
+    ],
+    indexes: [["launch"], ["status"]],
+    ...ADMIN,
+    ownership: REVIEWS_RULE,
   },
 ];
 
@@ -1090,6 +1187,10 @@ const tables = [
       text("brand_terms", "Brand terms", "The client's own names and brands, one per line: searches for them are kept apart from the rest"),
       text("conversion_stages", "Conversion stages", "For a client whose sales go through stages (lead, qualified, opportunity, won): the conversion action of each, one name a line, first stage first. The module suggests which to bid on"),
       text("notes", "Notes"),
+      {
+        name: "client_approves", type: "bool", default: false, label: "Approves in the portal",
+        description: "Its people with \"may approve\" (Google ads client users) approve its launches in the client portal, as an admin may",
+      },
     ],
     ...ADMIN,
   },
@@ -1286,7 +1387,8 @@ const tables = [
   ...launchTables,
   ...planningTables,
   ...agentTables,
-];
+  ...portalTables,
+].map((t) => (CLIENT_TABLES[t.name] !== undefined ? { ...t, ownership: membersOf(CLIENT_TABLES[t.name]) } : t));
 
 /** The columns of the conversion actions the settings keep as columns (`conversion_columns`). */
 const conversionFields = (columns) =>
@@ -1314,4 +1416,7 @@ function tablesFor(configuration) {
 
 const MEDIA_TABLES = mediaTables.map((t) => t.name);
 
-module.exports = { LAUNCH_STATES, REQUEST_KINDS, CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, DAILY_TABLES, MEDIA_TABLES, MEDIA_STORE, MEDIA_FOLDER, UPLOAD_STATES, tables, tablesFor, conversionFields };
+module.exports = {
+  CLIENT_TABLES, membersOf, REVIEW_KINDS, REVIEW_STATES, REQUEST_VIA, LAUNCH_STATES, REQUEST_KINDS, CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES,
+  DAILY_TABLES, MEDIA_TABLES, MEDIA_STORE, MEDIA_FOLDER, UPLOAD_STATES, tables, tablesFor, conversionFields,
+};
