@@ -56,6 +56,8 @@ const ACCESS = new Set([
   "authorizationError.CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION",
   "authorizationError.SERVICE_ACCESS_DENIED",
   "authorizationError.METRIC_ACCESS_DENIED",
+  // Deprecated in v26's enum, yet what Google answers at Explorer to Keyword Planner and the reach planner.
+  "authorizationError.DEVELOPER_TOKEN_NOT_APPROVED",
 ]);
 
 /** What to do about the errors an admin meets, said plainly (carried over from v1's `describeError`). */
@@ -65,6 +67,8 @@ const ADVICE = {
   "authorizationError.SERVICE_ACCESS_DENIED":
     "The Google Cloud project's access level does not include this service (Explorer has no Keyword Planner): it needs Basic access, which needs the project's brand verified first",
   "authorizationError.METRIC_ACCESS_DENIED": "The Google Cloud project's access level does not include these metrics",
+  "authorizationError.DEVELOPER_TOKEN_NOT_APPROVED":
+    "The Google Cloud project's access level does not include this method (Explorer has no Keyword Planner or reach planner): it needs Basic access, which needs the project's brand verified first",
   "authorizationError.USER_PERMISSION_DENIED":
     "The service account (or person) is not a user of this account. If it is a user of the manager account, set the manager's customer id in the module's settings",
   "authorizationError.INVALID_LOGIN_CUSTOMER_ID_SERVING_CUSTOMER_ID_COMBINATION":

@@ -1,6 +1,6 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA14 done; GA0 to GA13's hand checks passed, GA14's is yet to run (and needs Basic access to see answers). Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA14 done; GA0 to GA14's hand checks passed (GA14's at Explorer: Google's answers need Basic access). Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
 connections and accounts, the mirror, results by day, the media library, tracking, and Search,
@@ -1315,6 +1315,10 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
     must start in the future, within a year: from tomorrow in the account's time zone.
   - The access level is checked before Google is called (Test and Explorer refused, said plainly);
     Google's `SERVICE_ACCESS_DENIED` is written with GA2.3's advice.
+  - **Found by the hand check (2026-12-10):** at Explorer, Google refuses all three planner methods
+    with `authorizationError.DEVELOPER_TOKEN_NOT_APPROVED` ("This method is not allowed for use with
+    explorer access"), a code v26's enum calls deprecated, not `SERVICE_ACCESS_DENIED`. It is now an
+    access refusal too (never retried) with its own advice.
   - The 1-a-second spacing is per customer, in the service's context.
   - `generateKeywordHistoricalMetrics` is not used: ideas carry the same metrics.
   - *Unchecked against Google until the project has Basic*: the hand check records Google's refusal
@@ -1340,6 +1344,9 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
   and of keywords given; reach of a Demand Gen launch and none for Display; refused at Explorer
   without calling Google, and Google's refusal; a quota wait and wrong rows refused; the service's
   pass. The hand check asks for all three kinds, at Explorer and as if Basic.
+  *Hand check passed at Explorer (2026-12-10):* the module refused all three without calling Google;
+  asked as if Basic, Google refused each with `DEVELOPER_TOKEN_NOT_APPROVED`, now said with advice.
+  Answers, and whether Google takes geo target ids as plannable location ids, wait for Basic.
 
 # GA15 — Agents
 

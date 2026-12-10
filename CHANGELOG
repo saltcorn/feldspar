@@ -2,6 +2,14 @@
 
 Changes in reverse chronological order.
 
+## Google ads: Explorer's refusal of the planners said plainly (TODO-google-ads GA14, hand check)
+
+On the `google-ads` branch only. The hand check showed that at Explorer, Google refuses Keyword
+Planner and the reach planner with `authorizationError.DEVELOPER_TOKEN_NOT_APPROVED`, which v26's
+enum calls deprecated, not `SERVICE_ACCESS_DENIED`. `gads.js` now counts it as an access refusal
+(never retried) and adds advice: Explorer has no Keyword Planner or reach planner, and Basic access
+needs the project's brand verified first. A test in `test/planning.test.mjs` uses Google's own words.
+
 ## Google ads, help for planning: keyword ideas, forecasts and reach (TODO-google-ads GA14)
 
 On the `google-ads` branch only; no core change. The service `launches` now answers keyword

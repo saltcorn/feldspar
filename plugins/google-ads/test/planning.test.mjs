@@ -240,6 +240,17 @@ test("a search refused for lack of access, said plainly: by the module at Explor
   assert.equal(two.status, "failed");
   assert.match(two.problem, /The developer must have the appropriate access level.*Explorer has no Keyword Planner\): it needs Basic access.*authorizationError\.SERVICE_ACCESS_DENIED/);
   assert.equal(basic.db.data.ga_keyword_ideas.length, 0);
+
+  // What Google answered the hand check at Explorer (the setting saying Basic): a code v26 calls
+  // deprecated, said with the same advice and not tried again.
+  const notApproved = [{ errorCode: { authorizationError: "DEVELOPER_TOKEN_NOT_APPROVED" }, message: "This method is not allowed for use with explorer access. Please apply for basic or standard access." }];
+  const real = await setup(t, [[":generateReachForecast", failure(403, "PERMISSION_DENIED", notApproved)]], { access_level: "basic" });
+  const d = await real.ask({ kind: "reach", launch: real.demandGen.id });
+  await real.answer();
+  assert.equal(real.g.calls.filter((c) => c.path.endsWith(":generateReachForecast")).length, 1, "not tried again");
+  const three = await real.row(d);
+  assert.equal(three.status, "failed");
+  assert.match(three.problem, /not allowed for use with explorer access.*Explorer has no Keyword Planner or reach planner\): it needs Basic access.*authorizationError\.DEVELOPER_TOKEN_NOT_APPROVED/);
 });
 
 test("a search Google's quota stops waits and goes on; one that is wrong is refused without calling Google", async (t) => {
