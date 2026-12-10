@@ -48,22 +48,32 @@
 // - `planning.js` (GA14): keyword ideas, keyword forecasts and reach forecasts, asked for in
 //   `ga_keyword_searches` and answered by the service `launches`, each client's ideas kept in
 //   `ga_keyword_ideas`.
+// - `agents.js` (GA15): three agent skills: reading the clients, campaigns, ads, keywords, search
+//   terms, results, alerts, recommendations and launches; drafting launches (`drafts.js`), never
+//   publishing; and an admin's at the console, turning on, pausing, resuming, budgets, ends and
+//   negatives, which the service `launches` makes (`requests.js`), since an agent's tools have no
+//   credentials. What Google and the clients wrote reaches an agent marked (`outside.js`).
 
 "use strict";
 
 const { configuration_workflow, reads } = require("./settings.js");
 const { tablesFor } = require("./tables.js");
+const agents = require("./agents.js");
 
 module.exports = {
   sc_plugin_api_version: 1,
   // The tables, with a column for each conversion action the settings keep as one.
   tables: (configuration) => tablesFor(configuration),
   configuration_workflow,
+  // The settings, for the agent skills, which are not given them (v1's place for a module's state).
+  onLoad: (configuration) => agents.configure(configuration),
   // The Marketing module's tables (decision 7), read-only, admitted by the server only because
   // the saved settings name them.
   reads,
   // Approving, turning on, policy exemptions, and changes to what runs (GA11).
   actions: (configuration) => require("./actions.js").actionsFor(configuration),
+  // Reading, drafting, and an admin's changes to what runs (GA15).
+  agent_skills: agents.skills,
   services: {
     health: {
       description:
@@ -92,7 +102,7 @@ module.exports = {
     },
     launches: {
       description:
-        "Checks each draft launch (a new Search, Display, Performance Max or Demand Gen campaign with its ad groups or asset groups, ads, keywords, targeting and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows. Once a person approves a launch, it makes it at Google, paused, in parts, going on where it stopped after a failure without making anything twice; it turns a launch on when a person asks, checking the client's limits again, and marks a live launch past its last day ended. It also answers targeting searches and keyword searches: keyword ideas, kept per client, keyword forecasts of a Search launch and reach forecasts of a Demand Gen launch, from Google's Keyword Planner and reach planner (Basic access or better)",
+        "Checks each draft launch (a new Search, Display, Performance Max or Demand Gen campaign with its ad groups or asset groups, ads, keywords, targeting and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows. Once a person approves a launch, it makes it at Google, paused, in parts, going on where it stopped after a failure without making anything twice; it turns a launch on when a person asks, checking the client's limits again, and marks a live launch past its last day ended. It also answers targeting searches and keyword searches: keyword ideas, kept per client, keyword forecasts of a Search launch and reach forecasts of a Demand Gen launch, from Google's Keyword Planner and reach planner (Basic access or better); and makes the changes to what runs that an admin asked an agent for at the console (ga_requests), as the admin's, within the client's limits, refusing one not made within an hour",
       start: (ctx) => require("./launches.js").start(ctx),
     },
     guidance: {

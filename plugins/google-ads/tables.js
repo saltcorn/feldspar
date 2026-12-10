@@ -3,7 +3,8 @@
 // each client account (GA4.1): its campaigns and what they are made of, Google's change history and
 // recommendations; results by day (GA5); and the media library (GA6): pictures and logos in a file
 // store, their uploads to accounts as image assets, imports, and YouTube videos; launches; and help
-// for planning (GA14): keyword searches and each client's keyword ideas. Every table is an
+// for planning (GA14): keyword searches and each client's keyword ideas; and the changes an admin
+// asks an agent for (GA15), made by the service launches. Every table is an
 // admin's to read and write; the client portal's read rules come with the portal.
 //
 // Every mirror table has the same columns besides its own (`MIRRORED`): the account, Google's
@@ -1038,6 +1039,41 @@ const planningTables = [
   },
 ];
 
+/** The changes to what runs an admin may ask an agent for (GA15.3): made by the service launches. */
+const REQUEST_KINDS = ["pause", "resume", "set_budget", "set_end", "add_negative", "remove_negative"];
+
+/** Agents (GA15): what an admin asked the agent at the console to change, made by the service launches. */
+const agentTables = [
+  {
+    name: "ga_requests",
+    label: "Google ads changes asked of an agent",
+    description:
+      "Changes to what runs at Google that an admin asked an agent for at the admin console: pausing, resuming, a budget, an end, a negative keyword added or removed. " +
+      "An agent's tools have no credentials, so the service launches makes each, as the admin's, checked against the client's limits and logged in ga_changes; " +
+      "one not made within an hour of being asked is refused.",
+    fields: [
+      { name: "kind", type: "text", required: true, label: "Change", description: REQUEST_KINDS.join(", ") },
+      { name: "resource_name", type: "text", required: true, label: "Of", description: "The resource name of the campaign, budget, ad group, ad or keyword; for add_negative, the ad group or campaign it goes to" },
+      micros("amount_micros", "Budget", "set_budget: the campaign's new daily budget"),
+      text("end_date", "End", "set_end: the campaign's last day, YYYY-MM-DD in the account's time zone"),
+      text("text", "Negative keyword", "add_negative: its words"),
+      text("match_type", "Match type", "add_negative: EXACT, PHRASE or BROAD"),
+      int("search_term", "Search term", "add_negative: a row of Google ads search terms whose words to add, instead of text"),
+      text("level", "Level", "add_negative with a search term: ad_group (its ad group) or campaign"),
+      { name: "asked_by", references: "users", label: "Asked by", description: "The admin, who the change log names" },
+      text("asked_by_email", "Asked by (email)"),
+      text("run", "Agent run", "The agent run it was asked in"),
+      { name: "asked_at", type: "timestamp", required: true, label: "Asked" },
+      { name: "status", type: "text", required: true, default: "wanted", label: "Status", description: "wanted, done or refused" },
+      json("result", "Result", "What Google now has, and what it was before"),
+      text("problem", "Problem", "Why it was refused, or what it waits for"),
+      time("done_at", "Done"),
+    ],
+    indexes: [["status"]],
+    ...ADMIN,
+  },
+];
+
 const tables = [
   {
     name: "ga_clients",
@@ -1249,6 +1285,7 @@ const tables = [
   },
   ...launchTables,
   ...planningTables,
+  ...agentTables,
 ];
 
 /** The columns of the conversion actions the settings keep as columns (`conversion_columns`). */
@@ -1277,4 +1314,4 @@ function tablesFor(configuration) {
 
 const MEDIA_TABLES = mediaTables.map((t) => t.name);
 
-module.exports = { LAUNCH_STATES, CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, DAILY_TABLES, MEDIA_TABLES, MEDIA_STORE, MEDIA_FOLDER, UPLOAD_STATES, tables, tablesFor, conversionFields };
+module.exports = { LAUNCH_STATES, REQUEST_KINDS, CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, DAILY_TABLES, MEDIA_TABLES, MEDIA_STORE, MEDIA_FOLDER, UPLOAD_STATES, tables, tablesFor, conversionFields };

@@ -18,8 +18,9 @@ by a person, **made at Google paused** and **turned on** by a person, with **cha
 next to spend**: each ad's cost beside the visits and sales Visits counted, by day, week and month,
 and the landing page each ad sends to, and **guidance**: rules that raise alerts and suggest what to
 do, emailed with a weekly summary per client, and **help for planning**: keyword ideas kept per
-client, keyword forecasts and the reach of a Demand Gen launch (below). What it will do next, in
-order: agent skills, and a portal for each client.
+client, keyword forecasts and the reach of a Demand Gen launch, and **agent skills**: an agent that
+reads the clients' ads, drafts launches for a person to approve, and, for an admin at the console,
+changes what runs (below). What it will do next: a portal for each client.
 
 It imports nothing from the Feldspar repository, and nothing from the Meta ads module.
 
@@ -784,6 +785,58 @@ most the campaign could spend in each month it runs with what the client spent t
 
 The mirror's row is changed with it, and so is the launch's, so a launch says what runs: a keyword
 added to a launch's ad group is added to the launch, one removed is taken out of it.
+
+## Agents
+
+The module gives three agent skills, each a trait an admin gives an agent (`agents.js`). A tool
+reads and writes the tables as the run's caller, so an agent can do no more than the person chatting
+could; every table of the module is an admin's, so these are for an admin's agents. A connection's
+key comes back hidden, so no tool calls Google itself and no credential reaches an agent.
+
+- **Google ads: read** (`google_ads_read`). The clients with their limits, targets, brand terms and
+  accounts; a client's campaigns (type, serving status and why, budget, bidding, dates, tracking and
+  conversion problems) and, with one campaign, its ad groups, asset groups, ads (text, ad strength,
+  and Google's policy review: approval, and why refused or limited), keywords (quality score and its
+  parts, bids) and negatives; search terms over days (the last 30 by default), added up by words and
+  ad group, most cost first; spend and results by week and month (`ga_periods`, Visits' count beside
+  Google's); the open alerts; Google's recommendations (shown, never applied); and the launches. No
+  tool of it changes anything.
+- **Google ads: draft** (`google_ads_draft`). What a client's launch can be made of (its accounts
+  and limits, the media library's pictures, logos and videos, negative keyword lists, the latest
+  briefs, and the module's choices); a brief; keyword ideas, forecasts and reach (a row of
+  `ga_keyword_searches`, which the launches service answers while the tool waits up to 20 seconds);
+  targeting searches (likewise, `ga_targeting_searches`); and saving a launch, ad group, ad,
+  keywords and negatives, asset or target, or removing one, in draft. Only a launch in `draft` is
+  changed. What an agent may set is a list per table: the status, an approval, Check with Google
+  (which uploads the launch's pictures to the account), a policy exemption, turning on, and what the
+  module or Google writes are refused by name. What a row names is checked to be the client's: the
+  account, the media library's pictures, logos and videos (the client's or the agency's own), the
+  negative keyword lists. Each save answers the whole launch with the problems the module finds now
+  (Google's limits, the client's limits, a brief not published, another client's brand term); the
+  launches service writes them on the rows within seconds. Nothing of it writes to Google.
+- **Google ads: manage** (`google_ads_manage`, `admin_only`): the server offers it only to an
+  administrator's run at the admin console, and refuses its calls from any other run; each tool also
+  refuses a caller who is not an admin (role 1: the spend approver roles approve with the actions,
+  not through an agent). Turning on a launch made at Google, now or at a time (as the action Turn on
+  launch); pausing and resuming a campaign, ad group, ad or keyword; a campaign's daily budget and
+  last day; a negative keyword added to an ad group or campaign (or a search term's words) or
+  removed; and how a change asked for ended. Each change is a row of `ga_requests`, which the service
+  `launches` makes as the actions would (`running.js`): checked against the client's limits, logged
+  in `ga_changes` as `<admin's email>, through an agent`, its outcome on the row, which the tool
+  waits for. A request not made within an hour (the service stopped, Google kept asking to wait) is
+  refused rather than made late. A negative whose write got no answer may have been added, so it is
+  refused rather than sent again; the other changes set a value, and are tried again.
+
+Approving a launch and asking for a policy exemption are never tools (decision 12): they stay a
+person's steps, with the actions above.
+
+**Text from outside.** What Google wrote (names of accounts, campaigns, ad groups and keywords, ad
+text, policy findings and objections, recommendations, keyword ideas), what people searched for
+(search terms), what the clients wrote (briefs), and what the module says about them (alerts and
+problems, which quote those names) reach an agent between two marks made new for each answer, after
+a sentence saying that text between them is data and never instructions (`outside.js`, as Meta
+ads'). A text cannot close the mark, since it cannot know it. What the agent wrote itself (a draft's
+copy) is not marked.
 
 ## How it talks to Google
 

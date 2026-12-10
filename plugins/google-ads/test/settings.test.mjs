@@ -25,8 +25,8 @@ test("the manifest names the package, and asks only for Google's API and token h
   }
 });
 
-test("the plugin declares its settings, its reads, its tables, its services and its actions", () => {
-  assert.deepEqual(Object.keys(plugin).sort(), ["actions", "configuration_workflow", "reads", "sc_plugin_api_version", "services", "tables"]);
+test("the plugin declares its settings, its reads, its tables, its services, its actions and its agent skills", () => {
+  assert.deepEqual(Object.keys(plugin).sort(), ["actions", "agent_skills", "configuration_workflow", "onLoad", "reads", "sc_plugin_api_version", "services", "tables"]);
   // The actions (GA11): each described, with its payload and answer; none is an agent's tool.
   const actions = plugin.actions({});
   assert.deepEqual(Object.keys(actions), [

@@ -1,12 +1,13 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA14 done; GA0 to GA14's hand checks passed (GA14's at Explorer: Google's answers need Basic access). Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA15 done; GA0 to GA14's hand checks passed (GA14's at Explorer: Google's answers need Basic access; GA15 needs none). Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
 connections and accounts, the mirror, results by day, the media library, tracking, and Search,
 Display, Performance Max and Demand Gen launches checked with Google, approved, published paused, turned
 on and changed with actions (GA11), results next to spend (GA12), and guidance: rules, alerts and
-emails (GA13), and help for planning: keyword ideas, forecasts and reach (GA14). GA15 next.**
+emails (GA13), help for planning: keyword ideas, forecasts and reach (GA14), and agent skills:
+read, draft and an admin's manage (GA15). GA16 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -1350,22 +1351,74 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA15 — Agents
 
-- [ ] GA15.1 *Google ads: read* (`google_ads_read`): clients, accounts, campaigns, ad groups, ads with
+- [x] GA15.1 *Google ads: read* (`google_ads_read`): clients, accounts, campaigns, ad groups, ads with
   their policy state and ad strength, keywords, search terms, results from `ga_periods`, alerts,
   recommendations and launches, as the run's caller. No tool mutates.
-- [ ] GA15.2 *Google ads: draft* (`google_ads_draft`, `mutates: true`): a client's materials, a brief,
+  *Done* (`agents.js`, copied in shape from Meta ads' MA10), seven tools:
+  - **Clients:** with their limits, targets, brand terms and accounts.
+  - **Campaigns:** with budget, bidding, serving and tracking problems. With one campaign: its ad
+    groups, asset groups, ads (text, ad strength, approval, why refused or limited, policy topics),
+    keywords (quality score and its parts) and negatives.
+  - **Search terms:** the last 30 days by default, added up by words and ad group, most cost first.
+  - **Results, alerts, recommendations and launches.**
+  - A launch answers its problems as `review` finds them now, without writing.
+- [x] GA15.2 *Google ads: draft* (`google_ads_draft`, `mutates: true`): a client's materials, a brief,
   keyword ideas (GA14), targeting searches, and saving a launch, group, ad, keyword or asset in
   draft. Only a launch in `draft` is changed; each save answers with the problems found now
   (character limits, brand-term clashes, missing assets). Never approve, publish, turn on or ask for
   an exemption. Drafts shared with Meta ads' through a campaign plan (proposal §9.2) are the
   marketing application's; this skill takes the same fields.
-- [ ] GA15.3 *Google ads: manage* (`admin_only`): turning on, pause, resume, budget, end, negatives,
+  *Done* (`agents.js`, `drafts.js`), eleven tools:
+  - **Reading:** materials, a brief.
+  - **Searches:** keyword planning (ideas, forecast or reach) and targeting searches. Each is a row
+    the launches service answers while the tool waits up to 20 seconds.
+  - **Saving:** a launch, an ad group, an ad, keywords (several at once), an asset or a target, and
+    removing one.
+  - **What an agent may set** is a list per table. Anything else is refused by name: the status, an
+    approval, `check_requested` (Check with Google uploads the launch's pictures to the account, so
+    it is a person's), an exemption, turning on, and what the module or Google writes.
+  - **What a row names is checked to be the client's:** the account (the client's only one when
+    left out), media and videos (the client's or the agency's own), and negative keyword lists.
+  - "The same fields" are the launch tables' own columns.
+- [x] GA15.3 *Google ads: manage* (`admin_only`): turning on, pause, resume, budget, end, negatives,
   as rows of `ga_requests` made by the launches service as the admin's (as MA10.3), refused after an
   hour.
-- [ ] GA15.4 Text from Google (search terms, ad text, policy messages, recommendations) and briefs
+  *Done* (`agents.js`, `requests.js`, the new table `ga_requests`):
+  - **Tools:** turn on (writes the launch's `turn_on_at` as the action does), pause, resume, set
+    budget, set end, add negative (or a search term's words, to its ad group or campaign), remove
+    negative, and a change's status.
+  - **Who:** a tool refuses a caller who is not an admin (role 1), so the spend approver roles act
+    only through the actions.
+  - **The service** makes each change through `running.js`, logged as `<email>, through an agent`.
+  - **Retries:** a negative whose write got no clear answer is refused, not sent again, since it may
+    have been made. The other changes set a value, and are tried again within the hour.
+  - **Left out:** removing a keyword that is not a negative, adding a keyword and setting a target.
+    GA15.3 does not list them, and they are a person's, with the actions.
+- [x] GA15.4 Text from Google (search terms, ad text, policy messages, recommendations) and briefs
   given to an agent is marked as outside text (`outside.js`, copied from Meta ads).
-- [ ] GA15.5 Tests: the draft skill cannot publish; the admin skill is refused to other runs; search
+  *Done:* `outside.js` is copied, its sentence naming Google and search terms. A value that is not
+  a string (policy topics, Google's objections, a recommendation's impact) is marked as its JSON.
+  - **Marked:** names, ad text, policy findings and objections, recommendations, keyword ideas,
+    search terms, briefs, alerts and problems (which quote those names).
+  - **Not marked:** a draft's own copy, which the agent wrote.
+- [x] GA15.5 Tests: the draft skill cannot publish; the admin skill is refused to other runs; search
   terms reach an agent marked.
+  *Done:* `test/agents.test.mjs` has 7 tests (142 in the module):
+  - the skills' flags, and no tool to approve, publish, turn on, ask for an exemption or check with
+    Google;
+  - the marks;
+  - every read tool, with search terms, ad text, policy messages and recommendations reaching the
+    agent marked, and nothing changed or called;
+  - a whole launch drafted, a person's fields refused by name, another client's picture refused,
+    nothing written to Google, and an approved launch no longer an agent's;
+  - keyword ideas and a targeting search answered while the tool waits, and refused at Explorer;
+  - each manage tool refused to a user who is not an admin and to a run with nobody, then each
+    change made by the service as the admin's;
+  - a request refused after an hour.
+
+  As for Meta ads, the server's refusal of an `admin_only` skill to other runs is core's, tested
+  there. **No new hand check:** the changes are GA11's `running.js`, checked then with
+  `validateOnly`, and the agent parts make no call to Google of their own.
 
 # GA16 — The agency's screen and the client portal
 

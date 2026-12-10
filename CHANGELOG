@@ -2,6 +2,50 @@
 
 Changes in reverse chronological order.
 
+## Google ads, agents: read, draft, and an admin's changes (TODO-google-ads GA15)
+
+On the `google-ads` branch only; no core change. The module now exports three agent skills
+(`agent_skills`, in `agents.js`), and an `onLoad` that gives them the module's settings. They are
+shaped like Meta ads' MA10.
+
+- **Google ads: read** (`google_ads_read`): seven tools that change nothing.
+  - **Clients:** with their limits, targets, brand terms and accounts.
+  - **Campaigns:** each with its budget, bidding, serving and tracking problems.
+  - **One campaign:** its ad groups, asset groups, ads (text, ad strength, Google's policy review),
+    keywords (quality score and its parts) and negatives.
+  - **Search terms:** added up over days by words and ad group.
+  - **Results** by week and month (`ga_periods`), **alerts**, Google's **recommendations**, and
+    **launches** with their problems as the module finds them now.
+- **Google ads: draft** (`google_ads_draft`, saving tools `mutates`): eleven tools.
+  - **Reading:** a client's materials, and a brief.
+  - **Searches:** keyword ideas, forecasts and reach, and targeting searches. Each is a row the
+    launches service answers while the tool waits.
+  - **Saving** a launch, ad group, ad, keywords, asset or target in draft, or removing one
+    (`drafts.js`). Each save answers the whole launch with its problems.
+  - **Only a launch in draft is changed.**
+  - **A person's fields are refused by name:** the status, an approval, Check with Google, a policy
+    exemption, turning on, and what the module or Google writes.
+  - **What a row names must be the client's:** the account, media and videos (or the agency's
+    own), and negative keyword lists.
+  - **No tool approves, publishes, turns on or writes to Google.**
+- **Google ads: manage** (`google_ads_manage`, `admin_only`): eight tools.
+  - **What it does:** turn on a launch made at Google, pause, resume, set a budget, set an end, add
+    a negative (or a search term's words), remove a negative, and a change's status.
+  - **Who:** each tool refuses a caller who is not an admin.
+  - **How:** a change is a row of the new table `ga_requests` (additive). The service `launches`
+    makes it through `running.js`, checked against the client's limits and logged in `ga_changes` as
+    `<email>, through an agent`. One not made within an hour is refused.
+  - **A negative whose write got no answer** is refused, not sent twice.
+- **Text from outside** (`outside.js`, copied from Meta ads) is marked between two marks made new
+  for each answer, after a sentence saying it is data:
+  - from Google: names, ad text, policy findings, recommendations and keyword ideas;
+  - search terms;
+  - briefs;
+  - alerts and problems.
+- Approving and policy exemptions stay a person's: no tool does either (decision 12).
+- **Tests:** `test/agents.test.mjs` (7 tests); the module's 142 tests pass. `test/settings.test.mjs`
+  now expects the new exports.
+
 ## Google ads: Explorer's refusal of the planners said plainly (TODO-google-ads GA14, hand check)
 
 On the `google-ads` branch only. The hand check showed that at Explorer, Google refuses Keyword
