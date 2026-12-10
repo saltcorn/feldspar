@@ -616,6 +616,7 @@ const changeOf = ({ customer, service, operations, opts, login }) => ({
   partial_failure: !!opts.partial_failure,
   login,
   object: opts.object ?? null,
+  each: opts.each ?? null,
   who: opts.who ?? null,
   before: opts.before ?? null,
   after: opts.after ?? null,
@@ -634,7 +635,8 @@ const changeOf = ({ customer, service, operations, opts, login }) => ({
  * Answers `{ operations: [{ index, ok, resource_name, result } | { index, ok: false, errors, error }],
  * request_id }`, or `{ validate_only: true }`. A refusal of the whole request throws.
  *
- * opts: { validate_only, partial_failure, login, object, who, before, after }
+ * opts: { validate_only, partial_failure, login, object, who, before, after, each } — `each` gives an
+ * operation its own `{ object, before, after }`, by its index.
  */
 async function mutate(customer, service, operations, cfg, opts = {}) {
   const id = customerOf(customer);

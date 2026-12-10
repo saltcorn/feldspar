@@ -24,7 +24,10 @@
 // same way, with the brand safety exclusions Apply would add. Last, a Performance Max launch (an
 // asset group with texts, pictures, logos, a call to action, a search theme and an audience signal)
 // and a Demand Gen launch (a picture ad and a video ad, with channels and an audience) are checked
-// the same way. Nothing is written anywhere.
+// the same way. Then the Search launch is sent as publishing sends it (GA11): its campaign's part
+// alone, and everything with partial failure, a keyword's policy exemption, and the budget, end and
+// pause the actions send, made of the launch's temporary names, all with validateOnly; and the
+// searches that find what a write whose answer never came made are run. Nothing is written anywhere.
 
 import { readFileSync } from "node:fs";
 import zlib from "node:zlib";
@@ -40,6 +43,7 @@ const insights = require("../insights.js");
 const media = require("../media.js");
 const tracking = require("../tracking.js");
 const launches = require("../launches.js");
+const publish = require("../publish.js");
 const targeting = require("../targeting.js");
 const display = require("../display.js");
 const { probe } = require("../probe.js");
@@ -195,6 +199,7 @@ await step("Auto-tagging and Visits' final URL suffix set on the account, as a f
   const answer = await gads.mutate(customer, "googleAds", [plan.operation], cfg, { validate_only: true, ...(reachedThrough ? { login: reachedThrough } : {}) });
   return { operation: plan.operation, answer };
 });
+let searchLaunch = null;
 await step("A Search launch, checked by the module and then by Google with validateOnly (nothing is made)", async () => {
   const acct = db.data.ga_accounts[0];
   await db.ga_accounts.where({ id: acct.id }).update({ currency: accountColumns.currency ?? null, auto_tagging: accountColumns.auto_tagging ?? null });
@@ -226,6 +231,7 @@ await step("A Search launch, checked by the module and then by Google with valid
     await db.ga_launch_assets.insert({ launch: launch.id, ...a });
   }
   const settings = settingsOf(context.configuration);
+  searchLaunch = launch.id;
   const model = await launches.load(db, settings, await db.ga_launches.where({ id: launch.id }).first(), Date.now());
   const reviewed = launches.review(model);
   const module = reviewed.problems.map((p) => `${p.severity} ${p.table}.${p.field}: ${p.message}`);
@@ -239,6 +245,61 @@ await step("A Search launch, checked by the module and then by Google with valid
     const google = e.errors.map((x) => ({ about: x.operation !== null ? about[x.operation] : null, kind: x.operation !== null ? Object.keys(operations[x.operation])[0] : null, ...launches.objection(x) }));
     return { module, operations: operations.length, google };
   }
+});
+await step("Publishing the Search launch in parts, a policy exemption, and the actions' changes, with validateOnly (nothing is made or changed); and the searches for what a lost answer made", async () => {
+  if (!searchLaunch) return "There is no Search launch to send";
+  const settings = settingsOf(context.configuration);
+  const keyword = (await db.ga_launch_keywords.where({ launch: searchLaunch }).orderBy("id").rows())[0];
+  // A policy exemption as a person asks for one: sent with the keyword's operation.
+  await db.ga_launch_keywords.where({ id: keyword.id }).update({ exemption: { reason: "Hand check", keys: [{ policyName: "trademark", violatingText: keyword.text }] } });
+  const launch = await db.ga_launches.where({ id: searchLaunch }).first();
+  const model = await launches.load(db, settings, launch, Date.now());
+  const reviewed = launches.review(model);
+  const plan = launches.operationsOf(model, reviewed);
+  const { xs } = publish.partsOf(plan);
+  const login = reachedThrough ? { login: reachedThrough } : {};
+  /** One request with validateOnly, as `call` sends it, so a partial failure's answer is seen too. */
+  const ask = async (what, ops, partialFailure = false) => {
+    const body = { mutateOperations: ops, validateOnly: true, ...(partialFailure ? { partialFailure: true } : {}) };
+    const objections = (errors) => errors.map((x) => ({ kind: x.operation !== null ? Object.keys(ops[x.operation])[0] : null, ...launches.objection(x) }));
+    try {
+      const json = await gads.call(cfg, { path: `customers/${customer}/googleAds:mutate`, body, customer, operations: ops.length, write: true, ...login });
+      const partial = json && json.partialFailureError ? new gads.GoogleAdsError(json.partialFailureError, 200, cfg) : null;
+      return { [what]: partial ? objections(partial.errors) : `${ops.length} operations, nothing to object to` };
+    } catch (e) {
+      if (!(e instanceof gads.GoogleAdsError)) throw e;
+      return { [what]: objections(e.errors) };
+    }
+  };
+  const out = [];
+  out.push(await ask("the campaign's part alone", xs.filter((x) => x.group === null).map((x) => x.op)));
+  const name = (key) => plan.operations.find((op) => op[key])[key].create.resourceName;
+  const end = gaql.shiftDay(gaql.todayIn(timeZone), 20);
+  const changes = [
+    { campaignBudgetOperation: { update: { resourceName: name("campaignBudgetOperation"), amountMicros: "2000000" }, updateMask: "amountMicros" } },
+    { campaignOperation: { update: { resourceName: name("campaignOperation"), endDateTime: `${end} 23:59:59` }, updateMask: "endDateTime" } },
+    { adGroupOperation: { update: { resourceName: name("adGroupOperation"), status: "PAUSED" }, updateMask: "status" } },
+  ];
+  out.push(await ask("everything, with partial failure, the exemption, and a budget, an end and a pause", [...plan.operations, ...changes], true));
+  const q = publish.queries;
+  const campaign = `customers/${customer}/campaigns/1`;
+  for (const [what, query] of [
+    ["a campaign by name", q.campaign(launch.name)],
+    ["a campaign's negatives", q.campaignNegatives(campaign)],
+    ["an ad group by name", q.group("ad_group", campaign, "Sourdough")],
+    ["an asset group by name", q.group("asset_group", campaign, "Bread lovers")],
+    ["an ad group's ads", q.ads(`customers/${customer}/adGroups/1`, "DESC")],
+    ["a keyword by its words", q.keyword("ad_group_criterion", `ad_group_criterion.ad_group = 'customers/${customer}/adGroups/1'`, "sourdough bread", "PHRASE")],
+    ["a negative by its words", q.keyword("campaign_criterion", `campaign_criterion.campaign = '${campaign}'`, "recipe", "PHRASE")],
+    ["a custom audience by name", q.customAudience("Feldspar hand check")],
+  ]) {
+    try {
+      out.push({ [what]: `${(await gads.search(customer, query, cfg, login)).length} found` });
+    } catch (e) {
+      out.push({ [what]: `FAILED: ${e.message}` });
+    }
+  }
+  return out;
 });
 const found = {};
 await step("Targeting searches, as the service launches answers them (three searches: segments and topics read whole, and the account's sites)", async () => {

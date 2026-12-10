@@ -12,9 +12,10 @@ each client account's campaigns, ads, keywords and assets, with Google's history
 outside the module, **results by day**: what each ad, campaign, keyword and search term cost
 and did, a **media library** of pictures, logos and YouTube videos, and **tracking**: whether each
 account is tagged for Visits and what each campaign bids on, and **launches**: new Search, Display,
-Performance Max and Demand Gen campaigns as drafts, checked by the module and by Google before a
-person approves them (below). What it will do next, in order: approving and publishing launches,
-more alerts, spend beside results, and a portal for each client.
+Performance Max and Demand Gen campaigns as drafts, checked by the module and by Google, **approved**
+by a person, **made at Google paused** and **turned on** by a person, with **changes to what runs**
+(pause, resume, budget, end, targets, keywords) as actions for people and triggers (below). What it
+will do next, in order: spend beside results, more alerts, and a portal for each client.
 
 It imports nothing from the Feldspar repository, and nothing from the Meta ads module.
 
@@ -275,8 +276,12 @@ checks the shape only when a picture goes into an ad; the module checks it befor
 Every write the module sends to Google is a row of `ga_changes` per operation, with `origin`
 `module`: who it was for, the operation without credentials (a picture's bytes are kept as their
 length), written as `sending` before it is sent, then `done` with what Google made, `refused` with
-Google's errors, or `unknown` when no answer came and it may have been made. The changes made outside
-the module (`origin` `outside`) are in the same table.
+Google's errors, or `unknown` when no answer came and it may have been made. `object` is the resource
+name it changed, or for publishing the part of a launch it makes (`launch 4 campaign`, `launch 4
+group 7`, `launch 4 keyword 12`, …), which is how a publish that stopped learns what it made;
+`before` and `after` hold what a change to something running was and became, and `who` the person
+(their email), the approver of a launch, or the trigger. The changes made outside the module
+(`origin` `outside`) are in the same table. The agency's screen shows them (GA16).
 
 ## Tracking and conversion actions
 
@@ -540,6 +545,78 @@ the same media library and copy as Display and Performance Max.
 - Keywords, negative keyword lists, the launch's assets, search partners and display expansion are
   Search's.
 
+## Approving, publishing and changing what runs
+
+Nothing spends money without a person (decision 5). A launch goes to Google in three steps, the
+first and last each a named person's, and each write is in the change log.
+
+**Approving.** The action **Approve launch** (`google_ads_approve`, payload `{ launch }`, or run from
+a trigger on `ga_launches`) is for an admin, or a user of a role the settings name under *Roles that
+may approve spending*, as themselves: a trigger with no such signed-in user is refused. The launch
+is reviewed again; one with an error, or held by its brief, is refused. What was approved is a
+fingerprint (`approved_version`): any change to the launch afterwards takes the approval back, and a
+launch not made yet goes back to `draft`. Approving is never an agent's tool. (The setting's ids are
+checked to be whole numbers; a module cannot read the instance's roles, so an id that names no role
+lets nobody approve.)
+
+**Publishing.** The service `launches` makes an approved launch at Google, **paused**, in parts:
+the pictures and logos first (as Check with Google), then each custom segment's custom audience, then
+one request each for the campaign (its budget, criteria, negatives, negative lists and assets), each
+ad group or asset group with all it holds, and each ad group's keywords. A part is made whole or not
+at all, but the keywords: they are sent with partial failure, so a keyword Google refuses (a policy,
+most often) has Google's objection on its row and the others are made. Every operation is what Check
+with Google sent. The campaign, its ad groups and its ads are made `PAUSED` (a Performance Max
+campaign's asset groups are left as Google makes them, as its guide asks); keywords and asset links
+are made enabled, since they cannot serve without them. Each resource name is written on its row
+(`resource_name`) as soon as Google answers, so a publish that stops part way goes on from there
+without making anything twice: a part whose answer never came (the change log's `sending` or
+`unknown`) is looked for at Google first, the campaign by its name, an ad group or asset group by
+its name in the campaign, a keyword by its words, a new ad among its ad group's ads that no row
+holds. When Google refuses a part, the launch is `failed` with what was made kept, its objections are
+on the rows (`google_problems`), an alert says so, and the approval is taken back: fix it and approve
+it again, and publishing goes on from what was made. `publish_result` says where it is in a sentence.
+
+**Policy exemptions.** An ad or keyword Google refused for a policy it says may be exempted has the
+policy in its `google_problems` (`exemptible`, and the policy's `key`). A person who may approve asks
+for an exemption with the action **Ask for a policy exemption** (`google_ads_request_exemption`,
+`{ table: "ad" | "keyword", id, reason }`), typing why it keeps to the policy. The request is written
+on the row (`exemption`), takes the approval back, and is sent with the row's operation when the
+launch is next checked or published (a keyword's `exemptPolicyViolationKeys`, an ad's
+`policyValidationParameter`); the change log keeps the reason and who asked. Google decides.
+
+**Turning on.** The action **Turn on launch** (`google_ads_turn_on`, `{ launch, at }`), by the same
+people, now or at a time. When it is due, the service checks the client's limits again (what was
+spent may have grown since it was approved) and the launch's last day, then sets its ads, ad groups
+and campaign `ENABLED` in one request (a Performance Max launch: its campaign). The launch is `live`;
+a live launch whose last day has passed becomes `ended`.
+
+**More of a launch at Google.** A new ad group, ad or keyword of a published or live launch is
+approved like the first time and made paused (resume it to run it). A changed ad becomes a new ad,
+since Google does not change an ad's text, and the old one is paused; in a live launch the new ad
+runs in its place. A Performance Max asset group's assets, the targeting and assets of an ad group
+already made, and the campaign's own settings are not sent by approving: the review says so. The
+campaign's budget, end and targets are changed with the actions below.
+
+**Changes to what runs**, by resource name (`{ resource_name }`, or the row's), for a person and for
+a trigger of an application's own rules alike. Each is one write, logged in `ga_changes` with what it
+was before and after and who asked (the user, or `the trigger <name>`), and each that could spend
+more is checked against the client's limits first (as for launches: the largest daily budget, and the
+most the campaign could spend in each month it runs with what the client spent this month):
+
+| Action | Payload | What it does |
+| --- | --- | --- |
+| `google_ads_pause` | `resource_name` | Pauses a campaign, ad group, ad or keyword |
+| `google_ads_resume` | `resource_name` | Resumes one, unless its campaign is over the limits |
+| `google_ads_set_budget` | `resource_name`, `amount_micros` | A campaign's daily budget (not a shared budget's) |
+| `google_ads_set_end` | `resource_name`, `end_date` | A campaign's last day, the account's |
+| `google_ads_set_target` | `resource_name`, `target_cpa_micros` or `target_roas` | A campaign's own target, of its bidding; a warning past the client's |
+| `google_ads_add_keyword` | `parent` (an ad group), `text`, `match_type`; or `search_term` | A keyword; a warning for another client's brand term |
+| `google_ads_add_negative` | `parent` (an ad group or campaign), `text`, `match_type`; or `search_term`, `level` | A negative keyword |
+| `google_ads_remove_keyword` | `resource_name` | Removes a keyword or negative |
+
+The mirror's row is changed with it, and so is the launch's, so a launch says what runs: a keyword
+added to a launch's ad group is added to the launch, one removed is taken out of it.
+
 ## How it talks to Google
 
 `gads.js` is the module's one client for the Google Ads API, over REST (`googleads.googleapis.com/v26/…`).
@@ -630,7 +707,10 @@ on its own, and the brand safety exclusions Apply would add to the account. Last
 Max launch (an asset group with its texts, pictures, logos, a call to action, a search theme and an
 audience signal of a segment the search found) and a Demand Gen launch (a picture ad and a video
 ad, limited to YouTube, Discover and Gmail, with an audience), checked the same way; their pictures
-are made by the script too, and the video is a public YouTube video given by id.
+are made by the script too, and the video is a public YouTube video given by id. Then the Search
+launch is sent as publishing sends it: its campaign's part alone, and everything with partial failure,
+a keyword's policy exemption, and a budget, an end and a pause as the actions send them, all with
+`validateOnly`; and the searches that find what a write whose answer never came made are run.
 Whoever holds the key runs it on their own machine; what it prints holds no secret:
 
 ```

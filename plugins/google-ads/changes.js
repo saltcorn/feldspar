@@ -4,10 +4,17 @@
 // before the call and completed after, so a crash in the middle leaves a record of what may have
 // been made.
 //
+// `object` names what a write is about: a resource name, or for publishing (GA11.3) the part of a
+// launch it makes (`launch 4 campaign`, `launch 4 group 7`, …), which is how a publish that stopped
+// learns what it made (`lastChange`). A request's operations may each have their own (`each`), as a
+// launch's keywords do, each kept apart so Google's refusal of one does not hide the others.
+//
 // The operation is kept without credentials (the client never puts them in one) and without its
 // bulk: a picture's bytes are a long string, and are kept as their length.
 
 "use strict";
+
+const crypto = require("node:crypto");
 
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -55,20 +62,23 @@ function changeLog(db, { who = null, now = () => Date.now() } = {}) {
     async begin(change) {
       const acct = await db.ga_accounts.where({ customer_id: change.customer }).first();
       const sent = iso(now());
+      // The operations of one request share it, so `lastRequest` finds them together.
+      const batch = crypto.randomUUID();
       const ids = [];
-      for (const op of change.operations) {
+      for (const [i, op] of change.operations.entries()) {
+        const own = (Array.isArray(change.each) && change.each[i]) || {};
         const row = await db.ga_changes.insert({
           account: acct ? acct.id : null,
           customer_id: change.customer,
           origin: "module",
-          object: change.object ?? null,
+          object: own.object ?? change.object ?? null,
           ...describe(change.service, op),
           who: change.who ?? who,
-          before: change.before ?? null,
-          after: change.after ?? null,
+          before: own.before ?? change.before ?? null,
+          after: own.after ?? change.after ?? null,
           status: "sending",
           service: change.service,
-          request: { operation: slim(op), partial_failure: !!change.partial_failure },
+          request: { operation: slim(op), partial_failure: !!change.partial_failure, batch },
           login_customer_id: change.login || null,
           changed_at: sent,
         });
@@ -95,4 +105,34 @@ function changeLog(db, { who = null, now = () => Date.now() } = {}) {
   };
 }
 
-module.exports = { changeLog, slim, describe, KEEP_CHARS };
+/** The newest of the module's own changes about `object`, or null. */
+async function lastChange(db, object) {
+  return await db.ga_changes.where({ object, origin: "module" }).orderBy("id", "desc").first();
+}
+
+const batchOf = (row) => {
+  let r = row && row.request;
+  if (typeof r === "string") {
+    try {
+      r = JSON.parse(r);
+    } catch {
+      r = null;
+    }
+  }
+  return (r && r.batch) || null;
+};
+
+/**
+ * The module's own changes of the last request about `object`, in the order they were sent: the
+ * rows of the newest one's request.
+ */
+async function lastRequest(db, object) {
+  const last = await lastChange(db, object);
+  if (!last) return [];
+  const batch = batchOf(last);
+  if (!batch) return [last];
+  const rows = await db.ga_changes.where({ object, origin: "module" }).orderBy("id", "desc").limit(1000).rows();
+  return rows.filter((r) => batchOf(r) === batch).reverse();
+}
+
+module.exports = { changeLog, lastChange, lastRequest, slim, describe, KEEP_CHARS };

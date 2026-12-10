@@ -542,6 +542,14 @@ const mediaTables = [
 /** What a launch goes through (`ga_launches.status`). */
 const LAUNCH_STATES = ["draft", "approved", "publishing", "published", "failed", "live", "ended"];
 
+/** A policy exemption a person asked for (GA11.4), sent with the row's operation. */
+const exemption = () =>
+  json(
+    "exemption",
+    "Policy exemption",
+    "Asked for by a person with the action Ask for a policy exemption, never by an agent: the reason they gave, who and when, and the policies it exempts, sent with the row when the launch is next checked or published",
+  );
+
 /** Google's objections to a row, as the service launches writes them. */
 const googleProblems = () =>
   json("google_problems", "Google's objections", "What Google said when the launch was checked (validateOnly): each error's message, code and field, and the policy it found, if any");
@@ -553,7 +561,8 @@ const launchTables = [
     description:
       "A new campaign, as a draft: its client and account, type, goal, daily budget, bidding, networks, locations, languages and dates. " +
       "Its ad groups, ads, keywords and assets are in the tables that follow. The service launches checks it whenever it changes (problems), " +
-      "and with Google when Check with Google is ticked; a person approves it before anything is made, and it is made paused.",
+      "and with Google when Check with Google is ticked; a person approves it (the action Approve launch), the service makes it at Google paused, " +
+      "and a person turns it on (the action Turn on launch).",
     fields: [
       { name: "name", type: "text", required: true, label: "Name", description: "The campaign's name at Google" },
       { name: "client", references: "ga_clients", label: "Client" },
@@ -605,9 +614,23 @@ const launchTables = [
       { name: "approved_by", references: "users", label: "Approved by" },
       time("approved_at", "Approved"),
       text("approved_version", "Approved version", "The version approved; a change after it takes the approval back"),
+      // Publishing, turning on and what runs (GA11).
+      text("approved_by_email", "Approved by (email)", "Who approved it, as the change log names them"),
+      text("resource_name", "Campaign at Google", "The campaign's resource name, once made"),
+      text("budget_resource", "Budget at Google", "The campaign budget's resource name, once made"),
+      json("made", "Made besides", "What publishing made that its rows do not hold: YouTube video assets by video id, negative keyword lists by name"),
+      text("published_version", "Published version", "The version last made at Google, paused"),
+      text("campaign_version", "Campaign as made", "A fingerprint of the campaign's own settings when it was made: a later change to them is made with the actions, not by approving"),
+      time("published_at", "Published"),
+      text("publish_result", "Publishing", "What publishing or turning on last did, or why it waits, in a sentence"),
+      time("turn_on_at", "To be turned on", "When a person asked for it to run: now, or a time; the service turns it on then"),
+      { name: "turn_on_by", references: "users", label: "Turned on by" },
+      text("turn_on_by_email", "Turned on by (email)"),
+      time("turned_on_at", "Turned on"),
+      time("ended_at", "Ended", "When it was found past its last day"),
       text("notes", "Notes"),
     ],
-    indexes: [["status"], ["client"], ["account"], ["check_requested"]],
+    indexes: [["status"], ["client"], ["account"], ["check_requested"], ["resource_name"]],
     ...ADMIN,
   },
   {
@@ -621,6 +644,7 @@ const launchTables = [
       { name: "name", type: "text", required: true, label: "Name" },
       micros("max_cpc_micros", "Bid", "Its cost per click bid, with MANUAL_CPC; the launch's when empty"),
       googleProblems(),
+      text("resource_name", "At Google", "The ad group's or asset group's resource name, once made"),
       text("notes", "Notes"),
     ],
     indexes: [["launch"]],
@@ -659,6 +683,10 @@ const launchTables = [
       text("main_color", "Main colour", "Display: like #1a73e8, with the accent colour; empty to let Google choose"),
       text("accent_color", "Accent colour", "Display: like #ffffff, with the main colour"),
       json("sketch", "Sketch", "Display: the parts at each shape Google makes, as the module sketches them: not Google's rendering, which the API does not give for these ads"),
+      text("resource_name", "At Google", "The ad's resource name once made (an asset group's, for Performance Max)"),
+      text("published_version", "Published version", "A fingerprint of the ad as made: a change after it makes a new ad, and the old one is paused"),
+      json("replaced_resources", "Replaced ads", "The ads at Google it replaced when it changed, paused"),
+      exemption(),
       text("notes", "Notes"),
     ],
     indexes: [["launch"], ["group"]],
@@ -676,6 +704,8 @@ const launchTables = [
       { name: "negative", type: "bool", required: true, default: false, label: "Negative", description: "A search it must not show for" },
       micros("max_cpc_micros", "Bid", "Its own cost per click bid, with MANUAL_CPC"),
       googleProblems(),
+      text("resource_name", "At Google", "The keyword's resource name, once made"),
+      exemption(),
     ],
     indexes: [["launch"], ["group"]],
     ...ADMIN,
@@ -699,6 +729,7 @@ const launchTables = [
       json("snippet_values", "Values", "A structured snippet's values: 3 to 10, of up to 25 characters"),
       { name: "media", references: "ga_media", label: "Picture or logo", description: "From the media library; uploaded to the account when the launch is checked" },
       googleProblems(),
+      text("resource_name", "At Google", "Its link to the campaign or ad group, once made"),
     ],
     indexes: [["launch"], ["group"]],
     ...ADMIN,
@@ -720,6 +751,8 @@ const launchTables = [
       json("members", "Custom segment", 'A custom segment\'s words and sites: [{"type": "KEYWORD", "value": "sourdough starter"}, {"type": "URL", "value": "https://bread.example"}]'),
       { name: "negative", type: "bool", required: true, default: false, label: "Exclude", description: "Exclude these people or sites instead" },
       googleProblems(),
+      text("resource_name", "At Google", "Its criterion or signal, once made"),
+      text("audience_resource", "Custom audience at Google", "A custom segment's custom audience, made before the launch's ad groups"),
     ],
     indexes: [["launch"], ["group"]],
     ...ADMIN,

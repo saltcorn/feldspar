@@ -25,8 +25,17 @@ test("the manifest names the package, and asks only for Google's API and token h
   }
 });
 
-test("the plugin declares its settings, its reads, its tables and its service", () => {
-  assert.deepEqual(Object.keys(plugin).sort(), ["configuration_workflow", "reads", "sc_plugin_api_version", "services", "tables"]);
+test("the plugin declares its settings, its reads, its tables, its services and its actions", () => {
+  assert.deepEqual(Object.keys(plugin).sort(), ["actions", "configuration_workflow", "reads", "sc_plugin_api_version", "services", "tables"]);
+  // The actions (GA11): each described, with its payload and answer; none is an agent's tool.
+  const actions = plugin.actions({});
+  assert.deepEqual(Object.keys(actions), [
+    "google_ads_approve", "google_ads_turn_on", "google_ads_request_exemption", "google_ads_pause", "google_ads_resume", "google_ads_set_budget",
+    "google_ads_set_end", "google_ads_set_target", "google_ads_add_keyword", "google_ads_add_negative", "google_ads_remove_keyword",
+  ]);
+  for (const [name, a] of Object.entries(actions)) {
+    assert.ok(a.description && a.payload?.object && a.returns?.object && typeof a.run === "function", name);
+  }
   const [step] = plugin.configuration_workflow().steps;
   const fields = Object.fromEntries(step.form.fields.map((f) => [f.name, f]));
   assert.deepEqual(Object.keys(fields).sort(), Object.keys(DEFAULTS).sort());

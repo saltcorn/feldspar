@@ -205,6 +205,18 @@ function brandClashes(text, others) {
   return out;
 }
 
+/** What is wrong with a keyword's text, as messages (GA8.4). */
+function keywordTextProblems(text) {
+  const out = [];
+  if (!text) return ["The keyword is empty"];
+  if (text.length > KEYWORD.chars) out.push(`A keyword is at most ${KEYWORD.chars} characters; it is ${text.length}`);
+  if (text.split(/\s+/).length > KEYWORD.words) out.push(`A keyword is at most ${KEYWORD.words} words`);
+  const bad = text.match(new RegExp(KEYWORD.bad.source, "g"));
+  if (bad) out.push(`Google takes none of ${join([...new Set(bad)].map((c) => `"${c}"`))} in a keyword`);
+  if (/^["[]|["\]]$/.test(text)) out.push("Give the match type in its column, not with quotes or brackets");
+  return out;
+}
+
 //
 // Days (the account's) and money
 //
@@ -436,7 +448,7 @@ function review(model) {
   if (!ids("languages").length) warn("languages", "No languages: the ads show to people of every language");
   if (!["presence", "presence_or_interest"].includes(launch.location_presence || "presence")) err("location_presence", "Locations mean presence, or presence_or_interest");
   if (has(launch, "start_date") && !validDay(launch.start_date)) err("start_date", "The start is a day, YYYY-MM-DD");
-  else if (has(launch, "start_date") && launch.start_date < today) err("start_date", "The launch starts in the past: give a later start, or none to start when it is turned on");
+  else if (has(launch, "start_date") && launch.start_date < today && !has(launch, "resource_name")) err("start_date", "The launch starts in the past: give a later start, or none to start when it is turned on");
   if (has(launch, "end_date") && !validDay(launch.end_date)) err("end_date", "The end is a day, YYYY-MM-DD");
   else if (has(launch, "end_date") && launch.end_date < today) err("end_date", "The launch ends in the past");
   else if (has(launch, "end_date") && has(launch, "start_date") && validDay(launch.start_date) && launch.end_date < launch.start_date) err("end_date", "The launch ends before it starts");
@@ -525,14 +537,7 @@ function review(model) {
     if (has(k, "group") && !groupIds.has(k.group)) K("error", "group", "The keyword's ad group is not one of the launch's");
     if (!has(k, "group") && !k.negative) K("error", "group", "A keyword belongs to an ad group; only a negative can be the whole campaign's");
     if (!MATCH_TYPES.includes(k.match_type)) K("error", "match_type", `The match type is ${join(MATCH_TYPES, "or")}`);
-    if (!text) K("error", "text", "The keyword is empty");
-    else {
-      if (text.length > KEYWORD.chars) K("error", "text", `A keyword is at most ${KEYWORD.chars} characters; it is ${text.length}`);
-      if (text.split(/\s+/).length > KEYWORD.words) K("error", "text", `A keyword is at most ${KEYWORD.words} words`);
-      const bad = text.match(new RegExp(KEYWORD.bad.source, "g"));
-      if (bad) K("error", "text", `Google takes none of ${join([...new Set(bad)].map((c) => `"${c}"`))} in a keyword`);
-      if (/^["[]|["\]]$/.test(text)) K("error", "text", "Give the match type in its column, not with quotes or brackets");
-    }
+    for (const m of keywordTextProblems(text)) K("error", "text", m);
     if (has(k, "max_cpc_micros") && bidding !== "MANUAL_CPC") K("warning", "max_cpc_micros", "A keyword's bid is used only with MANUAL_CPC");
     const key = `${k.group ?? "campaign"}|${k.negative ? 1 : 0}|${k.match_type}|${text.toLowerCase()}`;
     if (seen.has(key)) K("warning", "text", "The same keyword is there twice");
@@ -612,6 +617,20 @@ function review(model) {
   if ((kinds.get("business_name") || 0) > 1) err(null, "A campaign has one business name");
   if ((kinds.get("logo") || 0) > 1) err(null, "A campaign has one logo");
 
+  // A launch made at Google (GA11): what approving it again does not send.
+  if (has(launch, "resource_name")) {
+    if (has(launch, "campaign_version") && launch.campaign_version !== campaignVersionOf(model)) {
+      warn(null, "The campaign's own settings changed since it was made at Google: approving does not send them. Change its budget, end and targets with the actions (Set budget, Set end, Set target)");
+    }
+    if (isPmax) {
+      for (const ad of ads) {
+        if (has(ad, "resource_name") && has(ad, "published_version") && ad.published_version !== adVersionOf(ad, urls)) {
+          at("ga_launch_ads", ad)("warning", null, "The asset group's assets changed since it was made at Google: approving does not send them; the asset group runs as it was made");
+        }
+      }
+    }
+  }
+
   const result = { problems, held: held.length ? [...new Set(held)].join("; ") : null, urls, suffix };
   // The sketch of each Display ad at Google's shapes (GA9.4): Google gives no preview of one.
   result.sketches = new Map(isDisplay ? ads.map((a) => [a.id, display.sketchOf(a, model)]) : []);
@@ -665,12 +684,16 @@ const errorsIn = (problems) => problems.filter((p) => p.severity === "error");
 const digest = (v) => crypto.createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 32);
 const num = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
 
-/** A fingerprint of everything an approval covers. `urls` are the final URLs as reviewed. */
-function versionOf(model, urls) {
-  const { launch, groups, ads, keywords, assets } = model;
-  const L = launch;
-  return digest({
-    launch: {
+/** What an exemption adds to a fingerprint: the policies it exempts, and why. */
+const exemptionPart = (row) => {
+  const e = exemptionOf(row);
+  return e ? [e.reason || null, list(e.keys), list(e.topics)] : null;
+};
+
+/** The campaign's own settings, as a fingerprint covers them. */
+function launchEntry(model) {
+  const L = model.launch;
+  return {
       name: L.name, client: num(L.client), account: num(L.account), type: L.type, goal: L.goal || null,
       daily_budget_micros: num(L.daily_budget_micros), bidding: L.bidding || null, target_cpa_micros: num(L.target_cpa_micros),
       target_roas: num(L.target_roas), max_cpc_micros: num(L.max_cpc_micros), search_partners: !!L.search_partners,
@@ -680,14 +703,30 @@ function versionOf(model, urls) {
       negative_lists: list(L.negative_lists).map(Number),
       lists: list(L.negative_lists).map((id) => keywordsOfList(model.lists.get(Number(id)))),
       optimized_targeting: !!L.optimized_targeting, final_url_expansion: !!L.final_url_expansion, channels: list(L.channels),
-    },
+  };
+}
+
+/** An ad, as a fingerprint covers it. `url` is its final URL as reviewed. */
+const adEntry = (a, url) => [
+  a.id, num(a.group), textsOf(a.headlines), textsOf(a.descriptions), a.path1 || null, a.path2 || null, url ?? null,
+  a.long_headline || null, a.business_name || null, a.call_to_action || null, list(a.pictures).map(Number), list(a.logos).map(Number), list(a.videos).map(Number),
+  a.main_color || null, a.accent_color || null, textsOf(a.long_headlines), exemptionPart(a),
+];
+
+/** A fingerprint of one ad as it would be made: a change to it after it is made makes a new ad (GA11.6). */
+const adVersionOf = (ad, urls) => digest(adEntry(ad, urls.get(`ga_launch_ads:${ad.id}`)));
+
+/** A fingerprint of the campaign's own settings: changed after it is made, they are changed with the actions. */
+const campaignVersionOf = (model) => digest(launchEntry(model));
+
+/** A fingerprint of everything an approval covers. `urls` are the final URLs as reviewed. */
+function versionOf(model, urls) {
+  const { groups, ads, keywords, assets } = model;
+  return digest({
+    launch: launchEntry(model),
     groups: groups.map((g) => [g.id, g.name, num(g.max_cpc_micros)]),
-    ads: ads.map((a) => [
-      a.id, num(a.group), textsOf(a.headlines), textsOf(a.descriptions), a.path1 || null, a.path2 || null, urls.get(`ga_launch_ads:${a.id}`) ?? null,
-      a.long_headline || null, a.business_name || null, a.call_to_action || null, list(a.pictures).map(Number), list(a.logos).map(Number), list(a.videos).map(Number),
-      a.main_color || null, a.accent_color || null, textsOf(a.long_headlines),
-    ]),
-    keywords: keywords.map((k) => [k.id, num(k.group), k.text, k.match_type, !!k.negative, num(k.max_cpc_micros)]),
+    ads: ads.map((a) => adEntry(a, urls.get(`ga_launch_ads:${a.id}`))),
+    keywords: keywords.map((k) => [k.id, num(k.group), k.text, k.match_type, !!k.negative, num(k.max_cpc_micros), exemptionPart(k)]),
     assets: assets.map((a) => [a.id, num(a.group), a.kind, a.text || null, a.description1 || null, a.description2 || null, a.header || null, list(a.snippet_values), num(a.media), urls.get(`ga_launch_assets:${a.id}`) ?? null]),
     targets: (model.targets || []).map((t) => [t.id, num(t.group), t.kind, t.google_id ?? null, t.url || null, t.name || null, list(t.members), !!t.negative]),
   });
@@ -734,7 +773,7 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
   const operations = [];
   const about = [];
   const add = (row, table, op) => {
-    operations.push(op);
+    operations.push(exempted(row, op));
     about.push({ table, id: row?.id ?? null });
   };
   const L = (op) => add(launch, "ga_launches", op);
@@ -905,6 +944,33 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
   return { operations, about, left };
 }
 
+/**
+ * A policy exemption a person asked for (GA11.4): `{ reason, keys: [{ policyName, violatingText }],
+ * topics: [...], requested_by, requested_by_email, requested_at }`, or null.
+ */
+function exemptionOf(row) {
+  const e = json(row?.exemption);
+  return e && typeof e === "object" && !Array.isArray(e) && (list(e.keys).length || list(e.topics).length) ? e : null;
+}
+
+/**
+ * An ad's or keyword's operation with the exemption asked for it: a keyword's
+ * `exemptPolicyViolationKeys`, an ad's `policyValidationParameter` (v26).
+ */
+function exempted(row, op) {
+  const e = exemptionOf(row);
+  if (!e) return op;
+  const keys = list(e.keys).map((k) => ({ policyName: k.policyName, ...(k.violatingText ? { violatingText: k.violatingText } : {}) }));
+  if (op.adGroupCriterionOperation && keys.length) return { adGroupCriterionOperation: { ...op.adGroupCriterionOperation, exemptPolicyViolationKeys: keys } };
+  if (op.adGroupAdOperation) {
+    const p = {};
+    if (list(e.topics).length) p.ignorablePolicyTopics = list(e.topics).map(String);
+    if (keys.length) p.exemptPolicyViolationKeys = keys;
+    return { adGroupAdOperation: { ...op.adGroupAdOperation, policyValidationParameter: p } };
+  }
+  return op;
+}
+
 /** One of Google's errors as it is kept on a row: its message, code and field, and the policy it found. */
 function objection(e) {
   const out = { message: e.message, code: e.code };
@@ -917,7 +983,14 @@ function objection(e) {
     const topics = list(p.policyTopicEntries).map((t) => ({ topic: t.topic, type: t.type }));
     out.policy = topics.length
       ? { topics }
-      : { name: p.externalPolicyName || p.key?.policyName || null, text: p.key?.violatingText || null, exemptible: !!p.isExemptible, ...(p.externalPolicyDescription ? { description: p.externalPolicyDescription } : {}) };
+      : {
+        name: p.externalPolicyName || p.key?.policyName || null,
+        text: p.key?.violatingText || null,
+        exemptible: !!p.isExemptible,
+        // What an exemption names (GA11.4): the policy's key.
+        ...(p.isExemptible && p.key?.policyName ? { key: p.key.policyName } : {}),
+        ...(p.externalPolicyDescription ? { description: p.externalPolicyDescription } : {}),
+      };
     const names = topics.length ? topics.map((t) => `${t.topic} (${t.type})`) : [out.policy.name].filter(Boolean);
     if (names.length) out.message = `${e.message} Policy: ${names.join(", ")}`;
   }
@@ -1008,8 +1081,13 @@ const sorted = (problems) =>
 
 const same = (a, b) => JSON.stringify(json(a) ?? null) === JSON.stringify(b ?? null);
 
-/** The statuses a launch is reviewed in: before it is made at Google. */
-const REVIEWED = ["draft", "approved", "failed"];
+/**
+ * The statuses a launch is reviewed in: before it is made at Google, and once made (paused or
+ * running), since a new ad group, ad or keyword is approved and made like the first time (GA11).
+ */
+const REVIEWED = ["draft", "approved", "failed", "published", "live"];
+/** The statuses Check with Google is for: before anything is made. */
+const CHECKED = ["draft", "approved", "failed"];
 
 /**
  * Review one launch: fill its final URLs and Visits' suffix, and write its problems, why it is held
@@ -1034,8 +1112,14 @@ async function reviewLaunch(db, settings, launch, now) {
   if ((launch.held_because || null) !== result.held) change.held_because = result.held;
   if ((launch.version || null) !== result.version) change.version = result.version;
   if (launch.final_url_suffix !== result.suffix) change.final_url_suffix = result.suffix;
+  // A change after an approval takes it back: a launch not made yet goes back to draft; one made at
+  // Google keeps its status, and what is new waits for another approval.
+  const UNAPPROVED = { approved_by: null, approved_by_email: null, approved_at: null, approved_version: null };
   if (launch.status === "approved" && launch.approved_version && launch.approved_version !== result.version) {
-    Object.assign(change, { status: "draft", approved_by: null, approved_at: null, approved_version: null });
+    Object.assign(change, { status: "draft", ...UNAPPROVED });
+  }
+  if (["published", "live"].includes(launch.status) && launch.approved_version && launch.approved_version !== launch.published_version && launch.approved_version !== result.version) {
+    Object.assign(change, UNAPPROVED);
   }
   if (Object.keys(change).length) await db.ga_launches.where({ id: launch.id }).update(change);
   return { ...result, problems, model };
@@ -1256,8 +1340,12 @@ async function pass(db, context, now = Date.now()) {
     if (context.stopped()) return { more: true };
     const key = `check:${launch.id}`;
     if ((context.waits.get(key) || 0) > now) continue;
-    if (!REVIEWED.includes(launch.status)) {
+    if (!CHECKED.includes(launch.status)) {
       await db.ga_launches.where({ id: launch.id }).update({ check_requested: false, check_result: `Not checked: the launch is ${launch.status}` });
+      continue;
+    }
+    if (has(launch, "resource_name")) {
+      await db.ga_launches.where({ id: launch.id }).update({ check_requested: false, check_result: "Not checked: part of it is made at Google already; what is left is checked by Google when it is published" });
       continue;
     }
     const account = has(launch, "account") ? await db.ga_accounts.where({ id: launch.account }).first() : null;
@@ -1274,6 +1362,8 @@ async function pass(db, context, now = Date.now()) {
       }
     }
   }
+  // Publishing what was approved, turning on, and launches past their end (GA11, `publish.js`).
+  if ((await require("./publish.js").passPublish(db, context, settings, reach, now)).more) return { more: true };
   return { more: false };
 }
 
@@ -1322,6 +1412,22 @@ async function start(ctx, extra) {
 }
 
 module.exports = {
+  REVIEWED,
+  CHECKED,
+  passing,
+  said,
+  json,
+  list,
+  money,
+  validDay,
+  allRows,
+  spentThisMonth,
+  mediaAtAccount,
+  videoAssetsOf,
+  sharedSetsOf,
+  exemptionOf,
+  adVersionOf,
+  campaignVersionOf,
   TYPES,
   GOALS,
   BIDDING,
@@ -1336,6 +1442,7 @@ module.exports = {
   widthOf,
   wordsOf,
   keywordOf,
+  keywordTextProblems,
   brandClashes,
   spendByMonth,
   landingOf,

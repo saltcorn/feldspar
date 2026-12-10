@@ -33,6 +33,11 @@
 //   its ad groups, ads, keywords and assets), checked by the module whenever they change (Google's
 //   limits, the client's spending limits, another client's brand terms) and with Google
 //   (`validateOnly`) when asked, Google's objections and policy findings written on the rows.
+// - `publish.js`, `running.js` and `actions.js` (GA11): a launch approved by a person (an admin or a
+//   spend approver), made at Google paused by the service `launches`, and turned on by a person;
+//   policy exemptions a person asks for; and changes to what runs (pause, resume, budget, end,
+//   targets, keywords), each logged and checked against the client's limits, as actions for people
+//   and triggers.
 
 "use strict";
 
@@ -47,6 +52,8 @@ module.exports = {
   // The Marketing module's tables (decision 7), read-only, admitted by the server only because
   // the saved settings name them.
   reads,
+  // Approving, turning on, policy exemptions, and changes to what runs (GA11).
+  actions: (configuration) => require("./actions.js").actionsFor(configuration),
   services: {
     health: {
       description:
@@ -75,7 +82,7 @@ module.exports = {
     },
     launches: {
       description:
-        "Checks each draft launch (a new Search campaign with its ad groups, responsive search ads, keywords, negatives and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows",
+        "Checks each draft launch (a new Search, Display, Performance Max or Demand Gen campaign with its ad groups or asset groups, ads, keywords, targeting and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows. Once a person approves a launch, it makes it at Google, paused, in parts, going on where it stopped after a failure without making anything twice; it turns a launch on when a person asks, checking the client's limits again, and marks a live launch past its last day ended",
       start: (ctx) => require("./launches.js").start(ctx),
     },
   },

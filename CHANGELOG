@@ -2,6 +2,65 @@
 
 Changes in reverse chronological order.
 
+## Google ads, approval, publishing and changes (TODO-google-ads GA11)
+
+On the `google-ads` branch only; no core change. A launch now goes to Google: a person approves it,
+the service `launches` makes it paused, and a person turns it on; what runs is changed with actions.
+
+- **Approving** (`publish.js`, the action `google_ads_approve`): an admin, or a user of a role the
+  setting *Roles that may approve spending* names (decision 6), as themselves; a trigger with no such
+  user is refused. The role is read from the user's `role` (the users table's column, which an
+  action's `user` has) or v1's `role_id`. The launch is reviewed again; an error or a brief not yet
+  published refuses it. `approved_version` is the fingerprint; any change afterwards takes the
+  approval back (a launch not made yet goes back to draft). A module cannot read the instance's
+  roles, so a setting's id that names no role lets nobody approve (GA1.2 said GA11.2 would check
+  them: not possible without a core change).
+- **Publishing** (by the service, following the approval): pictures first, then each custom
+  segment's custom audience, then one `googleAds:mutate` each for the campaign, each ad group or
+  asset group with all it holds, and each ad group's keywords with `partialFailure`, built from the
+  operations Check with Google sends (`launches.operationsOf`), with the temporary names of parts
+  made already replaced by their real ones (`publish.partsOf`). All paused. Each resource name is
+  written on its row (`resource_name`, new on the launch tables) as soon as Google answers; a part
+  whose answer never came is looked for at Google (the campaign by name with its negatives, an ad
+  group or asset group by name, a keyword by its words, an ad no row holds) before it is made again.
+  A refusal fails the launch with what was made kept, Google's objections on the rows and an alert;
+  approved again, it goes on from there. New ad groups, ads and keywords of a launch at Google are
+  approved and made the same way; a changed ad is a new ad, and the old one is paused (in a live
+  launch the new one runs in its place). Check with Google is refused once part of a launch is made.
+- **Policy exemptions** (`google_ads_request_exemption`): a person who may approve, with the reason
+  they type, for a row whose objection Google says may be exempted (the objection now keeps the
+  policy's `key`); written on the row (`exemption`), sent as a keyword's `exemptPolicyViolationKeys`
+  or an ad's `policyValidationParameter`, with the reason and the person in the change log.
+- **Turning on** (`google_ads_turn_on`, now or at a time): the client's limits and the last day
+  checked again, then the ads, ad groups and campaign enabled in one request (Performance Max: the
+  campaign). A live launch past its last day becomes `ended`.
+- **Changes to what runs** (`running.js`), by resource name, for people and triggers: pause,
+  resume, set budget, set end, set target (cost per conversion or return on ad spend, of the
+  campaign's bidding), add keyword, add negative (a search term too, to its ad group or campaign) and
+  remove keyword. What could spend more is checked against the client's limits first (the launches'
+  rules). Each is logged with before, after and who (the user, or `the trigger <name>`); the mirror's
+  row and the launch's rows follow, and the launch's version is the published one again.
+- **The change log** (GA11.1): an operation may have its own `object`, `before` and `after` in a
+  request (`each`), a request's rows share a `batch` (`lastRequest`), and `lastChange` finds the
+  newest change about an object. Its screens are GA16's.
+- New nullable columns, added by the bootstrap: `ga_launches` `approved_by_email`, `resource_name`,
+  `budget_resource`, `made`, `published_version`, `campaign_version`, `published_at`,
+  `publish_result`, `turn_on_at`, `turn_on_by`, `turn_on_by_email`, `turned_on_at`, `ended_at`;
+  `resource_name` on its groups, ads, keywords, assets and targets; `published_version`,
+  `replaced_resources` and `exemption` on ads, `exemption` on keywords, `audience_resource` on
+  targets.
+- Tests: `test/publish.test.mjs` (8): approval by an admin and a spend approver, refused to another
+  role and a trigger, taken back by a change; a launch published in full in three parts, all paused,
+  then turned on and ended; a publish whose keywords' answer never came, resumed without making
+  anything twice; a campaign made without an answer, found by name; a partly failed mutate, an
+  exemption, and the rest made after a second approval; a changed ad of a live launch; a budget over
+  the limit refused before Google is called, and the other changes logged; the searches' fields
+  against v26. The hand check sends publishing's campaign part alone and the whole launch with
+  partial failure, an exemption and the actions' updates, with `validateOnly`, and runs the searches.
+  **Passed 10 December 2026**: Google objected only to the business name link (the account is not
+  verified, as in GA8); the exemption keys, the updates of temporary names, `partialFailure` with
+  `validateOnly`, and the eight searches were taken. A full run costs 204 operations.
+
 ## Google ads, Performance Max and Demand Gen launches (TODO-google-ads GA10)
 
 On the `google-ads` branch only; no core change. The service `launches` now also checks Performance
