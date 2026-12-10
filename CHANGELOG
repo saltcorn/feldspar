@@ -2,6 +2,27 @@
 
 Changes in reverse chronological order.
 
+## React Native: build the apps on Expo EAS
+
+- With **Build on Expo EAS** switched on under Settings → Modules → React Native (an Expo access
+  token, optionally the account and the Apple team ID), every React Native application gets two
+  more builds: **Android app (EAS)** and **iOS app (EAS)**. They build the same apps in Expo's
+  cloud, so a Linux server builds an iOS app with no Mac. The result lands in the file store like
+  any target's (`android-output/app-eas-*`, `ios-output/app-eas.ipa`), with the build's progress
+  and its page on expo.dev in the log.
+- Android builds with the Android app's settings: debug or release, APK or AAB, and the app's own
+  keystore when it has one (otherwise EAS makes one and keeps it). iOS is signed by EAS with the
+  module's App Store Connect key.
+- The first build links the app to an EAS project in the account, made if needed, and keeps it in
+  `eas-project.json`. A build the server stopped waiting for (a restart, the two-hour limit) is
+  picked up by the next press instead of started again.
+- Projects created before this need two lines in `app.config.js` to read `eas-project.json`; the
+  first EAS build says which.
+- Code: `plugins/react-native/services/run.cjs` (what every build service shares: prepare, start,
+  poll, download) and `services/eas.cjs`, copied into each project's `src/feldspar/services/`;
+  the targets in `plugins/react-native/index.js`. Design §13.3, "External build services". Tests
+  in `crates/sc-module/tests/bundled_react_native.rs`.
+
 ## OAuth consent flow: `scope` is optional
 
 `oauth.begin` (a module action's consent flow and application code's) no longer requires

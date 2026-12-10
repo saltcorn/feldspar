@@ -521,7 +521,11 @@ async fn the_modules_toolchain_settings_are_the_apk_builds_environment() {
             "asc_issuer_id",
             "asc_key_id",
             "asc_key",
-            "ios_distribution_identity"
+            "ios_distribution_identity",
+            "use_eas",
+            "eas_token",
+            "eas_account",
+            "apple_team_id"
         ]
     );
 
@@ -650,7 +654,11 @@ async fn the_modules_toolchain_settings_are_the_apk_builds_environment() {
         .collect();
     assert_eq!(
         headed,
-        [("android_home", "Android"), ("use_pod_dir", "iOS")]
+        [
+            ("android_home", "Android"),
+            ("use_pod_dir", "iOS"),
+            ("use_eas", "Expo EAS")
+        ]
     );
     let pod = spec.iter().find(|f| f.name() == "pod_dir").unwrap();
     assert_eq!(
@@ -771,6 +779,8 @@ async fn the_scaffold_is_an_expo_project_whose_every_import_resolves() {
         "src/feldspar/ios/prebuild.cjs",
         "src/feldspar/ios/signing.cjs",
         "src/feldspar/ios/profile-generator.cjs",
+        "src/feldspar/services/run.cjs",
+        "src/feldspar/services/eas.cjs",
         "src/feldspar/README.md",
     ] {
         assert!(paths.contains(&expected), "missing {expected}: {paths:?}");
@@ -846,6 +856,15 @@ async fn the_scaffold_is_an_expo_project_whose_every_import_resolves() {
         "{ignored:?}"
     );
     assert!(!ignored.contains(&"ios"), "{ignored:?}");
+    // The keystore password an EAS build hands over is never committed.
+    assert!(ignored.contains(&"credentials.json"), "{ignored:?}");
+    // And app.config.js names the app's EAS project once a build linked it.
+    let config = file(&files, "app.config.js");
+    assert!(config.contains("\"eas-project.json\""), "{config}");
+    assert!(
+        config.contains("extra: { eas: { projectId: easProject.projectId } }"),
+        "{config}"
+    );
     assert!(file(&files, "index.ts").contains("registerRootComponent(Root)"));
     let app_config = file(&files, "app.config.js");
     assert!(
@@ -892,7 +911,7 @@ async fn the_scaffold_is_an_expo_project_whose_every_import_resolves() {
     assert_eq!(
         native,
         json!({ "appId": "com.feldspar.todo", "version": "1.0.0", "icon": null,
-                "buildType": "release", "signing": null,
+                "buildType": "release", "packageFormat": "apk", "signing": null,
                 "ios": { "profileSource": "own", "profile": null, "bundleId": "com.feldspar.todo",
                          "simulatorConfiguration": "release" } })
     );
@@ -1051,7 +1070,7 @@ async fn the_apk_settings_reach_native_json_on_every_build() {
     assert_eq!(
         native,
         json!({ "appId": "com.example.todo", "version": "2.3.4",
-                "icon": "assets/icon.png", "buildType": "debug", "signing": null,
+                "icon": "assets/icon.png", "buildType": "debug", "packageFormat": "apk", "signing": null,
                 "ios": { "profileSource": "own", "profile": null, "bundleId": "com.example.todo",
                          "simulatorConfiguration": "release" } })
     );
@@ -1724,6 +1743,8 @@ async fn a_rebuild_rewrites_the_generated_directory_and_nothing_else() {
             "src/feldspar/ios/prebuild.cjs",
             "src/feldspar/ios/signing.cjs",
             "src/feldspar/ios/profile-generator.cjs",
+            "src/feldspar/services/run.cjs",
+            "src/feldspar/services/eas.cjs",
             "src/feldspar/README.md"
         ],
         "a build must not rewrite a screen the developer owns"
@@ -1944,4 +1965,428 @@ async fn an_app_with_a_synced_table_keeps_it_on_the_device() {
     assert!(!online.iter().any(|f| f.path.contains("storage")));
     assert!(!file(&online, "src/feldspar/hooks.ts").contains("offline"));
     assert!(!file(&online, "src/screens/Tasks.tsx").contains("isTemporary"));
+}
+
+/// Expo EAS switched on in the module's settings adds two targets that build
+/// in Expo's cloud through `services/run.cjs`: Android with the Android app's
+/// own settings, and iOS, which needs no Mac. Off, they are not there.
+#[tokio::test]
+async fn expo_eas_adds_targets_that_build_in_the_cloud() {
+    skip_without!(have_npm(), "npm is not on the PATH");
+    let (configured, manifest) = frameworks_configured(
+        "bundled-rn-eas",
+        json!({
+            "use_asc": true,
+            "asc_issuer_id": "69a6de70-0000-47e3-e053-5b8c7c11a4d1",
+            "asc_key_id": "2X9R4HXF34",
+            "asc_key": "-----BEGIN PRIVATE KEY-----\nMIGT\n-----END PRIVATE KEY-----",
+            "use_eas": true,
+            "eas_token": "expo-token",
+            "eas_account": "acme",
+            "apple_team_id": "A1B2C3D4E5"
+        }),
+    )
+    .await;
+    let token = manifest
+        .config_fields
+        .iter()
+        .find(|f| f["name"] == "eas_token")
+        .unwrap();
+    assert_eq!(token["input_type"], "password");
+
+    let config: Attrs = [
+        ("store".to_owned(), json!("apps")),
+        ("project".to_owned(), json!("todo")),
+        ("build_type".to_owned(), json!("release")),
+        ("package_format".to_owned(), json!("aab")),
+        ("keystore_password".to_owned(), json!("s3cret")),
+    ]
+    .into_iter()
+    .collect();
+    let framework = &configured.frameworks()[0];
+    let android = framework.target_spec("android_eas", &config).unwrap();
+    assert_eq!(android.label, "Android app (EAS)");
+    assert_eq!(android.command, "node");
+    assert_eq!(
+        android.args,
+        [
+            "src/feldspar/services/run.cjs",
+            "eas",
+            "android",
+            "android-output/app-eas-release.aab"
+        ]
+    );
+    // Where the runner downloads to, as the store sees it.
+    assert_eq!(android.artifact, "todo/android-output/app-eas-release.aab");
+    let env = |spec: &sc_app::TargetSpec, name: &str| spec.env.get(name).cloned();
+    assert_eq!(env(&android, "EXPO_TOKEN").as_deref(), Some("expo-token"));
+    assert_eq!(
+        env(&android, "FELDSPAR_EAS_ACCOUNT").as_deref(),
+        Some("acme")
+    );
+    assert_eq!(
+        env(&android, "FELDSPAR_KEYSTORE_PASSWORD").as_deref(),
+        Some("s3cret")
+    );
+    assert!(
+        env(&android, "FELDSPAR_ASC_KEY").is_none(),
+        "{:?}",
+        android.env
+    );
+
+    let ios = framework.target_spec("ios_eas", &config).unwrap();
+    assert_eq!(ios.args[1..], ["eas", "ios", "ios-output/app-eas.ipa"]);
+    assert_eq!(ios.artifact, "todo/ios-output/app-eas.ipa");
+    assert_eq!(
+        env(&ios, "FELDSPAR_APPLE_TEAM_ID").as_deref(),
+        Some("A1B2C3D4E5")
+    );
+    assert_eq!(
+        env(&ios, "FELDSPAR_ASC_KEY_ID").as_deref(),
+        Some("2X9R4HXF34")
+    );
+    assert!(env(&ios, "FELDSPAR_ASC_KEY").is_some());
+    // Neither needs a toolchain here, only the token; a Linux server builds both.
+    for spec in [&android, &ios] {
+        let required: Vec<String> = spec
+            .requires
+            .iter()
+            .map(|r| match &r.kind {
+                sc_app::TargetRequirementKind::Env { name, directory } => {
+                    assert!(!directory);
+                    name.clone()
+                }
+                other => panic!("an EAS build needs only its token: {other:?}"),
+            })
+            .collect();
+        assert_eq!(required, ["EXPO_TOKEN"]);
+    }
+
+    // Off: no EAS targets.
+    let off = frameworks("bundled-rn-eas-off").await;
+    for target in ["android_eas", "ios_eas"] {
+        assert!(off.frameworks()[0].target_spec(target, &config).is_err());
+    }
+}
+
+/// The build services' runner and the EAS service, under Node, with the CLI,
+/// Expo's API and the download faked: the first build links the app to an EAS
+/// project, writes `eas.json`, hands EAS the app's own keystore only while it
+/// starts, waits and downloads; a build the server stopped waiting for is
+/// picked up; a failure says why; iOS gets the App Store Connect key as a file
+/// that is gone afterwards.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_eas_build_is_started_waited_for_and_downloaded() {
+    skip_without!(have_npm(), "npm is not on the PATH");
+    let files = frameworks("bundled-rn-eas-node")
+        .await
+        .framework_files(
+            FRAMEWORK,
+            FilePhase::Runtime,
+            context(true, vec![tasks_table()]),
+        )
+        .await
+        .expect("the runtime runs");
+    let dir = temp_root("bundled-rn-eas-node");
+    let feldspar = dir.join("src/feldspar");
+    for name in ["services/run.cjs", "services/eas.cjs"] {
+        let contents = file(&files, &format!("src/feldspar/{name}"));
+        assert!(contents.starts_with("// Code generated by Saltcorn. DO NOT EDIT."));
+        let path = feldspar.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+    let script = r#"
+const fs = require("fs");
+const path = require("path");
+const { runBuild } = require("./src/feldspar/services/run.cjs");
+const { createEas } = require("./src/feldspar/services/eas.cjs");
+const dir = process.cwd();
+const at = (name) => path.join(dir, name);
+const read = (name) => fs.readFileSync(at(name), "utf8");
+const json = (name) => JSON.parse(read(name));
+const exists = (name) => fs.existsSync(at(name));
+const nativeFile = "src/feldspar/native.json";
+const native = {
+  appId: "com.example.todo", version: "1.0.0", buildType: "release", packageFormat: "aab",
+  signing: { keystore: "../keys/release.p12", alias: "upload" },
+  ios: { profileSource: "own", profile: null, bundleId: "com.example.todo" },
+};
+fs.mkdirSync(at("src/feldspar"), { recursive: true });
+fs.writeFileSync(at(nativeFile), JSON.stringify(native));
+fs.writeFileSync(at("app.config.js"), '// reads eas-project.json\nmodule.exports = () => ({ slug: "todo" });\n');
+fs.writeFileSync(at("eas.json"), JSON.stringify({ build: { preview: { distribution: "internal" } } }));
+
+// A fake EAS: what it was asked, what the project held when the build
+// started, and a build that queues, runs and ends as `outcome` says.
+function fake(outcome) {
+  const calls = [];
+  const seen = {};
+  let polls = 0;
+  const eas = createEas({
+    graphql: async (query, variables) => {
+      calls.push(query.includes("meActor") ? "accounts" : query.includes("byFullName")
+        ? "find " + variables.fullName : "create " + JSON.stringify(variables.appInput));
+      if (query.includes("meActor"))
+        return { meActor: { accounts: [{ id: "A1", name: "me" }, { id: "A2", name: "acme" }] } };
+      if (query.includes("byFullName")) {
+        const e = new Error("Expo: not found");
+        e.code = "EXPERIENCE_NOT_FOUND";
+        throw e;
+      }
+      return { app: { createApp: { id: "P1" } } };
+    },
+    cli: async (args, { env }) => {
+      calls.push("eas " + args.join(" "));
+      if (args[0] === "build") {
+        seen.env = Object.keys(env).filter((k) => /^(EXPO|EAS|FELDSPAR)_/.test(k)).sort();
+        seen.signing = json(nativeFile).signing;
+        seen.credentials = exists("credentials.json") ? json("credentials.json") : null;
+        seen.key = env.EXPO_ASC_API_KEY_PATH ? fs.readFileSync(env.EXPO_ASC_API_KEY_PATH, "utf8") : null;
+        seen.keyFile = env.EXPO_ASC_API_KEY_PATH || null;
+        seen.team = env.EXPO_APPLE_TEAM_ID || null;
+        return JSON.stringify([{ id: "B1", status: "NEW" }]);
+      }
+      polls += 1;
+      if (polls === 1) return JSON.stringify({ id: "B1", status: "IN_QUEUE" });
+      if (polls === 2) return JSON.stringify({ id: "B1", status: "IN_PROGRESS" });
+      return JSON.stringify(outcome);
+    },
+    download: async (url, file) => fs.writeFileSync(file, "from " + url),
+  });
+  return { eas, calls, seen };
+}
+const build = (platform, artifact, env, logs) => ({
+  projectDir: dir, platform, artifact, native, log: (line) => logs.push(line),
+  env: { EXPO_TOKEN: "expo-token", FELDSPAR_EAS_ACCOUNT: "acme", ...env },
+});
+const fails = async (f) => { try { await f(); return null; } catch (e) { return e.message; } };
+const finished = { id: "B1", status: "FINISHED", artifacts: { applicationArchiveUrl: "https://expo.dev/a/app.aab" } };
+
+(async () => {
+  // 1. The first build of the Android app.
+  const first = fake(finished);
+  const firstLogs = [];
+  await runBuild(first.eas, "eas", build("android", "android-output/app-eas-release.aab",
+    { FELDSPAR_KEYSTORE_PASSWORD: "s3cret" }, firstLogs), { pollMs: 0 });
+  const afterFirst = {
+    calls: first.calls, seen: first.seen, logs: firstLogs,
+    project: json("eas-project.json"), easJson: json("eas.json"),
+    signing: json(nativeFile).signing, credentials: exists("credentials.json"),
+    artifact: read("android-output/app-eas-release.aab"),
+    pending: exists("build-logs/eas-android.pending.json"),
+  };
+
+  // 2. The server stopped waiting: the next build picks it up, and a pending
+  //    build of other settings is not mistaken for it.
+  fs.mkdirSync(at("build-logs"), { recursive: true });
+  fs.writeFileSync(at("build-logs/eas-android.pending.json"),
+    JSON.stringify({ id: "B0", url: null, artifact: "android-output/app-eas-release.aab", started: "earlier" }));
+  const resumed = fake(finished);
+  const resumedLogs = [];
+  await runBuild(resumed.eas, "eas", build("android", "android-output/app-eas-release.aab",
+    { FELDSPAR_KEYSTORE_PASSWORD: "s3cret" }, resumedLogs), { pollMs: 0 });
+  fs.writeFileSync(at("build-logs/eas-android.pending.json"),
+    JSON.stringify({ id: "B0", artifact: "android-output/app-eas-debug.apk", started: "earlier" }));
+  const stale = fake(finished);
+  const staleLogs = [];
+  await runBuild(stale.eas, "eas", build("android", "android-output/app-eas-release.aab",
+    { FELDSPAR_KEYSTORE_PASSWORD: "s3cret" }, staleLogs), { pollMs: 0 });
+
+  // 3. A build that fails says why, and is not picked up again.
+  const failed = fake({ id: "B1", status: "ERRORED", error: { message: "Gradle build failed" } });
+  const failure = await fails(() => runBuild(failed.eas, "eas",
+    build("android", "android-output/app-eas-release.aab", { FELDSPAR_KEYSTORE_PASSWORD: "s3cret" }, []),
+    { pollMs: 0 }));
+
+  // 4. iOS with the App Store Connect key, pasted onto one line.
+  const ios = fake({ id: "B1", status: "FINISHED", artifacts: { applicationArchiveUrl: "https://expo.dev/a/app.ipa" } });
+  const ascEnv = { FELDSPAR_ASC_KEY: "-----BEGIN PRIVATE KEY----- QUJD REVG -----END PRIVATE KEY-----",
+                   FELDSPAR_ASC_KEY_ID: "2X9R4HXF34", FELDSPAR_ASC_ISSUER_ID: "issuer-1",
+                   FELDSPAR_APPLE_TEAM_ID: "A1B2C3D4E5" };
+  await runBuild(ios.eas, "eas", build("ios", "ios-output/app-eas.ipa", ascEnv, []), { pollMs: 0 });
+  const easJsonIos = json("eas.json");
+
+  // 5. Refusals before anything is written.
+  const nothing = fake(finished);
+  const noTeam = await fails(() => runBuild(nothing.eas, "eas",
+    build("ios", "ios-output/app-eas.ipa", { ...ascEnv, FELDSPAR_APPLE_TEAM_ID: "" }, []), { pollMs: 0 }));
+  const noPassword = await fails(() => runBuild(nothing.eas, "eas",
+    build("android", "android-output/app-eas-release.aab", {}, []), { pollMs: 0 }));
+  const noToken = await fails(() => runBuild(nothing.eas, "eas",
+    { ...build("ios", "ios-output/app-eas.ipa", {}, []), env: {} }, { pollMs: 0 }));
+  fs.writeFileSync(at("app.config.js"), 'module.exports = () => ({ slug: "todo" });\n');
+  const oldConfig = await fails(() => runBuild(nothing.eas, "eas",
+    build("ios", "ios-output/app-eas.ipa", ascEnv, []), { pollMs: 0 }));
+  fs.rmSync(at("app.config.js"));
+  const noConfig = await fails(() => runBuild(nothing.eas, "eas",
+    build("ios", "ios-output/app-eas.ipa", ascEnv, []), { pollMs: 0 }));
+
+  console.log(JSON.stringify({
+    first: afterFirst,
+    resumed: { calls: resumed.calls, logs: resumedLogs },
+    stale: { calls: stale.calls, logs: staleLogs },
+    failure, failedPending: exists("build-logs/eas-android.pending.json"),
+    ios: { seen: ios.seen, keyFileGone: !fs.existsSync(ios.seen.keyFile), profile: easJsonIos.build.feldspar,
+           artifact: read("ios-output/app-eas.ipa") },
+    refusals: { noTeam, noPassword, noToken, oldConfig, noConfig, calls: nothing.calls },
+  }));
+})().catch((e) => { console.error(e.stack); process.exit(1); });
+"#;
+    let out = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .current_dir(&dir)
+        .output()
+        .expect("node runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let got: Json = serde_json::from_str(stdout.lines().last().unwrap_or("")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+
+    // 1. Linked to a new EAS project in the named account, then built, waited
+    //    for and downloaded.
+    let first = &got["first"];
+    assert_eq!(
+        first["calls"],
+        json!([
+            "accounts",
+            "find @acme/todo",
+            "create {\"accountId\":\"A2\",\"projectName\":\"todo\"}",
+            "eas build --platform android --profile feldspar --non-interactive --no-wait --json",
+            "eas build:view B1 --json",
+            "eas build:view B1 --json",
+            "eas build:view B1 --json"
+        ])
+    );
+    assert_eq!(
+        first["project"],
+        json!({ "projectId": "P1", "owner": "acme", "slug": "todo" })
+    );
+    // The `feldspar` profile beside the project's own, versions from the app.
+    assert_eq!(
+        first["easJson"],
+        json!({
+            "build": {
+                "preview": { "distribution": "internal" },
+                "feldspar": { "android": { "buildType": "app-bundle", "credentialsSource": "local" } }
+            },
+            "cli": { "appVersionSource": "local" }
+        })
+    );
+    // While it started: the app's own keystore for EAS, and no local signing
+    // in native.json; the CLI saw the token and no setting of ours.
+    assert_eq!(
+        first["seen"]["credentials"],
+        json!({ "android": { "keystore": { "keystorePath": "../keys/release.p12",
+            "keystorePassword": "s3cret", "keyAlias": "upload", "keyPassword": "s3cret" } } })
+    );
+    assert_eq!(first["seen"]["signing"], Json::Null);
+    assert_eq!(first["seen"]["env"], json!(["EAS_NO_VCS", "EXPO_TOKEN"]));
+    // Afterwards: both put back, the app downloaded, nothing pending.
+    assert_eq!(first["credentials"], json!(false));
+    assert_eq!(
+        first["signing"],
+        json!({ "keystore": "../keys/release.p12", "alias": "upload" })
+    );
+    assert_eq!(first["artifact"], "from https://expo.dev/a/app.aab");
+    assert_eq!(first["pending"], json!(false));
+    let logs = first["logs"].to_string();
+    for line in [
+        "Created the EAS project @acme/todo.",
+        "Started the Expo EAS build B1.",
+        "https://expo.dev/accounts/acme/projects/todo/builds/B1",
+        "Expo EAS: waiting in the queue.",
+        "Expo EAS: building.",
+        "Downloaded the app to android-output/app-eas-release.aab.",
+    ] {
+        assert!(logs.contains(line), "{line}: {logs}");
+    }
+
+    // 2. Picked up without starting another; a pending build of other settings
+    //    is left, and a new one started. The project is linked once.
+    assert_eq!(
+        got["resumed"]["calls"],
+        json!([
+            "eas build:view B0 --json",
+            "eas build:view B0 --json",
+            "eas build:view B0 --json"
+        ])
+    );
+    assert!(
+        got["resumed"]["logs"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("Picking up the Expo EAS build B0")
+    );
+    assert_eq!(
+        got["stale"]["calls"][0],
+        "eas build --platform android --profile feldspar --non-interactive --no-wait --json"
+    );
+    assert!(
+        got["stale"]["logs"][0]
+            .as_str()
+            .unwrap()
+            .contains("it was for android-output/app-eas-debug.apk")
+    );
+
+    // 3. The reason, and its log's address.
+    let failure = got["failure"].as_str().unwrap();
+    assert!(
+        failure.contains("The Expo EAS build failed: Gradle build failed."),
+        "{failure}"
+    );
+    assert!(
+        failure.contains("https://expo.dev/accounts/acme/projects/todo/builds/B1"),
+        "{failure}"
+    );
+    assert_eq!(got["failedPending"], json!(false));
+
+    // 4. The key as a PEM file only while the build starts, with its team.
+    let ios = &got["ios"];
+    assert_eq!(
+        ios["seen"]["key"],
+        "-----BEGIN PRIVATE KEY-----\nQUJDREVG\n-----END PRIVATE KEY-----\n"
+    );
+    assert_eq!(ios["seen"]["team"], "A1B2C3D4E5");
+    assert_eq!(ios["keyFileGone"], json!(true));
+    assert_eq!(
+        ios["profile"],
+        json!({ "ios": { "credentialsSource": "remote" } })
+    );
+    assert_eq!(ios["artifact"], "from https://expo.dev/a/app.ipa");
+
+    // 5. Each refusal says what to set, and asks EAS nothing.
+    let refusals = &got["refusals"];
+    assert!(refusals["noTeam"].as_str().unwrap().contains("team ID"));
+    assert!(
+        refusals["noPassword"]
+            .as_str()
+            .unwrap()
+            .contains("password")
+    );
+    assert!(
+        refusals["noToken"]
+            .as_str()
+            .unwrap()
+            .contains("Expo access token")
+    );
+    let old = refusals["oldConfig"].as_str().unwrap();
+    assert!(
+        old.contains("app.config.js does not read eas-project.json"),
+        "{old}"
+    );
+    assert!(
+        old.contains("extra: { eas: { projectId: easProject.projectId } }"),
+        "{old}"
+    );
+    // A project of another framework (a Vite one) has no app.config.js at all.
+    let none = refusals["noConfig"].as_str().unwrap();
+    assert!(none.contains("not an Expo project"), "{none}");
+    assert_eq!(refusals["calls"], json!([]));
 }

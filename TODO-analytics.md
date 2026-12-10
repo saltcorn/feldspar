@@ -843,6 +843,13 @@ Outside the analytics milestones. See CHANGELOG for what each item covers.
       the framework does not have yet), and ad hoc profiles with device registration.
 - [x] RN.21 A loopback-only server with no `base_domain` serves its applications under
       `localhost`, so a fresh development setup serves apps and a native app's URL is real.
+- [x] RN.22 Build the native apps on an external build service, behind one interface in the
+      module (`services/run.cjs`: prepare, start, poll, download), each service its own file.
+      Expo EAS first: "Android app (EAS)" and "iOS app (EAS)" targets, shown once EAS is on in
+      the module's settings; iOS without a Mac. A build the server stopped waiting for (a
+      restart, the target timeout) is picked up by the next press.
+- [ ] RN.23 Codemagic as a second build service (a git file store with a remote it can reach,
+      pushed before each build).
 
 # Not in a milestone yet
 

@@ -20,6 +20,12 @@
 // server (Settings → Modules → React Native). Both are
 // `src/feldspar/ios/build.cjs`, generated with the runtime.
 //
+// **External build services** build the same apps in the cloud instead, so iOS
+// needs no Mac: with Expo EAS on in the module's settings, "Android app (EAS)"
+// and "iOS app (EAS)" run `src/feldspar/services/run.cjs`, which starts the
+// build on the service, waits for it and downloads the app. Each service is one
+// file beside it with the same four functions (`services/eas.cjs`).
+//
 // What it is *not*
 // ----------------
 // A second serving implementation, or a second client generator. As for Vue:
@@ -96,6 +102,12 @@ const config_fields = [
   {
     name: "mobile_url",
     label: "Server URL for the mobile app (blank: the application's URL)",
+    sublabel:
+      "Needed when a phone cannot reach the application's URL, e.g. while it is localhost. " +
+      "Android emulator: http://<subdomain>.10.0.2.2.nip.io:3032. " +
+      "Phone on your Wi-Fi: http://<subdomain>.<your computer's LAN IP>.nip.io:3032. " +
+      "List that domain (10.0.2.2.nip.io, or <LAN IP>.nip.io) in the server's extra_base_domains, " +
+      "then build the app again: the URL is built into it.",
     type: "String",
     default: "",
   },
@@ -282,6 +294,50 @@ const configuration_workflow = () => ({
               "builds the apps.",
             showIf: { use_asc: true },
           },
+          // An external build service (services/run.cjs): the apps built in
+          // the cloud rather than here, so iOS needs no Mac.
+          { input_type: "section_header", label: "Expo EAS" },
+          {
+            name: "use_eas",
+            label: "Build on Expo EAS",
+            type: "Bool",
+            sublabel:
+              "Adds an Android app (EAS) and an iOS app (EAS) build to every React Native " +
+              "application, built in Expo's cloud with the same settings. Needs an Expo account.",
+          },
+          {
+            name: "eas_token",
+            label: "Expo access token",
+            type: "String",
+            input_type: "password",
+            sublabel:
+              "Made on expo.dev under Account settings → Access tokens; a robot token of one " +
+              "account works too.",
+            showIf: { use_eas: true },
+          },
+          {
+            name: "eas_account",
+            label: "Expo account (blank: the token's own)",
+            type: "String",
+            sublabel:
+              "The account each application's EAS project is made in, by name. Needed when the " +
+              "token has access to several.",
+            showIf: { use_eas: true },
+          },
+          {
+            name: "apple_team_id",
+            label: "Apple team ID (iOS)",
+            type: "String",
+            sublabel:
+              "Ten letters and digits, in Apple's developer portal under Membership. EAS makes the " +
+              "iOS certificate and profile itself with the App Store Connect API key above; " +
+              "without the key, it uses what was set up on expo.dev.",
+            attributes: {
+              regexp: "\\s*([A-Z0-9]{10})?\\s*",
+              re_invalid_error: "A team ID is ten capital letters and digits, like A1B2C3D4E5.",
+            },
+            showIf: { use_eas: true },
+          },
         ],
       },
     },
@@ -436,7 +492,11 @@ const IOS_REQUIRES = [
  *
  * iOS is two targets rather than one with a build type, because what they
  * leave differs in kind: a simulator build is an unsigned `.app` directory,
- * zipped, and a device build a signed `.ipa`. */
+ * zipped, and a device build a signed `.ipa`.
+ *
+ * With Expo EAS switched on, two more build the same apps in Expo's cloud
+ * (`services/run.cjs`): "Android app (EAS)" with the Android app's settings,
+ * and "iOS app (EAS)", which needs no Mac. They have no settings of their own. */
 function targets({
   android_home = "",
   java_home = "",
@@ -447,9 +507,50 @@ function targets({
   asc_key_id = "",
   asc_key = "",
   ios_distribution_identity = "",
+  use_eas,
+  eas_token = "",
+  eas_account = "",
+  apple_team_id = "",
 }) {
   const on = (checkbox) => checkbox === true || checkbox === "true";
   const useAsc = on(use_asc);
+  // The EAS targets (services/run.cjs), with the module's Expo settings.
+  const easEnv = { EXPO_TOKEN: eas_token, FELDSPAR_EAS_ACCOUNT: eas_account };
+  const EAS_REQUIRES = [
+    { env: "EXPO_TOKEN", hint: "Set the Expo access token under Settings → Modules → React Native." },
+  ];
+  const easTargets = on(use_eas)
+    ? {
+        android_eas: {
+          label: "Android app (EAS)",
+          // The Android app's settings: build type, package and keystore.
+          command:
+            "node src/feldspar/services/run.cjs eas android " +
+            "android-output/app-eas-{{ build_type }}.{{ package_format }}",
+          artifact:
+            "{{ project }}/android-output/app-eas-{{ build_type }}.{{ package_format }}",
+          env: { ...easEnv, FELDSPAR_KEYSTORE_PASSWORD: "{{ keystore_password }}" },
+          requires: EAS_REQUIRES,
+        },
+        ios_eas: {
+          label: "iOS app (EAS)",
+          command: "node src/feldspar/services/run.cjs eas ios ios-output/app-eas.ipa",
+          artifact: "{{ project }}/ios-output/app-eas.ipa",
+          env: {
+            ...easEnv,
+            FELDSPAR_APPLE_TEAM_ID: apple_team_id,
+            ...(useAsc
+              ? {
+                  FELDSPAR_ASC_ISSUER_ID: asc_issuer_id,
+                  FELDSPAR_ASC_KEY_ID: asc_key_id,
+                  FELDSPAR_ASC_KEY: asc_key,
+                }
+              : {}),
+          },
+          requires: EAS_REQUIRES,
+        },
+      }
+    : {};
   const podDir = on(use_pod_dir) ? { FELDSPAR_POD_DIR: pod_dir } : {};
   // The App Store Connect API key, for the build and the operation alike.
   const ascEnv = useAsc
@@ -541,6 +642,7 @@ function targets({
       env: podDir,
       requires: IOS_REQUIRES,
     },
+    ...easTargets,
   };
 }
 
@@ -964,6 +1066,8 @@ ${
 | \`ios/prebuild.cjs\` | \`app.config.js\`'s iOS checks and signing |
 | \`ios/signing.cjs\` | reading the provisioning profile, shared by the two above |
 | \`ios/profile-generator.cjs\` | generating a provisioning profile through the App Store Connect API |
+| \`services/run.cjs\` | the builds on an external build service ("Android app (EAS)", "iOS app (EAS)"): start, wait, download |
+| \`services/eas.cjs\` | Expo EAS for \`run.cjs\`: links the app to its EAS project (\`eas-project.json\`) and writes the \`feldspar\` profile in \`eas.json\` |
 | \`schema.sql\` | a description of this application's tables, for writing SQL against |
 | \`SKILL.md\` | the half of the application that is *not* in this repository |
 
@@ -1157,6 +1261,7 @@ function nativeJson(ctx) {
       version: text("app_version") || DEFAULT_VERSION,
       icon: icon ? projectRelative(ctx, icon) ?? icon : null,
       buildType,
+      packageFormat: text("package_format") || "apk",
       signing,
       // A device build reads its bundle ID out of the profile; `bundleId` is
       // the App ID as iOS spells it, for a profile that has none (a wildcard),
@@ -1218,6 +1323,11 @@ const versionCode = version
   ? Number(version[1]) * 1000000 + Number(version[2]) * 1000 + Number(version[3])
   : undefined;
 const iconExists = Boolean(native.icon) && fs.existsSync(path.join(__dirname, native.icon));
+
+// The Expo (EAS) project the app is built in, once an EAS build linked it
+// (${ctx.runtime}/services/eas.cjs).
+const easProjectFile = path.join(__dirname, "eas-project.json");
+const easProject = fs.existsSync(easProjectFile) ? JSON.parse(fs.readFileSync(easProjectFile, "utf8")) : null;
 
 /** The Android settings, checked when \`expo prebuild\` writes the Android
  * project, so a bad one fails the APK build with a sentence rather than
@@ -1323,6 +1433,7 @@ module.exports = () =>
     withAndroidBuild({
       name: ${JSON.stringify(ctx.app.name)},
       slug: ${JSON.stringify(ctx.name)},
+      ...(easProject ? { owner: easProject.owner, extra: { eas: { projectId: easProject.projectId } } } : {}),
       version: native.version,
       orientation: "portrait",
       userInterfaceStyle: "light",
@@ -1365,6 +1476,15 @@ const IOS_FILES = [
   text: ownFileText(name),
 }));
 
+/** The build services (`services/run.cjs` and one file per service), copied
+ * into the runtime directory as the iOS files are. A target's command runs
+ * `run.cjs`, which starts the build on the service, waits for it and downloads
+ * the app. */
+const SERVICE_FILES = ["services/run.cjs", "services/eas.cjs"].map((name) => ({
+  name,
+  text: ownFileText(name),
+}));
+
 /** Expo's base settings (it knows what Metro and React Native expect), with the
  * strictness every generated project here has. `tsc --noEmit` runs before the
  * web export on purpose: the client is regenerated from the app's endpoints on
@@ -1386,7 +1506,9 @@ const TSCONFIG = `{
  * `expo prebuild` writes (anchored, so the runtime's own `ios/` stays in git), and are rewritten from `app.config.js` on every target
  * build; `android-output/` and `ios-output/` are where each build leaves its
  * APK or AAB, and its IPA or zipped simulator app;
- * `build-logs/` is where the server writes each target build's log. The last lines are the session files `feldspar auth token` writes. */
+ * `build-logs/` is where the server writes each target build's log, and
+ * `credentials.json` holds the keystore password while an EAS build starts.
+ * The last lines are the session files `feldspar auth token` writes. */
 const GITIGNORE = `node_modules
 dist
 .expo
@@ -1395,6 +1517,7 @@ dist
 android-output
 ios-output
 build-logs
+credentials.json
 *.local
 .feldspar-session
 .feldspar-session.json
@@ -1980,6 +2103,12 @@ ${ctx.app.url} and built into native apps with the admin UI's build buttons:
   (\`npm run build:ios:device\`), and **Build iOS simulator app**: an unsigned,
   zipped \`.app\` (\`npm run build:ios:simulator\`), both left in \`ios-output/\`.
   They need a Mac with Xcode and CocoaPods.
+- **Build Android app (EAS)** and **Build iOS app (EAS)**, when Expo EAS is on
+  in Saltcorn: the same apps built in Expo's cloud
+  (\`${ctx.runtime}/services/run.cjs\`), left in \`android-output/app-eas-*\` and
+  \`ios-output/app-eas.ipa\`. The first one links the app to an EAS project
+  (\`eas-project.json\`, which \`app.config.js\` reads); they build with the
+  \`feldspar\` profile in \`eas.json\`, which every build rewrites.
 
 The App ID, version and icon are the application's own settings in Saltcorn,
 shared by both platforms (iOS spells an \`_\` in the ID as \`-\`). The Android
@@ -2086,7 +2215,7 @@ function runtime(ctx) {
       : []),
     { path: at(ctx.runtime, "config.ts"), contents: configTs(ctx) },
     { path: at(ctx.runtime, "native.json"), contents: nativeJson(ctx) },
-    ...IOS_FILES.map(({ name, text }) => ({
+    ...IOS_FILES.concat(SERVICE_FILES).map(({ name, text }) => ({
       path: at(ctx.runtime, name),
       contents: GENERATED + text,
     })),

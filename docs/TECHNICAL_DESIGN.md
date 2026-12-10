@@ -8355,6 +8355,34 @@ on a named build host, or nowhere. The distribution certificate's private key st
 Mac's keychain, as it does for a local build. The profile travels in the archive, and the App
 Store Connect key in the job's environment, only to an agent that holds a valid token.
 
+**External build services: a target built in someone else's cloud (TODO-analytics RN.22).**
+Where a build host is a machine of the admin's, a build service is a hosted one: Expo EAS first,
+Codemagic later. It needs nothing from the core. A service build is an ordinary target whose
+command runs `src/feldspar/services/run.cjs <service> <platform> <artifact>`, so the log, the
+artifact, readiness and the Tools row work as for any other. The module offers the targets
+("Android app (EAS)", "iOS app (EAS)") only once the service is switched on in its settings, and
+their only requirement is the service's token, so a Linux server builds an iOS app.
+
+`run.cjs` holds what every service shares, and each service is one file beside it with four
+functions: `prepare` writes what the service needs into the project and returns an undo for
+what was needed only to start, `start` returns the build's ID, `poll` its state (queued,
+running, succeeded, failed, canceled) and the artifact's URL, and `download` fetches it. The
+cloud build outlives the process: its ID stays in `build-logs/<service>-<platform>.pending.json`
+until it ends, so when the server stops waiting (a restart, the two-hour target timeout) the
+next press picks it up instead of starting another. A pending build made with other settings
+(another artifact path) is not picked up.
+
+EAS runs `eas-cli` through `npx` with `EXPO_TOKEN`, uploading the project without git
+(`EAS_NO_VCS`, so `.gitignore` decides what goes). An app's EAS project is found by
+`@account/slug`, or made, through Expo's GraphQL API on the first build, and kept in
+`eas-project.json`, which `app.config.js` reads: a dynamic config is one the CLI cannot write the
+project ID into. The `feldspar` profile in `eas.json` follows the Android app's settings (APK or
+AAB, debug or release). The Android app's own keystore reaches EAS through a `credentials.json`
+written only while the build starts; without one, EAS makes a keystore and keeps it. For iOS,
+EAS makes the certificate and profile itself with the module's App Store Connect key, written to
+a temporary file, and the Apple team ID. `native.json` loses its local signing while the build
+starts, because the cloud has no keystore password to give `app.config.js`.
+
 **A target's own settings are application settings, shown under the target.** A target may
 declare `options`, fields in the same vocabulary as `config_fields`. They configure that target
 for one application (an APK's build type and signing, an iOS app's provisioning profile), so they are not the
