@@ -1,10 +1,10 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA9 done, their hand checks passed. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA10 done, their hand checks passed. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
-connections and accounts, the mirror, results by day, the media library, tracking, and Search
-and Display launches checked with Google. GA10 next.**
+connections and accounts, the mirror, results by day, the media library, tracking, and Search,
+Display, Performance Max and Demand Gen launches checked with Google. GA11 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -1002,14 +1002,102 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA10 — Launches: Performance Max and Demand Gen
 
-- [ ] GA10.1 Performance Max without a product feed: asset groups with headlines, long headlines,
+- [x] GA10.1 Performance Max without a product feed: asset groups with headlines, long headlines,
   descriptions, pictures, logos and YouTube videos, the final URL, and audience signals; the counts
   each needs checked (*unchecked*). Final URL expansion off by default, so every ad goes to the
   brief's page, and said so on the launch.
-- [ ] GA10.2 Demand Gen: picture and video ads for YouTube, Discover and Gmail, from the same media
+  *Done* (`pmax.js`). **Checked 10 December 2026** (the API guide's Performance Max asset
+  requirements and "Create a Performance Max campaign", v26 discovery revision 20261208):
+  - 3 to 15 headlines (30), 1 to 5 long headlines (90), 2 to 5 descriptions (90), the business name
+    (25), 1 to 5 square logos, 1 to 20 landscape and 1 to 20 square pictures; up to 20 portrait
+    pictures and 4:1 logos; up to 15 YouTube videos of **10 seconds or more**; a call to action of
+    Google's list (`CallToActionType`), or Google's choice.
+  - **Shape:** an asset group is a `ga_launch_groups` row; its assets are the one `ga_launch_ads` row
+    in it (new column `long_headlines`). No new table.
+  - **Brand guidelines:** new Performance Max campaigns get them by default, which moves the business
+    name and logos to the campaign and makes them required there. The module sets
+    `brandGuidelinesEnabled: false`, the opt-out Google documents, so they stay the asset group's.
+  - **Final URL expansion** is v26's `asset_automation_settings`
+    `FINAL_URL_EXPANSION_TEXT_ASSET_AUTOMATION` (there is no `url_expansion_opt_out` any more):
+    `OPTED_OUT` unless `ga_launches.final_url_expansion` is ticked, which is a warning. The column's
+    description says what it does.
+  - **Signals:** search themes (`search_theme` in `ga_launch_targets`, up to 50 an asset group, 80
+    characters; Help Center answer 13351809) and one audience of the asset group's segments and custom
+    segments: an `Audience` of scope `ASSET_GROUP` made in the same `googleAds:mutate`, named by an
+    `asset_group_signal`. A warning says signals do not limit who sees the ads.
+  - **Bidding:** `MAXIMIZE_CONVERSIONS` or `MAXIMIZE_CONVERSION_VALUE` only.
+  - **Status:** Google's guide says to set only the campaign's status in the request. The campaign is
+    `PAUSED`; asset groups are left as Google makes them. GA11 turns on the campaign.
+  - Campaign sitelinks, callouts and snippets are taken; keywords and negative lists are refused.
+    Video length is a person's to give (GA6.1); without it, a warning.
+  - **Shareable previews** (GA9.4) need the asset group made: GA11.
+- [x] GA10.2 Demand Gen: picture and video ads for YouTube, Discover and Gmail, from the same media
   library and copy.
-- [ ] GA10.3 Both under GA9.3's brand safety and GA7.3's asset group tagging.
-- [ ] GA10.4 Tests: a valid launch of each, an asset group short of a required asset.
+  *Done* (`demandgen.js`). **Checked 10 December 2026** (the API guide's Demand Gen pages, v26
+  discovery, Help Center answers 17140672 and 17141078):
+  - **Two kinds of ad:** a picture ad (`demandGenMultiAssetAd`): 1 to 5 headlines, 1 to 5
+    descriptions (90), the business name, 1 to 5 square logos, up to 20 pictures (landscape or square
+    at least, portrait and tall besides). An ad with videos is a video ad
+    (`demandGenVideoResponsiveAd`): 1 to 5 videos of 5 seconds or more (under 10 is a warning: no
+    in-stream), headlines, long headlines, descriptions, business name, a square logo, a call to action
+    asset, the paths as breadcrumbs.
+  - **Headlines: 40 characters.** The Help Center says 40; v26's reference of the picture ad says 30.
+    The module takes 40, and the hand check has a 36-character headline to settle it.
+  - The Help Center asks for 3 headlines, long headlines and descriptions: fewer is a warning. It
+    gives no maximum for a video ad's texts, so the module checks none.
+  - **Channels:** `ga_launches.channels` (new), sent as each ad group's
+    `demand_gen_ad_group_settings.channel_controls`; empty is `ALL_CHANNELS`.
+  - **Targeting:** v26's upgraded targeting (set explicitly) puts locations and languages on the ad
+    groups, so the launch's go on every ad group. An ad group's segments and custom segments become
+    one `Audience`, with `audience_setting.use_audience_grouped` and an `audience` criterion. Topics,
+    sites and exclusions are refused.
+  - **Bidding:** not `MANUAL_CPC`. The budget is never shared (it never was). Google's smallest daily
+    budget (5 US dollars or the like) is left to Check with Google: v26 has it per currency
+    (`currency_constant.demand_gen_info`), which the module does not read.
+- [x] GA10.3 Both under GA9.3's brand safety and GA7.3's asset group tagging.
+  *Done.* `display.safetyProblems` runs for Display, Performance Max and Demand Gen launches. The
+  campaign's suffix is `tracking.suffixFor(channel)`, which adds `assetgroup={assetgroupid}` for
+  Performance Max.
+- [x] GA10.4 Tests: a valid launch of each, an asset group short of a required asset.
+  *Done.* `test/pmax.test.mjs` has 7 tests:
+  - a valid Performance Max launch and its operations, every field a field of v26;
+  - an asset group short of each required asset, and Google's other counts;
+  - Performance Max's bidding and signals, and what it refuses;
+  - a valid Demand Gen launch with a picture ad and a video ad, and its operations;
+  - a Demand Gen video ad short of what it needs, and the other limits;
+  - brand safety on both;
+  - Check with Google of a Performance Max launch, against the fake Google.
+
+  The fields fixture now has `asset_group_signal` and `audience`. 106 tests in the module.
+  `scripts/hand-check.mjs` adds a Performance Max launch and a Demand Gen launch, checked with
+  `validateOnly`. **First run, 10 December 2026** (142 operations), found four things, all fixed:
+  - **Operation order (Performance Max).** Google answered `NOT_ENOUGH_HEADLINE_ASSET` and
+    `NOT_ENOUGH_DESCRIPTION_ASSET` to 3 headlines and 2 descriptions. Google's "Structure requests"
+    guide says why: with assets made after a link, it checks the asset group's minimums at the first
+    link. `operationsOf` now moves every asset made (the campaign's sitelinks and callouts too) before
+    the first asset group. Google's own asset group samples alternate, against that guide.
+  - **Performance Max's call to action** is one of 9 (`APPLY_NOW`, `BOOK_NOW`, `CONTACT_US`,
+    `DOWNLOAD`, `GET_QUOTE`, `LEARN_MORE`, `SHOP_NOW`, `SIGN_UP`, `SUBSCRIBE`; the asset
+    requirements page). `ORDER_NOW` was `assetLinkError.UNSUPPORTED_CALL_TO_ACTION`.
+  - **A Demand Gen picture ad's call to action:** "Order now" was `adError.INVALID_CALL_TO_ACTION_TEXT`.
+    Google documents no list. The module now takes the same 9, as Google writes them ("Shop now"),
+    *unchecked* but for "Shop now", which the script sends next.
+  - **A Demand Gen video ad needs `ad.name`** (`fieldError.REQUIRED`). Every Demand Gen ad now has
+    one: its row's name, or the launch's name and the ad's id.
+
+  Taken in that run, with no objection: the 36-character Demand Gen headline (so 40 stands), Demand
+  Gen's locations and languages on its ad group, channel controls, the ad group's audience, and the
+  video ad's `ORDER_NOW` call to action asset.
+
+  **Google takes them** (second run, 10 December 2026, 142 operations in the whole script):
+  - **Performance Max:** 32 operations in one `validateOnly` request, with no objection. These
+    include the assets made first, the asset group and its links, the `SHOP_NOW` call to action,
+    the search theme, and an `ASSET_GROUP` audience naming the asset group of the same request with
+    its signal. Also taken: `brandGuidelinesEnabled: false`, and final URL expansion opted out.
+  - The business name linked to the asset group was taken, on the account that is not verified,
+    where a Search campaign's business name link is refused (`CUSTOMER_NOT_VERIFIED`, GA8.8).
+  - **Demand Gen:** 15 operations, no objection, including the picture ad's "Shop now" and both ads'
+    names.
 
 # GA11 — Approval, publishing and changes
 

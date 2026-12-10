@@ -558,7 +558,7 @@ const launchTables = [
       { name: "name", type: "text", required: true, label: "Name", description: "The campaign's name at Google" },
       { name: "client", references: "ga_clients", label: "Client" },
       { name: "account", references: "ga_accounts", label: "Account", description: "The client's Google Ads account it is made in" },
-      { name: "type", type: "text", required: true, default: "search", label: "Type", description: "search or display (banner ads on Google's Display Network). Performance Max and Demand Gen come later; app campaigns are refused" },
+      { name: "type", type: "text", required: true, default: "search", label: "Type", description: "search, display (banner ads on Google's Display Network), performance_max (asset groups across all of Google's channels, without a product feed) or demand_gen (picture and video ads on YouTube, Discover and Gmail). Video campaigns come later; app campaigns are refused" },
       text("goal", "Goal", "sales, leads or traffic: what it is for, which its bidding should suit"),
       micros("daily_budget_micros", "Daily budget", "The campaign's average daily budget; Google may spend up to twice it on a day, and at most 30.4 days' worth in a month"),
       text("bidding", "Bidding", "MAXIMIZE_CONVERSIONS, MAXIMIZE_CONVERSION_VALUE, MAXIMIZE_CLICKS or MANUAL_CPC"),
@@ -584,6 +584,15 @@ const launchTables = [
         label: "Optimised targeting",
         description: "Display: let Google show the ads to people beyond the audiences chosen, where it expects conversions. Off, the ads go only to the audiences, topics and placements given",
       },
+      {
+        name: "final_url_expansion",
+        type: "bool",
+        required: true,
+        default: false,
+        label: "Final URL expansion",
+        description: "Performance Max: let Google send people to other pages of the site than the brief's, and write ads from them. Off, every ad goes to its asset group's final URL",
+      },
+      json("channels", "Channels", 'Demand Gen: where its ads show, like ["youtube_in_feed", "youtube_in_stream", "youtube_shorts", "discover", "gmail"] (also display and maps); empty for every channel'),
       text("final_url_suffix", "Final URL suffix", "Visits' tagging, set by the module and always sent: it cannot be left out"),
       { name: "status", type: "text", required: true, default: "draft", label: "Status", description: LAUNCH_STATES.join(", ") },
       json("problems", "Problems", "What the module finds wrong with it and its parts, errors (which stop an approval) and warnings, each naming the row and field"),
@@ -604,7 +613,9 @@ const launchTables = [
   {
     name: "ga_launch_groups",
     label: "Google ads launch ad groups",
-    description: "The ad groups of a launch: each has its ads and keywords. Names are unique within a launch.",
+    description:
+      "The ad groups of a launch: each has its ads and keywords. A Performance Max launch's are its asset groups, each with its assets in one row of the launch's ads. " +
+      "Names are unique within a launch.",
     fields: [
       { name: "launch", references: "ga_launches", required: true, label: "Launch" },
       { name: "name", type: "text", required: true, label: "Name" },
@@ -621,7 +632,9 @@ const launchTables = [
     description:
       "The ads of a launch's ad groups. A Search launch's are responsive search ads: 3 to 15 headlines of up to 30 characters and 2 to 4 descriptions of up to 90, " +
       "which Google combines, and two display path parts of up to 15. A Display launch's are responsive display ads: 1 to 5 headlines, a long headline, 1 to 5 descriptions, " +
-      "the business name, pictures, logos and YouTube videos, which Google makes into banners of every shape. A character of Chinese, Japanese or Korean counts as two. " +
+      "the business name, pictures, logos and YouTube videos, which Google makes into banners of every shape. A Performance Max asset group's assets are one row: " +
+      "3 to 15 headlines, 1 to 5 long headlines, 2 to 5 descriptions, the business name, pictures, logos, videos and a call to action. A Demand Gen launch's are picture ads, " +
+      "or video ads when they have videos. A character of Chinese, Japanese or Korean counts as two. " +
       "The landing page is a brief's, or a final URL.",
     fields: [
       { name: "launch", references: "ga_launches", required: true, label: "Launch" },
@@ -637,11 +650,12 @@ const launchTables = [
       text("ad_strength", "Ad strength", "Google's, from the mirror once it is made: Google gives none before"),
       // A responsive display ad's own parts (GA9): Google makes banners of every shape from them.
       text("long_headline", "Long headline", "Display: up to 90 characters, shown where there is room for it"),
+      json("long_headlines", "Long headlines", "Performance Max (1 to 5) and Demand Gen video ads: texts of up to 90 characters; the long headline alone counts as one when this is empty"),
       text("business_name", "Business name", "Display: the advertiser's name, up to 25 characters"),
-      text("call_to_action", "Call to action", "Display: optional, up to 30 characters, like Shop now; Google chooses when empty"),
-      json("pictures", "Pictures", "Display: ids of media library pictures, at least one landscape (1.91:1) and one square, at most 15"),
-      json("logos", "Logos", "Display: ids of media library logos, square or 4:1, at most 5"),
-      json("videos", "Videos", "Display: ids of YouTube videos of the media library (ga_videos), at most 5"),
+      text("call_to_action", "Call to action", "Display and Demand Gen picture ads: optional, up to 30 characters, like Shop now. Performance Max and Demand Gen video ads: one of Google's, like SHOP_NOW or LEARN_MORE. Google chooses when empty"),
+      json("pictures", "Pictures", "Display, Performance Max and Demand Gen picture ads: ids of media library pictures, at least one landscape (1.91:1) and one square (Demand Gen: one or the other)"),
+      json("logos", "Logos", "Display, Performance Max and Demand Gen: ids of media library logos, square (or 4:1 but for Demand Gen), at most 5"),
+      json("videos", "Videos", "Display, Performance Max and Demand Gen: ids of YouTube videos of the media library (ga_videos). A Demand Gen ad with videos is a video ad"),
       text("main_color", "Main colour", "Display: like #1a73e8, with the accent colour; empty to let Google choose"),
       text("accent_color", "Accent colour", "Display: like #ffffff, with the main colour"),
       json("sketch", "Sketch", "Display: the parts at each shape Google makes, as the module sketches them: not Google's rendering, which the API does not give for these ads"),
@@ -694,14 +708,15 @@ const launchTables = [
     label: "Google ads launch targeting",
     description:
       "Who a Display launch's ad groups are shown to, and where: audience segments (Google's affinity and in-market segments), custom segments (people who search " +
-      "for words or visit sites like those given), topics and placements (sites). Negative to exclude. Find Google's ids with Google ads targeting searches.",
+      "for words or visit sites like those given), topics and placements (sites). Negative to exclude. A Demand Gen ad group takes segments and custom segments; " +
+      "a Performance Max asset group takes them as its audience signal, and search themes (words that guide Google). Find Google's ids with Google ads targeting searches.",
     fields: [
       { name: "launch", references: "ga_launches", required: true, label: "Launch" },
       { name: "group", references: "ga_launch_groups", label: "Ad group" },
-      { name: "kind", type: "text", required: true, label: "Kind", description: "segment, custom_segment, topic or placement" },
+      { name: "kind", type: "text", required: true, label: "Kind", description: "segment, custom_segment, topic, placement, or search_theme (Performance Max)" },
       text("google_id", "Google's id", "A segment's user interest id or a topic's id, from a targeting search"),
       text("url", "Site", "A placement: a site's address, like news.example or https://news.example/food"),
-      text("name", "Name", "What it is: a segment's or topic's name; a custom segment's name at Google"),
+      text("name", "Name", "What it is: a segment's or topic's name; a custom segment's name at Google; a search theme's words (up to 80 characters)"),
       json("members", "Custom segment", 'A custom segment\'s words and sites: [{"type": "KEYWORD", "value": "sourdough starter"}, {"type": "URL", "value": "https://bread.example"}]'),
       { name: "negative", type: "bool", required: true, default: false, label: "Exclude", description: "Exclude these people or sites instead" },
       googleProblems(),
@@ -713,7 +728,7 @@ const launchTables = [
     name: "ga_targeting_searches",
     label: "Google ads targeting searches",
     description:
-      "Add a row to find what a Display launch can target: Google's audience segments (segment), topics (topic), or the sites an account's ads showed on " +
+      "Add a row to find what a Display, Demand Gen or Performance Max launch can target: Google's audience segments (segment), topics (topic), or the sites an account's ads showed on " +
       "in the last 30 days (placement). The service launches answers it in results.",
     fields: [
       { name: "account", references: "ga_accounts", required: true, label: "Account", description: "The account to search through" },

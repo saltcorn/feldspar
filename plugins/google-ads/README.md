@@ -1,6 +1,7 @@
 # Google ads (`@saltcorn/feldspar-google-ads`)
 
-A Feldspar module for an agency that runs Google Search and Display ads for its clients. It goes on
+A Feldspar module for an agency that runs Google Search, Display, Performance Max and Demand Gen
+ads for its clients. It goes on
 the agency's **marketing instance**, next to the Marketing module (`@saltcorn/feldspar-marketing`),
 which asks the clients' sites (properties) for landing pages and collects their visits and sales.
 
@@ -10,9 +11,9 @@ agency's **clients**, **alerts** when credentials or accounts need a person, and
 each client account's campaigns, ads, keywords and assets, with Google's history of changes made
 outside the module, **results by day**: what each ad, campaign, keyword and search term cost
 and did, a **media library** of pictures, logos and YouTube videos, and **tracking**: whether each
-account is tagged for Visits and what each campaign bids on, and **launches**: new Search campaigns
-as drafts, checked by the module and by Google before a person approves them (below). What it will
-do next, in order: Display, Performance Max and Demand Gen launches, approving and publishing them,
+account is tagged for Visits and what each campaign bids on, and **launches**: new Search, Display,
+Performance Max and Demand Gen campaigns as drafts, checked by the module and by Google before a
+person approves them (below). What it will do next, in order: approving and publishing launches,
 more alerts, spend beside results, and a portal for each client.
 
 It imports nothing from the Feldspar repository, and nothing from the Meta ads module.
@@ -346,10 +347,10 @@ without it cannot be saved.
 ## Launches
 
 A new campaign starts as a **draft** in the module's tables, is checked by the module and by Google,
-and is approved by a person before anything is made at Google. For now launches are **Search**
-campaigns and **Display** campaigns (below); Performance Max and Demand Gen come in a later version,
-and app campaigns are refused (every ad sends people to a landing page). Publishing an approved
-launch also comes later.
+and is approved by a person before anything is made at Google. Launches are **Search** campaigns,
+**Display** campaigns, **Performance Max** campaigns without a product feed and **Demand Gen**
+campaigns (below); Video campaigns come in a later version, and app campaigns are refused (every ad
+sends people to a landing page). Publishing an approved launch also comes later.
 
 **The rows of a launch:**
 
@@ -416,8 +417,9 @@ name, the text it found and whether an exemption could be asked for. `check_resu
 found in a sentence. Google gives no ad strength before an ad exists; it is read from the mirror
 once the launch is made. A business name or logo needs the advertiser to be verified by Google: on
 an account that is not, Google refuses to link it (`CUSTOMER_NOT_VERIFIED`), and the check says so
-on the asset's row. A Display launch's custom segments are checked on their own (Google makes them
-with another service), and their link to the ad group when the launch is published.
+on the asset's row. Custom segments (of Display, Performance Max and Demand Gen launches) are checked
+on their own (Google makes them with another service), and their use in the launch when it is
+published.
 
 **What would be made.** The budget, then the campaign (`PAUSED`), its locations, languages, hours and
 negatives, its negative lists, its ad groups (`PAUSED`), their keywords, its ads (`PAUSED`), and its
@@ -456,15 +458,87 @@ and apps. It uses the same tables, with these differences:
   and texts go into a landscape banner, a square or tall banner, a native ad and a text ad. It is
   the module's, labelled so, not Google's rendering: Google picks, crops and combines for itself.
 
-**Brand safety.** `ga_brand_safety` keeps, once per client, what its Display ads (and, later,
-Performance Max and Demand Gen ads) must never be shown beside: Google's content labels
+**Brand safety.** `ga_brand_safety` keeps, once per client, what its Display, Performance Max and
+Demand Gen ads must never be shown beside: Google's content labels
 (`excluded_content`, like `["SEXUALLY_SUGGESTIVE", "TRAGEDY", "PROFANITY", "PARKED_DOMAIN"]`) and
 sites (`excluded_placements`, one a line). They are kept at each of the client's accounts as the
-account's own exclusions, which the mirror reads into `ga_account_exclusions`. A Display launch to
-an account that lacks some of them, or for a client with no settings, has a warning: the agency
+account's own exclusions, which the mirror reads into `ga_account_exclusions`. A Display,
+Performance Max or Demand Gen launch to an account that lacks some of them, or for a client with no settings, has a warning: the agency
 decides. Tick `apply_requested` and the service adds to each of the client's accounts what it lacks,
 checked with Google first and kept in `ga_changes`; `apply_result` says what it did, account by
 account. Nothing is ever removed, and an exclusion only narrows where ads show.
+
+### Performance Max launches
+
+A launch of `type` `performance_max` is a **Performance Max** campaign without a product feed: Google
+shows its assets on Search, Display, YouTube, Discover, Gmail and Maps, combined as it sees fit. It
+has **asset groups** where other campaigns have ad groups and ads, and uses the same tables:
+
+- **An asset group** is a row of `ga_launch_groups` (at most 100 a campaign), and **its assets** are
+  the one row of `ga_launch_ads` in it, with Google's requirements (the API guide's Performance Max
+  asset requirements): 3 to 15 headlines of up to 30 characters, 1 to 5 long headlines of up to 90
+  (`long_headlines`; a `long_headline` alone counts as one), 2 to 5 descriptions of up to 90, the
+  business name (up to 25), pictures of the media library (at least one landscape, 1.91:1, and one
+  square, up to 20 of each, and up to 20 portrait, 4:5), logos (at least one square, up to 5, and up
+  to 20 of 4:1), YouTube videos (up to 15, of **10 seconds or more**: give each video's `length`,
+  since Google Ads does not say it, and a video without one is a warning; none at all is a warning
+  too, since Google then makes one), a call to action (one of `APPLY_NOW`, `BOOK_NOW`,
+  `CONTACT_US`, `DOWNLOAD`, `GET_QUOTE`, `LEARN_MORE`, `SHOP_NOW`, `SIGN_UP` and `SUBSCRIBE`; empty
+  for Google's choice), two path parts, and the landing page from a brief or `final_url`.
+  Texts are not pinned. Brand guidelines are turned off, so the business name and logos are the
+  asset group's, not the campaign's.
+- **Final URL expansion** (`final_url_expansion` on the launch) is off unless ticked, so every ad
+  goes to its asset group's final URL, the brief's page. Ticked, Google may send people to other
+  pages of the site and write ads from them, and the launch has a warning. It is sent as the
+  campaign's asset automation setting `FINAL_URL_EXPANSION_TEXT_ASSET_AUTOMATION`.
+- **Signals** are in `ga_launch_targets`, per asset group: search themes (`search_theme`, the words in
+  `name`, up to 80 characters and 50 an asset group), and Google's audience segments and custom
+  segments, made into one audience of the asset group. Signals guide Google; they do not limit who
+  sees the ads, and the launch says so. Topics, sites and exclusions are Display's.
+- **Bidding** is `MAXIMIZE_CONVERSIONS` or `MAXIMIZE_CONVERSION_VALUE`, with their optional targets.
+- Sitelinks, callouts and structured snippets may be given in `ga_launch_assets` for the campaign.
+  Keywords, negative keyword lists, search partners and display expansion are Search's.
+- **Visits' tagging:** the campaign's suffix adds `assetgroup={assetgroupid}`, since Performance Max
+  fills neither `{creative}` nor `{adgroupid}`. Add `assetgroup` to Visits' *URL parameters to keep*.
+- **What would be made:** the budget, the campaign (`PAUSED`), its locations, languages and hours,
+  then every asset to be made (texts, videos, the call to action, the campaign's sitelinks), and only
+  then each asset group with its assets linked (Google checks an asset group's minimums at its first
+  link, so no asset may be made after one), its search themes, and its audience signal, all in the
+  one request, as Google wants. Google's guide says to set only the campaign's status: the paused
+  campaign keeps everything in it from serving.
+
+### Demand Gen launches
+
+A launch of `type` `demand_gen` is a **Demand Gen** campaign: picture and video ads on YouTube,
+Discover and Gmail (and Google's Display Network and Maps, unless the launch says otherwise), from
+the same media library and copy as Display and Performance Max.
+
+- **A picture ad** (a row of `ga_launch_ads` without videos) has 1 to 5 headlines of up to **40**
+  characters, 1 to 5 descriptions of up to 90, the business name, 1 to 5 square logos, and up to 20
+  pictures: a landscape (1.91:1) or a square one at least, and portrait (4:5) and tall (9:16) ones
+  besides; and an optional call to action, one of the nine Performance Max takes, written as Google
+  shows it ("Shop now"): Google refuses a text it does not know, like "Order now".
+- **A video ad** (a row with `videos`) has 1 to 5 YouTube videos of 5 seconds or more (under 10 is a
+  warning: they do not show in YouTube's in-stream places), headlines of up to 40, long headlines and
+  descriptions of up to 90, the business name, a square logo, a call to action of Google's list, and
+  the two path parts as its breadcrumbs. It takes no pictures: make a picture ad beside it. Google
+  requires a video ad's name: the row's `name`, or else the launch's name and the ad's id, is sent
+  for every Demand Gen ad.
+- Google's Help Center asks for 3 headlines, long headlines and descriptions at least; fewer is a
+  warning. Its specifications give 40 characters for a headline, where the API's reference of the
+  picture ad says 30; the module takes 40, and Check with Google says if Google does not.
+- **Channels** (`channels` on the launch): where the ads show, any of `youtube_in_feed`,
+  `youtube_in_stream`, `youtube_shorts`, `discover`, `gmail`, `display` and `maps`; empty for every
+  channel. They are sent on each ad group.
+- **Targeting.** A new Demand Gen campaign's locations and languages are its ad groups', so the
+  launch's are sent on every ad group. Each ad group's audience segments and custom segments in
+  `ga_launch_targets` are made into one audience; an ad group without one is a warning. Topics,
+  sites and exclusions are Display's.
+- **Bidding** is `MAXIMIZE_CONVERSIONS`, `MAXIMIZE_CONVERSION_VALUE` or `MAXIMIZE_CLICKS`. The budget
+  is the campaign's own, and Google has a smallest daily budget by currency (about 5 US dollars),
+  which Check with Google says when it is not met.
+- Keywords, negative keyword lists, the launch's assets, search partners and display expansion are
+  Search's.
 
 ## How it talks to Google
 
@@ -552,7 +626,11 @@ Then it answers three targeting searches (Google's audience segments and topics,
 sites) and checks a Display launch the same way: a responsive display ad whose pictures and logo
 are made by the script and sent as image assets in the same `validateOnly` request, targeting a
 segment and a topic the searches found, a site and an excluded site, with its custom segment checked
-on its own, and the brand safety exclusions Apply would add to the account.
+on its own, and the brand safety exclusions Apply would add to the account. Last come a Performance
+Max launch (an asset group with its texts, pictures, logos, a call to action, a search theme and an
+audience signal of a segment the search found) and a Demand Gen launch (a picture ad and a video
+ad, limited to YouTube, Discover and Gmail, with an audience), checked the same way; their pictures
+are made by the script too, and the video is a public YouTube video given by id.
 Whoever holds the key runs it on their own machine; what it prints holds no secret:
 
 ```

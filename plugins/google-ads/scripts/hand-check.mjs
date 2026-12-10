@@ -21,7 +21,10 @@
 // account's ads showed on), and a Display launch (a responsive display ad with pictures and a logo
 // made here, sent as image assets in the same validateOnly request; a segment and a topic the
 // searches found, a site, an excluded site, and a custom segment, checked on its own) is checked the
-// same way, with the brand safety exclusions Apply would add. Nothing is written anywhere.
+// same way, with the brand safety exclusions Apply would add. Last, a Performance Max launch (an
+// asset group with texts, pictures, logos, a call to action, a search theme and an audience signal)
+// and a Demand Gen launch (a picture ad and a video ad, with channels and an audience) are checked
+// the same way. Nothing is written anywhere.
 
 import { readFileSync } from "node:fs";
 import zlib from "node:zlib";
@@ -318,5 +321,78 @@ await step("A Display launch, checked by the module and then by Google with vali
   }
   return out;
 });
+/** A launch of `type` made by `fill`, checked by the module and then by Google with validateOnly, its pictures sent as image assets in the same request. */
+async function checkLaunchOfType(type, fill) {
+  const acct = db.data.ga_accounts[0];
+  const stamp = Date.now();
+  const files = [
+    ["Hand check landscape", "picture", plainPng(1200, 628, [240, 200, 120])],
+    ["Hand check square", "picture", plainPng(600, 600, [200, 160, 90])],
+    ["Hand check portrait", "picture", plainPng(480, 600, [180, 140, 80])],
+    ["Hand check logo", "logo", plainPng(300, 300, [60, 60, 60])],
+  ];
+  const pics = [];
+  for (const [name, kind, bytes] of files) pics.push({ row: await db.ga_media.insert({ name: `${name} ${type}`, kind, checks: check({ ...probe(bytes), size: bytes.length }, kind) }), bytes });
+  const launch = await db.ga_launches.insert({
+    name: `Feldspar hand check ${type} ${stamp}`, client: acct.client, account: acct.id, type, goal: "sales", daily_budget_micros: 10000000,
+    bidding: "MAXIMIZE_CONVERSIONS", locations: [2826], languages: [1000], start_date: gaql.shiftDay(gaql.todayIn(timeZone), 7), eu_political_ads: false,
+  });
+  const group = await db.ga_launch_groups.insert({ launch: launch.id, name: "Bread lovers" });
+  await fill({ launch, group, pics: pics.map((p) => p.row.id), stamp });
+  const settings = settingsOf(context.configuration);
+  const model = await launches.load(db, settings, await db.ga_launches.where({ id: launch.id }).first(), Date.now());
+  const reviewed = launches.review(model);
+  const module = reviewed.problems.map((p) => `${p.severity} ${p.table}.${p.field}: ${p.message}`);
+  // The account's two conversion actions are YouTube ones, so conversion bidding is refused by the
+  // module there; Google is asked anyway, as long as nothing else is wrong.
+  const blocking = launches.errorsIn(reviewed.problems).filter((p) => p.field !== "bidding");
+  if (blocking.length) return { module };
+  const uploads = new Map(pics.map((m, i) => [m.row.id, `customers/${customer}/assets/${-1001 - i}`]));
+  const images = pics.map((m) => ({ assetOperation: { create: { resourceName: uploads.get(m.row.id), ...media.imageOperation(`${m.row.name} ${stamp}`, m.bytes).create } } }));
+  const { operations, about, left } = launches.operationsOf(model, reviewed, { uploads });
+  const all = [...images, ...operations];
+  const login = reachedThrough ? { login: reachedThrough } : {};
+  const out = { module, operations: all.length, custom_segments_left_out: left.length };
+  try {
+    await gads.mutate(customer, "googleAds", all, cfg, { validate_only: true, ...login });
+    out.google = "nothing to object to";
+  } catch (e) {
+    if (!(e instanceof gads.GoogleAdsError)) throw e;
+    out.google = e.errors.map((x) => ({
+      about: x.operation === null ? null : x.operation < images.length ? { image: pics[x.operation].row.name } : { ...about[x.operation - images.length], kind: Object.keys(all[x.operation])[0] },
+      ...launches.objection(x),
+    }));
+  }
+  return out;
+}
+await step("A Performance Max launch, checked by the module and then by Google with validateOnly (nothing is made)", async () =>
+  checkLaunchOfType("performance_max", async ({ launch, group, pics }) => {
+    await db.ga_launch_ads.insert({
+      launch: launch.id, group: group.id, final_url: "https://www.example.com/",
+      headlines: ["Fresh Sourdough Daily", "Baked Every Morning", "Order by 8pm"],
+      long_headlines: ["Slow-fermented sourdough, baked every morning and delivered to your door"],
+      descriptions: ["Order by 8pm for delivery tomorrow morning.", "Slow-fermented for two days, baked at dawn."],
+      business_name: "Hand Check Bakery", pictures: pics.slice(0, 3), logos: [pics[3]], call_to_action: "SHOP_NOW", path1: "bread",
+    });
+    await db.ga_launch_targets.insert({ launch: launch.id, group: group.id, kind: "search_theme", name: "sourdough delivery" });
+    if (found.segment?.[0]) await db.ga_launch_targets.insert({ launch: launch.id, group: group.id, kind: "segment", google_id: found.segment[0].google_id, name: found.segment[0].name });
+  }));
+await step("A Demand Gen launch (a picture ad and a video ad), checked by the module and then by Google with validateOnly (nothing is made)", async () =>
+  checkLaunchOfType("demand_gen", async ({ launch, group, pics, stamp }) => {
+    await db.ga_launches.where({ id: launch.id }).update({ channels: ["youtube_in_feed", "youtube_in_stream", "youtube_shorts", "discover", "gmail"] });
+    const texts = {
+      // The third headline is 36 characters: Google's Help Center says 40, its v26 reference 30.
+      headlines: ["Fresh Sourdough Daily", "Baked Every Morning", "Sourdough to your door every morning"],
+      descriptions: ["Order by 8pm for delivery tomorrow morning.", "Slow-fermented for two days, baked at dawn.", "Free delivery over 20 pounds."],
+      business_name: "Hand Check Bakery", logos: [pics[3]], final_url: "https://www.example.com/",
+    };
+    await db.ga_launch_ads.insert({ launch: launch.id, group: group.id, ...texts, pictures: pics.slice(0, 3), call_to_action: "Shop now" });
+    const video = await db.ga_videos.insert({ youtube_id: "dQw4w9WgXcQ", name: `Hand check ${stamp}`, length: 212, checked_at: new Date().toISOString() });
+    await db.ga_launch_ads.insert({
+      launch: launch.id, group: group.id, ...texts, videos: [video.id], call_to_action: "ORDER_NOW",
+      long_headlines: ["Slow-fermented sourdough, baked every morning", "Delivered to your door by breakfast", "Two days of fermenting in every loaf"],
+    });
+    if (found.segment?.[0]) await db.ga_launch_targets.insert({ launch: launch.id, group: group.id, kind: "segment", google_id: found.segment[0].google_id, name: found.segment[0].name });
+  }));
 await step("Ads Google disapproved or limited, in words", async () => db.data.ga_ads.filter((a) => a.refused_because).map((a) => ({ ad: a.google_id, refused_because: a.refused_because })));
 console.log(`\nOperations counted: ${cfg.quota ? cfg.quota.used() : require("../quota.js").shared.used()}`);

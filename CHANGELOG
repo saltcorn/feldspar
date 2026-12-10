@@ -2,6 +2,71 @@
 
 Changes in reverse chronological order.
 
+## Google ads, Performance Max and Demand Gen launches (TODO-google-ads GA10)
+
+On the `google-ads` branch only; no core change. The service `launches` now also checks Performance
+Max campaigns (without a product feed) and Demand Gen campaigns. Nothing is made at Google from a
+launch yet (GA11).
+
+- **Checked against Google on 10 December 2026** (v26 discovery document, revision 20261208, the API
+  guide's Performance Max and Demand Gen pages, and the Help Center):
+  - a Performance Max asset group has 3 to 15 headlines (30), 1 to 5 long headlines (90), 2 to 5
+    descriptions (90), the business name (25) and 1 to 5 square logos (when brand guidelines are
+    off), 1 to 20 landscape and 1 to 20 square pictures, up to 20 portrait pictures and 4:1 logos, up
+    to 15 YouTube videos of 10 seconds or more, and a call to action of Google's list;
+  - an asset group and its assets go in one request, and only the campaign's status is set;
+    Performance Max bids with `maximizeConversions` or `maximizeConversionValue` only; new campaigns
+    get brand guidelines unless `brand_guidelines_enabled` is false;
+  - final URL expansion is `campaign.asset_automation_settings`
+    `FINAL_URL_EXPANSION_TEXT_ASSET_AUTOMATION`, on by default for Performance Max;
+  - search themes: up to 50 an asset group, 80 characters each (Help Center); an audience signal is
+    an `Audience` (scope `ASSET_GROUP`) named by an `asset_group_signal`, made in `googleAds:mutate`;
+  - Demand Gen: `DemandGenMultiAssetAdInfo` (1 to 5 headlines and descriptions, business name, 1 to 5
+    logos, up to 20 pictures of four shapes) and `DemandGenVideoResponsiveAdInfo` (videos, logo and
+    business name required); headlines of 40 characters by the Help Center where v26's reference
+    says 30; videos of 5 seconds or more, under 10 not in in-stream; channel controls per ad group;
+    upgraded targeting, so locations and languages are the ad groups'; audiences through
+    `audience_setting.use_audience_grouped` and an `audience` criterion; no shared budget, and a
+    smallest daily budget by currency.
+- **Tables** (new columns, all nullable or with a default): `ga_launches.final_url_expansion` and
+  `ga_launches.channels`, `ga_launch_ads.long_headlines`. `ga_launch_targets` takes `search_theme`
+  (its words in `name`). A Performance Max asset group is a `ga_launch_groups` row, its assets the
+  one `ga_launch_ads` row in it.
+- **The module's checks** (`pmax.js`, `demandgen.js`): the counts and lengths above; each picture and
+  logo in the shape it fits; videos long enough (a length not given is a warning: Google Ads does not
+  say it); bidding each type takes; signals and audiences (topics, sites and exclusions are
+  Display's); Search's parts refused; a warning that Performance Max signals do not limit who sees the
+  ads; final URL expansion off unless ticked, and a warning when on; Demand Gen's channels; fewer
+  than 3 headlines, long headlines or descriptions on a Demand Gen ad a warning. GA9.3's brand safety
+  check now covers both, and Performance Max gets Visits' suffix with `assetgroup={assetgroupid}`
+  (GA7.3).
+- **What would be made:** Performance Max: a `PERFORMANCE_MAX` campaign (paused, brand guidelines
+  off, final URL expansion as the launch says), each asset group with its text assets made and
+  linked, its pictures, logos, videos and call to action linked, its search themes, and an audience
+  signal of its segments. Demand Gen: a `DEMAND_GEN` campaign with upgraded targeting, ad groups
+  (paused) with channel controls, the launch's locations and languages, and an audience; picture and
+  video ads (paused). YouTube video assets the account has are used; the others are made once.
+- `launches.js` no longer calls Performance Max and Demand Gen "a later version"; Video still is.
+- **Tests:** `test/pmax.test.mjs`, 7 tests: a valid Performance Max launch and its operations (every
+  field a field of v26), an asset group short of each required asset and Google's other counts,
+  signals and what Performance Max refuses, a valid Demand Gen launch with a picture ad and a video
+  ad, a Demand Gen video ad short of what it needs and the other limits, brand safety on both, and
+  Check with Google of a Performance Max launch against the fake Google. The fields fixture
+  (`scripts/fields-from-discovery.mjs`) gained `asset_group_signal` and `audience`.
+  `scripts/hand-check.mjs` adds a Performance Max launch and a Demand Gen launch checked with
+  `validateOnly`.
+- **Hand check, first run (10 December 2026):** Google refused four things, now fixed. (1)
+  Performance Max assets made after a link to the asset group make Google check its minimums at that
+  link (`NOT_ENOUGH_HEADLINE_ASSET`; Google's "Structure requests" guide), so every asset made now
+  comes before the first asset group. (2) A Performance Max call to action is one of 9 (`ORDER_NOW`
+  is not). (3) A Demand Gen picture ad's call to action is a text Google knows ("Order now" is not):
+  the same 9, as Google writes them. (4) A Demand Gen video ad needs `ad.name`: every Demand Gen ad
+  now has one. Taken: a 36-character Demand Gen headline, locations, languages, channel controls and
+  an audience on a Demand Gen ad group. **Second run (10 December 2026): Google takes both**: the
+  Performance Max launch's 32 operations (assets first, the asset group and its links, a search theme,
+  and an `ASSET_GROUP` audience signal naming the asset group of the same request) and the Demand Gen
+  launch's 15, with no objection. A full run of the script costs 142 operations.
+
 ## Google ads, Display launches (TODO-google-ads GA9)
 
 On the `google-ads` branch only; no core change. The service `launches` now also checks Display

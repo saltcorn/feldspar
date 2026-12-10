@@ -59,6 +59,8 @@ const RESOURCES = {
   topic_constant: "Resources__TopicConstant",
   group_placement_view: "Resources__GroupPlacementView",
   custom_audience: "Resources__CustomAudience",
+  asset_group_signal: "Resources__AssetGroupSignal",
+  audience: "Resources__Audience",
   metrics: "Common__Metrics",
   segments: "Common__Segments",
 };

@@ -1,9 +1,12 @@
-// **Launches** (TODO-google-ads GA8, GA9): a new Search campaign, its ad groups, responsive search
-// ads, keywords, negatives and assets, or a new Display campaign, its ad groups, responsive display
-// ads and their targeting, first a draft in the module's tables (`ga_launches`, `ga_launch_groups`,
-// `ga_launch_ads`, `ga_launch_keywords`, `ga_launch_assets`, `ga_launch_targets`), checked before a
-// person approves it and before anything is made at Google. What is particular to Display is in
-// `display.js`. Performance Max and Demand Gen come later; app campaigns are refused (decision 3).
+// **Launches** (TODO-google-ads GA8, GA9, GA10): a new Search campaign, its ad groups, responsive
+// search ads, keywords, negatives and assets; a new Display campaign, its ad groups, responsive
+// display ads and their targeting; a Performance Max campaign, its asset groups and their signals; or
+// a Demand Gen campaign, its ad groups, picture and video ads and their audiences. Each is first a
+// draft in the module's tables (`ga_launches`, `ga_launch_groups`, `ga_launch_ads`,
+// `ga_launch_keywords`, `ga_launch_assets`, `ga_launch_targets`), checked before a person approves
+// it and before anything is made at Google. What is particular to Display is in `display.js`, to
+// Performance Max in `pmax.js`, to Demand Gen in `demandgen.js`. Video campaigns come later; app
+// campaigns are refused (decision 3).
 //
 // Two things happen to a draft, both in the service `launches`:
 //
@@ -49,6 +52,8 @@ const { changeLog } = require("./changes.js");
 const tracking = require("./tracking.js");
 const display = require("./display.js");
 const targeting = require("./targeting.js");
+const pmax = require("./pmax.js");
+const demandgen = require("./demandgen.js");
 
 const MINUTE_MS = 60 * 1000;
 const ROWS = 1000;
@@ -63,9 +68,15 @@ const passing = (e) => !!(e && (e.rate_limited || e.transient || e.unanswered ||
 const has = (row, k) => row[k] !== null && row[k] !== undefined && row[k] !== "";
 const join = (items, word = "and") => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} ${word} ${items[items.length - 1]}`);
 
-/** The campaign types a launch may be: Search and Display now; the others are later milestones. */
-const TYPES = { search: "SEARCH", display: "DISPLAY" };
-const LATER = { performance_max: "Performance Max", demand_gen: "Demand Gen", video: "Video" };
+/** The campaign types a launch may be, and Google's channel of each; Video is a later milestone. */
+const TYPES = { search: "SEARCH", display: "DISPLAY", performance_max: "PERFORMANCE_MAX", demand_gen: "DEMAND_GEN" };
+const LATER = { video: "Video" };
+/** The bidding each type takes besides Search's four: Performance Max bids on conversions only, Demand Gen never by hand. */
+const TYPE_BIDDING = {
+  performance_max: ["MAXIMIZE_CONVERSIONS", "MAXIMIZE_CONVERSION_VALUE"],
+  demand_gen: ["MAXIMIZE_CONVERSIONS", "MAXIMIZE_CONVERSION_VALUE", "MAXIMIZE_CLICKS"],
+};
+const TYPE_NAME = { search: "Search", display: "Display", performance_max: "Performance Max", demand_gen: "Demand Gen" };
 const REFUSED = { app: "App campaigns are not launched here: every ad sends people to a landing page" };
 
 const GOALS = ["sales", "leads", "traffic"];
@@ -332,9 +343,14 @@ function review(model) {
 
   // The kind of campaign.
   if (REFUSED[launch.type]) err("type", REFUSED[launch.type]);
-  else if (LATER[launch.type]) err("type", `${LATER[launch.type]} launches come in a later version of the module: only search and display for now`);
-  else if (!TYPES[launch.type]) err("type", `The type must be search or display, not ${JSON.stringify(launch.type)}`);
+  else if (LATER[launch.type]) err("type", `${LATER[launch.type]} launches come in a later version of the module: ${join(Object.keys(TYPES), "or")} for now`);
+  else if (!TYPES[launch.type]) err("type", `The type must be ${join(Object.keys(TYPES), "or")}, not ${JSON.stringify(launch.type)}`);
   const isDisplay = launch.type === "display";
+  const isPmax = launch.type === "performance_max";
+  const isDemandGen = launch.type === "demand_gen";
+  const isSearch = !isDisplay && !isPmax && !isDemandGen;
+  const typeName = TYPE_NAME[launch.type] || "Search";
+  const group = isPmax ? "asset group" : "ad group";
   const channel = TYPES[launch.type] || "SEARCH";
 
   // The client and its account.
@@ -363,6 +379,7 @@ function review(model) {
   else if (!BIDDING[bidding]) err("bidding", `The bidding is one of ${Object.keys(BIDDING).join(", ")}`);
   else {
     const conv = CONVERSION_BIDDING.has(bidding);
+    if (TYPE_BIDDING[launch.type] && !TYPE_BIDDING[launch.type].includes(bidding)) err("bidding", `A ${typeName} campaign bids with ${join(TYPE_BIDDING[launch.type], "or")}`);
     if (has(launch, "target_cpa_micros") && bidding !== "MAXIMIZE_CONVERSIONS") err("target_cpa_micros", "A target cost per conversion goes with MAXIMIZE_CONVERSIONS");
     if (has(launch, "target_roas") && bidding !== "MAXIMIZE_CONVERSION_VALUE") err("target_roas", "A target return on ad spend goes with MAXIMIZE_CONVERSION_VALUE");
     if (has(launch, "max_cpc_micros") && conv) err("max_cpc_micros", "A highest cost per click goes with MAXIMIZE_CLICKS or MANUAL_CPC");
@@ -395,14 +412,19 @@ function review(model) {
   }
   for (const k of ["target_cpa_micros", "max_cpc_micros"]) if (has(launch, k) && !(Number.isInteger(Number(launch[k])) && Number(launch[k]) > 0)) err(k, "An amount is a whole number of micros, more than nothing");
 
-  // Networks, and who a Display launch reaches.
-  if (isDisplay) {
-    if (launch.search_partners) err("search_partners", "Search partners are for Search launches: a Display launch shows on the Display Network");
-    if (launch.display_expansion) err("display_expansion", "Display expansion is for Search launches: a Display launch is on the Display Network already");
-  } else {
+  // Networks, and who a launch reaches.
+  if (isSearch) {
     if (launch.display_expansion) warn("display_expansion", "With display expansion on, the ads show on the Display Network too, where clicks convert differently");
-    if (launch.optimized_targeting) err("optimized_targeting", "Optimised targeting is for Display launches");
+  } else {
+    const where = isDisplay ? "shows on the Display Network" : isPmax ? "shows across all of Google's channels" : "shows on YouTube, Discover, Gmail and the Display Network";
+    if (launch.search_partners) err("search_partners", `Search partners are for Search launches: a ${typeName} launch ${where}`);
+    if (launch.display_expansion) err("display_expansion", `Display expansion is for Search launches: a ${typeName} launch ${where}`);
   }
+  if (!isDisplay && launch.optimized_targeting) err("optimized_targeting", "Optimised targeting is for Display launches");
+  // Final URL expansion (GA10.1): off unless ticked, so every ad goes to the brief's page.
+  if (isPmax && launch.final_url_expansion) warn("final_url_expansion", "Final URL expansion is on: Google may send people to other pages of the site than the brief's, and write ads from them");
+  if (!isPmax && launch.final_url_expansion) err("final_url_expansion", "Final URL expansion is for Performance Max launches");
+  if (!isDemandGen && list(launch.channels).length) err("channels", "Channels are for Demand Gen launches");
 
   // Where and when.
   const ids = (k) => list(launch[k]);
@@ -427,6 +449,7 @@ function review(model) {
 
   // Negative keyword lists.
   if (isDisplay && list(launch.negative_lists).length) err("negative_lists", "Negative keyword lists are for Search launches: exclude a Display launch's audiences, topics and sites in its targeting, and sensitive content in the client's brand safety");
+  else if (!isSearch && list(launch.negative_lists).length) err("negative_lists", `Negative keyword lists are for Search launches: keep a ${typeName} launch from sensitive content in the client's brand safety`);
   else for (const id of list(launch.negative_lists)) {
     const l = model.lists.get(Number(id));
     if (!l) err("negative_lists", `There is no negative keyword list ${id}`);
@@ -440,27 +463,32 @@ function review(model) {
   // Ad groups.
   const held = [];
   const urls = new Map();
-  if (!groups.length) err(null, "The launch needs an ad group");
+  if (!groups.length) err(null, `The launch needs an ${group}`);
+  if (isPmax && groups.length > pmax.PMAX.asset_groups) err(null, `A Performance Max campaign has at most ${pmax.PMAX.asset_groups} asset groups; it has ${groups.length}`);
   const groupIds = new Set(groups.map((g) => g.id));
   const names = new Map();
   for (const g of groups) {
     const G = at("ga_launch_groups", g);
     const key = String(g.name || "").trim().toLowerCase();
-    if (names.has(key)) G("error", "name", `Another ad group of the launch is called "${g.name}": Google wants each name once in a campaign`);
+    if (names.has(key)) G("error", "name", `Another ${group} of the launch is called "${g.name}": Google wants each name once in a campaign`);
     names.set(key, g.id);
-    if (has(g, "max_cpc_micros") && bidding !== "MANUAL_CPC") G("warning", "max_cpc_micros", "An ad group's bid is used only with MANUAL_CPC");
+    if (has(g, "max_cpc_micros") && bidding !== "MANUAL_CPC") G("warning", "max_cpc_micros", `An ${group}'s bid is used only with MANUAL_CPC`);
     if (bidding === "MANUAL_CPC" && !has(g, "max_cpc_micros") && !has(launch, "max_cpc_micros")) G("error", "max_cpc_micros", "With MANUAL_CPC, the ad group needs a bid, or the launch a highest cost per click");
     const mine = ads.filter((a) => a.group === g.id);
-    if (!mine.length) G("error", null, "The ad group needs an ad");
-    if (!isDisplay && mine.length > ADS_PER_GROUP) G("error", null, `An ad group has at most ${ADS_PER_GROUP} responsive search ads`);
-    if (!isDisplay && !keywords.some((k) => k.group === g.id && !k.negative)) G("error", null, "The ad group needs a keyword");
+    if (isPmax) {
+      if (mine.length !== 1) G("error", null, `An asset group's assets are one row of the launch's ads in it; it has ${mine.length}`);
+    } else if (!mine.length) G("error", null, "The ad group needs an ad");
+    if (isSearch && mine.length > ADS_PER_GROUP) G("error", null, `An ad group has at most ${ADS_PER_GROUP} responsive search ads`);
+    if (isSearch && !keywords.some((k) => k.group === g.id && !k.negative)) G("error", null, "The ad group needs a keyword");
   }
 
   // Ads.
   for (const ad of ads) {
     const A = at("ga_launch_ads", ad);
-    if (!groupIds.has(ad.group)) A("error", "group", "The ad needs one of the launch's ad groups");
+    if (!groupIds.has(ad.group)) A("error", "group", `The ad needs one of the launch's ${group}s`);
     if (isDisplay) display.adProblems(ad, model, A, widthOf);
+    else if (isPmax) pmax.adProblems(ad, model, A, widthOf);
+    else if (isDemandGen) demandgen.adProblems(ad, model, A, widthOf);
     else searchAdProblems(ad, A);
     // Where it sends people.
     const brief = has(ad, "brief") ? model.briefs.get(String(ad.brief)) : null;
@@ -475,20 +503,22 @@ function review(model) {
     urls.set(`ga_launch_ads:${ad.id}`, landing.url);
   }
 
-  // Targeting, and brand safety (Display).
+  // Targeting and signals, and brand safety (Display, Performance Max, Demand Gen; GA9.3, GA10.3).
   if (isDisplay) {
     display.targetProblems(model, at, groupIds);
     display.reachProblems(model, warn, at);
-    display.safetyProblems(model, warn);
-  } else for (const t of model.targets || []) at("ga_launch_targets", t)("error", "kind", "Audiences, topics and placements are for Display launches: a Search launch is targeted by its keywords");
+  } else if (isPmax) pmax.signalProblems(model, at, groupIds, display);
+  else if (isDemandGen) demandgen.launchProblems(model, err, warn, at, groupIds, display);
+  if (!isSearch) display.safetyProblems(model, warn);
+  else for (const t of model.targets || []) at("ga_launch_targets", t)("error", "kind", "Audiences, topics and placements are for Display launches: a Search launch is targeted by its keywords");
 
   // Keywords and negatives.
   const others = model.otherClients || [];
   const seen = new Set();
   for (const k of keywords) {
     const K = at("ga_launch_keywords", k);
-    if (isDisplay) {
-      K("error", "text", "A Display launch has no keywords here: it is targeted by audiences, topics and placements");
+    if (!isSearch) {
+      K("error", "text", isDisplay ? "A Display launch has no keywords here: it is targeted by audiences, topics and placements" : isPmax ? "A Performance Max launch has no keywords: give its asset groups search themes instead" : "A Demand Gen launch has no keywords: it is targeted by audiences");
       continue;
     }
     const text = String(k.text || "").trim();
@@ -519,10 +549,15 @@ function review(model) {
   const kinds = new Map();
   for (const a of assets) {
     const X = at("ga_launch_assets", a);
-    if (isDisplay) {
-      X("error", "kind", "A Display launch's ads carry their business name, pictures and logos themselves: give them on the ad");
+    if (isDisplay || isDemandGen) {
+      X("error", "kind", `A ${typeName} launch's ads carry their business name, pictures and logos themselves: give them on the ad`);
       continue;
     }
+    if (isPmax && !["sitelink", "callout", "structured_snippet"].includes(a.kind)) {
+      X("error", "kind", "A Performance Max launch's business name, pictures and logos are its asset groups': give them on the asset group's row of the launch's ads");
+      continue;
+    }
+    if (isPmax && has(a, "group")) X("error", "group", "A Performance Max launch's sitelinks, callouts and snippets are the campaign's: leave the group empty");
     if (has(a, "group") && !groupIds.has(a.group)) X("error", "group", "The asset's ad group is not one of the launch's");
     if (!ASSET_KINDS.includes(a.kind)) {
       X("error", "kind", `The kind is one of ${join(ASSET_KINDS, "or")}`);
@@ -644,13 +679,13 @@ function versionOf(model, urls) {
       end_date: L.end_date || null, ad_schedule: list(L.ad_schedule), eu_political_ads: L.eu_political_ads ?? null,
       negative_lists: list(L.negative_lists).map(Number),
       lists: list(L.negative_lists).map((id) => keywordsOfList(model.lists.get(Number(id)))),
-      optimized_targeting: !!L.optimized_targeting,
+      optimized_targeting: !!L.optimized_targeting, final_url_expansion: !!L.final_url_expansion, channels: list(L.channels),
     },
     groups: groups.map((g) => [g.id, g.name, num(g.max_cpc_micros)]),
     ads: ads.map((a) => [
       a.id, num(a.group), textsOf(a.headlines), textsOf(a.descriptions), a.path1 || null, a.path2 || null, urls.get(`ga_launch_ads:${a.id}`) ?? null,
       a.long_headline || null, a.business_name || null, a.call_to_action || null, list(a.pictures).map(Number), list(a.logos).map(Number), list(a.videos).map(Number),
-      a.main_color || null, a.accent_color || null,
+      a.main_color || null, a.accent_color || null, textsOf(a.long_headlines),
     ]),
     keywords: keywords.map((k) => [k.id, num(k.group), k.text, k.match_type, !!k.negative, num(k.max_cpc_micros)]),
     assets: assets.map((a) => [a.id, num(a.group), a.kind, a.text || null, a.description1 || null, a.description2 || null, a.header || null, list(a.snippet_values), num(a.media), urls.get(`ga_launch_assets:${a.id}`) ?? null]),
@@ -690,6 +725,8 @@ function biddingOf(launch) {
 function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new Map(), videoAssets = new Map(), customAudiences = new Map() } = {}) {
   const { launch, account, groups, ads, keywords, assets } = model;
   const isDisplay = launch.type === "display";
+  const isPmax = launch.type === "performance_max";
+  const isDemandGen = launch.type === "demand_gen";
   const left = [];
   const cid = account.customer_id;
   let n = 0;
@@ -716,24 +753,28 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
     status: "PAUSED",
     advertisingChannelType: TYPES[launch.type],
     campaignBudget: budget,
-    networkSettings: isDisplay
-      ? { targetGoogleSearch: false, targetSearchNetwork: false, targetContentNetwork: true, targetPartnerSearchNetwork: false }
-      : { targetGoogleSearch: true, targetSearchNetwork: !!launch.search_partners, targetContentNetwork: !!launch.display_expansion, targetPartnerSearchNetwork: false },
     geoTargetTypeSetting: { positiveGeoTargetType: launch.location_presence === "presence_or_interest" ? "PRESENCE_OR_INTEREST" : "PRESENCE", negativeGeoTargetType: "PRESENCE" },
     [bidField]: bidValue,
     finalUrlSuffix: reviewed.suffix,
     containsEuPoliticalAdvertising: launch.eu_political_ads ? "CONTAINS_EU_POLITICAL_ADVERTISING" : "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING",
   };
+  // Search and Display say where they show; Performance Max and Demand Gen have fields of their own.
+  if (isDisplay) c.networkSettings = { targetGoogleSearch: false, targetSearchNetwork: false, targetContentNetwork: true, targetPartnerSearchNetwork: false };
+  else if (isPmax) Object.assign(c, pmax.campaignFields(launch));
+  else if (isDemandGen) Object.assign(c, demandgen.campaignFields(launch));
+  else c.networkSettings = { targetGoogleSearch: true, targetSearchNetwork: !!launch.search_partners, targetContentNetwork: !!launch.display_expansion, targetPartnerSearchNetwork: false };
   if (launch.bidding === "MANUAL_CPC") c.manualCpc = { enhancedCpcEnabled: false };
   if (launch.start_date) c.startDateTime = startOf(launch.start_date);
   if (launch.end_date) c.endDateTime = endOf(launch.end_date);
   L({ campaignOperation: { create: c } });
 
-  // Where and when.
+  // Where and when. A Demand Gen campaign's locations and languages are its ad groups' (upgraded targeting).
   const criterion = (body) => L({ campaignCriterionOperation: { create: { campaign, ...body } } });
-  for (const id of list(launch.locations)) criterion({ location: { geoTargetConstant: `geoTargetConstants/${Number(id)}` } });
-  for (const id of list(launch.excluded_locations)) criterion({ negative: true, location: { geoTargetConstant: `geoTargetConstants/${Number(id)}` } });
-  for (const id of list(launch.languages)) criterion({ language: { languageConstant: `languageConstants/${Number(id)}` } });
+  if (!isDemandGen) {
+    for (const id of list(launch.locations)) criterion({ location: { geoTargetConstant: `geoTargetConstants/${Number(id)}` } });
+    for (const id of list(launch.excluded_locations)) criterion({ negative: true, location: { geoTargetConstant: `geoTargetConstants/${Number(id)}` } });
+    for (const id of list(launch.languages)) criterion({ language: { languageConstant: `languageConstants/${Number(id)}` } });
+  }
   for (const s of list(launch.ad_schedule)) {
     criterion({ adSchedule: { dayOfWeek: String(s.day).toUpperCase(), startHour: s.from, startMinute: "ZERO", endHour: s.to, endMinute: "ZERO" } });
   }
@@ -754,9 +795,31 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
     L({ campaignSharedSetOperation: { create: { campaign, sharedSet: set } } });
   }
 
+  // Each YouTube video as the account's video asset: the one it has, or one made here, once.
+  const videos = new Map(); // ga_videos id → its asset at the account
+  const video = (row, id) => {
+    const v = model.videos.get(id);
+    if (!v) return null;
+    if (!videos.has(id)) {
+      let asset = videoAssets.get(v.youtube_id);
+      if (!asset) {
+        asset = temp("assets");
+        add(row, "ga_launch_ads", { assetOperation: { create: { resourceName: asset, youtubeVideoAsset: { youtubeVideoId: v.youtube_id } } } });
+      }
+      videos.set(id, asset);
+    }
+    return videos.get(id);
+  };
+
+  // Performance Max's asset groups, or Demand Gen's ad groups, with all they hold.
+  if (isPmax || isDemandGen) {
+    const shared = { temp, add, campaign, customer: cid, uploads, video, customAudiences, left };
+    (isPmax ? pmax : demandgen).groupOperations(model, reviewed, shared);
+  }
+
   // Ad groups, their keywords and ads.
   const groupName = new Map();
-  for (const g of groups) {
+  for (const g of isPmax || isDemandGen ? [] : groups) {
     const rn = temp("adGroups");
     groupName.set(g.id, rn);
     const body = { resourceName: rn, campaign, name: g.name, status: "PAUSED", type: isDisplay ? "DISPLAY_STANDARD" : "SEARCH_STANDARD" };
@@ -781,21 +844,10 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
     add(t, "ga_launch_targets", { adGroupCriterionOperation: { create: { adGroup: groupName.get(t.group), status: "ENABLED", ...(t.negative ? { negative: true } : {}), ...criterion } } });
   }
   const pinOf = (field, pin) => (pin === null || pin === undefined ? {} : { pinnedField: `${field === "headlines" ? "HEADLINE" : "DESCRIPTION"}_${Number(pin)}` });
-  const videos = new Map(); // ga_videos id → its asset at the account
   for (const ad of ads.filter((a) => groupName.has(a.group))) {
     const url = reviewed.urls.get(`ga_launch_ads:${ad.id}`);
     if (isDisplay) {
-      // Each YouTube video as the account's video asset: the one it has, or one made here.
-      for (const id of list(ad.videos).map(Number)) {
-        const v = model.videos.get(id);
-        if (!v || videos.has(id)) continue;
-        let asset = videoAssets.get(v.youtube_id);
-        if (!asset) {
-          asset = temp("assets");
-          add(ad, "ga_launch_ads", { assetOperation: { create: { resourceName: asset, youtubeVideoAsset: { youtubeVideoId: v.youtube_id } } } });
-        }
-        videos.set(id, asset);
-      }
+      for (const id of list(ad.videos).map(Number)) video(ad, id);
       add(ad, "ga_launch_ads", { adGroupAdOperation: { create: { adGroup: groupName.get(ad.group), status: "PAUSED", ad: display.adOf(ad, model, url, uploads, videos) } } });
       continue;
     }
@@ -837,6 +889,18 @@ function operationsOf(model, reviewed, { uploads = new Map(), sharedSets = new M
     if (!asset) continue;
     if (has(a, "group") && groupName.has(a.group)) add(a, "ga_launch_assets", { adGroupAssetOperation: { create: { adGroup: groupName.get(a.group), asset, fieldType } } });
     else add(a, "ga_launch_assets", { campaignAssetOperation: { create: { campaign, asset, fieldType } } });
+  }
+  // Performance Max: every asset made comes before the first asset group, and so before every
+  // link to one (Google's "Structure requests": otherwise the minimums are checked at the first link).
+  if (isPmax) {
+    const first = operations.findIndex((op) => op.assetGroupOperation);
+    if (first >= 0) {
+      const order = operations.map((_, i) => i);
+      const made = order.filter((i) => i > first && operations[i].assetOperation);
+      const rest = order.filter((i) => i >= first && !operations[i].assetOperation);
+      const sorted = [...order.slice(0, first), ...made, ...rest];
+      return { operations: sorted.map((i) => operations[i]), about: sorted.map((i) => about[i]), left };
+    }
   }
   return { operations, about, left };
 }
@@ -987,7 +1051,7 @@ async function mediaAtAccount(db, model, now) {
   const ready = new Map();
   const failed = new Map();
   let waiting = 0;
-  const wanted = [...model.assets.filter((a) => ["picture", "logo"].includes(a.kind)).map((a) => a.media), ...(model.launch.type === "display" ? display.mediaOf(model.ads) : [])];
+  const wanted = [...model.assets.filter((a) => ["picture", "logo"].includes(a.kind)).map((a) => a.media), ...(model.launch.type !== "search" ? display.mediaOf(model.ads) : [])];
   for (const id of wanted) {
     if (!model.media.has(id) || ready.has(id) || failed.has(id)) continue;
     const up = await requestUpload(db, id, model.account.id, now);
@@ -1055,7 +1119,7 @@ async function checkLaunch(db, settings, launch, cfg, now) {
       count += 1;
     }
   }
-  if (model.launch.type === "display") {
+  if (model.launch.type !== "search") {
     for (const ad of model.ads) {
       for (const id of display.mediaOf([ad]).filter((id) => media.failed.has(id))) {
         put("ga_launch_ads", ad.id, { message: didNotReach(id) });
