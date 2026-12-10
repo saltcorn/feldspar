@@ -21,6 +21,9 @@
 //   account's row (`results_backfill_to`), so it goes on after a restart; a range half read is read
 //   again, which changes nothing. A report Google refuses is noted on the row and the rest read.
 //
+// **Results next to spend** (GA12, `daily.js`) are built after each pass: the days whose rows of
+// `ga_insights` were written are marked to be built again.
+//
 // The account is read only once the mirror has read it whole, so that rows are linked to its
 // campaigns, ad groups, ads and keywords; the ids beside each link are kept whatever the mirror has.
 // Days are the account's (decision 9) and money is in micros with the account's currency.
@@ -31,6 +34,7 @@ const gads = require("./gads.js");
 const gaql = require("./gaql.js");
 const mirror = require("./mirror.js");
 const { settingsOf } = require("./settings.js");
+const daily = require("./daily.js");
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -306,16 +310,20 @@ async function writeRange(db, acct, report, values, from, to, now) {
     for (const row of await table.where({ row_key: { in: part } }).limit(ROWS).rows()) have.set(row.row_key, row);
   }
   const unchanged = [];
+  // The days whose ads' rows changed, for results next to spend (GA12).
+  const days = new Set();
   for (const v of values) {
     const row = have.get(v.row_key);
     if (!row) {
       await table.insert({ ...v, read_at });
       counts.new += 1;
+      days.add(v.day);
     } else if (same(row, v)) {
       unchanged.push(row.id);
     } else {
       await table.where({ id: row.id }).update({ ...v, read_at });
       counts.changed += 1;
+      days.add(v.day);
     }
   }
   for (const part of mirror.chunks(unchanged)) await table.where({ id: { in: part } }).update({ read_at });
@@ -327,8 +335,10 @@ async function writeRange(db, acct, report, values, from, to, now) {
     if (!rows.length) break;
     await table.where({ id: { in: rows.map((r) => r.id) } }).delete();
     counts.removed += rows.length;
+    for (const r of rows) days.add(asDay(r.day));
     if (rows.length < ROWS) break;
   }
+  if (report.table === "ga_insights" && days.size) await daily.markDays(db, days);
   return counts;
 }
 
@@ -488,6 +498,12 @@ async function start(ctx, extra) {
       more = (await sweep(ctx.db, context)).more;
     } catch (e) {
       ctx.log.error(`google-ads: results: ${(e && e.message) || e}`);
+    }
+    // Results next to spend (GA12), from what was read and Visits' results.
+    try {
+      if (!stopped) more = (await daily.sweep(ctx.db, context)).more || more;
+    } catch (e) {
+      ctx.log.error(`google-ads: results next to spend: ${(e && e.message) || e}`);
     }
     if (!stopped) timer = setTimeout(run, more ? SOON_MS : INTERVAL_MS);
   }

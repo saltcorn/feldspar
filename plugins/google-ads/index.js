@@ -22,6 +22,9 @@
 // - `insights.js`: the service `insights` (GA5): what each client account's ads, asset groups,
 //   campaigns, keywords and search terms cost and did, by day, read hourly, read again daily while
 //   Google may still add late conversions, and fetched back for a new account.
+// - `daily.js`: results next to spend (GA12), built by the service `insights` after each pass: each
+//   ad's or asset group's cost beside Visits' visits and sales by day (`ga_daily`, in the shape every
+//   ads module shares), by week and month (`ga_periods`), and its landing page (`ga_landing_pages`).
 // - `media.js`, `probe.js`, `checks.js` and `changes.js`: the service `media` (GA6): the media
 //   library's pictures and logos checked against Google's specifications and uploaded as image
 //   assets, through the change log (`ga_changes`, the module's own writes); YouTube videos by id;
@@ -67,7 +70,7 @@ module.exports = {
     },
     insights: {
       description:
-        "Keeps what each client account's ads, Performance Max asset groups, campaigns (with impression share), keywords (with the day's quality score) and search terms cost and did, by day: yesterday and today hourly (every three hours at Explorer access), the days late conversions may change again daily, and a new account's history fetched a week at a time",
+        "Keeps what each client account's ads, Performance Max asset groups, campaigns (with impression share), keywords (with the day's quality score) and search terms cost and did, by day: yesterday and today hourly (every three hours at Explorer access), the days late conversions may change again daily, and a new account's history fetched a week at a time; after each pass it puts each ad's cost beside the visits and sales the Marketing module counted, by day, week and month, and checks the landing page each ad sends to",
       start: (ctx) => require("./insights.js").start(ctx),
     },
     media: {

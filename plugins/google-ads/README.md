@@ -14,8 +14,10 @@ and did, a **media library** of pictures, logos and YouTube videos, and **tracki
 account is tagged for Visits and what each campaign bids on, and **launches**: new Search, Display,
 Performance Max and Demand Gen campaigns as drafts, checked by the module and by Google, **approved**
 by a person, **made at Google paused** and **turned on** by a person, with **changes to what runs**
-(pause, resume, budget, end, targets, keywords) as actions for people and triggers (below). What it
-will do next, in order: spend beside results, more alerts, and a portal for each client.
+(pause, resume, budget, end, targets, keywords) as actions for people and triggers, and **results
+next to spend**: each ad's cost beside the visits and sales Visits counted, by day, week and month,
+and the landing page each ad sends to (below). What it will do next, in order: more alerts and
+guidance, and a portal for each client.
 
 It imports nothing from the Feldspar repository, and nothing from the Meta ads module.
 
@@ -224,6 +226,77 @@ put beside what the Marketing module counted.
   ad group, often much less on broad match.
 - A report Google refuses is written in `results_problem` and the others are read; Google's quota
   leaves a read where it stopped.
+
+## Results next to spend
+
+After each pass of the results by day, the service `insights` puts what each ad cost beside what its
+visitors did on the landing pages, as the Marketing module's results say (decision 7), in plain
+tables a dataset or the client portal reads without joins:
+
+| table | one row per |
+|---|---|
+| `ga_daily` | ad and day, or Performance Max asset group and day, its networks together |
+| `ga_periods` | week (from Monday) or calendar month, and client, campaign, group (ad group or asset group) or ad, and currency |
+| `ga_landing_pages` | ad or asset group Google still has: where it sends people, the brief that page is of, its status on the property, and a problem |
+
+**`ga_daily` has the columns every ads module's daily table has** (decision 8), first and in the same
+order: `platform` (`google`), `client`, `account`, `account_currency`, `account_time_zone`,
+`campaign_id`, `campaign_name`, `group_id`, `group_name`, `ad_id`, `ad_name`, `day`, `spend` (in the
+currency's unit, 12.34), `impressions`, `clicks`, `link_clicks` (Google's clicks, which go to the
+landing page), `platform_conversions` and `platform_conversion_value` (Google's), `visits`,
+`conversions`, `revenue` and `revenue_other` (Visits'), `in_mirror`, `landing_page` and `brief`, so
+the marketing application reads Meta's and Google's as one dataset. Google's own columns follow:
+`cost_micros`, `network` (the one it cost on) and `networks` (each one's cost, impressions and
+clicks), interactions, video views, all conversions, visitors, and links to the mirror's rows.
+
+- **How they are joined.** A Search, Display or Demand Gen ad on `mk_results`' `ad`, which is the ad
+  id the final URL suffix puts in `utm_content`. A Performance Max asset group, which has no ad, on
+  `mk_param_results`' `params.assetgroup`, which Visits keeps when `assetgroup` is among its *URL
+  parameters to keep* (see Tracking, below). Performance Max fills no ad id, so its visits in `mk_results` name no
+  ad and are not counted twice. Only Visits' rows of the platform `google` count; a small group
+  Visits merged into "other" names no ad, and is left out.
+- **Days.** Google's are the account's, Visits' are UTC (decision 9), and each is taken as it comes:
+  a visit at 23:30 in New York is on the next day for Visits. Over a week or more it evens out, which
+  is why cost per conversion is in `ga_periods`.
+- **Currencies.** Revenue in the account's currency is `revenue`; a sale in another is in
+  `revenue_other`, by currency, never added to it. `ga_periods` has a row per currency.
+- **What is not known is empty, not nought.** An ad Visits names that the mirror does not have still
+  gets a row, with `in_mirror` off, what Visits says of its campaign and ad group, and no spend
+  (empty). An ad with no visits has 0 visits; when the results table cannot be read, Visits' columns
+  are empty.
+- **Which days are built.** A day is built again when its figures change, and only then: the days
+  the results by day rewrite (a late conversion), the days of Visits' results the Marketing module
+  fetched again (read by their ids), daily the days whose Visits' results were only deleted, and
+  hourly the days of an ad the mirror has since learnt of or of an account given another client.
+  `ga_daily_days` keeps which. The first time, every day of the results is built, newest first, a few
+  at a time.
+- **There is no keyword column.** Visits' results name the ad, not the keyword: what a keyword cost
+  and did is `ga_keyword_days`, and its search terms `ga_search_terms`.
+
+### Why Visits' count and Google's differ
+
+`ga_periods` has the cost per conversion and the return on ad spend twice, by Visits' count
+(`cost_per_conversion`, `roas`) and by Google's (`platform_cost_per_conversion`, `platform_roas`).
+They are never the same, and neither is wrong:
+
+- **Consent.** Visits counts what its property may count: a visitor who refuses cookies is a visit
+  without a visitor to follow to a sale. Google models the conversions it cannot observe (below).
+- **Which day.** Google puts a conversion on the day of the **click** that led to it, and adds it for
+  as long as the action's window (30 days unless changed), so last week's figures still grow. Visits
+  puts it on the day of the **visit** it came from.
+- **Attribution.** Google's conversions follow the action's attribution model (data-driven by
+  default), sharing a sale among the clicks that led to it, across Search, YouTube and Display, and
+  may count a conversion for an ad that only lent a hand. Visits gives the conversion to the last
+  ad click of each platform the visitor came from.
+- **Views.** On Display, YouTube and Demand Gen, Google also counts **view-through** conversions,
+  after an ad was seen and not clicked (in `all_conversions`, and in `conversions` for some actions),
+  which Visits cannot see: nobody came from the ad.
+- **Modelled conversions.** Google adds conversions it estimates for people it cannot follow
+  (consent mode, browsers that block it, devices it cannot link), and says so only in total.
+- **What a conversion is.** Google counts the actions included in conversions, as its settings say,
+  once or many times per click; Visits counts the conversions its property names, each time.
+- **Visits' own counts**, finally, come from the property's records of real visits and sales, so
+  they are the ones to put beside a client's own books.
 
 ## The media library
 

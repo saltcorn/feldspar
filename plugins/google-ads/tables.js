@@ -430,6 +430,163 @@ const performanceTables = [
 /** The performance tables' names. */
 const PERFORMANCE_TABLES = performanceTables.map((t) => t.name);
 
+// Results next to spend (GA12): what each ad or asset group cost beside what its visitors did, from
+// the results by day and the Marketing module's results, in plain columns. Written by the service
+// insights (`daily.js`). `ga_daily` has the columns every ads module's daily table shares (decision
+// 8, the proposal's §9.1), then Google's own.
+const dailyTables = [
+  {
+    name: "ga_daily",
+    label: "Google ads spend and results by day",
+    description:
+      "What each ad (or Performance Max asset group) cost at Google beside what its visitors did on the landing pages, as Visits counted them: one row per ad and day, " +
+      "its networks together. Joined on the ad id (or asset group id) and the day, which is the account's for Google and UTC for Visits. " +
+      "Its first columns are those every ads module's daily table has, so Meta's and Google's read as one dataset. Group by the ids: names are as they were when the day was built.",
+    fields: [
+      { name: "platform", type: "text", required: true, default: "google", label: "Platform", description: "google" },
+      { name: "client", references: "ga_clients", label: "Client" },
+      { name: "account", references: "ga_accounts", label: "Account", description: "Empty for an ad Visits names that neither the mirror nor the results have" },
+      text("account_currency", "Currency", "The account's: spend, and the revenue beside it"),
+      text("account_time_zone", "Time zone", "The account's, whose days Google's figures are in"),
+      text("campaign_id", "Campaign id", "Google's"),
+      text("campaign_name", "Campaign name"),
+      text("group_id", "Group id", "The ad group's, or the asset group's for Performance Max"),
+      text("group_name", "Group name"),
+      text("ad_id", "Ad id", "Google's; empty for an asset group's row"),
+      text("ad_name", "Ad name"),
+      { name: "day", type: "date", required: true, label: "Day" },
+      float("spend", "Spend", "In the currency's unit (12.34). Empty for an ad the module knows nothing of but Visits' visits"),
+      int("impressions", "Impressions"),
+      int("clicks", "Clicks"),
+      int("link_clicks", "Link clicks", "Google's clicks, which go to the landing page"),
+      float("platform_conversions", "Conversions (Google)", "Of the actions included in conversions, by Google's attribution, on the day of the click"),
+      float("platform_conversion_value", "Conversion value (Google)"),
+      int("visits", "Visits", "Visits to the landing pages from the ad, as Visits counted them. Empty when the results table cannot be read"),
+      int("conversions", "Conversions (Visits)", "On the day of the visit they came from"),
+      float("revenue", "Revenue (Visits)", "In the row's currency"),
+      json("revenue_other", "Revenue in other currencies", "Sales in another currency than the row's, by currency, never added to its revenue"),
+      { name: "in_mirror", type: "bool", required: true, default: true, label: "In the mirror", description: "Off for an ad or asset group Visits names that the mirror does not have" },
+      text("landing_page", "Landing page", "Where its visitors landed, as Visits saw it, or else its final URL"),
+      int("brief", "Brief", "The id of the brief in the Marketing module's briefs that page is of"),
+      // Google's own.
+      { name: "row_key", type: "text", required: true, unique: true, label: "Key", description: "ad or asset_group, Google's id, and the day" },
+      text("level", "Of", "ad, or asset_group for Performance Max"),
+      text("customer_id", "Customer id"),
+      text("channel_type", "Type", "The campaign's: SEARCH, DISPLAY, PERFORMANCE_MAX, DEMAND_GEN, …"),
+      { name: "campaign", references: "ga_campaigns", label: "Campaign" },
+      { name: "ad_group", references: "ga_ad_groups", label: "Ad group" },
+      { name: "asset_group", references: "ga_asset_groups", label: "Asset group" },
+      { name: "ad", references: "ga_ads", label: "Ad" },
+      micros("cost_micros", "Cost", "Google's figure"),
+      text("network", "Network", "The one network it cost on, or empty when several (see Networks) or an asset group's"),
+      json("networks", "Networks", "Cost, impressions and clicks on each network: SEARCH, SEARCH_PARTNERS, CONTENT, YOUTUBE, …"),
+      int("interactions", "Interactions"),
+      int("video_views", "Video views"),
+      float("all_conversions", "All conversions (Google)", "Of every action, secondary ones too"),
+      float("all_conversions_value", "All conversions' value (Google)"),
+      int("visitors", "Visitors", "Not to be added up over days: one person may visit on several"),
+      time("built_at", "Built"),
+    ],
+    indexes: [["day"], ["client", "day"], ["account", "day"], ["campaign_id", "day"], ["group_id", "day"], ["in_mirror"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_daily_days",
+    label: "Days of Google ads spend and results",
+    description: "Which days of Google ads spend and results by day the service insights is to build again, and when each was built. The module's own bookkeeping.",
+    fields: [
+      { name: "day", type: "date", required: true, unique: true, label: "Day" },
+      { name: "dirty", type: "bool", required: true, default: true, label: "To build", description: "Its figures changed since it was built" },
+      { name: "periods_dirty", type: "bool", required: true, default: false, label: "Week and month to add up", description: "Built, and its week and month not yet added up again" },
+      int("results_seen", "Results read", "The highest id of the Marketing module's results of the day that was read"),
+      int("param_results_seen", "Results by parameter read", "The highest id of its results by URL parameter of the day that was read"),
+      int("results_rows", "Results", "How many rows of the Marketing module's results the day had when built"),
+      int("param_results_rows", "Results by parameter", "How many rows of its results by URL parameter the day had when built"),
+      int("built_rows", "Rows", "How many rows it was built into"),
+      time("built_at", "Built"),
+    ],
+    indexes: [["dirty", "day"], ["periods_dirty", "day"], ["results_seen"], ["param_results_seen"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_periods",
+    label: "Google ads spend and results by week and month",
+    description:
+      "Spend and results added up by week (from Monday) and calendar month, for each client, campaign, group (ad group or asset group) and ad, with the cost per conversion and the " +
+      "return on ad spend as Visits counts them and as Google does, side by side. A row per currency. The README says why the two counts differ.",
+    fields: [
+      { name: "period", type: "text", required: true, label: "Period", description: "week or month" },
+      { name: "starts", type: "date", required: true, label: "From" },
+      { name: "ends", type: "date", required: true, label: "To" },
+      { name: "level", type: "text", required: true, label: "Of", description: "client, campaign, group or ad" },
+      { name: "group_key", type: "text", required: true, label: "Key", description: "The level, the client's or Google's id, and the currency" },
+      { name: "platform", type: "text", required: true, default: "google", label: "Platform" },
+      { name: "client", references: "ga_clients", label: "Client" },
+      { name: "account", references: "ga_accounts", label: "Account" },
+      text("google_id", "Google's id", "The campaign's, group's or ad's. Empty for a client"),
+      text("kind", "Kind", "For a group: ad_group or asset_group"),
+      text("name", "Name", "As on its latest day"),
+      text("currency", "Currency"),
+      float("spend", "Spend"),
+      int("impressions", "Impressions"),
+      int("clicks", "Clicks"),
+      float("platform_conversions", "Conversions (Google)"),
+      float("platform_conversion_value", "Conversion value (Google)"),
+      int("visits", "Visits"),
+      int("conversions", "Conversions (Visits)"),
+      float("revenue", "Revenue (Visits)"),
+      json("revenue_other", "Revenue in other currencies"),
+      float("cost_per_conversion", "Cost per conversion (Visits)", "Spend per conversion Visits counted"),
+      float("platform_cost_per_conversion", "Cost per conversion (Google)", "Spend per conversion Google counted"),
+      float("roas", "Return on ad spend (Visits)", "Revenue Visits counted, per unit spent"),
+      float("platform_roas", "Return on ad spend (Google)", "Conversion value Google counted, per unit spent"),
+      int("days", "Days", "Days of the period with a row"),
+      time("built_at", "Built"),
+    ],
+    unique: [["period", "starts", "group_key"]],
+    indexes: [["client", "period", "starts"], ["level", "period", "starts"], ["google_id"]],
+    ...ADMIN,
+  },
+  {
+    name: "ga_landing_pages",
+    label: "Google ads landing pages",
+    description:
+      "Where each ad and Performance Max asset group Google still has sends people, the brief that page is of, and the brief's status on its property. " +
+      "A problem says when one runs to a page that is not published, retired, refused or past its last day.",
+    fields: [
+      { name: "object_key", type: "text", required: true, unique: true, label: "Key", description: "ad or asset_group, and Google's id" },
+      text("level", "Of", "ad or asset_group"),
+      { name: "ad", references: "ga_ads", label: "Ad" },
+      { name: "asset_group", references: "ga_asset_groups", label: "Asset group" },
+      text("google_id", "Google's id", "The ad's, or the asset group's"),
+      text("name", "Name"),
+      text("status", "Status", "What was set: ENABLED or PAUSED"),
+      text("serving", "Serving", "Google's primary status"),
+      { name: "client", references: "ga_clients", label: "Client" },
+      { name: "account", references: "ga_accounts", label: "Account" },
+      text("campaign_id", "Campaign id"),
+      text("group_id", "Group id", "The ad group's, or the asset group's"),
+      text("address", "Sends to", "The first final URL, without its query"),
+      int("brief", "Brief", "The id of the brief in the Marketing module's briefs"),
+      text("found_by", "Brief found by", "launch (the launch that made it), brief (the brief's ad ids) or address (its live address)"),
+      text("brief_title", "Brief"),
+      text("property_name", "Property"),
+      text("application", "Application"),
+      text("path", "Path"),
+      text("brief_status", "Status on the property", "received, building, ready, scheduled, published, refused or retired"),
+      text("live_url", "Live address"),
+      { name: "ends_on", type: "date", label: "Last day" },
+      text("problem", "Problem"),
+      time("checked_at", "Checked"),
+    ],
+    indexes: [["client"], ["brief"], ["google_id"]],
+    ...ADMIN,
+  },
+];
+
+/** The tables of results next to spend. */
+const DAILY_TABLES = dailyTables.map((t) => t.name);
+
 /** The mirror tables' names, in the order a whole read fills them. */
 const MIRROR_TABLES = mirrorTables.map((t) => t.name);
 
@@ -957,6 +1114,7 @@ const tables = [
     ...ADMIN,
   },
   ...performanceTables,
+  ...dailyTables,
   ...mediaTables,
   {
     name: "ga_tracking_fixes",
@@ -1009,4 +1167,4 @@ function tablesFor(configuration) {
 
 const MEDIA_TABLES = mediaTables.map((t) => t.name);
 
-module.exports = { LAUNCH_STATES, CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, MEDIA_TABLES, MEDIA_STORE, MEDIA_FOLDER, UPLOAD_STATES, tables, tablesFor, conversionFields };
+module.exports = { LAUNCH_STATES, CONNECTION_KINDS, BILLING, MIRROR_TABLES, PERFORMANCE_TABLES, DAILY_TABLES, MEDIA_TABLES, MEDIA_STORE, MEDIA_FOLDER, UPLOAD_STATES, tables, tablesFor, conversionFields };

@@ -1,11 +1,11 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA11 done, their hand checks passed. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA12 done, their hand checks passed. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
 connections and accounts, the mirror, results by day, the media library, tracking, and Search,
 Display, Performance Max and Demand Gen launches checked with Google, approved, published paused, turned
-on and changed with actions (GA11). GA12 next.**
+on and changed with actions (GA11), and results next to spend (GA12). GA13 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -1205,19 +1205,46 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA12 — Results next to spend
 
-- [ ] GA12.1 `ga_daily` in the common shape (decision 8): per client, campaign, ad group or asset
+- [x] GA12.1 `ga_daily` in the common shape (decision 8): per client, campaign, ad group or asset
   group, ad and day, cost from `ga_insights` and visits, conversions and revenue from `mk_results` (or
   `mk_param_results` for asset groups) read through `reads`; only Visits' `google` rows; revenue in
   another currency in `revenue_other`; an ad the mirror lacks gets a row with no spend. A day is built
   again when the history or Visits' results for it change, as MA8.1.
-- [ ] GA12.2 `ga_periods`: cost per conversion and return on ad spend by week and month, by Visits'
+  *Done* (`daily.js`, built by the service `insights` after each pass).
+  - **The common shape is the proposal's §9.1**, first and in its order (25 columns, `spend` in the
+    currency's unit, `platform_conversions` for Google's own count); Google's own columns follow.
+    `link_clicks` is Google's clicks, which go to the landing page.
+  - **One row per ad (or asset group) and day, its networks together**: Visits cannot tell the
+    networks apart, so `network` is the one it cost on (empty for several) and `networks` keeps each
+    one's cost, impressions and clicks.
+  - **No keyword column**, though decision 8 named one: Visits' results name the ad, not the keyword
+    (the suffix carries no `{keyword}`). Keywords are `ga_keyword_days`.
+  - **Asset groups** join on `mk_param_results.params.assetgroup`. Performance Max fills no
+    `{creative}`, so its rows of `mk_results` have no ad and are not counted twice.
+  - `ga_daily_days` keeps a mark per results table (`results_seen`, `param_results_seen`) and a count
+    of each (`results_rows`, `param_results_rows`). `insights.writeRange` marks the days whose
+    `ga_insights` rows it inserts, changes or deletes.
+  - `landing_page` is the ad's landing pages row's address, else its final URL, else the live
+    address of the brief whose page Visits saw most visits land on; `brief` likewise.
+- [x] GA12.2 `ga_periods`: cost per conversion and return on ad spend by week and month, by Visits'
   count and by Google's, side by side, at client, campaign, group and ad level, a row per currency;
   the README explains why they differ (consent, attribution windows and models, view-through on
   Display, modelled conversions).
-- [ ] GA12.3 `ga_landing_pages`: the brief and page each ad sends to and its status on the property,
+  *Done.* A group's row has `kind` (`ad_group` or `asset_group`); an asset group has no ad row. The
+  README's "Why Visits' count and Google's differ" adds the day of the click against the day of the
+  visit, and what counts as a conversion.
+- [x] GA12.3 `ga_landing_pages`: the brief and page each ad sends to and its status on the property,
   with a problem for a running ad whose page is not live.
-- [ ] GA12.4 Tests: a join on ad and day, on asset group and day, an ad with no visits, visits from an
+  *Done*, for ads and asset groups Google still has (not removed), checked hourly. The brief is found
+  through the launch that made it (`ga_launch_ads.resource_name`, or an asset group's
+  `ga_launch_groups.resource_name` and its ad row's brief), the brief's ad ids, or its live address.
+  Running is `ENABLED` with a primary status not `PAUSED`, `REMOVED`, `ENDED`, `PENDING` or
+  `NOT_ELIGIBLE` (Google's primary status takes the campaign and group into account). The alert for
+  it is GA13's.
+- [x] GA12.4 Tests: a join on ad and day, on asset group and day, an ad with no visits, visits from an
   ad the mirror does not have, two currencies; `ga_daily` has every common column.
+  *Done*: `test/daily.test.mjs` (6 tests), and which days are built again, and landing pages. No hand
+  check: GA12 makes no call to Google.
 
 # GA13 — Guidance: rules and alerts
 

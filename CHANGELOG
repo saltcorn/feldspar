@@ -2,6 +2,50 @@
 
 Changes in reverse chronological order.
 
+## Google ads, results next to spend (TODO-google-ads GA12)
+
+On the `google-ads` branch only; no core change. Each ad's cost is now put beside the visits and
+sales the Marketing module counted, in plain tables built by the service `insights` after each
+pass (`daily.js`, following Meta ads' MA8).
+
+- **`ga_daily`**: one row per ad and day, or Performance Max asset group and day, its networks
+  added together. Its first 25 columns are the common shape of the proposal's §9.1 (decision 8):
+  `platform`, `client`, `account`, `account_currency`, `account_time_zone`, the campaign's, group's
+  and ad's ids and names, `day`, `spend` (in the currency's unit), `impressions`, `clicks`,
+  `link_clicks`, `platform_conversions`, `platform_conversion_value`, `visits`, `conversions`,
+  `revenue`, `revenue_other`, `in_mirror`, `landing_page`, `brief`. Then Google's own: `cost_micros`,
+  `network` and `networks` (each network's share), interactions, video views, all conversions,
+  visitors, links to the mirror.
+- **Joins.** An ad on `mk_results.ad` (`utm_content={creative}`). An asset group on
+  `mk_param_results.params.assetgroup` (GA7.3's `assetgroup={assetgroupid}`); Performance Max fills
+  no `{creative}`, so its rows of `mk_results` name no ad and are not counted twice. Only Visits'
+  `google` rows that are not merged count. Revenue in another currency goes in `revenue_other`. An
+  ad Visits names that the mirror lacks gets a row with `in_mirror` off and no spend.
+- **Which days are built**: those whose `ga_insights` rows `writeRange` inserts, changes or deletes;
+  those with new rows in either results table (read by id, each with its own mark in
+  `ga_daily_days`); daily, those whose results were only deleted (counted); hourly, those of an ad
+  the mirror has since learnt of or an account given another client; the first time, all.
+- **`ga_periods`**: by week and month, for each client, campaign, group (ad group or asset group,
+  `kind`) and ad, a row per currency, with the cost per conversion and return on ad spend by
+  Visits' count and Google's side by side. The README says why they differ (consent, the day of the
+  click against the day of the visit, attribution models, view-through conversions, modelled
+  conversions, what counts as one).
+- **`ga_landing_pages`**: each ad and asset group Google still has (not removed), of an account with
+  a client: its first final URL, the brief found through the launch that made it (an asset group
+  through its launch ad's brief), the brief's ad ids or its live address, the brief's status on its
+  property, and a problem when it runs (enabled, and Google's serving status not paused, removed,
+  ended, pending or not eligible) to a page not published, retired, refused, past its last day, or
+  other than the brief's live address. Checked hourly.
+- **No keyword column**, which decision 8 had: Visits' results name the ad, not the keyword. A
+  keyword's figures are in `ga_keyword_days`.
+- New tables, made by the bootstrap: `ga_daily`, `ga_daily_days`, `ga_periods`,
+  `ga_landing_pages` (admins only; the portal is GA16).
+- Tests: `test/daily.test.mjs` (6): `ga_daily` has every common column in order; an ad's day (two
+  networks, two results rows in two currencies, an ad with no visits, an ad the mirror lacks, Meta,
+  merged and Performance Max rows of `mk_results` left out) with its week; an asset group joined on
+  `params.assetgroup`; two accounts in two currencies; which days are built again; landing pages
+  found by launch, ad ids and address, with their problems. No hand check: nothing here calls Google.
+
 ## Google ads, approval, publishing and changes (TODO-google-ads GA11)
 
 On the `google-ads` branch only; no core change. A launch now goes to Google: a person approves it,
