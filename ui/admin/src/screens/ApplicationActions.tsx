@@ -2,26 +2,34 @@
 // rather than one of its parts — open it, edit its code, start its coding
 // agent, build it and each of its targets, check it, and the screens modules
 // add for it.
+// The screen starts with what is running for the application (`ActivityCard`).
 //
 // These used to be sidebar links, which grew with every build target and every
 // module's screen; the sidebar now has one link here (`sidebarLinks` in
 // `appNav.ts`). Which actions an application has is still `appNavLinks`'s answer,
 // so this screen and the old links cannot disagree.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Alert from "react-bootstrap/Alert";
+import Button from "react-bootstrap/Button";
 import Spinner from "react-bootstrap/Spinner";
 
 import { api, errorMessage } from "../api";
 import {
+  appActivity,
   buildApplication,
   buildApplicationTarget,
   buildStatus,
+  cancelTargetBuild,
+  filesUrl,
+  lastLogLine,
   resumeTargetBuilds,
   showAppOutcome,
   targetBuilding,
+  stripAnsi,
   targetNotReadyNotice,
   useAppActions,
+  type Activity,
 } from "../appActions";
 import { appNavLinks, builderAgentFor, linkKey, actionLinks, type AppNavLink } from "../appNav";
 import { LINK_ICONS } from "../AppSidebar";
@@ -32,6 +40,7 @@ import { AlertBody, PageBody, PageHeader } from "../layout";
 import { moduleScreensOf, type ModuleScreenRef } from "../moduleScreens";
 import { T, useT } from "../i18n";
 import type { Translate } from "../panelHeading";
+import { elapsedLabel } from "../runInfo";
 
 type AppItem = ListApplicationsResponse[number];
 type AgentItem = ListAgentsResponse[number];
@@ -103,6 +112,7 @@ export function ApplicationActions({ appId }: { appId: string }) {
           </Alert>
         )}
         {!app && !loadError && <Spinner animation="border" role="status" />}
+        {app && <ActivityCard app={app} items={appActivity(actions, app.id)} />}
         {app &&
           GROUPS.map((group) => {
             const inGroup = links.filter((link) => group.ids.includes(link.id));
@@ -133,6 +143,125 @@ export function ApplicationActions({ appId }: { appId: string }) {
           })}
       </PageBody>
     </>
+  );
+}
+
+/** What runs for the application right now: each build, how long it has run,
+ * where, and the step it is on, with its log on request; a target build can be
+ * cancelled. The news when one ends comes as a toast, as before. */
+function ActivityCard({ app, items }: { app: AppItem; items: Activity[] }) {
+  const { t } = useT();
+  const running = items.length > 0;
+  // The clock the elapsed times count on, ticking only while something runs.
+  const [now, setNow] = useState(() => new Date().toISOString());
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => setNow(new Date().toISOString()), 1000);
+    return () => window.clearInterval(timer);
+  }, [running]);
+  return (
+    <div className="card mb-4" aria-live="polite">
+      <div className="card-header">
+        <h3 className="card-title">{t("Activity")}</h3>
+      </div>
+      {running ? (
+        <div className="list-group list-group-flush">
+          {items.map((item) => (
+            <ActivityRow
+              key={item.key}
+              item={item}
+              now={now}
+              onCancel={item.target ? () => void cancelTargetBuild(app, item.target!) : undefined}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="card-body text-secondary">
+          {t("Nothing is running. Builds started below show their progress here.")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ActivityRow({ item, now, onCancel }: { item: Activity; now: string; onCancel?: () => void }) {
+  const { t } = useT();
+  const [showLog, setShowLog] = useState(false);
+  const label =
+    item.key === "build" ? t("Build") : item.key === "update" ? t("Rewriting the generated code") : item.label;
+  const facts = [
+    item.status === "queued" ? t("waiting for a build host") : null,
+    item.since ? t("for {time}", { time: elapsedLabel(item.since, now) }) : null,
+    item.host ? t("on the build host {host}", { host: item.host }) : null,
+  ].filter(Boolean);
+  const step = lastLogLine(item.log);
+  const logDir = item.logPath?.split("/").slice(0, -1).join("/");
+  return (
+    <div className="list-group-item">
+      <div className="row align-items-center">
+        <div className="col-auto">
+          <Spinner size="sm" animation={item.status === "queued" ? "grow" : "border"} />
+        </div>
+        <div className="col text-truncate">
+          <div>
+            {label}
+            {facts.length > 0 && <span className="text-secondary small ms-2">{facts.join(" · ")}</span>}
+          </div>
+          {step && (
+            <div className="text-secondary small font-monospace text-truncate" title={step}>
+              {step}
+            </div>
+          )}
+        </div>
+        {item.log !== undefined && (
+          <div className="col-auto">
+            <Button variant="link" size="sm" className="px-0" onClick={() => setShowLog((shown) => !shown)}>
+              {showLog ? t("Hide log") : t("Show log")}
+            </Button>
+          </div>
+        )}
+        {onCancel && (
+          <div className="col-auto">
+            <Button variant="outline-danger" size="sm" disabled={item.cancelling} onClick={onCancel}>
+              {item.cancelling ? t("Cancelling…") : t("Cancel")}
+            </Button>
+          </div>
+        )}
+      </div>
+      {showLog && (
+        <>
+          <LogTail text={stripAnsi(item.log ?? "")} />
+          {item.store && logDir && (
+            <a className="small" href={filesUrl(item.store, logDir)}>
+              {t("The whole log is in Files")}
+            </a>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The end of a log, kept scrolled to its newest line unless the admin has
+ * scrolled up to read. */
+function LogTail({ text }: { text: string }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const following = useRef(true);
+  useEffect(() => {
+    const pre = ref.current;
+    if (pre && following.current) pre.scrollTop = pre.scrollHeight;
+  }, [text]);
+  return (
+    <pre
+      ref={ref}
+      className="app-outcome-log mt-2 mb-1 text-pre-wrap text-break"
+      onScroll={(event) => {
+        const pre = event.currentTarget;
+        following.current = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+      }}
+    >
+      {text.trim()}
+    </pre>
   );
 }
 

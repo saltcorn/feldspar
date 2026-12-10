@@ -1352,11 +1352,33 @@ fn is_target_log(file: &str, target: &str) -> bool {
 /// The last `bytes` of a file, as text — what a report or an error quotes from
 /// a log whose whole is on disk. Empty when the file cannot be read.
 fn file_tail(path: &Path, bytes: usize) -> String {
-    let Ok(data) = std::fs::read(path) else {
+    use std::io::{Read, Seek, SeekFrom};
+    // Only the end is read: a Gradle log runs to megabytes, and a running
+    // build's tail is read every few seconds.
+    let Ok(mut file) = std::fs::File::open(path) else {
         return String::new();
     };
-    let start = data.len().saturating_sub(bytes);
-    String::from_utf8_lossy(&data[start..]).into_owned()
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut data = Vec::new();
+    let read = file
+        .seek(SeekFrom::Start(len.saturating_sub(bytes as u64)))
+        .and_then(|_| file.read_to_end(&mut data));
+    if read.is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&data).into_owned()
+}
+
+/// The end of a target build's log so far, for the admin UI to show while the
+/// build runs. Empty when the log isn't there (yet).
+pub fn target_log_tail(cat: &Catalog, app: &Application, log_path: &str) -> String {
+    let Ok(root) = app_store_root(cat, app) else {
+        return String::new();
+    };
+    match resolve_under(&root, log_path) {
+        Ok(file) => file_tail(&file, OUTPUT_TAIL_BYTES),
+        Err(_) => String::new(),
+    }
 }
 
 /// Run `spec` with `root` as the file-store root: invoke the bundler in the

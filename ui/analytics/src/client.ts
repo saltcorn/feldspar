@@ -299,6 +299,7 @@ export type BuildApplicationTargetResponse = { target: string; label: string; st
 export type RunApplicationTargetOperationRequest = { config: unknown };
 export type RunApplicationTargetOperationResponse = { message: string; store: string; files: Array<string>; git_repo: boolean; settings: unknown };
 export type GetApplicationTargetBuildResponse = { target: string; label: string; status: string; build_host?: string | null; store: string; log_path: string; started_at: string; finished_at?: string | null; artifact?: string | null; size?: number | null; log?: string | null; error?: string | null };
+export type CancelApplicationTargetBuildResponse = { cancelled: boolean };
 export type UpdateApplicationClientResponse = { scaffolded: boolean; files: Array<string>; log: string };
 export type RunApplicationGraphqlRequest = { query: string; variables?: unknown | null; operationName?: string | null };
 export type RunApplicationGraphqlResponse = unknown;
@@ -857,6 +858,7 @@ export interface ApiClient {
   buildApplicationTarget(id: string, target: string): Promise<BuildApplicationTargetResponse>;
   runApplicationTargetOperation(id: string, target: string, operation: string, body: RunApplicationTargetOperationRequest): Promise<RunApplicationTargetOperationResponse>;
   getApplicationTargetBuild(id: string, target: string): Promise<GetApplicationTargetBuildResponse>;
+  cancelApplicationTargetBuild(id: string, target: string): Promise<CancelApplicationTargetBuildResponse>;
   updateApplicationClient(id: string): Promise<UpdateApplicationClientResponse>;
   runApplicationGraphql(id: string, body: RunApplicationGraphqlRequest): Promise<RunApplicationGraphqlResponse>;
   listFrameworks(): Promise<ListFrameworksResponse>;
@@ -2853,6 +2855,14 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("getApplicationTargetBuild", res);
       return (await res.json()) as GetApplicationTargetBuildResponse;
+    },
+    async cancelApplicationTargetBuild(id, target) {
+      const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/targets/${encodeURIComponent(target)}/build/cancel`, {
+        method: "POST",
+        headers: requestHeaders("POST", false),
+      });
+      if (!res.ok) throw await clientError("cancelApplicationTargetBuild", res);
+      return (await res.json()) as CancelApplicationTargetBuildResponse;
     },
     async updateApplicationClient(id) {
       const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/client`, {

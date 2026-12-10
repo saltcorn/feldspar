@@ -247,6 +247,27 @@ pub(super) fn register(set: &mut EndpointSet) {
         .output(target_build_schema()),
     );
 
+    // Cancel a target's running build, on this server or on a build host. It
+    // ends as failed, "the build was cancelled". `cancelled` is false when
+    // nothing was running.
+    set.register(
+        Endpoint::new(
+            ids::CANCEL_APPLICATION_TARGET_BUILD,
+            Method::Post,
+            api()
+                .lit("applications")
+                .param("id", ValueType::Uuid)
+                .lit("targets")
+                .param("target", ValueType::Text)
+                .lit("build")
+                .lit("cancel"),
+        )
+        .output(TypeSchema::struct_of([StructField::new(
+            "cancelled",
+            TypeSchema::bool(),
+        )])),
+    );
+
     // Rewrite an application's **generated** code from its current definition —
     // `src/feldspar/**`: the typed client, the hooks, the schema and the README
     // (§13.3). No bundler runs; this is the "if the API definition changes, the
@@ -914,7 +935,8 @@ fn target_build_schema() -> TypeSchema {
         StructField::new("finished_at", TypeSchema::optional(TypeSchema::timestamp())),
         StructField::new("artifact", TypeSchema::optional(TypeSchema::text())),
         StructField::new("size", TypeSchema::optional(TypeSchema::int())),
-        // The end of the log, once finished; the whole of it is at `log_path`.
+        // The end of the log: so far while running, the last of it once it
+        // succeeded. The whole of it is at `log_path`.
         StructField::new("log", TypeSchema::optional(TypeSchema::text())),
         StructField::new("error", TypeSchema::optional(TypeSchema::text())),
     ])

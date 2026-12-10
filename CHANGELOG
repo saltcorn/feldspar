@@ -2,6 +2,26 @@
 
 Changes in reverse chronological order.
 
+## An application's Actions show what is running, and a target build can be cancelled
+
+- An application's Actions screen starts with an **Activity** card. While something runs (the build, a code
+  rewrite, or a target build such as Android or iOS) it lists each with how long it has run, the build host it
+  runs on (or that it waits for one), and the step it is on, which is the last line of its log. **Show log**
+  opens the end of the log, updated every few seconds and kept scrolled to the newest line, with a link to the
+  whole log in Files. When nothing runs, it says so. The news when a build ends still comes as a toast.
+- A target build has a **Cancel** button. A build on this server is stopped with its processes (Gradle
+  included); a build host's job ends at once, and the host stops the build at its next log upload. A
+  cancelled build ends as failed, "the build was cancelled", without a failure toast. New endpoint
+  `cancelApplicationTargetBuild` (`POST /api/applications/<id>/targets/<target>/build/cancel`).
+- While a target build runs, `getApplicationTargetBuild` answers the end of its log so far in `log` (before,
+  only once it succeeded), for builds on this server and on a build host. Only the end of the log file is
+  read, not the whole of it.
+- Code: `appActivity`, `targetProgress` and `cancelTargetBuild` in `ui/admin/src/appActions.ts`,
+  `ActivityCard` in `screens/ApplicationActions.tsx`, `TargetBuilds::cancel` in
+  `crates/sc-server/src/target_builds.rs`, `cancel_build_job` in `crates/sc-app/src/build_jobs.rs`,
+  `target_log_tail` in `crates/sc-app/src/build.rs`. Tests in `appActions.test.ts`, `target_builds.rs` and
+  `crates/sc-server/tests/build_jobs.rs`.
+
 ## Settings → Modules: a list, and a page per module
 
 - The Modules tab no longer shows every module in full on one long page. It has two views: **Installed**,

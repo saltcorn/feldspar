@@ -414,6 +414,32 @@ async fn end_job(catalog: &Catalog, id: Uuid, from: JobState, outcome: JobOutcom
     Ok(())
 }
 
+/// What a cancelled job's error says.
+pub const CANCELLED: &str = "the build was cancelled";
+
+/// Cancel the open job for `target` of `application`: it ends as failed. Its
+/// build host is refused at its next log upload, which stops the build there.
+/// Answers whether a job was open.
+pub async fn cancel_build_job(catalog: &Catalog, application: Uuid, target: &str) -> Result<bool> {
+    let Some(job) = latest_build_job(catalog, application, target)
+        .await?
+        .filter(|j| j.state.is_open())
+    else {
+        return Ok(false);
+    };
+    // Queued first, then running: a host may claim it in between.
+    for from in [JobState::Queued, JobState::Running] {
+        end_job(
+            catalog,
+            job.id,
+            from,
+            JobOutcome::Failed(CANCELLED.to_owned()),
+        )
+        .await?;
+    }
+    Ok(true)
+}
+
 /// Fail every job no build host will finish, so none stays open forever:
 /// - a running job whose lease has run out: its build host stopped answering;
 /// - a queued job no online host builds: the host it was queued for went

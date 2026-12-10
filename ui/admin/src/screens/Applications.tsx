@@ -25,6 +25,7 @@ import {
   buildApplication,
   buildStatus,
   deepCleanApplication,
+  filesUrl,
   noteApplicationsChanged,
   showAppOutcome,
   updateApplicationClient,
@@ -35,12 +36,6 @@ import { takeNotice } from "../notice";
 import { T, useT } from "../i18n";
 
 type AppItem = ListApplicationsResponse[number];
-
-/** The file-manager route for a directory in a store. */
-function filesUrl(store: string, path: string): string {
-  const dir = path ? `/${path.split("/").map(encodeURIComponent).join("/")}` : "";
-  return `#/files/${encodeURIComponent(store)}${dir}`;
-}
 
 export function Applications() {
   const { t } = useT();

@@ -132,7 +132,8 @@ pub use build::{
     build_application_if_changed, build_application_quick, build_application_target,
     build_code_framework, emit_app_client, emit_client, framework_build_targets, load_app_bundle,
     prepare_remote_target, remove_app_dependencies, remove_dependencies, require_target_ready,
-    requirements_readiness, run_build, run_target, target_log_path, typecheck_application,
+    requirements_readiness, run_build, run_target, target_log_path, target_log_tail,
+    typecheck_application,
 };
 pub use build_hosts::{
     AgentReport, AnsweredTarget, BUILD_AGENT_PROTOCOL, BUILD_HOST_TOKEN_PREFIX, BUILD_HOSTS_TABLE,
@@ -141,9 +142,9 @@ pub use build_hosts::{
     delete_build_host, heartbeat_answer, list_build_hosts, record_heartbeat, update_build_host,
 };
 pub use build_jobs::{
-    BuildJob, JobOutcome, JobState, QueuedJob, claim_build_job, finish_build_job, held_build_job,
-    host_for_target, latest_build_job, lock_build_queue, queue_build_job, renew_leases,
-    target_spec_from_json, target_spec_json,
+    BuildJob, CANCELLED, JobOutcome, JobState, QueuedJob, cancel_build_job, claim_build_job,
+    finish_build_job, held_build_job, host_for_target, latest_build_job, lock_build_queue,
+    queue_build_job, renew_leases, target_spec_from_json, target_spec_json,
 };
 pub use builder_agent::{
     BuilderAgentSpec, BuilderTrait, EDIT_FORMAT_AUTO, HTTP_NAME_WEB, TRAIT_CFG_APPLICATION,
