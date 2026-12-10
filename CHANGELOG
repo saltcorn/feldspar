@@ -2,6 +2,42 @@
 
 Changes in reverse chronological order.
 
+## Google ads, guidance: rules and alerts (TODO-google-ads GA13)
+
+On the `google-ads` branch only; no core change. A new service, `guidance` (`guidance.js`), runs
+built-in rules (`rules.js`) over the mirror, the results by day and the results next to spend every
+quarter of an hour, raises alerts in `ga_alerts`, emails new alerts through a trigger, and writes a
+weekly summary per client. It follows Meta ads' MA9.
+
+- **New tables** (additive): `ga_rules` (a row per kind for all clients, made on the first pass with
+  the kind's thresholds; a client's row changes thresholds or switches a rule off for it, and Email
+  keeps a kind out of the emails; a threshold that is not a number is written as its `problem`) and
+  `ga_summaries` (each client's week, unique on client and week). New settings: *Trigger that emails
+  alerts* (`alert_trigger`) and *Send alerts to* (`alert_email`).
+- **Rules**: `budget_limited` (limited by budget and converting below the client's target, or above
+  its target return on ad spend), `rank_lost` (impression share lost to rank), `low_quality_keyword`
+  (quality score and spend, with the parts below average), `ad_refused` (disapproved or limited, with
+  the policy topics), `no_conversions` (clicks and no conversion by Google's count nor Visits'),
+  `search_term` (a term to add as a keyword, or as a negative), `ad_strength` (poor), `cost_above_target`
+  (Google's count, Visits' beside it), `pacing` (the monthly limit), `not_spending`, `auto_applied`
+  (decision 13), `landing_page` (GA12.3's problems) and `api_version` (decision 14: 90 days before
+  the end in `settings.API_SUNSETS`, v26's taken as 1 November 2027). The health, tracking and
+  launches services' kinds have rows too, for their emails; auto-tagging and the suffix (GA7.1) stay
+  the tracking service's `tracking` alert.
+- **Suggest, never act** (GA13.4): each alert's `details` has `suggest`, and where one of the
+  module's actions would act, `action`, `resource_name` and the `payload` it takes (a search term's
+  row id and `EXACT` for `google_ads_add_keyword` and `google_ads_add_negative`). Objects are resource
+  names, so a trigger can pass them on.
+- **Email** (GA13.3): new alerts of every service in one email a minute at most, through the named
+  trigger (`payload.kind` `alerts`); dismissed, ended, older than a day or Email off are marked and
+  not sent; a failing trigger is retried after 15 minutes. **Weekly summary**: on Monday from 06:00
+  UTC, once the week's days are built (`ga_daily_days`), from `ga_periods`: totals by currency with
+  both counts, the five campaigns that spent most, the open alerts (`payload.kind` `summary`).
+- `daily.js` exports `allRows` and `byColumn`; `ga_alerts.object`'s description now names resource
+  names.
+- Tests: `test/guidance.test.mjs` (9 tests; 129 in the module). No hand check: GA13 makes no call
+  to Google.
+
 ## Google ads, results next to spend (TODO-google-ads GA12)
 
 On the `google-ads` branch only; no core change. Each ad's cost is now put beside the visits and

@@ -644,4 +644,4 @@ async function sweep(db, context, now = Date.now()) {
   return { more };
 }
 
-module.exports = { LEVELS, SOURCES, monday, addDays, markDays, seed, buildDay, buildPeriod, landingPages, pageOf, adOfResult, assetGroupOfResult, sourcesOf, briefIndex, sweep };
+module.exports = { LEVELS, SOURCES, allRows, byColumn, monday, addDays, markDays, seed, buildDay, buildPeriod, landingPages, pageOf, adOfResult, assetGroupOfResult, sourcesOf, briefIndex, sweep };

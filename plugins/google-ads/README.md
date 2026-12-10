@@ -16,8 +16,9 @@ Performance Max and Demand Gen campaigns as drafts, checked by the module and by
 by a person, **made at Google paused** and **turned on** by a person, with **changes to what runs**
 (pause, resume, budget, end, targets, keywords) as actions for people and triggers, and **results
 next to spend**: each ad's cost beside the visits and sales Visits counted, by day, week and month,
-and the landing page each ad sends to (below). What it will do next, in order: more alerts and
-guidance, and a portal for each client.
+and the landing page each ad sends to, and **guidance**: rules that raise alerts and suggest what to
+do, emailed with a weekly summary per client (below). What it will do next, in order: help for
+planning (Keyword Planner), agent skills, and a portal for each client.
 
 It imports nothing from the Feldspar repository, and nothing from the Meta ads module.
 
@@ -86,6 +87,8 @@ a refresh token also ends after six months unused, or when its person leaves.
 | Marketing results by parameter table | `mk_param_results` | the same by other link parameters (a Performance Max asset group), read only |
 | Marketing briefs table | `mk_briefs` | the landing pages asked for, read only |
 | Marketing properties table | `mk_properties` | the instances the landing pages are on, read only |
+| Trigger that emails alerts | — | the name of a trigger of the `send_email` action the module runs with each email of new alerts and each weekly summary (below). Empty sends nothing |
+| Send alerts to | — | the agency's addresses, with commas between, given to the trigger as `payload.to` |
 | Google Ads API address | `https://googleads.googleapis.com` | for tests only |
 | Google OAuth token address | `https://oauth2.googleapis.com/token` | for tests only |
 
@@ -297,6 +300,63 @@ They are never the same, and neither is wrong:
   once or many times per click; Visits counts the conversions its property names, each time.
 - **Visits' own counts**, finally, come from the property's records of real visits and sales, so
   they are the ones to put beside a client's own books.
+
+## Guidance: rules and alerts
+
+The service `guidance` runs the rules of `ga_rules` every quarter of an hour (and within a minute of
+a rule being changed) over what the other services wrote: the mirror, the results by day and the
+results next to spend. **Rules suggest; they never act.** Nothing here calls Google. Each alert says
+what was seen and what a person might do (`details.suggest`) and, where one of the module's actions
+would do it, names the action, the resource it would act on and the payload it would take
+(`details.action`, `details.resource_name`, `details.payload`), for a person to run, or for the
+agency's own trigger on `ga_alerts`.
+
+| kind | what it looks for | thresholds (defaults) |
+|---|---|---|
+| `budget_limited` | a campaign on, limited by its budget on some of the last days, that converts below the client's target cost per conversion (or, with only a target return on ad spend, above it): a candidate for more budget (`google_ads_set_budget`) | `days` 7, `limited_days` 3, `min_conversions` 3 |
+| `rank_lost` | a campaign that lost a share of its possible impressions to its ad rank (its bids and quality): the mean of the days' share, on Search, or Display for a campaign without Search's | `days` 7, `lost_pct` 30, `min_impressions` 1000 |
+| `low_quality_keyword` | a keyword on with a quality score at most the threshold that spent, with which of its parts are below average (`google_ads_pause`) | `max_quality_score` 4, `days` 30, `min_spend` 20 |
+| `ad_refused` | an ad Google disapproved, or approved with limits, with Google's policy topics | — |
+| `no_conversions` | a campaign on with clicks and no conversion, by Google's count nor by Visits' | `days` 14, `min_clicks` 50 |
+| `search_term` | a search term that is neither a keyword nor a negative: one that converted, worth adding as an exact keyword (`google_ads_add_keyword`); one with clicks and no conversion, as an exact negative (`google_ads_add_negative`). Each is a suggestion a person accepts by running the action named | `days` 30, `add_conversions` 2, `exclude_clicks` 20 |
+| `ad_strength` | an ad or asset group on whose ad strength Google rates poor | — |
+| `cost_above_target` | a campaign whose cost per conversion over the last days, by Google's count, is above the client's target (Visits' is given beside it); with no conversion, when the spend alone is | `days` 7, `over_pct` 0, `min_spend` 0 |
+| `pacing` | the client's spend this calendar month against its monthly limit: passed, or on course to pass the share given at the rate of the days before today | `warn_at_pct` 100 |
+| `not_spending` | a campaign on, started before the last days and not ended, that has spent nothing in them (Google may call it not eligible: that is the point), in an account whose results were read in the last four hours | `days` 2 |
+| `auto_applied` | an account with Google's auto-applied recommendations on, which change its campaigns without a person here (decision 13). The module never changes that setting | — |
+| `landing_page` | an ad or asset group that runs to a landing page that is not live (`ga_landing_pages`' problem) | — |
+| `api_version` | the Google Ads API version the settings call within some days of the end Google set for it (`API_SUNSETS` in `settings.js`), for the agency: move to the next version (below) | `days_before` 90 |
+
+The days added up are the accounts' days before today (today is not over), compared with today's
+UTC date. Money is compared in the client's currency (the account's, for a client without one).
+
+The rules' rows are made on the service's first pass, one per kind for all clients, with the
+defaults. Add a row of the same kind with a client to change a threshold for that client (one it
+leaves out is the all-clients row's) or switch the rule off for it (its open alerts end). A
+threshold that is not a number is written on the row as its problem, and the default is used. Each
+alert is raised once while the problem is seen: a dismissed one stays dismissed, and one whose
+problem goes ends by itself. The kinds the other services raise (the health service's
+`credentials`, `access_level`, `reach`, `manager`, `lists_refused`, `account_status`, `billing`,
+`manager_client`, `account_read` and `unreachable`; the tracking service's `tracking`, for
+auto-tagging and the final URL suffix, and `conversions`; the launches service's `launch_failed`)
+have rows too, so their emails can be switched off; they are raised still.
+
+### Emails and the weekly summary
+
+A module cannot send mail, so it runs a trigger the agency names in the settings, with the email as
+its payload. Make a trigger of the `send_email` action with To `{{ payload.to }}`, Subject
+`{{ payload.subject }}`, HTML `{{ payload.html }}` and Text `{{ payload.text }}`, name it in *Trigger
+that emails alerts*, and give the addresses in *Send alerts to*.
+
+- **New alerts**, of every service, go together in one email a minute at most (`payload.kind` is
+  `alerts`, and `payload.alerts` lists them with their details). One whose rule has Email unticked,
+  that ended or was dismissed before it was sent, or that was raised more than a day before, is
+  marked so (`notified`) and not sent. With no trigger named nothing is marked, so naming one later
+  sends the last day's. A trigger that fails is tried again a quarter of an hour later.
+- **The weekly summary**, per client, on Monday from 06:00 UTC, of the week before (Monday to
+  Sunday), once its days are built: spend, conversions and their cost and the return on ad spend by
+  Visits' count and Google's, the five campaigns that spent most, and the open alerts. It is a row of
+  `ga_summaries` whether or not a trigger sends it (`payload.kind` is `summary`).
 
 ## The media library
 
@@ -737,7 +797,8 @@ Google's own refusals then hold the module back.
 One version, pinned in `settings.js` (`API_VERSION`): `v26`, released 14 October 2026, to be sunset
 in November 2027. Google releases a new major version about four times a year and keeps each for
 about twelve months, so this module moves to a newer one at least once a year; a release of the
-module that does says so here.
+module that does says so here. The guidance service raises an `api_version` alert 90 days before
+the end of the version the settings call.
 
 Moving to a new version:
 
@@ -747,7 +808,8 @@ Moving to a new version:
    curl -o /tmp/discovery.json 'https://googleads.googleapis.com/$discovery/rest?version=v27'
    node scripts/fields-from-discovery.mjs /tmp/discovery.json
    ```
-3. Change `API_VERSION` in `settings.js` and its end date here, and run the tests.
+3. Change `API_VERSION` in `settings.js`, add its end date to `API_SUNSETS` there (the guidance
+   service warns 90 days before it) and here, and run the tests.
 4. Run the hand check below against a real account.
 
 ## Development

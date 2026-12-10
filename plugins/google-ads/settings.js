@@ -15,6 +15,12 @@
 // GA2.6 checks again and moves to v27 if it is out. Google keeps a version about twelve months.
 const API_VERSION = "v26";
 
+// When each version Google has announced ends, as its deprecation schedule gives it: the first day
+// of the month it is sunset in, the earliest Google may turn it off. The guidance service warns
+// three months before (decision 14). A version not listed has no warning; add the next one here
+// when it is pinned.
+const API_SUNSETS = Object.freeze({ v26: "2027-11-01" });
+
 /** The access levels of a Cloud project, with their operations a day against production accounts (GA0.1). */
 const ACCESS_LEVELS = Object.freeze({
   test: 15000, // test accounts only
@@ -40,6 +46,8 @@ const DEFAULTS = Object.freeze({
   param_results_table: "mk_param_results",
   briefs_table: "mk_briefs",
   properties_table: "mk_properties",
+  alert_trigger: "",
+  alert_email: "",
 });
 
 /** Google's longest conversion window (a conversion action's click-through window is 1 to 90 days). */
@@ -109,6 +117,20 @@ const SETTINGS_FIELDS = [
     default: DEFAULTS.backfill_months,
     attributes: { min: 0, max: MAX_BACKFILL_MONTHS },
     sublabel: `How far back the results by day of a newly connected account are read, a week at a time. Google keeps daily results for ${MAX_BACKFILL_MONTHS} months; 0 reads only the days read again for late conversions`,
+  },
+  {
+    name: "alert_trigger",
+    label: "Trigger that emails alerts",
+    type: "String",
+    sublabel:
+      "The name of a trigger the module runs with each email of new alerts and each client's weekly summary: make one of the send_email action " +
+      "with To {{ payload.to }}, Subject {{ payload.subject }}, HTML {{ payload.html }} and Text {{ payload.text }}. Empty sends nothing",
+  },
+  {
+    name: "alert_email",
+    label: "Send alerts to",
+    type: "String",
+    sublabel: "The agency's addresses, with commas between, given to the trigger as payload.to",
   },
   {
     name: "oauth_client_id",
@@ -303,6 +325,8 @@ function settingsOf(configuration) {
     param_results_table: pick("param_results_table"),
     briefs_table: pick("briefs_table"),
     properties_table: pick("properties_table"),
+    alert_trigger: text(c.alert_trigger),
+    alert_email: text(c.alert_email),
   };
 }
 
@@ -326,6 +350,7 @@ function reads(configuration) {
 
 module.exports = {
   API_VERSION,
+  API_SUNSETS,
   ACCESS_LEVELS,
   DEFAULTS,
   MAX_WINDOW_DAYS,

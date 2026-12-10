@@ -1,11 +1,12 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA12 done, their hand checks passed. Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA13 done, their hand checks passed. Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
 connections and accounts, the mirror, results by day, the media library, tracking, and Search,
 Display, Performance Max and Demand Gen launches checked with Google, approved, published paused, turned
-on and changed with actions (GA11), and results next to spend (GA12). GA13 next.**
+on and changed with actions (GA11), results next to spend (GA12), and guidance: rules, alerts and
+emails (GA13). GA14 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -1248,9 +1249,12 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA13 — Guidance: rules and alerts
 
-- [ ] GA13.1 `ga_rules` (built-in kinds with their thresholds, per client or for all) and `ga_alerts`
+- [x] GA13.1 `ga_rules` (built-in kinds with their thresholds, per client or for all) and `ga_alerts`
   (client, object, kind, what was seen, when, seen by, dismissed, resolved), as MA9.1.
-- [ ] GA13.2 Built-in rules, by the service `guidance`: budget-limited campaigns that convert below
+  *Done.* `ga_rules` (kind, client, On, Email, thresholds as JSON, about, problem) and
+  `ga_summaries`; `ga_alerts` was GA3.1's. A row per kind for all clients is made on the first pass;
+  a client's row wins for it, threshold by threshold.
+- [x] GA13.2 Built-in rules, by the service `guidance`: budget-limited campaigns that convert below
   target (a candidate for more budget); impression share lost to rank; keywords with a low quality
   score and spend; disapproved or limited ads with the policy topic; clicks but no conversions for N
   days; auto-tagging off or the suffix wrong (GA7.1); search terms worth adding or excluding, each a
@@ -1259,11 +1263,36 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
   auto-applied recommendations on (decision 13); a landing page not live while its ads run. The
   account, billing and credential alerts are the health service's (GA3.3); the API version's end is
   one too (decision 14).
-- [ ] GA13.3 Alerts emailed through a trigger named in the settings, at most once a minute, and a
+  *Done* (`rules.js`), thirteen kinds: `budget_limited`, `rank_lost`, `low_quality_keyword`,
+  `ad_refused`, `no_conversions`, `search_term`, `ad_strength`, `cost_above_target`, `pacing`,
+  `not_spending`, `auto_applied`, `landing_page`, `api_version`.
+  - Auto-tagging and the suffix stay the tracking service's `tracking` alert (GA7), raised already;
+    its row in `ga_rules` is for its email. The same for the health and launches services' kinds.
+  - The API version's end is a guidance rule, not the health service's: decision 14 calls it a
+    guidance alert, and it needs no call to Google. The end dates are `API_SUNSETS` in
+    `settings.js` (v26: 1 November 2027, the first day Google may turn it off); a version not
+    listed raises nothing.
+  - Budget-limited takes the client's target cost per conversion, or else its target return on ad
+    spend; a client with neither raises nothing. Cost above target is by Google's count (it is what
+    bidding sees), Visits' given beside it. No conversions needs none by either count.
+  - A search term is a suggestion per ad group and term (`search_term <ad group id> <term>`), its
+    payload the term's latest row and `EXACT`. Terms Google already marks ADDED or EXCLUDED are left.
+  - Not spending waits for results read in the last four hours (Explorer reads every three), and
+    counts a campaign Google calls not eligible: that is what it is for.
+  - Today is left out of the days added up (not over), except by pacing and not spending.
+- [x] GA13.3 Alerts emailed through a trigger named in the settings, at most once a minute, and a
   weekly summary per client, as MA9.3.
-- [ ] GA13.4 Rules suggest; they do not act. An alert's `details` name the action and resource that
+  *Done* (`guidance.js`): settings `alert_trigger` and `alert_email`; every service's new alerts
+  together; the summary on Monday from 06:00 UTC once the week's days are built, in `ga_summaries`.
+- [x] GA13.4 Rules suggest; they do not act. An alert's `details` name the action and resource that
   would act, for the agency's own trigger.
-- [ ] GA13.5 Tests per built-in rule against recorded mirrors, with the emails and the summary.
+  *Done*: `details.suggest`, and `action`, `resource_name` and `payload` where one of GA11's actions
+  would act. An alert's `object` is the resource name where there is one.
+- [x] GA13.5 Tests per built-in rule against recorded mirrors, with the emails and the summary.
+  *Done*: `test/guidance.test.mjs` (9 tests; 129 in the module): each rule from one recorded account,
+  problems going, a dismissed alert, a client's own rule, what does not raise, the API version, the
+  emails (once a minute, the ones not sent, a failing trigger), no trigger named, the summary, the
+  service. No hand check: GA13 makes no call to Google.
 
 # GA14 — Help for planning
 

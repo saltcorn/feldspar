@@ -41,6 +41,10 @@
 //   policy exemptions a person asks for; and changes to what runs (pause, resume, budget, end,
 //   targets, keywords), each logged and checked against the client's limits, as actions for people
 //   and triggers.
+// - `rules.js` and `guidance.js`: the service `guidance` (GA13): built-in rules over the mirror and
+//   the results (`ga_rules`, per client or for all), raising alerts that suggest and never act, new
+//   alerts emailed through a trigger the settings name, and a weekly summary per client
+//   (`ga_summaries`).
 
 "use strict";
 
@@ -87,6 +91,11 @@ module.exports = {
       description:
         "Checks each draft launch (a new Search, Display, Performance Max or Demand Gen campaign with its ad groups or asset groups, ads, keywords, targeting and assets) whenever it changes: Google's limits on ads and keywords, the client's daily and monthly spending limits, the account's currency and tagging, the schedule, a conversion action to bid on, and keywords that are another client's brand. When Check with Google is ticked, it uploads the launch's pictures to the account and sends everything with validateOnly, which makes nothing, writing Google's objections and policy findings on the rows. Once a person approves a launch, it makes it at Google, paused, in parts, going on where it stopped after a failure without making anything twice; it turns a launch on when a person asks, checking the client's limits again, and marks a live launch past its last day ended",
       start: (ctx) => require("./launches.js").start(ctx),
+    },
+    guidance: {
+      description:
+        "Runs the rules of ga_rules every quarter of an hour over the mirror and the results: budget-limited campaigns that convert below the client's target, impression share lost to rank, keywords with a low quality score that spend, disapproved or limited ads, clicks without conversions, search terms worth adding or excluding, poor ad strength, cost per conversion above target, pacing against the monthly limit, campaigns spending nothing, auto-applied recommendations, landing pages not live while their ads run, and the API version near its end. Each raises an alert that suggests and never acts, naming the action that would. New alerts are emailed together, at most once a minute, through the trigger the settings name, and each client's week is summed up on Monday in ga_summaries",
+      start: (ctx) => require("./guidance.js").start(ctx),
     },
   },
 };
