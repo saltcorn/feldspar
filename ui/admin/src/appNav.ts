@@ -247,8 +247,7 @@ export function sidebarLinks(appId: string, links: AppNavLink[]): AppNavLink[] {
       id: "actions",
       label: "Actions",
       href: `#${base}/actions`,
-      // `/tools` is the screen's old address, still served for old links.
-      matches: [`${base}/actions`, `${base}/tools`, `${base}/m`, `${base}/checklists`],
+      matches: [`${base}/actions`, `${base}/m`, `${base}/checklists`],
     },
     ...links.filter((link) => !ACTION_LINK_IDS.has(link.id)),
   ];

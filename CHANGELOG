@@ -54,11 +54,10 @@ Changes in reverse chronological order.
   which build host builds it.
 - A module's screen can say what it is for: `admin_screens` entries take a `description`, shown under the
   screen's label on Actions (App Constructor's Plan & build has one). A screen without one gets a general line.
-- Code: `ui/admin/src/screens/ApplicationActions.tsx` (route `/applications/<id>/actions`; `/tools` still
-  opens it), `actionLinks` and `sidebarLinks` in `appNav.ts`; the screen's `description` goes from
-  `module-host.mjs` through `AdminScreenManifest` to the modules API. Which actions an application has is
-  still `appNavLinks`'s answer. Tests in `appNav.test.ts` and `module_apps.rs`. New strings in all five
-  languages.
+- Code: `ui/admin/src/screens/ApplicationActions.tsx` (route `/applications/<id>/actions`), `actionLinks` and
+  `sidebarLinks` in `appNav.ts`; the screen's `description` goes from `module-host.mjs` through
+  `AdminScreenManifest` to the modules API. Which actions an application has is still `appNavLinks`'s answer.
+  Tests in `appNav.test.ts` and `module_apps.rs`. New strings in all five languages.
 
 ## Empty lists explain themselves
 

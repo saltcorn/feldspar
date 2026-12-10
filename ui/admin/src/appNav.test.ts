@@ -418,8 +418,6 @@ describe("the sidebar and the Actions screen", () => {
   it("lights up Actions on the screen and on the screens its actions open here", () => {
     const actions = sidebarLinks(react.id, appNavLinks(react, null, admin))[0];
     expect(linkActive(actions, "/applications/a1/actions")).toBe(true);
-    // Its old address, which old links still open.
-    expect(linkActive(actions, "/applications/a1/tools")).toBe(true);
     expect(linkActive(actions, "/applications/a1/m/app-constructor/plan")).toBe(true);
     expect(linkActive(actions, "/applications/a1/checklists")).toBe(true);
     expect(linkActive(actions, "/applications/a1/views")).toBe(false);

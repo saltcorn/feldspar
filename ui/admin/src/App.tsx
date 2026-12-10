@@ -919,8 +919,7 @@ function Screen({ route, user }: { route: string; user: CurrentUser }) {
       />
     );
   }
-  // `/tools` is the Actions screen's old address, kept for old links.
-  const actionsMatch = path.match(/^\/applications\/([^/]+)\/(?:actions|tools)$/);
+  const actionsMatch = path.match(/^\/applications\/([^/]+)\/actions$/);
   if (actionsMatch) {
     return <ApplicationActions appId={decodeURIComponent(actionsMatch[1])} />;
   }
