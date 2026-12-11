@@ -1,32 +1,105 @@
 # Google ads (`@saltcorn/feldspar-google-ads`)
 
 A Feldspar module for an agency that runs Google Search, Display, Performance Max and Demand Gen
-ads for its clients. It goes on
-the agency's **marketing instance**, next to the Marketing module (`@saltcorn/feldspar-marketing`),
-which asks the clients' sites (properties) for landing pages and collects their visits and sales.
+ads for its clients. It goes on the agency's **marketing instance**, next to the Marketing module
+(`@saltcorn/feldspar-marketing`), which asks the clients' sites (properties) for landing pages and
+collects their visits and sales.
 
-**Status: being built.** This version has its settings, the Marketing tables it reads, its client
-for the Google Ads API, **connections** to Google, the **Google Ads accounts** they reach, the
-agency's **clients**, **alerts** when credentials or accounts need a person, and a **mirror** of
-each client account's campaigns, ads, keywords and assets, with Google's history of changes made
-outside the module, **results by day**: what each ad, campaign, keyword and search term cost
-and did, a **media library** of pictures, logos and YouTube videos, and **tracking**: whether each
-account is tagged for Visits and what each campaign bids on, and **launches**: new Search, Display,
-Performance Max and Demand Gen campaigns as drafts, checked by the module and by Google, **approved**
-by a person, **made at Google paused** and **turned on** by a person, with **changes to what runs**
-(pause, resume, budget, end, targets, keywords) as actions for people and triggers, and **results
-next to spend**: each ad's cost beside the visits and sales Visits counted, by day, week and month,
-and the landing page each ad sends to, and **guidance**: rules that raise alerts and suggest what to
-do, emailed with a weekly summary per client, and **help for planning**: keyword ideas kept per
-client, keyword forecasts and the reach of a Demand Gen launch, and **agent skills**: an agent that
-reads the clients' ads, drafts launches for a person to approve, and, for an admin at the console,
-changes what runs, and the agency's **screen**, *Google ads*, from which all of this is done, and a
-**client portal**: an application where each client's people see their own results, running ads
-and launches, comment on a launch and, if the client wants, approve it (below).
+It reaches the clients' Google Ads accounts through the agency's manager account; keeps their
+campaigns, ads, keywords and assets, and what each cost and did by day, for longer than Google does;
+keeps a library of pictures, logos and YouTube videos; checks that every account is tagged for
+Visits; builds new campaigns as drafts that a person approves before anything can spend, and makes
+them at Google paused; puts each ad's spend beside the visits and sales its landing page counted;
+watches what runs and raises alerts that suggest and never act; helps plan with Google's keyword
+ideas, forecasts and reach; gives agents skills to read and to draft; and gives each client's people
+a portal with their own results, where they can comment on a launch and approve it.
 
-It imports nothing from the Feldspar repository, and nothing from the Meta ads module.
+**New to it?** Follow the [tutorial](TUTORIAL.md): one agency, one client, one property, and a
+Search launch and a Display launch from a brief to their results. This README is the reference.
 
-## What the agency needs from Google
+## Contents
+
+1. [What it needs](#what-it-needs), [Installing](#installing) and [Settings](#settings)
+2. [Setting up Google](#setting-up-google): the manager account, the Cloud project and its access
+   level, the service account
+3. [How the work goes](#how-the-work-goes)
+4. [The Google ads screen](#the-google-ads-screen)
+5. [Connections, accounts and clients](#connections-accounts-and-clients)
+6. [The mirror](#the-mirror), [results by day](#results-by-day) and
+   [results next to spend](#results-next-to-spend)
+7. [Tracking and conversion actions](#tracking-and-conversion-actions)
+8. [The media library](#the-media-library) and [the change log](#the-change-log)
+9. [Launches](#launches): [Search](#launches), [Display](#display-launches),
+   [Performance Max](#performance-max-launches) and [Demand Gen](#demand-gen-launches)
+10. [Help for planning](#help-for-planning-keyword-ideas-forecasts-and-reach): keyword ideas,
+    forecasts and reach
+11. [Approving, publishing and changing what runs](#approving-publishing-and-changing-what-runs):
+    spend approvers, policy exemptions, turning on
+12. [Guidance: rules and alerts](#guidance-rules-and-alerts), and
+    [emails](#emails-and-the-weekly-summary)
+13. [Agents](#agents)
+14. [The client portal](#the-client-portal)
+15. [How it talks to Google](#how-it-talks-to-google) and its [limits](#limits) (quota)
+16. [The Google Ads API version](#the-google-ads-api-version), and moving to the next
+17. [Development](#development) and [what is checked by hand](#what-is-checked-by-hand)
+
+## What it needs
+
+- **Feldspar 0.1.8 or later.** Its formulas take a relation anchored at the row a key leads to
+  (`clientⱵga_client_usersↃclient`), which the read rules for the client's people use. An older
+  Feldspar refuses those rules, and with them the whole of the module's table changes; the card
+  says why.
+- **The Marketing module**, for the landing pages (briefs) and the visits and sales (results), and
+  on each property **Visits**, with ads tagged as [Tracking](#tracking-and-conversion-actions) says.
+  Without them the module still mirrors, launches and reports spend, but an ad cannot take its
+  landing page from a brief and Visits' columns are empty.
+- **The agency's own Google Ads manager account and Google Cloud project** ([Setting up
+  Google](#setting-up-google)). The module brings no credentials of its own.
+
+It imports nothing from Feldspar's own code, and nothing from the Meta ads module: it uses only the
+module API (declared tables, services, file stores, `reads`, actions, agent skills, an admin screen,
+routes, a `csp` suggestion and `apps: build`).
+
+## Installing
+
+1. Install **Marketing** first (Modules → install from npm `@saltcorn/feldspar-marketing`).
+2. Install **Google ads**. It asks to reach `googleads.googleapis.com` and `oauth2.googleapis.com`,
+   and nothing else, and to build applications (`apps: build`), to write the client portal into one
+   when an admin asks.
+3. Open its settings, set the access level and the manager account, and **save them once**, even if
+   you change nothing else. The module may read only the tables its saved settings name, so until
+   they are saved it reads none, and its card lists nothing under **Reads**. After saving, the card
+   lists `mk_results`, `mk_param_results`, `mk_briefs` and `mk_properties`.
+4. Do the steps of [Setting up Google](#setting-up-google), add a connection, then open **Google
+   ads** from the module's card.
+
+## Settings
+
+| setting | default | what it is |
+|---|---|---|
+| The Cloud project's access level | `explorer` | `test`, `explorer`, `basic` or `standard`, as the Cloud Console shows it. The module keeps its calls under that level's daily operations |
+| Manager account's customer id | — | the agency's manager account, like `123-456-7890`, through which the clients' accounts are reached (sent as `login-customer-id`). Empty when the service account was added to each client's account directly |
+| Roles that may approve spending | — | role ids, with commas between, whose users may approve a launch and turn it on, besides admins. Empty: admins only |
+| Conversion actions kept as columns | — | one per line, a column name and a conversion action's name in Google Ads, like `purchase = Purchase (Visits)`. Each gets two columns in `ga_insights`, `conv_purchase` and `conv_purchase_value`. Name the actions Visits sends conversions to. At most 10 |
+| Conversion actions Visits sends to | — | one action name per line. The service `tracking` checks that each is at every client account, an import of conversions from clicks, and primary. Empty: the actions kept as columns |
+| Days read again for late conversions | `30` | 1 to 90: the last days whose results are read again daily (below). Make it the longest conversion window of the accounts' actions |
+| Months of results to fetch for a new account | `13` | 0 to 37: how far back a newly connected account's results by day are fetched |
+| OAuth client id | — | only for an agency whose organisation forbids service account keys, which signs in as a person instead |
+| OAuth client secret | — | kept secret: never shown again, never logged. Only with the client id |
+| Google Ads API version | `v26` | the version every call uses; change it only when this README says a newer one is supported |
+| Marketing results table | `mk_results` | visits, conversions and revenue by day and ad, read only |
+| Marketing results by parameter table | `mk_param_results` | the same by other link parameters (a Performance Max asset group), read only |
+| Marketing briefs table | `mk_briefs` | the landing pages asked for, read only |
+| Marketing properties table | `mk_properties` | the instances the landing pages are on, read only |
+| Trigger that emails alerts | — | the name of a trigger of the `send_email` action the module runs with each email of new alerts and each weekly summary (below). Empty sends nothing |
+| Send alerts to | — | the agency's addresses, with commas between, given to the trigger as `payload.to` |
+| Google Ads API address | `https://googleads.googleapis.com` | for tests only |
+| Google OAuth token address | `https://oauth2.googleapis.com/token` | for tests only |
+
+The two addresses take `https://`, or `http://` to this machine (a test's fake Google); anything
+else is refused.
+
+## Setting up Google
 
 Set these up once, in this order:
 
@@ -63,46 +136,108 @@ the two in separate Cloud projects means a key leaked from one does not open the
 consent screen must be published, not left in *Testing*, whose refresh tokens end after 7 days;
 a refresh token also ends after six months unused, or when its person leaves.
 
-## Installing
+## How the work goes
 
-1. Install **Marketing** first (Modules → install from npm `@saltcorn/feldspar-marketing`).
-2. Install **Google ads**. It asks to reach `googleads.googleapis.com` and `oauth2.googleapis.com`,
-   and nothing else, and to build applications (`apps: build`), to write the client portal into one
-   when an admin asks.
-3. Open its settings, set the access level and the manager account, and **save them once**, even if
-   you change nothing else. The module may read only the tables its saved settings name, so until
-   they are saved it reads none, and its card lists nothing under **Reads**. After saving, the card
-   lists `mk_results`, `mk_param_results`, `mk_briefs` and `mk_properties`.
+Seven services do the work in the background; people decide. A client's ads go through these steps,
+most of them on the agency's screen, **Google ads**, opened from the module's card:
 
-## Settings
+1. **Connect.** A connection (a service account's key) is added once; the service **health** lists
+   the Google Ads accounts it reaches under the manager account, and checks the credentials and the
+   accounts daily. Each client account is given its client
+   ([Connections, accounts and clients](#connections-accounts-and-clients)).
+2. **Mirror.** From then on the service **sync** keeps the client's campaigns, ad groups, ads,
+   keywords and assets in tables, with Google's history of changes made elsewhere, and the service
+   **insights** keeps what each cost and did by day ([The mirror](#the-mirror),
+   [Results by day](#results-by-day)).
+3. **Tag.** The service **tracking** checks that each account is tagged for Visits (auto-tagging and
+   the final URL suffix) and what each campaign bids on, and sets the tags when a person asks
+   ([Tracking and conversion actions](#tracking-and-conversion-actions)).
+4. **Media.** Pictures and logos go into the library, where the service **media** checks them
+   against Google's specifications and uploads them to an account when an ad needs them; films are
+   YouTube videos ([The media library](#the-media-library)).
+5. **Plan and draft.** A launch (a campaign with its ad groups or asset groups, ads, keywords,
+   assets and targeting) is written as a draft, by a person in the launch builder or by an agent,
+   helped by Google's keyword ideas and forecasts. Its ads land on a page the Marketing module asked
+   a property for (a brief). The service **launches** checks it against Google's limits and the
+   client's as it changes, and with Google when asked (`validateOnly`), which makes nothing
+   ([Launches](#launches), [Help for planning](#help-for-planning-keyword-ideas-forecasts-and-reach)).
+6. **Approve.** An admin, a spend approver, or the client's person in the portal when the client
+   wants that, approves it. A change afterwards takes the approval back.
+7. **Publish, paused.** The service **launches** makes it at Google, campaign, ad groups and ads
+   paused, so nothing spends yet.
+8. **Turn on.** A person turns it on, now or at a time, after the client's limits are checked again.
+   Pausing, resuming, budgets, ends, targets and keywords are changed with actions too, and every
+   write to Google is in the change log
+   ([Approving, publishing and changing what runs](#approving-publishing-and-changing-what-runs)).
+9. **Watch.** The service **guidance** runs rules over what runs and raises alerts, emailed to the
+   agency with a weekly summary per client. Rules suggest; they never act
+   ([Guidance](#guidance-rules-and-alerts)).
+10. **Report.** Each ad's spend is put beside the visits, conversions and revenue its landing page
+    counted, by day, week and month ([Results next to spend](#results-next-to-spend)), which the
+    client's people see in their portal ([The client portal](#the-client-portal)).
 
-| setting | default | what it is |
-|---|---|---|
-| The Cloud project's access level | `explorer` | `test`, `explorer`, `basic` or `standard`, as the Cloud Console shows it. The module keeps its calls under that level's daily operations |
-| Manager account's customer id | — | the agency's manager account, like `123-456-7890`, through which the clients' accounts are reached (sent as `login-customer-id`). Empty when the service account was added to each client's account directly |
-| Roles that may approve spending | — | role ids, with commas between, whose users may approve a launch and turn it on, besides admins. Empty: admins only |
-| Conversion actions kept as columns | — | one per line, a column name and a conversion action's name in Google Ads, like `purchase = Purchase (Visits)`. Each gets two columns in `ga_insights`, `conv_purchase` and `conv_purchase_value`. Name the actions Visits sends conversions to. At most 10 |
-| Conversion actions Visits sends to | — | one action name per line. The service `tracking` checks that each is at every client account, an import of conversions from clicks, and primary. Empty: the actions kept as columns |
-| Days read again for late conversions | `30` | 1 to 90: the last days whose results are read again daily (below). Make it the longest conversion window of the accounts' actions |
-| Months of results to fetch for a new account | `13` | 0 to 37: how far back a newly connected account's results by day are fetched |
-| OAuth client id | — | only for an agency whose organisation forbids service account keys, which signs in as a person instead |
-| OAuth client secret | — | kept secret: never shown again, never logged. Only with the client id |
-| Google Ads API version | `v26` | the version every call uses; change it only when this README says a newer one is supported |
-| Marketing results table | `mk_results` | visits, conversions and revenue by day and ad, read only |
-| Marketing results by parameter table | `mk_param_results` | the same by other link parameters (a Performance Max asset group), read only |
-| Marketing briefs table | `mk_briefs` | the landing pages asked for, read only |
-| Marketing properties table | `mk_properties` | the instances the landing pages are on, read only |
-| Trigger that emails alerts | — | the name of a trigger of the `send_email` action the module runs with each email of new alerts and each weekly summary (below). Empty sends nothing |
-| Send alerts to | — | the agency's addresses, with commas between, given to the trigger as `payload.to` |
-| Google Ads API address | `https://googleads.googleapis.com` | for tests only |
-| Google OAuth token address | `https://oauth2.googleapis.com/token` | for tests only |
+Nothing spends money without a person: everything is made at Google paused, approving and turning
+on are separate steps, each by a named person, and a budget above the client's limits is refused
+before Google is called.
 
-The two addresses take `https://`, or `http://` to this machine (a test's fake Google); anything
-else is refused.
+## The Google ads screen
+
+The module's card opens one admin screen, **Google ads** (`#/m/feldspar-google-ads/agency` in the
+admin). It is a script, `screen.js`, served by the module's route `/screen.js` and mounted in the
+admin's page. Every other route it calls answers an admin only, and
+`/screen.js` and mounted in the admin's page). Every other route it calls answers an admin only, and
+reads and writes the tables as that admin (`screens.js`), so what is done there is the admin's, as
+if done in Data → Tables. **Nothing on the screen calls Google**: a route's tables keep the
+connections' keys hidden, so what Google must do is asked of the services, by a row or a tick.
+
+- **Clients.** The clients with their limits; a client's page with its limits, targets, brand terms
+  and conversion stages, *Approves in the portal*, its people (below), and its accounts. The
+  accounts the connections found without a client, to give one (a manager account never gets one)
+  or hide; the connections, with *Look again*. A connection and its key are still added in
+  Data → Tables, and the key is never shown.
+- **Tracking.** For each client account: auto-tagging, the final URL suffix, the tracking template
+  and what the tracking service found wrong; its conversion actions (primary, in conversions, the
+  last conversion and when Google last received one); each campaign's goals, conversions over 30
+  days and the stage it should bid on. *Turn on auto-tagging and set the suffix* and *Set its
+  suffix* add a row to `ga_tracking_fixes`, which the tracking service checks with Google, sends
+  and logs.
+- **Media.** The library: upload pictures and logos (the file goes to the admin's own upload route
+  into the store `google-ads-media`, then becomes a row the media service checks), with whose they
+  are; YouTube videos by id or address; bringing in an account's pictures and videos. One that a
+  launch uses is not removed.
+- **Launches.** The list, and the **builder** of each type: the campaign (its settings by type), the
+  ad groups or asset groups, and in each its ads (or assets), keywords and negatives, and targeting
+  or signals; the campaign's negatives and its sitelinks, callouts, snippets and the like. Texts are
+  one a line, and **counted as you type** as Google counts them (a character of Chinese, Japanese or
+  Korean is two), against the type's limits: a Search headline is 30 characters, and ending it with
+  `[1]`, `[2]` or `[3]` pins it. Beside each part are the module's problems as it finds them now,
+  and Google's objections and policy findings from the last check. *Check with Google* ticks the
+  check the launches service makes; a segment, topic or placement search is a row it answers.
+  **Approve**, **Turn on** (now or at a time) and **Ask Google for a policy exemption** (on an ad or
+  keyword Google refused for a policy it may exempt, with your reason) are the actions' own code,
+  as you: an admin. The client's comments and approvals from the portal are listed, and the agency
+  comments beside them. The builder saves as a person: the same fields as an agent's draft skill,
+  and the same refusals of what has its own button; but a person also changes an approved or failed
+  launch (the approval is taken back), and adds ad groups, ads and keywords to a launch at Google,
+  approved and made paused like the first. Its campaign's settings are changed with the actions
+  then, and what Google has is paused there, not removed here.
+- **Search terms.** A client's search terms over 7, 30 or 90 days, added up by words and ad group,
+  most cost first, with what each is now (a keyword, excluded). **Add** makes one a keyword of its
+  ad group; **Exclude**, a negative of its ad group or campaign; each with its match type. Each is
+  a row of `ga_requests`, asked through the screen, which the launches service makes as the agent's
+  requests are (checked against the client's limits, refused when not made within an hour, not sent
+  again when Google gave no clear answer), logged in `ga_changes` as the admin's.
+- **Recommendations.** Google's, as the mirror has them, shown and never applied; and the accounts
+  that let Google apply some by themselves.
+- **Alerts**, open or all, dismissed here.
+- **Changes at Google.** The change log: every write the module sent, and, marked *outside*, the
+  changes Google's history shows were made without it (the web interface, Google's auto-applied
+  recommendations, another tool), with who made them as Google says.
+- **Client portal**: writing the portal into an application (below).
 
 ## Connections, accounts and clients
 
-All of this is on the screen's Clients tab (below). The module's tables are admins' to read and
+All of this is on the [screen](#the-google-ads-screen)'s Clients tab. The module's tables are admins' to read and
 write; a client's people read their own client's rows of some of them in the client portal, and
 nothing else:
 
@@ -240,7 +375,7 @@ put beside what the Marketing module counted.
 ## Results next to spend
 
 After each pass of the results by day, the service `insights` puts what each ad cost beside what its
-visitors did on the landing pages, as the Marketing module's results say (decision 7), in plain
+visitors did on the landing pages, as the Marketing module's results say, in plain
 tables a dataset or the client portal reads without joins:
 
 | table | one row per |
@@ -249,7 +384,7 @@ tables a dataset or the client portal reads without joins:
 | `ga_periods` | week (from Monday) or calendar month, and client, campaign, group (ad group or asset group) or ad, and currency |
 | `ga_landing_pages` | ad or asset group Google still has: where it sends people, the brief that page is of, its status on the property, and a problem |
 
-**`ga_daily` has the columns every ads module's daily table has** (decision 8), first and in the same
+**`ga_daily` has the columns every ads module's daily table has**, first and in the same
 order: `platform` (`google`), `client`, `account`, `account_currency`, `account_time_zone`,
 `campaign_id`, `campaign_name`, `group_id`, `group_name`, `ad_id`, `ad_name`, `day`, `spend` (in the
 currency's unit, 12.34), `impressions`, `clicks`, `link_clicks` (Google's clicks, which go to the
@@ -265,7 +400,7 @@ clicks), interactions, video views, all conversions, visitors, and links to the 
   parameters to keep* (see Tracking, below). Performance Max fills no ad id, so its visits in `mk_results` name no
   ad and are not counted twice. Only Visits' rows of the platform `google` count; a small group
   Visits merged into "other" names no ad, and is left out.
-- **Days.** Google's are the account's, Visits' are UTC (decision 9), and each is taken as it comes:
+- **Days.** Google's are the account's, Visits' are UTC, and each is taken as it comes:
   a visit at 23:30 in New York is on the next day for Visits. Over a week or more it evens out, which
   is why cost per conversion is in `ga_periods`.
 - **Currencies.** Revenue in the account's currency is `revenue`; a sale in another is in
@@ -307,122 +442,6 @@ They are never the same, and neither is wrong:
   once or many times per click; Visits counts the conversions its property names, each time.
 - **Visits' own counts**, finally, come from the property's records of real visits and sales, so
   they are the ones to put beside a client's own books.
-
-## Guidance: rules and alerts
-
-The service `guidance` runs the rules of `ga_rules` every quarter of an hour (and within a minute of
-a rule being changed) over what the other services wrote: the mirror, the results by day and the
-results next to spend. **Rules suggest; they never act.** Nothing here calls Google. Each alert says
-what was seen and what a person might do (`details.suggest`) and, where one of the module's actions
-would do it, names the action, the resource it would act on and the payload it would take
-(`details.action`, `details.resource_name`, `details.payload`), for a person to run, or for the
-agency's own trigger on `ga_alerts`.
-
-| kind | what it looks for | thresholds (defaults) |
-|---|---|---|
-| `budget_limited` | a campaign on, limited by its budget on some of the last days, that converts below the client's target cost per conversion (or, with only a target return on ad spend, above it): a candidate for more budget (`google_ads_set_budget`) | `days` 7, `limited_days` 3, `min_conversions` 3 |
-| `rank_lost` | a campaign that lost a share of its possible impressions to its ad rank (its bids and quality): the mean of the days' share, on Search, or Display for a campaign without Search's | `days` 7, `lost_pct` 30, `min_impressions` 1000 |
-| `low_quality_keyword` | a keyword on with a quality score at most the threshold that spent, with which of its parts are below average (`google_ads_pause`) | `max_quality_score` 4, `days` 30, `min_spend` 20 |
-| `ad_refused` | an ad Google disapproved, or approved with limits, with Google's policy topics | — |
-| `no_conversions` | a campaign on with clicks and no conversion, by Google's count nor by Visits' | `days` 14, `min_clicks` 50 |
-| `search_term` | a search term that is neither a keyword nor a negative: one that converted, worth adding as an exact keyword (`google_ads_add_keyword`); one with clicks and no conversion, as an exact negative (`google_ads_add_negative`). Each is a suggestion a person accepts by running the action named | `days` 30, `add_conversions` 2, `exclude_clicks` 20 |
-| `ad_strength` | an ad or asset group on whose ad strength Google rates poor | — |
-| `cost_above_target` | a campaign whose cost per conversion over the last days, by Google's count, is above the client's target (Visits' is given beside it); with no conversion, when the spend alone is | `days` 7, `over_pct` 0, `min_spend` 0 |
-| `pacing` | the client's spend this calendar month against its monthly limit: passed, or on course to pass the share given at the rate of the days before today | `warn_at_pct` 100 |
-| `not_spending` | a campaign on, started before the last days and not ended, that has spent nothing in them (Google may call it not eligible: that is the point), in an account whose results were read in the last four hours | `days` 2 |
-| `auto_applied` | an account with Google's auto-applied recommendations on, which change its campaigns without a person here (decision 13). The module never changes that setting | — |
-| `landing_page` | an ad or asset group that runs to a landing page that is not live (`ga_landing_pages`' problem) | — |
-| `api_version` | the Google Ads API version the settings call within some days of the end Google set for it (`API_SUNSETS` in `settings.js`), for the agency: move to the next version (below) | `days_before` 90 |
-
-The days added up are the accounts' days before today (today is not over), compared with today's
-UTC date. Money is compared in the client's currency (the account's, for a client without one).
-
-The rules' rows are made on the service's first pass, one per kind for all clients, with the
-defaults. Add a row of the same kind with a client to change a threshold for that client (one it
-leaves out is the all-clients row's) or switch the rule off for it (its open alerts end). A
-threshold that is not a number is written on the row as its problem, and the default is used. Each
-alert is raised once while the problem is seen: a dismissed one stays dismissed, and one whose
-problem goes ends by itself. The kinds the other services raise (the health service's
-`credentials`, `access_level`, `reach`, `manager`, `lists_refused`, `account_status`, `billing`,
-`manager_client`, `account_read` and `unreachable`; the tracking service's `tracking`, for
-auto-tagging and the final URL suffix, and `conversions`; the launches service's `launch_failed`)
-have rows too, so their emails can be switched off; they are raised still.
-
-### Emails and the weekly summary
-
-A module cannot send mail, so it runs a trigger the agency names in the settings, with the email as
-its payload. Make a trigger of the `send_email` action with To `{{ payload.to }}`, Subject
-`{{ payload.subject }}`, HTML `{{ payload.html }}` and Text `{{ payload.text }}`, name it in *Trigger
-that emails alerts*, and give the addresses in *Send alerts to*.
-
-- **New alerts**, of every service, go together in one email a minute at most (`payload.kind` is
-  `alerts`, and `payload.alerts` lists them with their details). One whose rule has Email unticked,
-  that ended or was dismissed before it was sent, or that was raised more than a day before, is
-  marked so (`notified`) and not sent. With no trigger named nothing is marked, so naming one later
-  sends the last day's. A trigger that fails is tried again a quarter of an hour later.
-- **The weekly summary**, per client, on Monday from 06:00 UTC, of the week before (Monday to
-  Sunday), once its days are built: spend, conversions and their cost and the return on ad spend by
-  Visits' count and Google's, the five campaigns that spent most, and the open alerts. It is a row of
-  `ga_summaries` whether or not a trigger sends it (`payload.kind` is `summary`).
-
-## The media library
-
-Pictures and logos for responsive display ads, Performance Max and Demand Gen, and YouTube videos.
-The service `media` looks after them.
-
-| table | what it holds |
-|---|---|
-| `ga_media` | a picture or a logo (`kind`), its file in the store `google-ads-media`, its client (empty for the agency's own), and what the checks found: format, size in pixels and bytes, shape, the shapes it fits, and why it cannot be used if it cannot |
-| `ga_media_uploads` | a picture at an account, as an image asset. Add a row (the file and the account) to upload it; Google's resource name is kept there |
-| `ga_media_imports` | bring in an account's image and YouTube video assets, or a brief's images. Add a row with the account, or with the brief's id and a client |
-| `ga_videos` | a YouTube video, by its id or address: Google Ads takes films only as YouTube videos. Its title comes from an account's video asset of it, once the mirror has one; its length and shape are a person's to give |
-
-The file store `google-ads-media` is made on install, on the data directory, unless there is one of
-that name already: make one first to keep the files elsewhere.
-
-**Google's specifications**, as `checks.js` has them (December 2026; change them there when Google
-does). A picture or logo is a JPEG, PNG or still GIF of up to 5120 KB, and within 1% of one of these
-shapes, at least the size given:
-
-| shape (Google's name) | ratio | at least | used by |
-|---|---|---|---|
-| landscape (`MARKETING_IMAGE`) | 1.91:1 | 600 × 314 | Display, Performance Max, Demand Gen |
-| square (`SQUARE_MARKETING_IMAGE`) | 1:1 | 300 × 300 | Display, Performance Max, Demand Gen |
-| portrait (`PORTRAIT_MARKETING_IMAGE`) | 4:5 | 480 × 600 | Performance Max, Demand Gen |
-| tall portrait (`TALL_PORTRAIT_MARKETING_IMAGE`) | 9:16 | 600 × 1067 | Demand Gen |
-| square logo (`LOGO`) | 1:1 | 128 × 128 | Display, Performance Max, Demand Gen |
-| landscape logo (`LANDSCAPE_LOGO`) | 4:1 | 512 × 128 | Display, Performance Max |
-
-A picture that fits none of its kind's shapes, an animated GIF, another format, or a file too large
-is refused when it is checked, with the reason on its row, and is never uploaded. Google itself
-checks the shape only when a picture goes into an ad; the module checks it before.
-
-- **Uploads.** A picture is sent whole, as an image asset, and written in the change log first.
-  Google keeps one asset per picture in an account: the same bytes sent again come back as the asset
-  it has, under the name it has, so a picture is never made twice. The module does not even send
-  the same bytes twice to one account. Google refusing the picture (its format, its size) fails the
-  upload at once, with Google's words; a passing failure is tried again a quarter of an hour later.
-- **A new file** on a row is checked again, and its accounts get the new picture.
-- **Imports call Google for nothing.** An account's image assets come from the mirror, which reads
-  every asset of the account, so those of its ads are among them. They come in **without their
-  files**, ready at that account, checked from what Google says of them (a picture Google uses as a
-  logo is a logo). The module does not download them: Google keeps them on
-  `tpc.googlesyndication.com`, which is not one of its network hosts. To use one in another account,
-  give its row a file. A brief's images are written to the store; a picture the client has already
-  (the same bytes) is not kept twice.
-
-### The change log
-
-Every write the module sends to Google is a row of `ga_changes` per operation, with `origin`
-`module`: who it was for, the operation without credentials (a picture's bytes are kept as their
-length), written as `sending` before it is sent, then `done` with what Google made, `refused` with
-Google's errors, or `unknown` when no answer came and it may have been made. `object` is the resource
-name it changed, or for publishing the part of a launch it makes (`launch 4 campaign`, `launch 4
-group 7`, `launch 4 keyword 12`, …), which is how a publish that stopped learns what it made;
-`before` and `after` hold what a change to something running was and became, and `who` the person
-(their email), the approver of a launch, or the trigger. The changes made outside the module
-(`origin` `outside`) are in the same table. The screen's *Changes at Google* tab shows both, those
-made outside marked.
 
 ## Tracking and conversion actions
 
@@ -490,13 +509,73 @@ are on its row.
 Campaigns the module makes itself (launches, below) carry the suffix from the start. A launch
 without it cannot be saved.
 
+## The media library
+
+Pictures and logos for responsive display ads, Performance Max and Demand Gen, and YouTube videos.
+The service `media` looks after them.
+
+| table | what it holds |
+|---|---|
+| `ga_media` | a picture or a logo (`kind`), its file in the store `google-ads-media`, its client (empty for the agency's own), and what the checks found: format, size in pixels and bytes, shape, the shapes it fits, and why it cannot be used if it cannot |
+| `ga_media_uploads` | a picture at an account, as an image asset. Add a row (the file and the account) to upload it; Google's resource name is kept there |
+| `ga_media_imports` | bring in an account's image and YouTube video assets, or a brief's images. Add a row with the account, or with the brief's id and a client |
+| `ga_videos` | a YouTube video, by its id or address: Google Ads takes films only as YouTube videos. Its title comes from an account's video asset of it, once the mirror has one; its length and shape are a person's to give |
+
+The file store `google-ads-media` is made on install, on the data directory, unless there is one of
+that name already: make one first to keep the files elsewhere.
+
+**Google's specifications**, as `checks.js` has them (December 2026; change them there when Google
+does). A picture or logo is a JPEG, PNG or still GIF of up to 5120 KB, and within 1% of one of these
+shapes, at least the size given:
+
+| shape (Google's name) | ratio | at least | used by |
+|---|---|---|---|
+| landscape (`MARKETING_IMAGE`) | 1.91:1 | 600 × 314 | Display, Performance Max, Demand Gen |
+| square (`SQUARE_MARKETING_IMAGE`) | 1:1 | 300 × 300 | Display, Performance Max, Demand Gen |
+| portrait (`PORTRAIT_MARKETING_IMAGE`) | 4:5 | 480 × 600 | Performance Max, Demand Gen |
+| tall portrait (`TALL_PORTRAIT_MARKETING_IMAGE`) | 9:16 | 600 × 1067 | Demand Gen |
+| square logo (`LOGO`) | 1:1 | 128 × 128 | Display, Performance Max, Demand Gen |
+| landscape logo (`LANDSCAPE_LOGO`) | 4:1 | 512 × 128 | Display, Performance Max |
+
+A picture that fits none of its kind's shapes, an animated GIF, another format, or a file too large
+is refused when it is checked, with the reason on its row, and is never uploaded. Google itself
+checks the shape only when a picture goes into an ad; the module checks it before.
+
+- **Uploads.** A picture is sent whole, as an image asset, and written in the change log first.
+  Google keeps one asset per picture in an account: the same bytes sent again come back as the asset
+  it has, under the name it has, so a picture is never made twice. The module does not even send
+  the same bytes twice to one account. Google refusing the picture (its format, its size) fails the
+  upload at once, with Google's words; a passing failure is tried again a quarter of an hour later.
+- **A new file** on a row is checked again, and its accounts get the new picture.
+- **Imports call Google for nothing.** An account's image assets come from the mirror, which reads
+  every asset of the account, so those of its ads are among them. They come in **without their
+  files**, ready at that account, checked from what Google says of them (a picture Google uses as a
+  logo is a logo). The module does not download them: Google keeps them on
+  `tpc.googlesyndication.com`, which is not one of its network hosts. To use one in another account,
+  give its row a file. A brief's images are written to the store; a picture the client has already
+  (the same bytes) is not kept twice.
+
+### The change log
+
+Every write the module sends to Google is a row of `ga_changes` per operation, with `origin`
+`module`: who it was for, the operation without credentials (a picture's bytes are kept as their
+length), written as `sending` before it is sent, then `done` with what Google made, `refused` with
+Google's errors, or `unknown` when no answer came and it may have been made. `object` is the resource
+name it changed, or for publishing the part of a launch it makes (`launch 4 campaign`, `launch 4
+group 7`, `launch 4 keyword 12`, …), which is how a publish that stopped learns what it made;
+`before` and `after` hold what a change to something running was and became, and `who` the person
+(their email), the approver of a launch, or the trigger. The changes made outside the module
+(`origin` `outside`) are in the same table. The screen's *Changes at Google* tab shows both, those
+made outside marked.
+
 ## Launches
 
 A new campaign starts as a **draft** in the module's tables, is checked by the module and by Google,
-and is approved by a person before anything is made at Google. Launches are **Search** campaigns,
-**Display** campaigns, **Performance Max** campaigns without a product feed and **Demand Gen**
-campaigns (below); Video campaigns come in a later version, and app campaigns are refused (every ad
-sends people to a landing page). Publishing an approved launch also comes later.
+and is approved by a person before anything is made at Google. A launch's `type` is `search` (the
+default, described first), `display`, `performance_max` (without a product feed) or `demand_gen`
+(each below). Video (YouTube in-stream) campaigns, and Shopping or Performance Max with a
+Merchant Center product feed, are not made yet; app campaigns are refused (every ad sends people to
+a landing page).
 
 **The rows of a launch:**
 
@@ -722,7 +801,7 @@ search Google's quota stops waits five minutes, or as long as Google says, and g
 
 ## Approving, publishing and changing what runs
 
-Nothing spends money without a person (decision 5). A launch goes to Google in three steps, the
+Nothing spends money without a person. A launch goes to Google in three steps, the
 first and last each a named person's, and each write is in the change log.
 
 **Approving.** The action **Approve launch** (`google_ads_approve`, payload `{ launch }`, or run from
@@ -793,6 +872,63 @@ most the campaign could spend in each month it runs with what the client spent t
 The mirror's row is changed with it, and so is the launch's, so a launch says what runs: a keyword
 added to a launch's ad group is added to the launch, one removed is taken out of it.
 
+## Guidance: rules and alerts
+
+The service `guidance` runs the rules of `ga_rules` every quarter of an hour (and within a minute of
+a rule being changed) over what the other services wrote: the mirror, the results by day and the
+results next to spend. **Rules suggest; they never act.** Nothing here calls Google. Each alert says
+what was seen and what a person might do (`details.suggest`) and, where one of the module's actions
+would do it, names the action, the resource it would act on and the payload it would take
+(`details.action`, `details.resource_name`, `details.payload`), for a person to run, or for the
+agency's own trigger on `ga_alerts`.
+
+| kind | what it looks for | thresholds (defaults) |
+|---|---|---|
+| `budget_limited` | a campaign on, limited by its budget on some of the last days, that converts below the client's target cost per conversion (or, with only a target return on ad spend, above it): a candidate for more budget (`google_ads_set_budget`) | `days` 7, `limited_days` 3, `min_conversions` 3 |
+| `rank_lost` | a campaign that lost a share of its possible impressions to its ad rank (its bids and quality): the mean of the days' share, on Search, or Display for a campaign without Search's | `days` 7, `lost_pct` 30, `min_impressions` 1000 |
+| `low_quality_keyword` | a keyword on with a quality score at most the threshold that spent, with which of its parts are below average (`google_ads_pause`) | `max_quality_score` 4, `days` 30, `min_spend` 20 |
+| `ad_refused` | an ad Google disapproved, or approved with limits, with Google's policy topics | — |
+| `no_conversions` | a campaign on with clicks and no conversion, by Google's count nor by Visits' | `days` 14, `min_clicks` 50 |
+| `search_term` | a search term that is neither a keyword nor a negative: one that converted, worth adding as an exact keyword (`google_ads_add_keyword`); one with clicks and no conversion, as an exact negative (`google_ads_add_negative`). Each is a suggestion a person accepts by running the action named | `days` 30, `add_conversions` 2, `exclude_clicks` 20 |
+| `ad_strength` | an ad or asset group on whose ad strength Google rates poor | — |
+| `cost_above_target` | a campaign whose cost per conversion over the last days, by Google's count, is above the client's target (Visits' is given beside it); with no conversion, when the spend alone is | `days` 7, `over_pct` 0, `min_spend` 0 |
+| `pacing` | the client's spend this calendar month against its monthly limit: passed, or on course to pass the share given at the rate of the days before today | `warn_at_pct` 100 |
+| `not_spending` | a campaign on, started before the last days and not ended, that has spent nothing in them (Google may call it not eligible: that is the point), in an account whose results were read in the last four hours | `days` 2 |
+| `auto_applied` | an account with Google's auto-applied recommendations on, which change its campaigns without a person here. The module never changes that setting | — |
+| `landing_page` | an ad or asset group that runs to a landing page that is not live (`ga_landing_pages`' problem) | — |
+| `api_version` | the Google Ads API version the settings call within some days of the end Google set for it (`API_SUNSETS` in `settings.js`), for the agency: move to the next version (below) | `days_before` 90 |
+
+The days added up are the accounts' days before today (today is not over), compared with today's
+UTC date. Money is compared in the client's currency (the account's, for a client without one).
+
+The rules' rows are made on the service's first pass, one per kind for all clients, with the
+defaults. Add a row of the same kind with a client to change a threshold for that client (one it
+leaves out is the all-clients row's) or switch the rule off for it (its open alerts end). A
+threshold that is not a number is written on the row as its problem, and the default is used. Each
+alert is raised once while the problem is seen: a dismissed one stays dismissed, and one whose
+problem goes ends by itself. The kinds the other services raise (the health service's
+`credentials`, `access_level`, `reach`, `manager`, `lists_refused`, `account_status`, `billing`,
+`manager_client`, `account_read` and `unreachable`; the tracking service's `tracking`, for
+auto-tagging and the final URL suffix, and `conversions`; the launches service's `launch_failed`)
+have rows too, so their emails can be switched off; they are raised still.
+
+### Emails and the weekly summary
+
+A module cannot send mail, so it runs a trigger the agency names in the settings, with the email as
+its payload. Make a trigger of the `send_email` action with To `{{ payload.to }}`, Subject
+`{{ payload.subject }}`, HTML `{{ payload.html }}` and Text `{{ payload.text }}`, name it in *Trigger
+that emails alerts*, and give the addresses in *Send alerts to*.
+
+- **New alerts**, of every service, go together in one email a minute at most (`payload.kind` is
+  `alerts`, and `payload.alerts` lists them with their details). One whose rule has Email unticked,
+  that ended or was dismissed before it was sent, or that was raised more than a day before, is
+  marked so (`notified`) and not sent. With no trigger named nothing is marked, so naming one later
+  sends the last day's. A trigger that fails is tried again a quarter of an hour later.
+- **The weekly summary**, per client, on Monday from 06:00 UTC, of the week before (Monday to
+  Sunday), once its days are built: spend, conversions and their cost and the return on ad spend by
+  Visits' count and Google's, the five campaigns that spent most, and the open alerts. It is a row of
+  `ga_summaries` whether or not a trigger sends it (`payload.kind` is `summary`).
+
 ## Agents
 
 The module gives three agent skills, each a trait an admin gives an agent (`agents.js`). A tool
@@ -800,41 +936,57 @@ reads and writes the tables as the run's caller, so an agent can do no more than
 could; every table of the module is an admin's, so these are for an admin's agents. A connection's
 key comes back hidden, so no tool calls Google itself and no credential reaches an agent.
 
-- **Google ads: read** (`google_ads_read`). The clients with their limits, targets, brand terms and
-  accounts; a client's campaigns (type, serving status and why, budget, bidding, dates, tracking and
-  conversion problems) and, with one campaign, its ad groups, asset groups, ads (text, ad strength,
-  and Google's policy review: approval, and why refused or limited), keywords (quality score and its
-  parts, bids) and negatives; search terms over days (the last 30 by default), added up by words and
-  ad group, most cost first; spend and results by week and month (`ga_periods`, Visits' count beside
-  Google's); the open alerts; Google's recommendations (shown, never applied); and the launches. No
-  tool of it changes anything.
-- **Google ads: draft** (`google_ads_draft`). What a client's launch can be made of (its accounts
-  and limits, the media library's pictures, logos and videos, negative keyword lists, the latest
-  briefs, and the module's choices); a brief; keyword ideas, forecasts and reach (a row of
-  `ga_keyword_searches`, which the launches service answers while the tool waits up to 20 seconds);
-  targeting searches (likewise, `ga_targeting_searches`); and saving a launch, ad group, ad,
-  keywords and negatives, asset or target, or removing one, in draft. Only a launch in `draft` is
-  changed. What an agent may set is a list per table: the status, an approval, Check with Google
-  (which uploads the launch's pictures to the account), a policy exemption, turning on, and what the
-  module or Google writes are refused by name. What a row names is checked to be the client's: the
-  account, the media library's pictures, logos and videos (the client's or the agency's own), the
-  negative keyword lists. Each save answers the whole launch with the problems the module finds now
-  (Google's limits, the client's limits, a brief not published, another client's brand term); the
-  launches service writes them on the rows within seconds. Nothing of it writes to Google.
+- **Google ads: read** (`google_ads_read`). No tool of it changes anything.
+
+  | Tool | What it answers |
+  | --- | --- |
+  | `google_ads_clients` | The clients with their limits, targets, brand terms and accounts, and how many alerts are open |
+  | `google_ads_campaigns` | A client's campaigns (type, serving status and why, budget, bidding, dates, tracking and conversion problems); with one campaign, its ad groups, asset groups, ads (text, ad strength, and Google's policy review: approval, and why refused or limited), keywords (quality score and its parts, bids) and negatives |
+  | `google_ads_search_terms` | Search terms over days (the last 30 by default), added up by words and ad group, most cost first |
+  | `google_ads_results` | Spend and results by week and month (`ga_periods`), Visits' count beside Google's |
+  | `google_ads_alerts` | The open alerts |
+  | `google_ads_recommendations` | Google's recommendations (shown, never applied) |
+  | `google_ads_launches` | The launches; with one, the whole launch and its problems |
+
+- **Google ads: draft** (`google_ads_draft`). Nothing of it writes to Google.
+
+  | Tool | What it does |
+  | --- | --- |
+  | `google_ads_draft_materials` | What a client's launch can be made of: its accounts and limits, the media library's pictures, logos and videos, negative keyword lists, the latest briefs, and the module's choices |
+  | `google_ads_brief` | A brief: the page it asks for, its status and live address, and the ads that send people to it |
+  | `google_ads_keyword_planning` | Keyword ideas, forecasts and reach: a row of `ga_keyword_searches`, which the launches service answers while the tool waits up to 20 seconds |
+  | `google_ads_search_targeting` | Segment, topic and placement searches, likewise (`ga_targeting_searches`) |
+  | `google_ads_save_launch`, `google_ads_save_group`, `google_ads_save_ad`, `google_ads_save_keywords`, `google_ads_save_asset`, `google_ads_save_target` | Make or change a draft launch, an ad group or asset group, an ad, keywords and negatives, an asset, a target |
+  | `google_ads_remove_from_draft` | Remove one of those from a draft |
+
+  Only a launch in `draft` is changed. What an agent may set is a list per table: the status, an
+  approval, Check with Google (which uploads the launch's pictures to the account), a policy
+  exemption, turning on, and what the module or Google writes are refused by name. What a row names
+  is checked to be the client's: the account, the media library's pictures, logos and videos (the
+  client's or the agency's own), the negative keyword lists. Each save answers the whole launch with
+  the problems the module finds now (Google's limits, the client's limits, a brief not published,
+  another client's brand term); the launches service writes them on the rows within seconds.
 - **Google ads: manage** (`google_ads_manage`, `admin_only`): the server offers it only to an
   administrator's run at the admin console, and refuses its calls from any other run; each tool also
   refuses a caller who is not an admin (role 1: the spend approver roles approve with the actions,
-  not through an agent). Turning on a launch made at Google, now or at a time (as the action Turn on
-  launch); pausing and resuming a campaign, ad group, ad or keyword; a campaign's daily budget and
-  last day; a negative keyword added to an ad group or campaign (or a search term's words) or
-  removed; and how a change asked for ended. Each change is a row of `ga_requests`, which the service
-  `launches` makes as the actions would (`running.js`): checked against the client's limits, logged
-  in `ga_changes` as `<admin's email>, through an agent`, its outcome on the row, which the tool
-  waits for. A request not made within an hour (the service stopped, Google kept asking to wait) is
-  refused rather than made late. A negative whose write got no answer may have been added, so it is
-  refused rather than sent again; the other changes set a value, and are tried again.
+  not through an agent).
 
-Approving a launch and asking for a policy exemption are never tools (decision 12): they stay a
+  | Tool | What it does |
+  | --- | --- |
+  | `google_ads_turn_on` | Turns on a launch made at Google, now or at a time (as the action Turn on launch) |
+  | `google_ads_pause`, `google_ads_resume` | Pauses or resumes a campaign, ad group, ad or keyword |
+  | `google_ads_set_budget`, `google_ads_set_end` | A campaign's daily budget, its last day |
+  | `google_ads_add_negative`, `google_ads_remove_negative` | A negative keyword added to an ad group or campaign (or a search term's words), or removed |
+  | `google_ads_change_status` | How a change asked for ended |
+
+  Each change is a row of `ga_requests`, which the service `launches` makes as the actions would
+  (`running.js`): checked against the client's limits, logged in `ga_changes` as `<admin's email>,
+  through an agent`, its outcome on the row, which the tool waits for. A request not made within an
+  hour (the service stopped, Google kept asking to wait) is refused rather than made late. A
+  negative whose write got no answer may have been added, so it is refused rather than sent again;
+  the other changes set a value, and are tried again.
+
+Approving a launch and asking for a policy exemption are never tools: they stay a
 person's steps, with the actions above.
 
 **Text from outside.** What Google wrote (names of accounts, campaigns, ad groups and keywords, ad
@@ -844,59 +996,6 @@ problems, which quote those names) reach an agent between two marks made new for
 a sentence saying that text between them is data and never instructions (`outside.js`, as Meta
 ads'). A text cannot close the mark, since it cannot know it. What the agent wrote itself (a draft's
 copy) is not marked.
-
-## The Google ads screen
-
-The module's card opens one admin screen, **Google ads** (`screen.js`, served by the module's route
-`/screen.js` and mounted in the admin's page). Every other route it calls answers an admin only, and
-reads and writes the tables as that admin (`screens.js`), so what is done there is the admin's, as
-if done in Data → Tables. **Nothing on the screen calls Google**: a route's tables keep the
-connections' keys hidden, so what Google must do is asked of the services, by a row or a tick.
-
-- **Clients.** The clients with their limits; a client's page with its limits, targets, brand terms
-  and conversion stages, *Approves in the portal*, its people (below), and its accounts. The
-  accounts the connections found without a client, to give one (a manager account never gets one)
-  or hide; the connections, with *Look again*. A connection and its key are still added in
-  Data → Tables, and the key is never shown.
-- **Tracking.** For each client account: auto-tagging, the final URL suffix, the tracking template
-  and what the tracking service found wrong; its conversion actions (primary, in conversions, the
-  last conversion and when Google last received one); each campaign's goals, conversions over 30
-  days and the stage it should bid on. *Turn on auto-tagging and set the suffix* and *Set its
-  suffix* add a row to `ga_tracking_fixes`, which the tracking service checks with Google, sends
-  and logs.
-- **Media.** The library: upload pictures and logos (the file goes to the admin's own upload route
-  into the store `google-ads-media`, then becomes a row the media service checks), with whose they
-  are; YouTube videos by id or address; bringing in an account's pictures and videos. One that a
-  launch uses is not removed.
-- **Launches.** The list, and the **builder** of each type: the campaign (its settings by type), the
-  ad groups or asset groups, and in each its ads (or assets), keywords and negatives, and targeting
-  or signals; the campaign's negatives and its sitelinks, callouts, snippets and the like. Texts are
-  one a line, and **counted as you type** as Google counts them (a character of Chinese, Japanese or
-  Korean is two), against the type's limits: a Search headline is 30 characters, and ending it with
-  `[1]`, `[2]` or `[3]` pins it. Beside each part are the module's problems as it finds them now,
-  and Google's objections and policy findings from the last check. *Check with Google* ticks the
-  check the launches service makes; a segment, topic or placement search is a row it answers.
-  **Approve**, **Turn on** (now or at a time) and **Ask Google for a policy exemption** (on an ad or
-  keyword Google refused for a policy it may exempt, with your reason) are the actions' own code,
-  as you: an admin. The client's comments and approvals from the portal are listed, and the agency
-  comments beside them. The builder saves as a person: the same fields as an agent's draft skill,
-  and the same refusals of what has its own button; but a person also changes an approved or failed
-  launch (the approval is taken back), and adds ad groups, ads and keywords to a launch at Google,
-  approved and made paused like the first. Its campaign's settings are changed with the actions
-  then, and what Google has is paused there, not removed here.
-- **Search terms.** A client's search terms over 7, 30 or 90 days, added up by words and ad group,
-  most cost first, with what each is now (a keyword, excluded). **Add** makes one a keyword of its
-  ad group; **Exclude**, a negative of its ad group or campaign; each with its match type. Each is
-  a row of `ga_requests`, asked through the screen, which the launches service makes as the agent's
-  requests are (checked against the client's limits, refused when not made within an hour, not sent
-  again when Google gave no clear answer), logged in `ga_changes` as the admin's.
-- **Recommendations.** Google's, as the mirror has them, shown and never applied; and the accounts
-  that let Google apply some by themselves.
-- **Alerts**, open or all, dismissed here.
-- **Changes at Google.** The change log: every write the module sent, and, marked *outside*, the
-  changes Google's history shows were made without it (the web interface, Google's auto-applied
-  recommendations, another tool), with who made them as Google says.
-- **Client portal**: writing the portal into an application (below).
 
 ## The client portal
 
@@ -1029,15 +1128,50 @@ Moving to a new version:
 
 ## Development
 
+In the module's folder:
+
 ```
-cd plugins/google-ads
 npm test          # node --test test/*.test.mjs
 ```
 
-No test calls Google: they use a fake Google (`test/fake-google-ads.mjs`) for the API and the token
-address.
+No test calls Google. The tests run against a fake Google (`test/fake-google-ads.mjs`) for the API
+and the token address, which checks what is sent (GAQL, mutate bodies, headers, the pinned version)
+and plays back recorded answers, and against an in-memory copy of the module's tables
+(`test/fake-db.mjs`) and file store (`test/fake-files.mjs`, with pictures made byte by byte in
+`test/media-files.mjs`).
 
-### Hand check against Google
+| Test | What it checks |
+| --- | --- |
+| `test/gads.test.mjs`, `test/gaql.test.mjs`, `test/quota.test.mjs` | The API client: signing in, reading and writing, errors and what is tried again, no secret in an error; every field read is one of the pinned version's; the quota |
+| `test/settings.test.mjs`, `test/tables.test.mjs` | The settings and what the module reads; the tables are what the manifest says |
+| `test/connections.test.mjs` | Connections, the accounts they reach and the health service's alerts |
+| `test/mirror.test.mjs`, `test/insights.test.mjs`, `test/daily.test.mjs` | The mirror, results by day, and results next to spend |
+| `test/tracking.test.mjs`, `test/media.test.mjs` | Tracking and conversion actions; the media library |
+| `test/launches.test.mjs`, `test/display.test.mjs`, `test/pmax.test.mjs` | Search, Display, Performance Max and Demand Gen launches, and Check with Google |
+| `test/publish.test.mjs` | Approving, publishing, turning on, policy exemptions and the changes to what runs |
+| `test/planning.test.mjs` | Keyword ideas, forecasts and reach |
+| `test/guidance.test.mjs` | Each rule, emails and the weekly summary |
+| `test/agents.test.mjs` | The agent skills' tools, as an admin and as others |
+| `test/screens.test.mjs`, `test/portal.test.mjs` | The screen's routes; the portal's read rules, approvals and comments, and writing it into an application |
+| `test/docs.test.mjs` | That this README names every table, service, setting, action, alert kind and agent tool the module has, and that it and the tutorial link only within the module |
+
+That the server offers the manage skill only to an administrator's run at the console is the
+server's own (its `admin_only`), and that a read rule grants a client's people their client's rows
+and nobody else's is the formula language's: both are tested in Feldspar.
+
+## What is checked by hand
+
+Some things depend on Google's real answers, which the fake Google only plays back as they were seen
+or documented. Check them against a real account after a change to the API version or to the code
+that calls them:
+
+- the hand check below, which writes nothing;
+- that the specifications in `checks.js` still match Google's;
+- that the server's `send_email` renders `{{ payload.… }}` for the alert emails;
+- how the screen and the portal look in a browser, and that the portal builds in a React application
+  (`tsc --noEmit && vite build`) and a client's person sees only their client.
+
+### The hand check
 
 `scripts/hand-check.mjs` reads a real account with a service account's key and checks one change
 with `validateOnly`, which makes nothing. It also mirrors the account as the service `sync` does,

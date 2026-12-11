@@ -2,6 +2,35 @@
 
 Changes in reverse chronological order.
 
+## Visits tutorial: the Google ads module for spend (TODO-google-ads GA17.3)
+
+Core documentation only, for its own commit on `google-ads-core`.
+
+- `docs/tutorial-visits.md` §13 names **Google ads** (`@saltcorn/feldspar-google-ads` on npm) next
+  to Meta ads: it puts Google's spend beside `mk_results`, tags its campaigns with §4's suffix (and
+  Performance Max's asset group), sends no conversion (those stay with §10's destination), and its
+  README and tutorial are in its repository.
+
+## Google ads, documentation (TODO-google-ads GA17)
+
+On the `google-ads` branch only; no core change. Shaped like Meta ads' MA12.
+
+- **The README** (`plugins/google-ads/README.md`) is now the module's reference: a summary and a
+  pointer to the tutorial, contents, *What it needs*, *Setting up Google*, *How the work goes* (the
+  seven services, from connecting to the report), the screen before the tables, each agent skill's
+  tools in a table, the tests by file, and *What is checked by hand* with the hand check. The
+  plan's decision numbers and the stale "publishing comes later" are gone; a launch's `type` values
+  are named.
+- **The tutorial** (`TUTORIAL.md`): an agency, a UK plant nursery and its shop, in 16 steps from
+  the Google setup and a brief through a Search launch and a Display launch, checked, approved and
+  turned on, to a week of results next to spend and the nursery's portal.
+- **`test/docs.test.mjs`** (8 tests): the README names every table, service, setting, action, alert
+  kind, agent skill and tool, the pinned version and its end, the screen's address, the file store,
+  the `csp` key, the network hosts and every test file; both documents link only within the module,
+  to headings that exist, and name no milestone, decision or repository path; the tutorial walks
+  through the module's own names. 167 tests in all.
+- `plugins/README.md` points to the tutorial.
+
 ## Google ads, the agency's screen and the client portal (TODO-google-ads GA16)
 
 On the `google-ads` branch only; no core change. Shaped like Meta ads' MA11.

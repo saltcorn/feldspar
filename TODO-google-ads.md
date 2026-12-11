@@ -1,14 +1,15 @@
 # Saltcorn v2 — Google ads: running Search and Display ads for clients (milestones GA0–GA18)
 
-**Status: GA0 to GA15 done; GA0 to GA14's hand checks passed (GA14's at Explorer: Google's answers need Basic access; GA15 needs none). Campaign management is open to a new Google Cloud project: the plan goes
+**Status: GA0 to GA17 done; GA0 to GA14's hand checks passed (GA14's at Explorer: Google's answers need Basic access; GA15 needs none). Campaign management is open to a new Google Cloud project: the plan goes
 on, with the changes GA0 wrote into it. No test accounts (GA0.4): hand checks use a real client
 account and `validateOnly`. The module is in `plugins/google-ads`, with its API client,
 connections and accounts, the mirror, results by day, the media library, tracking, and Search,
 Display, Performance Max and Demand Gen launches checked with Google, approved, published paused, turned
 on and changed with actions (GA11), results next to spend (GA12), and guidance: rules, alerts and
 emails (GA13), help for planning: keyword ideas, forecasts and reach (GA14), and agent skills:
-read, draft and an admin's manage (GA15), and the agency's screen and the client portal (GA16).
-GA17 next.**
+read, draft and an admin's manage (GA15), the agency's screen and the client portal (GA16), and the
+documentation: the README as the reference, a tutorial, and Visits' tutorial naming the module (GA17).
+GA18 next.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -1542,14 +1543,36 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA17 — Documentation
 
-- [ ] GA17.1 The module's `README.md`: setting up Google (GA3.4), connections, clients, the mirror,
+- [x] GA17.1 The module's `README.md`: setting up Google (GA3.4), connections, clients, the mirror,
   tracking, media, each campaign type, approval and spend approvers, policy exemptions, rules, the
   portal, quota, the API version and moving to the next. No milestone numbers. A test checks it names
   everything the module has, as MA12.1.
-- [ ] GA17.2 `TUTORIAL.md`: an agency, one client, one property, a Search launch and a Display launch
+  *Done:* rewritten as the module's reference, as MA12.1: a summary and a pointer to the tutorial,
+  contents, *What it needs* (Feldspar 0.1.8, for the anchored relation of the read rules), *Setting
+  up Google*, *How the work goes* (the seven services, step by step), the screen before the tables,
+  each agent skill's tools by name, the tests by file, and *What is checked by hand*. The plan's
+  "(decision N)" and the stale "publishing comes later" are gone. `test/docs.test.mjs` (8): every
+  table, service, setting, action, alert kind, skill and tool named; the pinned version and its end;
+  the screen's address from the package name; the file store, the `csp` key and the hosts; every
+  test file listed; links only within the module, to headings that exist; no milestone, decision,
+  `plugins/google-ads` or "being built". 167 tests in all.
+- [x] GA17.2 `TUTORIAL.md`: an agency, one client, one property, a Search launch and a Display launch
   from a brief to results.
-- [ ] GA17.3 `docs/tutorial-visits.md` §13 names the Google module next to Meta ads, by package name.
+  *Done:* a UK plant nursery (Moss Lane Nurseries, GBP) and its shop, in 16 steps: Visits and its
+  Google destination on the property, the module's settings, the Google setup in short, the
+  connection and the client, tagging, a brief, keyword ideas (refused at Explorer, said so), the
+  Search launch (keywords, negatives, a responsive search ad, sitelinks; a budget over the limit as
+  the error to see), Check with Google and exemptions, Approve and Turn on, pictures and a logo, the
+  Display launch (segments, a custom segment, an excluded site, the sketch, brand safety), the first
+  days (search terms, alerts, actions), a week of `ga_periods`, the portal, and what trips people
+  up. Its links stay within the module; the docs test checks it uses the module's own names.
+- [x] GA17.3 `docs/tutorial-visits.md` §13 names the Google module next to Meta ads, by package name.
   (A core change: its own commit.)
+  *Done:* a paragraph after Meta ads': `@saltcorn/feldspar-google-ads`, the suffix of §4 and
+  `assetgroup` for Performance Max, conversions still through Visits' destination (§10), and its
+  repository. **Not committed:** it is to go on `google-ads-core` as its own commit, with its own
+  CHANGELOG entry (written below the module's, for that commit). `plugins/README.md` also points to
+  the tutorial (this branch only).
 
 # GA18 — Moving it out
 
