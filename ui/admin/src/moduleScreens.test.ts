@@ -20,6 +20,7 @@ const construct: ModuleScreenRef = {
   module: "@feldspar/app-constructor",
   name: "construct",
   label: "Plan & build",
+  description: "",
   scope: "application",
   frameworks: ["react"],
   segment: "app-constructor",

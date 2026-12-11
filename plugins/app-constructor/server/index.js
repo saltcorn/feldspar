@@ -72,6 +72,15 @@ module.exports = {
       description: "Builds the feature tasks by editing this application's code. Only agents with the `coding` trait are listed, and their `coding` must edit this application. Set one up by hand on the Agents page, or create one here.",
     },
   ],
-  admin_screens: [{ name: "construct", label: "Plan & build", script: "/ui.js", scope: "application", frameworks: ["react"] }],
+  admin_screens: [
+    {
+      name: "construct",
+      label: "Plan & build",
+      description: "Describe the application, answer the agent's questions, then review the phases and tasks it plans and have them built.",
+      script: "/ui.js",
+      scope: "application",
+      frameworks: ["react"],
+    },
+  ],
   on_application_deleted: (app, ctx) => applicationDeleted(app, ctx),
 };

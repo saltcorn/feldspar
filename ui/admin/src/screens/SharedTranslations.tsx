@@ -21,6 +21,7 @@ import Spinner from "react-bootstrap/Spinner";
 import { api, errorMessage } from "../api";
 import { navigate } from "../App";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 import { IconArrowLeft } from "../icons";
 import { settingsCrumbs } from "../breadcrumbs";
 import { AlertBody, PageBody, PageHeader } from "../layout";
@@ -273,13 +274,23 @@ export function SharedTranslations() {
 }
 
 /** The link on Settings → Localisation. */
+/** This panel's heading (`panelHeading.ts`). */
+export const SHARED_TRANSLATIONS_HEADING: PanelHeading = {
+  title: (t) => t("Translations (shared)"),
+  subtitle: (t) =>
+    t(
+      "Strings every application shares, such as Sign in or Password, translated once for all of them.",
+    ),
+};
+
 export function SharedTranslationsPanel() {
+  const { t } = useT();
   return (
     <div className="card mt-4">
-      <div className="card-header"><T text="Translations (shared)" /></div>
+      <div className="card-header">{SHARED_TRANSLATIONS_HEADING.title(t)}</div>
       <div className="card-body">
         <p className="text-muted">
-          <T text="Strings every application shares, such as Sign in or Password, translated once for all of them." />
+          {SHARED_TRANSLATIONS_HEADING.subtitle?.(t)}
         </p>
         <a className="btn btn-outline-primary" href="#/translations">
           <T text="Open the shared translations" />

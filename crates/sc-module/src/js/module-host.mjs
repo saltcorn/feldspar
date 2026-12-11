@@ -1933,7 +1933,7 @@ const SETTING_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 /** `admin_screens` (TODO-app-constructor AC12.4): screens the module adds to the
  * admin. Each names the route of the module's that serves its script — an ES
  * module exporting `mount(element, host)` — and is an application's
- * (`scope: "application"`, a link in its sidebar, for the `frameworks` named)
+ * (`scope: "application"`, on its Tools screen, for the `frameworks` named)
  * or the admin's (`scope: "admin"`, opened from the module's card). */
 const SCREEN_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 
@@ -1968,6 +1968,8 @@ function evalAdminScreens(plugin, routes) {
     screens.push({
       name,
       label: typeof screen.label === "string" ? screen.label : name,
+      // What it is for, in a sentence, for an application's Tools screen.
+      description: typeof screen.description === "string" ? screen.description : "",
       script,
       scope,
       frameworks: Array.isArray(screen.frameworks) ? screen.frameworks.filter((f) => typeof f === "string") : [],

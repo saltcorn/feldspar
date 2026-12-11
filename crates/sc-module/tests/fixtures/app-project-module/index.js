@@ -42,7 +42,7 @@ module.exports = {
   // A screen in a React application's sidebar, its script served by a route of
   // the module's, and one whose script is no route, which is an issue (AC12.4).
   admin_screens: [
-    { name: "notes", label: "Notes", script: "/ui.js", frameworks: ["react"] },
+    { name: "notes", label: "Notes", description: "The notes kept for this application.", script: "/ui.js", frameworks: ["react"] },
     { name: "lost", label: "Lost", script: "/missing.js" },
   ],
   // The notes go, and the deletion is noted, together (AC12.6).

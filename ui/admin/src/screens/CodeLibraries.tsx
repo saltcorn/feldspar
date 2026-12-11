@@ -36,6 +36,7 @@ import { forgetLibraryNames } from "../codeTypes";
 import { settingsCrumbs } from "../breadcrumbs";
 import { PageBody, PageHeader } from "../layout";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 
 export function CodeLibraries() {
   const { t } = useT();
@@ -279,14 +280,22 @@ export function CodeLibraries() {
 }
 
 /** The link in Settings → Development. */
+/** The Settings panel's heading (`panelHeading.ts`). */
+export const CODE_LIBRARY_HEADING: PanelHeading = {
+  title: (t) => t("Code library"),
+  subtitle: (t) =>
+    t(
+      "Shared JavaScript that code queries and triggers import with lib(name).",
+    ),
+};
+
 export function CodeLibraryPanel() {
+  const { t } = useT();
   return (
     <Card className="mt-4">
-      <Card.Header><T text="Code library" /></Card.Header>
+      <Card.Header>{CODE_LIBRARY_HEADING.title(t)}</Card.Header>
       <Card.Body>
-        <p className="text-muted">
-          <T text="Shared JavaScript that code queries and triggers import with lib(name)." />
-        </p>
+        <p className="text-muted">{CODE_LIBRARY_HEADING.subtitle?.(t)}</p>
         <a className="btn btn-outline-primary" href="#/code-libraries">
           <T text="Open the code library" />
         </a>

@@ -15748,8 +15748,8 @@ agents, for a module that chooses one.
 
 A module adds screens to the admin with `admin_screens`. Each names a GET route of the module's
 that serves the screen's script, an ES module exporting `mount(element, host)`. An application's
-screen (`scope: "application"`) is a link in the sidebar of the applications on the frameworks it
-names, at `#/applications/<id>/m/<module>/<screen>`. The admin's (`scope: "admin"`) is at
+screen (`scope: "application"`) is listed, with its `description`, on the Tools screen of the
+applications on the frameworks it names, at `#/applications/<id>/m/<module>/<screen>`. The admin's (`scope: "admin"`) is at
 `#/m/<module>/<screen>` and is linked from the module's card.
 
 **A script the admin imports, not a page it frames.** The screen renders in the admin's own page,

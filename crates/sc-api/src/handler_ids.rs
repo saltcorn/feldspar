@@ -63,6 +63,8 @@ pub const RUN_APPLICATION_TARGET_OPERATION: HandlerId<AdminOnly> =
     HandlerId::new("runApplicationTargetOperation");
 pub const GET_APPLICATION_TARGET_BUILD: HandlerId<AdminOnly> =
     HandlerId::new("getApplicationTargetBuild");
+pub const CANCEL_APPLICATION_TARGET_BUILD: HandlerId<AdminOnly> =
+    HandlerId::new("cancelApplicationTargetBuild");
 pub const UPDATE_APPLICATION_CLIENT: HandlerId<AdminOnly> =
     HandlerId::new("updateApplicationClient");
 pub const RUN_APPLICATION_GRAPHQL: HandlerId<AdminOnly> = HandlerId::new("runApplicationGraphql");

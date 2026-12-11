@@ -6,15 +6,19 @@ import { describe, expect, it } from "vitest";
 
 import {
   INITIAL_APP_ACTIONS,
+  appActivity,
   buildFinished,
   buildStarted,
   buildStatus,
   jobResult,
   jobUnfinished,
+  lastLogLine,
   targetBuilding,
+  targetCancelling,
   targetFinished,
   targetStarted,
   targetNotReadyNotice,
+  targetProgress,
   updateFinished,
   updateStarted,
 } from "./appActions";
@@ -190,5 +194,60 @@ describe("a target this server cannot build yet", () => {
       title: "Android APK cannot be built yet — Todo",
       text: "• `ANDROID_HOME` is not set. Set it under Settings → Modules.\n• `JAVA_HOME` is not set.",
     });
+  });
+});
+
+describe("what is running now", () => {
+  const job = {
+    target: "android",
+    label: "Android APK",
+    store: "rn",
+    log_path: "build-logs/android-1.log",
+    started_at: "2026-09-27T10:15:00Z",
+    status: "running",
+    build_host: "Mac mini",
+    log: "> Task :app:merge\n\u001b[32m> Task :app:assembleRelease\u001b[0m\n\n",
+  };
+
+  it("lists the build and each target build of one application, with how it is going", () => {
+    let state = buildStarted(INITIAL_APP_ACTIONS, "a1");
+    state = targetStarted(state, "a1", "android");
+    state = targetStarted(state, "other", "android");
+    expect(appActivity(state, "a1").map((a) => a.key)).toEqual(["build", "a1/android"]);
+    expect(appActivity(state, "a1")[0].since).toBeDefined();
+    // Before the first answer: only the target's name.
+    expect(appActivity(state, "a1")[1]).toMatchObject({ label: "android", status: "running" });
+
+    state = targetProgress(state, "a1", job);
+    expect(appActivity(state, "a1")[1]).toMatchObject({
+      label: "Android APK",
+      since: job.started_at,
+      host: "Mac mini",
+      logPath: job.log_path,
+    });
+    expect(appActivity(targetProgress(state, "a1", { ...job, status: "queued" }), "a1")[1].status).toBe("queued");
+
+    state = buildFinished(state, app, { ok: true, log: "" });
+    state = targetFinished(state, app, { name: "android", label: "Android APK" }, { ok: false, error: "x" });
+    expect(appActivity(state, "a1")).toEqual([]);
+    expect(state.jobs).toEqual({});
+    expect(state.buildSince).toEqual({});
+  });
+
+  it("marks a build being cancelled, and its end brings no failure news", () => {
+    let state = targetStarted(INITIAL_APP_ACTIONS, "a1", "android");
+    expect(appActivity(state, "a1")[0]).toMatchObject({ target: "android", cancelling: false });
+    state = targetCancelling(state, "a1", "android");
+    expect(appActivity(state, "a1")[0].cancelling).toBe(true);
+    state = targetFinished(state, app, { name: "android", label: "Android APK" }, { ok: false, error: "the build was cancelled" });
+    expect(state.outcome).toBeNull();
+    expect(state.cancelling).toEqual({});
+    expect(appActivity(state, "a1")).toEqual([]);
+  });
+
+  it("reads the step a build is on from the end of its log", () => {
+    expect(lastLogLine(job.log)).toBe("> Task :app:assembleRelease");
+    expect(lastLogLine("Downloading 10%\rDownloading 50%")).toBe("Downloading 50%");
+    expect(lastLogLine(undefined)).toBe("");
   });
 });

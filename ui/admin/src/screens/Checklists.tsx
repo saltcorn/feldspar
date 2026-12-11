@@ -21,11 +21,12 @@ import Modal from "react-bootstrap/Modal";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
+import { EmptyRow } from "../EmptyState";
 import { navigate } from "../App";
 import { checklistPath, checklistRunPath, runTone } from "../checklists";
 import type { ListChecklistStartersResponse, ListChecklistsResponse } from "../client";
 import { runErrorMessage, useChecklistProgress } from "../checklistProgress";
-import { IconPlus } from "../icons";
+import { IconListCheck, IconPlus } from "../icons";
 import { applicationCrumbs } from "../breadcrumbs";
 import { PageBody, PageHeader, StatusBadge } from "../layout";
 import { when } from "./WorkflowRuns";
@@ -166,7 +167,7 @@ export function Checklists({ appId }: { appId: string | null }) {
       )}
       {!appId && (
         <p className="text-secondary">
-          <T text="Checklists with no application check data only: rows, triggers and the API. An application's checklists are under that application in the sidebar." />
+          <T text="Checklists with no application check data only: rows, triggers and the API. An application's checklists are in that application's Actions." />
         </p>
       )}
 
@@ -185,11 +186,14 @@ export function Checklists({ appId }: { appId: string | null }) {
           </thead>
           <tbody>
             {items?.length === 0 && (
-              <tr>
-                <td colSpan={7} className="text-muted">
-                  <T text="No checklists yet." />
-                </td>
-              </tr>
+              <EmptyRow
+                columns={7}
+                icon={<IconListCheck />}
+                title={t("No checklists yet")}
+                actions={[{ label: t("New checklist"), onClick: () => setCreating(true) }]}
+              >
+                {t("A checklist writes down what “working” means: steps that open a page, insert a row or call an endpoint, and what each should then show. Run it after any change.")}
+              </EmptyRow>
             )}
             {items?.map((item) => (
               <tr key={item.id}>

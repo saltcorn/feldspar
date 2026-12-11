@@ -341,8 +341,8 @@ export function attributesWith(
 // --- where things are ------------------------------------------------------
 //
 // An application's checklists live under the application's own route, so the
-// sidebar keeps that application current and lights up its Checklists link
-// while the admin is in one of them; the data-only checklists are listed on
+// sidebar keeps that application current and lights up its Tools link, where
+// Checklists is, while the admin is in one of them; the data-only checklists are listed on
 // Settings → Checklists, and each one's own screen lives under `/checklists`.
 
 /** The list a checklist belongs in. */

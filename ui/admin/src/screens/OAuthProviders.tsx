@@ -28,11 +28,21 @@ import {
   type FieldSpec,
 } from "../settings";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 
 type Provider = ListOAuthProvidersResponse[number];
 
 /** What the dialog is editing: a new provider, or the one with this name. */
 type Editing = { name: string | null; values: Record<string, string> };
+
+/** This panel's heading (`panelHeading.ts`). */
+export const OAUTH_PROVIDERS_HEADING: PanelHeading = {
+  title: (t) => t("External identity providers"),
+  subtitle: (t) =>
+    t(
+      "OAuth 2.0 sign-in providers for the admin UI and applications. The session settings above apply.",
+    ),
+};
 
 export function OAuthProvidersPanel() {
   const { t } = useT();
@@ -117,12 +127,8 @@ export function OAuthProvidersPanel() {
     <div className="card mb-4">
       <div className="card-header">
         <div>
-          <h3 className="card-title">
-            <T text="External identity providers" />
-          </h3>
-          <p className="card-subtitle text-secondary mb-0">
-            <T text="OAuth 2.0 sign-in providers for the admin UI and applications. The session settings above apply." />
-          </p>
+          <h3 className="card-title">{OAUTH_PROVIDERS_HEADING.title(t)}</h3>
+          <p className="card-subtitle text-secondary mb-0">{OAUTH_PROVIDERS_HEADING.subtitle?.(t)}</p>
         </div>
         <div className="card-actions">
           <Button size="sm" onClick={() => open(null)} disabled={!spec}>

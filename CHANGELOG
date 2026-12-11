@@ -2,6 +2,125 @@
 
 Changes in reverse chronological order.
 
+## An application's Actions show what is running, and a target build can be cancelled
+
+- An application's Actions screen starts with an **Activity** card. While something runs (the build, a code
+  rewrite, or a target build such as Android or iOS) it lists each with how long it has run, the build host it
+  runs on (or that it waits for one), and the step it is on, which is the last line of its log. **Show log**
+  opens the end of the log, updated every few seconds and kept scrolled to the newest line, with a link to the
+  whole log in Files. When nothing runs, it says so. The news when a build ends still comes as a toast.
+- A target build has a **Cancel** button. A build on this server is stopped with its processes (Gradle
+  included); a build host's job ends at once, and the host stops the build at its next log upload. A
+  cancelled build ends as failed, "the build was cancelled", without a failure toast. New endpoint
+  `cancelApplicationTargetBuild` (`POST /api/applications/<id>/targets/<target>/build/cancel`).
+- While a target build runs, `getApplicationTargetBuild` answers the end of its log so far in `log` (before,
+  only once it succeeded), for builds on this server and on a build host. Only the end of the log file is
+  read, not the whole of it.
+- Code: `appActivity`, `targetProgress` and `cancelTargetBuild` in `ui/admin/src/appActions.ts`,
+  `ActivityCard` in `screens/ApplicationActions.tsx`, `TargetBuilds::cancel` in
+  `crates/sc-server/src/target_builds.rs`, `cancel_build_job` in `crates/sc-app/src/build_jobs.rs`,
+  `target_log_tail` in `crates/sc-app/src/build.rs`. Tests in `appActions.test.ts`, `target_builds.rs` and
+  `crates/sc-server/tests/build_jobs.rs`.
+
+## Settings → Modules: a list, and a page per module
+
+- The Modules tab no longer shows every module in full on one long page. It has two views: **Installed**,
+  one row per module (name, state, version, what it supplies in a line, and a badge when it has problems or
+  asks for permissions), and **Available**, the modules that ship with Saltcorn and aren't installed yet. Installing a
+  package by name is a button that opens its form in a dialog.
+- A row opens the module's page, with **Overview**, **Settings** and **Permissions** tabs. The Overview starts
+  with what the module is for, in a sentence (a bundled module's catalog description, another's from its
+  `package.json`; now `description` in the modules list), and a line of counts, "Tables 8", "Services 1", each
+  scrolling to that list. Below it, what it supplies is sorted into Automation (actions, functions, services,
+  webhooks, routes), Data (tables, tables it reads, table, stream and model providers) and Applications
+  (frameworks, their build targets with what each needs on the machine, e.g. React Native's Android and iOS
+  builds, screens, application settings, page scripts, view patterns, agent traits), a card each, every entry
+  with its description under it (a table's and an agent trait's label and description come from the module's
+  declarations: `table_details`, `agent_trait_details` and `frameworks` in the modules list) and long lists
+  cut to five with "Show all". Reinstall (for a bundled module) and Remove are in the page's header. Settings
+  with headings (React Native's Android, iOS, Expo EAS) fold per heading, the first one open. Leaving with
+  settings not applied asks first. Clicking the Modules tab again goes back to the list.
+- The catalog's cards are shorter: what installing grants stays in view, and the rest (downloads, tables,
+  services, webhooks) is under Details.
+- Search in Settings opens the right view: a module's name opens its row, a setting's label opens its settings
+  with every fold open (a separate "<module> settings" result), a bundled module its card.
+- Code: `ui/admin/src/screens/ModulesTab.tsx`; `viewFor`, `settingGroups` and `bundledEntryOf` in `modules.ts`;
+  `modulePlaces` in `screens/Settings.tsx`. Tests in `modules.test.ts` and `settingsSearch.test.ts`. New
+  strings in all five languages.
+
+## Search in an application's settings
+
+- An application's settings have a search box beside their tabs (`/` focuses it, Esc clears it), like
+  Settings. It searches every form tab at once and shows the parts that match, editable as on their tab,
+  under their tab's name with an **Open the tab** button that scrolls to the first match and flashes it.
+- A part is found by what it shows as names (labels, card headers, headings, dropdown options), never its
+  help text; the tab's label counts as context. The framework's own settings, a build target's, and a
+  part of several fields (Coding agent with the modules' agents) are narrowed to the matching fields.
+  Clicking a tab ends the search. Tabs that are a screen of their own (Views, Pages, Library,
+  Translations) are found by their label, under "Other tabs". Matches are marked in place.
+- Code: the search in `screens/ApplicationForm.tsx`, over the rendered form (`domSearch.ts`, marks with the
+  CSS Custom Highlight API), with Settings' rule (`foundIn` in `settingsSearch.ts`); `keepInView.ts` is
+  shared with Settings. Tests in `settingsSearch.test.ts` and `ApplicationTabs.test.tsx`.
+
+## An application's Actions
+
+- The application's tools moved out of the sidebar into a new **Actions** view: the application link, Edit
+  code, the coding agent, Build, each build target, Checklists, and the screens modules add (Plan & build).
+  The sidebar keeps the application's parts (Views, Pages, Library, Settings) and one Actions
+  link, so it stays the same length however many targets and module screens an application has. Actions
+  stays lit while a module's screen or the checklists are open.
+- Actions groups them under Open and edit, Build, Check, and From modules. A line at the top says what the view is
+  for. Each row is clickable and says in a line what it does; a build target says what it still needs, or
+  which build host builds it.
+- A module's screen can say what it is for: `admin_screens` entries take a `description`, shown under the
+  screen's label on Actions (App Constructor's Plan & build has one). A screen without one gets a general line.
+- Code: `ui/admin/src/screens/ApplicationActions.tsx` (route `/applications/<id>/actions`), `actionLinks` and
+  `sidebarLinks` in `appNav.ts`; the screen's `description` goes from `module-host.mjs` through
+  `AdminScreenManifest` to the modules API. Which actions an application has is still `appNavLinks`'s answer.
+  Tests in `appNav.test.ts` and `module_apps.rs`. New strings in all five languages.
+
+## Empty lists explain themselves
+
+- An empty list in the admin UI now says what the thing is and offers the first steps, in place of a
+  one-line "No tables yet." under the column headings. Ten screens: Tables (New table, Import a CSV file),
+  Applications, Agents, Triggers, Streams, File stores, LLM providers, MCP servers, Database connections and
+  Checklists.
+- Agents with no LLM provider connected points to adding one first, since an agent could not talk to
+  anything.
+- One component, `ui/admin/src/EmptyState.tsx` (`EmptyState`, and `EmptyRow` for a table's only row), on
+  Tabler's `.empty` block. Tests: `EmptyState.test.tsx`. Strings in all five languages, and the replaced
+  one-liners dropped from the catalogues.
+
+## Search in Settings
+
+- Settings has a search box beside its tabs (`/` focuses it, Esc clears it). It searches every tab at once,
+  and only what the screen shows: a setting is found by its label or the options of its dropdown, never by
+  its key (`email_from`) or its help text. Its section's label and description count as context: every
+  word typed must be in one of them, and at least one in the setting's own label or options. So "claude"
+  shows the two Claude Code settings, not all of Development, whose description names Claude Code. A
+  section is found whole by its label. A word matches anywhere in a text, ignoring case and accents. All of
+  it runs in the browser over the sections `getSettings` already sends.
+- What the search found is marked in the results (section titles and descriptions, setting labels, the
+  places under "Elsewhere in Settings"), so a result says why it is one. A dropdown cannot mark inside its
+  options, so the options that matched are named under it ("Options: Warnings and errors").
+- Results replace the tab: one card per section with only the matching settings, editable and saved
+  exactly as on their tab (Apply cards keep their Apply button). A matching setting that another setting's
+  value hides is named rather than left out. **Open the tab** opens the section's tab, scrolls to the first
+  match and flashes it.
+- Things on the screen that are not settings are found too, by the heading they show (title or the sentence
+  under it): the panels beside a section's settings (Send test email, External identity providers, Build
+  hosts, …), the Modules, Checklists, Backup and System tabs and the panels on them (Restore, Automated
+  backups, Restart, Clear all, …), listed under "Elsewhere in Settings". Each panel declares its heading
+  once, beside its code, and renders it from there; the sections' panels are one list
+  (`ui/admin/src/settingsPanels.tsx`) that both the screen and the search read, so a new panel is found
+  without listing it again. A panel hidden by the form (MCP tokens while the MCP server is off) is not
+  listed. Clicking one scrolls to it.
+- Modules are found by name: each installed module also by its package and what it supplies (its
+  settings, actions, functions, screens, agent traits), and each bundled module not installed yet by its
+  title and description, marked "Not installed". The result opens the Modules tab on the module's card.
+- Code: `ui/admin/src/settingsSearch.ts` (the matching), `settingsPlaces`, `modulePlaces` and `SearchResults` in
+  `screens/Settings.tsx`. Tests: `settingsSearch.test.ts`. Strings in all five languages.
+
 ## `fetch()` in code bodies takes `rejectUnauthorized: false` (follow-up to issue #82)
 
 The operator reopened #82: a host list in the server's configuration does not work for a hub and an

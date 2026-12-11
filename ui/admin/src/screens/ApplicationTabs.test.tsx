@@ -25,4 +25,22 @@ describe("ApplicationTabs", () => {
     expect(html).not.toContain("nav-pills");
     expect(html).toMatch(/class="nav-link active" aria-current="page" href="#\/applications\/a1\/views"/);
   });
+
+  it("puts a search box at the end of the row, with no tab active while searching", () => {
+    const tabs = [
+      { id: "site", label: "Site", groups: ["identity"] },
+      { id: "views", label: "Views", groups: ["views"] },
+    ];
+    const html = renderToStaticMarkup(
+      <ApplicationTabs app={{ id: "a1", settings_tabs: tabs }} active="" search={<input type="search" />} />,
+    );
+    expect(html).toMatch(/^<div class="d-flex flex-wrap align-items-center gap-2 mb-3"><ul class="nav nav-underline flex-grow-1">/);
+    expect(html).toMatch(/<\/ul><input type="search"\/><\/div>$/);
+    expect(html).not.toContain("active");
+    // A single tab has no strip, and keeps its search box.
+    const alone = renderToStaticMarkup(
+      <ApplicationTabs app={{ id: "a1", settings_tabs: tabs.slice(0, 1) }} active="site" search={<input />} />,
+    );
+    expect(alone).toBe('<div class="d-flex justify-content-end mb-3"><input/></div>');
+  });
 });

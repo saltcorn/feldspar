@@ -310,6 +310,16 @@ async fn a_module_is_installed_listed_configured_and_deleted() -> sc_error::Resu
     assert_eq!(installed["api_version"], json!(1));
     let id = installed["id"].as_str().unwrap().to_owned();
 
+    // The list says what it is for, from its own `package.json`: the line its
+    // page starts with.
+    let (_, listing) = client.send("GET", "/api/modules", None).await;
+    assert!(
+        listing["modules"][0]["description"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("A Saltcorn v1-shaped module")),
+        "{listing}"
+    );
+
     // The actions it supplies, with their settings translated from v1's
     // `configFields` — this is what the trigger form renders.
     let actions = installed["actions"].as_array().unwrap();
@@ -1033,6 +1043,11 @@ async fn a_bundled_module_installs_in_one_call_with_the_permissions_its_card_pro
     // tick.
     let (_, listing) = client.send("GET", "/api/modules", None).await;
     assert_eq!(rss_entry(&listing)["installed"], json!(true));
+    // And the installed module is described in the catalog's words.
+    assert_eq!(
+        listing["modules"][0]["description"],
+        rss_entry(&listing)["description"]
+    );
 
     // The provider is offered to the New table screen — the whole point of
     // installing this one.
@@ -1346,6 +1361,12 @@ async fn a_modules_service_waits_for_start_services() -> sc_error::Result<()> {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    // Its tables, as the module's page lists them: the name, and the label
+    // and description each was declared with (none here).
+    assert_eq!(
+        body["table_details"][0],
+        json!({ "name": "svc_ticks", "label": null, "description": null })
+    );
     let module = "@saltcorn-test/service";
     assert_eq!(server.modules.service_statuses(module), vec![]);
 

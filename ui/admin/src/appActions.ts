@@ -40,6 +40,13 @@ export type AppActionsState = {
    * build status: an APK is a file to take away, and building one changes
    * nothing the application serves. */
   targets: Record<string, true>;
+  /** What each running target build last reported, keyed like `targets`:
+   * when it started, where, and the end of its log so far. */
+  jobs: Record<string, TargetJob>;
+  /** When each application's build started, by application id. */
+  buildSince: Record<string, string>;
+  /** Target builds asked to cancel, keyed like `targets`. */
+  cancelling: Record<string, true>;
   /** The most recent outcome, shown until dismissed. */
   outcome: Notice | null;
   /** Bumped whenever the set of applications (or their agents) changes without
@@ -51,6 +58,9 @@ export const INITIAL_APP_ACTIONS: AppActionsState = {
   build: {},
   updating: {},
   targets: {},
+  jobs: {},
+  buildSince: {},
+  cancelling: {},
   outcome: null,
   version: 0,
 };
@@ -62,7 +72,12 @@ export function buildStatus(state: AppActionsState, appId: string): BuildStatus 
 
 /** A build has started: the app is building, and the previous news is stale. */
 export function buildStarted(state: AppActionsState, appId: string): AppActionsState {
-  return { ...state, build: { ...state.build, [appId]: "building" }, outcome: null };
+  return {
+    ...state,
+    build: { ...state.build, [appId]: "building" },
+    buildSince: { ...state.buildSince, [appId]: new Date().toISOString() },
+    outcome: null,
+  };
 }
 
 /** A build has finished, one way or the other. `action` names what the admin
@@ -79,8 +94,11 @@ export function buildFinished(
   // The checklists run after the build (TODO-checklists C4.3): one that did
   // not pass turns the news red, though the build itself is mounted.
   const unpassed = result.ok ? (result.checks ?? []).filter((c) => c.status !== "passed").length : 0;
+  const buildSince = { ...state.buildSince };
+  delete buildSince[app.id];
   return {
     ...state,
+    buildSince,
     build: { ...state.build, [app.id]: result.ok ? "built" : "failed" },
     outcome: result.ok
       ? {
@@ -152,6 +170,16 @@ export function targetStarted(
   };
 }
 
+/** A running target build has reported how it is going. */
+export function targetProgress(state: AppActionsState, appId: string, job: TargetJob): AppActionsState {
+  return { ...state, jobs: { ...state.jobs, [targetKey(appId, job.target)]: job } };
+}
+
+/** The admin asked to cancel a target build. */
+export function targetCancelling(state: AppActionsState, appId: string, target: string): AppActionsState {
+  return { ...state, cancelling: { ...state.cancelling, [targetKey(appId, target)]: true } };
+}
+
 /** Why a target is not ready to build here, as the news: everything missing,
  * one line each, so the admin fixes it all before pressing the button again. The
  * server refuses the same build with the same reasons; this says so without
@@ -211,22 +239,105 @@ export function targetFinished(
   target: { name: string; label: string },
   result: TargetResult,
 ): AppActionsState {
+  const key = targetKey(app.id, target.name);
   const targets = { ...state.targets };
-  delete targets[targetKey(app.id, target.name)];
-  return {
-    ...state,
-    targets,
-    outcome: result.ok
-      ? {
-          ok: true,
-          title: `${target.label} built — ${app.name}`,
-          text:
-            (result.buildHost ? `Built on the build host "${result.buildHost}". ` : "") +
-            `${result.artifact} (${formatSize(result.size)}) in file store "${result.store}". ` +
-            `Download it from Files.\nThe whole log: ${result.logPath}\n\n${result.log.trim()}`,
-        }
-      : { ok: false, title: `${target.label} build failed — ${app.name}`, text: result.error },
-  };
+  const jobs = { ...state.jobs };
+  const cancelling = { ...state.cancelling };
+  delete targets[key];
+  delete jobs[key];
+  delete cancelling[key];
+  let outcome: Notice | null;
+  if (result.ok) {
+    outcome = {
+      ok: true,
+      title: `${target.label} built — ${app.name}`,
+      text:
+        (result.buildHost ? `Built on the build host "${result.buildHost}". ` : "") +
+        `${result.artifact} (${formatSize(result.size)}) in file store "${result.store}". ` +
+        `Download it from Files.\nThe whole log: ${result.logPath}\n\n${result.log.trim()}`,
+    };
+  } else if (state.cancelling[key]) {
+    // Cancelled by the admin: its row going away says so, no news needed.
+    outcome = null;
+  } else {
+    outcome = { ok: false, title: `${target.label} build failed — ${app.name}`, text: result.error };
+  }
+  return { ...state, targets, jobs, cancelling, outcome };
+}
+
+/** One thing running for an application, as the Actions screen lists it. */
+export type Activity = {
+  key: string;
+  /** What runs: "Build", or a target's label. */
+  label: string;
+  /** `queued` while a target build waits for a build host. */
+  status: "running" | "queued";
+  /** When it started, if known. */
+  since?: string;
+  /** The build host it runs on. */
+  host?: string;
+  /** The end of its log so far. */
+  log?: string;
+  /** Where the whole log is. */
+  store?: string;
+  logPath?: string;
+  /** The target, for a target build: it can be cancelled. */
+  target?: string;
+  /** Asked to cancel, not ended yet. */
+  cancelling?: boolean;
+};
+
+/** What is running for `appId` right now: its build or code rewrite, then its
+ * target builds. */
+export function appActivity(state: AppActionsState, appId: string): Activity[] {
+  const running: Activity[] = [];
+  if (buildStatus(state, appId) === "building") {
+    running.push({ key: "build", label: "Build", status: "running", since: state.buildSince[appId] });
+  }
+  if (state.updating[appId]) {
+    running.push({ key: "update", label: "Rewriting the generated code", status: "running" });
+  }
+  const prefix = targetKey(appId, "");
+  for (const key of Object.keys(state.targets).sort()) {
+    if (!key.startsWith(prefix)) continue;
+    const job = state.jobs[key];
+    running.push({
+      key,
+      label: job?.label ?? key.slice(prefix.length),
+      status: job?.status === "queued" ? "queued" : "running",
+      since: job?.started_at,
+      host: job?.build_host ?? undefined,
+      log: job?.log ?? undefined,
+      store: job?.store,
+      logPath: job?.log_path,
+      target: key.slice(prefix.length),
+      cancelling: Boolean(state.cancelling[key]),
+    });
+  }
+  return running;
+}
+
+/** The last non-empty line of a log, without terminal colour codes: the step a
+ * build is on. */
+export function lastLogLine(log: string | undefined): string {
+  const lines = stripAnsi(log ?? "").split(/\r?\n|\r/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (line) return line;
+  }
+  return "";
+}
+
+/** `text` without terminal colour and cursor codes. */
+export function stripAnsi(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+}
+
+/** The file-manager route for a directory in a store. */
+export function filesUrl(store: string, path: string): string {
+  const dir = path ? `/${path.split("/").map(encodeURIComponent).join("/")}` : "";
+  return `#/files/${encodeURIComponent(store)}${dir}`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -292,6 +403,7 @@ async function follow(
   try {
     let current = job;
     while (jobUnfinished(current)) {
+      publish(targetProgress(state, app.id, current));
       await sleep(POLL_MS);
       current = await api.getApplicationTargetBuild(app.id, target.name);
     }
@@ -326,6 +438,23 @@ export async function buildApplicationTarget(
         error: errorMessage(err, `The ${target.label} build could not be started.`),
       }),
     );
+  }
+}
+
+/** Cancel a running target build. Its row says so until the build has
+ * stopped, which the polling then reports. */
+export async function cancelTargetBuild(app: AppItem, target: string): Promise<void> {
+  publish(targetCancelling(state, app.id, target));
+  try {
+    await api.cancelApplicationTargetBuild(app.id, target);
+  } catch (err) {
+    const cancelling = { ...state.cancelling };
+    delete cancelling[targetKey(app.id, target)];
+    publish({
+      ...state,
+      cancelling,
+      outcome: { ok: false, title: `Could not cancel the build — ${app.name}`, text: errorMessage(err, "") },
+    });
   }
 }
 

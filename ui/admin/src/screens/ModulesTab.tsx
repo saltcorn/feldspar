@@ -26,7 +26,7 @@
 // because the presence of a permissions form would otherwise imply it had been
 // solved too.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
 import Form from "react-bootstrap/Form";
@@ -34,9 +34,22 @@ import Modal from "react-bootstrap/Modal";
 
 import { api, errorMessage } from "../api";
 import { ApplyButton } from "../ApplyButton";
+import { IconArrowLeft, IconChevronDown, IconChevronRight } from "../icons";
+import { flash } from "../keepInView";
 import { AlertBody, StatusBadge } from "../layout";
 import {
   ALL_TOOLCHAINS,
+  BUNDLED_LIST_ID,
+  INSTALL_BUTTON_ID,
+  OVERVIEW_LIMIT,
+  bundledCardId,
+  bundledEntryOf,
+  moduleCardId,
+  moduleSettingsId,
+  settingGroups,
+  viewFor,
+  type ModuleSection,
+  type ModulesView,
   DEFAULT_SCHEMA_PREFIX,
   EMPTY_INSTALL,
   INSTALL_CHOICES,
@@ -77,13 +90,50 @@ import {
   type SchemaGrant,
   type Toolchains,
 } from "../modules";
-import { SettingsFields, buildConfig, initialValues, type FieldSpec } from "../settings";
+import { SettingsFields, buildConfig, initialValues, isShown, type FieldSpec } from "../settings";
 import { unsavedNames } from "../settingsSaving";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 import { moduleScreenPath } from "../moduleScreens";
 
-export function ModulesTab() {
+export { bundledCardId, moduleCardId, moduleSettingsId };
+
+const INSTALL_HEADING: PanelHeading = { title: (t) => t("Install a module"), target: INSTALL_BUTTON_ID };
+// "Available", beside "Installed": the bundled modules not installed yet. The
+// subtitle says what they are, and lets a search for "bundled" find them.
+const BUNDLED_HEADING: PanelHeading = {
+  title: (t) => t("Available"),
+  subtitle: (t) => t("Modules that ship with Saltcorn, installed with one click."),
+  target: BUNDLED_LIST_ID,
+};
+
+/** The Modules tab's own panels (`panelHeading.ts`); the modules themselves are
+ * found one by one (`modulePlaces` in `Settings.tsx`). */
+export const MODULES_TAB_HEADINGS: PanelHeading[] = [INSTALL_HEADING, BUNDLED_HEADING];
+
+/** `reveal`: the element a Settings search result is about to scroll to; the
+ * tab switches to the view that shows it. `home`: counts clicks on the
+ * Modules tab itself, each of which goes back to the installed list. */
+export function ModulesTab({ reveal = null, home = 0 }: { reveal?: string | null; home?: number }) {
   const { t } = useT();
+  const [view, setView] = useState<ModulesView>({ kind: "installed" });
+  useEffect(() => {
+    const next = viewFor(reveal);
+    if (next) setView(next);
+  }, [reveal]);
+  // Whether the module page showing has settings not applied, so going back
+  // to the list from the tab asks first, as its own back link does.
+  const unsaved = useRef(false);
+  const homeSeen = useRef(home);
+  useEffect(() => {
+    if (home === homeSeen.current) return;
+    homeSeen.current = home;
+    if (unsaved.current && !window.confirm(t("Leave without applying your changes to the settings?"))) return;
+    unsaved.current = false;
+    setView({ kind: "installed" });
+  }, [home, t]);
+  // Whether the dialog that installs a package by name is open.
+  const [installing, setInstalling] = useState(false);
   const [modules, setModules] = useState<Module[] | null>(null);
   const [bundled, setBundled] = useState<BundledModule[]>([]);
   // Everything present until the server has answered, so the form is not
@@ -131,6 +181,7 @@ export function ModulesTab() {
         location: form.location.trim(),
       });
       setForm(EMPTY_INSTALL);
+      setInstalling(false);
       setNote(
         `${installed.name} ${installed.version ?? ""} installed, supplying ${suppliedSummary(
           installed,
@@ -199,6 +250,7 @@ export function ModulesTab() {
     try {
       await api.deleteModule(module.id);
       setNote(`${module.name} removed.`);
+      setView({ kind: "installed" });
       await load();
     } catch (e) {
       setError(errorMessage(e, "The module could not be removed."));
@@ -257,7 +309,7 @@ export function ModulesTab() {
       setNote(
         approve
           ? `${module.name}'s requested permissions granted. ${permissionSummary(modulePermissions(saved))}`
-          : `${module.name}'s permission request rejected. Grant permissions on its card when it needs them.`,
+          : `${module.name}'s permission request rejected. Grant permissions on its page when it needs them.`,
       );
       await load();
     } catch (e) {
@@ -268,10 +320,12 @@ export function ModulesTab() {
   };
 
   const blocked = installBlocked(form, tools);
+  const notInstalled = bundled.filter((entry) => !entry.installed);
+  const shown = view.kind === "module" ? (modules ?? []).find((m) => m.id === view.id) ?? null : null;
 
   return (
     <>
-      {error && (
+      {error && !installing && (
         <Alert variant="danger" dismissible onClose={() => setError(null)}>
           <AlertBody>{error}</AlertBody>
         </Alert>
@@ -312,16 +366,132 @@ export function ModulesTab() {
         </Alert>
       )}
 
-      <div className="card mb-3">
-        <div className="card-header">
-          <h3 className="card-title"><T text="Install a module" /></h3>
-          <div className="card-actions">
-            <Button variant="outline-secondary" size="sm" disabled={!!busy} onClick={() => void reload()}>
-              <T text="Reload modules" />
-            </Button>
+      {shown ? (
+        <ModuleDetail
+          key={shown.id}
+          module={shown}
+          entry={bundledEntryOf(shown, bundled)}
+          section={view.kind === "module" ? view.section : "overview"}
+          expanded={view.kind === "module" && !!view.expanded}
+          busy={busy}
+          onSection={(section) => setView({ kind: "module", id: shown.id, section })}
+          onBack={() => setView({ kind: "installed" })}
+          onDirty={(dirty) => {
+            unsaved.current = dirty;
+          }}
+          onRemove={() => void remove(shown)}
+          onReinstall={(entry) => void installBundled(entry)}
+          onConfigure={(values) => void configure(shown, values)}
+          onGrant={(permissions) => void grant(shown, permissions)}
+          onReviewRequest={() => setAsking(shown)}
+        />
+      ) : (
+        <>
+          {/* Two lists, one at a time: what this server has, and what it can
+              add with one click. Installing a package by name is rare, so it
+              is a button that opens its form rather than a form on top. */}
+          <div className="d-flex flex-wrap align-items-center gap-2 mb-3">
+            <ul className="nav nav-underline flex-grow-1" role="tablist">
+              {(
+                [
+                  ["installed", t("Installed"), modules?.length ?? 0],
+                  ["bundled", BUNDLED_HEADING.title(t), notInstalled.length],
+                ] as const
+              ).map(([kind, label, count]) => (
+                <li className="nav-item" key={kind} role="presentation">
+                  <button
+                    type="button"
+                    className={`nav-link${view.kind === kind ? " active" : ""}`}
+                    role="tab"
+                    aria-selected={view.kind === kind}
+                    onClick={() => setView({ kind })}
+                  >
+                    {label} <span className="badge bg-secondary-lt ms-1">{count}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="btn-list">
+              <Button variant="outline-secondary" size="sm" disabled={!!busy} onClick={() => void reload()}>
+                <T text="Reload modules" />
+              </Button>
+              <Button id={INSTALL_BUTTON_ID} size="sm" disabled={!!busy} onClick={() => setInstalling(true)}>
+                <T text="Install a package" />
+              </Button>
+            </div>
           </div>
-        </div>
-        <div className="card-body">
+
+          {view.kind === "bundled" ? (
+            <div id={BUNDLED_LIST_ID}>
+              <p className="text-secondary">
+                <T text="These modules are maintained and bundled within the core Saltcorn instance, but still need to be activated before they can be used." />{" "}
+                <T
+                  text="Dependencies are {not_} shipped: installing fetches them from {npm} or {pypi}, the only network access."
+                  values={{
+                    not_: (
+                      <em>
+                        <T text="not" />
+                      </em>
+                    ),
+                    npm: <code>npm</code>,
+                    pypi: <code>PyPI</code>,
+                  }}
+                />
+              </p>
+              {notInstalled.length === 0 ? (
+                <div className="card">
+                  <div className="card-body text-secondary">
+                    <T text="Every bundled module is installed. Reinstall one from its page under Installed." />
+                  </div>
+                </div>
+              ) : (
+                <div className="row g-3">
+                  {notInstalled.map((entry) => (
+                    <BundledCard
+                      key={entry.id}
+                      entry={entry}
+                      busy={busy}
+                      blocked={bundledBlocked(entry, tools)}
+                      onInstall={() => void installBundled(entry)}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : modules === null ? (
+            <div className="text-secondary"><T text="Loading…" /></div>
+          ) : modules.length === 0 ? (
+            <div className="card">
+              <div className="card-body text-secondary">
+                <T text="No modules are installed. Try" /> <code>@saltcorn/mqtt</code><T text=", which supplies an action that publishes a row to an MQTT broker." />
+              </div>
+            </div>
+          ) : (
+            <div className="card">
+              <div className="list-group list-group-flush">
+                {modules.map((module) => (
+                  <ModuleRow
+                    key={module.id}
+                    module={module}
+                    onOpen={(section) => setView({ kind: "module", id: module.id, section })}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      <Modal show={installing} onHide={() => setInstalling(false)} size="lg">
+        <Modal.Header closeButton>
+          <Modal.Title>{INSTALL_HEADING.title(t)}</Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          {error && (
+            <Alert variant="danger" dismissible onClose={() => setError(null)}>
+              <AlertBody>{error}</AlertBody>
+            </Alert>
+          )}
           <p className="text-secondary">
             <T text="A module is a Javascript npm or Python pypi package that supplies actions, tables, functions and/or frameworks." />{" "}
             <T
@@ -333,10 +503,10 @@ export function ModulesTab() {
                   </strong>
                 ),
               }}
-            />{" "}
+            />
           </p>
-          <div className="row g-2 align-items-end">
-            <div className="col-md-3">
+          <div className="row g-2">
+            <div className="col-md-4">
               <Form.Group controlId="module-source">
                 <Form.Label><T text="Type" /></Form.Label>
                 <Form.Select
@@ -356,7 +526,7 @@ export function ModulesTab() {
                 </Form.Select>
               </Form.Group>
             </div>
-            <div className="col-md-7">
+            <div className="col-md-8">
               <Form.Group controlId="module-location">
                 <Form.Label>{locationLabel(form)}</Form.Label>
                 <Form.Control
@@ -367,82 +537,26 @@ export function ModulesTab() {
                 />
               </Form.Group>
             </div>
-            <div className="col-md-2">
-              <Button
-                className="w-100"
-                disabled={!!busy || blocked !== null}
-                title={blocked ?? undefined}
-                onClick={() => void install()}
-              >
-                {busy === "Installing…" ? "Installing…" : "Install"}
-              </Button>
-            </div>
           </div>
           {blocked && <div className="text-secondary mt-2">{blocked}</div>}
           {/* Which toolchain this server actually has, said before an admin
               types a name rather than by a failed install — and both languages'
               at once, because a server with one and not the other is ordinary. */}
           <div className="text-secondary mt-2">{toolchainSentence(tools)}</div>
-        </div>
-      </div>
-
-      {bundled.length > 0 && (
-        <div className="card mb-3">
-          <div className="card-header">
-            <h3 className="card-title"><T text="Bundled modules" /></h3>
-          </div>
-          <div className="card-body">
-            <p className="text-secondary">
-              <T text="These modules are maintained and bundled within the core Saltcorn instance, but still need to be activated before they can be used." />{" "}
-              <T
-                text="Dependencies are {not_} shipped: installing fetches them from {npm} or {pypi}, the only network access."
-                values={{
-                  not_: (
-                    <em>
-                      <T text="not" />
-                    </em>
-                  ),
-                  npm: <code>npm</code>,
-                  pypi: <code>PyPI</code>,
-                }}
-              />
-            </p>
-            <div className="row g-3">
-              {bundled.map((entry) => (
-                <BundledCard
-                  key={entry.id}
-                  entry={entry}
-                  busy={busy}
-                  blocked={bundledBlocked(entry, tools)}
-                  onInstall={() => void installBundled(entry)}
-                />
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {modules === null ? (
-        <div className="text-secondary"><T text="Loading…" /></div>
-      ) : modules.length === 0 ? (
-        <div className="card">
-          <div className="card-body text-secondary">
-            <T text="No modules are installed. Try" /> <code>@saltcorn/mqtt</code><T text=", which supplies an action that publishes a row to an MQTT broker." />
-          </div>
-        </div>
-      ) : (
-        modules.map((module) => (
-          <ModuleCard
-            key={module.id}
-            module={module}
-            busy={!!busy}
-            onRemove={() => void remove(module)}
-            onConfigure={(values) => void configure(module, values)}
-            onGrant={(permissions) => void grant(module, permissions)}
-            onReviewRequest={() => setAsking(module)}
-          />
-        ))
-      )}
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="outline-secondary" onClick={() => setInstalling(false)}>
+            <T text="Cancel" />
+          </Button>
+          <Button
+            disabled={!!busy || blocked !== null}
+            title={blocked ?? undefined}
+            onClick={() => void install()}
+          >
+            {busy === "Installing…" ? "Installing…" : "Install"}
+          </Button>
+        </Modal.Footer>
+      </Modal>
       <PermissionRequestDialog
         module={asking}
         busy={!!busy}
@@ -453,14 +567,773 @@ export function ModulesTab() {
   );
 }
 
-/** One entry in the bundled catalog: what it is, what installing it downloads,
- * what installing it grants, and the button that does all three.
+/** One installed module in the list: its name and state, what it supplies in
+ * one line, and what needs the admin — a problem, a permission request. The
+ * rest is on its page. */
+function ModuleRow({
+  module,
+  onOpen,
+}: {
+  module: Module;
+  onOpen: (section: ModuleSection) => void;
+}) {
+  const { t } = useT();
+  const status = moduleStatus(module);
+  return (
+    <div className="list-group-item" id={moduleCardId(module.id)}>
+      <div className="row align-items-center g-2">
+        <div className="col">
+          <button
+            type="button"
+            className="btn btn-link p-0 fw-semibold text-reset"
+            onClick={() => onOpen("overview")}
+          >
+            {module.name}
+          </button>{" "}
+          <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+          {permissionRequest(module) && (
+            <StatusBadge tone="yellow" className="ms-1"><T text="Asks for permissions" /></StatusBadge>
+          )}
+          {module.issues.length > 0 && (
+            <StatusBadge tone="yellow" className="ms-1">
+              {t("{count} problems", { count: module.issues.length })}
+            </StatusBadge>
+          )}
+          <div className="text-secondary small">
+            {moduleSubtitle(module)} · {t("supplies {what}", { what: suppliedSummary(module) })}
+          </div>
+        </div>
+        <div className="col-auto btn-list">
+          {isConfigurable(module) && (
+            <Button variant="outline-secondary" size="sm" onClick={() => onOpen("settings")}>
+              <T text="Settings" />
+            </Button>
+          )}
+          <Button variant="outline-secondary" size="sm" onClick={() => onOpen("overview")}>
+            <T text="Open" />
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** One entry in the bundled catalog: what it is, what installing it grants,
+ * and the button that does both. What else it brings (downloads, tables,
+ * services, webhooks) is folded under Details.
  *
- * The two sentences under the list are the reason a single click is allowed to
- * grant a permission at all. A package cannot grant itself one — that is the
- * whole permission model — but an admin can, and an admin who pressed a button
- * with "installing lets it connect to any host" written beside it has.
+ * The grant sentence stays in view: it is the reason a single click is allowed
+ * to grant a permission at all. A package cannot grant itself one — that is
+ * the whole permission model — but an admin can, and an admin who pressed a
+ * button with "installing lets it connect to any host" written beside it has.
  */
+function BundledCard({
+  entry,
+  busy,
+  blocked,
+  onInstall,
+}: {
+  entry: BundledModule;
+  busy: string | null;
+  blocked: string | null;
+  onInstall: () => void;
+}) {
+  const [details, setDetails] = useState(false);
+  const downloads = installsSentence(entry);
+  const grant = grantSentence(entry);
+  const danger = unsafeSentence(entry);
+  const hasDetails =
+    entry.supplies.length > 0 ||
+    !!downloads ||
+    entry.tables.length > 0 ||
+    entry.services.length > 0 ||
+    entry.webhooks.length > 0 ||
+    entry.page_scripts.length > 0;
+  return (
+    <div className="col-md-6 col-xl-4">
+      <div className="card h-100" id={bundledCardId(entry.id)}>
+        <div className="card-body">
+          <h4 className="card-title mb-1">
+            {entry.title}{" "}
+            {entry.unsafe && <StatusBadge tone="red"><T text="Unsafe" /></StatusBadge>}
+          </h4>
+          <div className="text-secondary small mb-2">{bundledSubtitle(entry)}</div>
+          <p className="mb-2">{entry.description}</p>
+          {grant && <div className="text-secondary mb-1">{grant}</div>}
+          {danger && <div className="text-danger mb-1">{danger}</div>}
+          {blocked && <div className="text-secondary mb-1">{blocked}</div>}
+          {hasDetails && (
+            <Button
+              variant="link"
+              size="sm"
+              className="px-0"
+              aria-expanded={details}
+              onClick={() => setDetails((open) => !open)}
+            >
+              {details ? <IconChevronDown className="icon-2 me-1" /> : <IconChevronRight className="icon-2 me-1" />}
+              <T text="Details" />
+            </Button>
+          )}
+          {details && (
+            <div className="mt-1">
+              {entry.supplies.length > 0 && (
+                <ul className="text-secondary mb-2">
+                  {entry.supplies.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              )}
+              {downloads && <div className="text-secondary mb-1">{downloads}</div>}
+              {entry.tables.length > 0 && (
+                <div className="text-secondary mb-1">
+                  <T text="Installing creates the tables" />{" "}
+                  <CodeList items={entry.tables} />. <T text="Uninstalling keeps them." />
+                </div>
+              )}
+              {entry.services.length > 0 && (
+                <div className="text-secondary mb-1">
+                  <T text="Runs in the background and writes to its own tables" /> (
+                  <CodeList items={entry.services} />
+                  ).
+                </div>
+              )}
+              {entry.webhooks.length > 0 && (
+                <div className="text-secondary mb-1">
+                  <T text="Receives webhooks at" />{" "}
+                  <CodeList items={entry.webhooks.map((webhook) => webhookUrl(webhook.path))} />.
+                </div>
+              )}
+              {entry.page_scripts.length > 0 && (
+                <div className="text-secondary mb-1">
+                  <T text="Supplies scripts for an application's pages, which run only where an admin switches them on" /> (
+                  <CodeList items={entry.page_scripts} />
+                  ).
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="card-footer">
+          <Button
+            size="sm"
+            disabled={!!busy || blocked !== null}
+            title={blocked ?? undefined}
+            onClick={onInstall}
+          >
+            {busy === `Installing ${entry.id}…` ? "Installing…" : "Install"}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Names in code type, separated by commas. */
+function CodeList({ items }: { items: string[] }) {
+  return (
+    <>
+      {items.map((item, i) => (
+        <span key={item}>
+          {i > 0 && ", "}
+          <code>{item}</code>
+        </span>
+      ))}
+    </>
+  );
+}
+
+/** One entry of what a module supplies: its name, and a line under it. */
+type SuppliedItem = { key: string; name: ReactNode; detail?: ReactNode };
+
+/** One kind of thing a module supplies: a heading with the count, the
+ * entries (the first few, and the rest on request), and the sentence that
+ * says what they are for. */
+type SuppliedKind = { title: string; note?: ReactNode; items: SuppliedItem[] };
+
+/** The element id of one kind on a module's overview, which its count at the
+ * top scrolls to. */
+const kindId = (module: string, title: string) =>
+  `module-${module}-supplies-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+
+function SuppliedGroup({ id, kind }: { id: string; kind: SuppliedKind }) {
+  const { t } = useT();
+  const [all, setAll] = useState(false);
+  const visible = all ? kind.items : kind.items.slice(0, OVERVIEW_LIMIT);
+  return (
+    <div className="col-md-6" id={id}>
+      <div className="fw-semibold">
+        {kind.title} <span className="badge bg-secondary-lt ms-1">{kind.items.length}</span>
+      </div>
+      {kind.note && <div className="text-secondary small mb-2">{kind.note}</div>}
+      <ul className="list-unstyled mb-1">
+        {visible.map((item) => (
+          <li key={item.key} className="mb-1">
+            <div>{item.name}</div>
+            {item.detail && <div className="text-secondary small">{item.detail}</div>}
+          </li>
+        ))}
+      </ul>
+      {kind.items.length > OVERVIEW_LIMIT && (
+        <Button variant="link" size="sm" className="px-0" onClick={() => setAll((showing) => !showing)}>
+          {all ? t("Show fewer") : t("Show all {count}", { count: kind.items.length })}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** One installed module's page: its header (state, Reinstall, Remove), what
+ * needs the admin, and three parts — what it supplies, its settings, and what
+ * it may reach. */
+function ModuleDetail({
+  module,
+  entry,
+  section,
+  expanded,
+  busy,
+  onSection,
+  onBack,
+  onDirty,
+  onRemove,
+  onReinstall,
+  onConfigure,
+  onGrant,
+  onReviewRequest,
+}: {
+  module: Module;
+  /** The catalog entry it was installed from, which makes Reinstall possible. */
+  entry: BundledModule | null;
+  section: ModuleSection;
+  /** A search led to its settings: open every fold. */
+  expanded: boolean;
+  busy: string | null;
+  onSection: (section: ModuleSection) => void;
+  onBack: () => void;
+  /** Told whether its settings have changes not applied. */
+  onDirty: (dirty: boolean) => void;
+  onRemove: () => void;
+  onReinstall: (entry: BundledModule) => void;
+  onConfigure: (values: Record<string, string>) => void;
+  onGrant: (permissions: ModulePermissionSet) => void;
+  onReviewRequest: () => void;
+}) {
+  const { t } = useT();
+  const status = moduleStatus(module);
+  const spec = module.config_spec as FieldSpec[];
+  const storedConfig = configValues(module);
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    initialValues(spec, storedConfig),
+  );
+  // When what is stored changes — Apply landed — the form shows it, as stored.
+  // Keyed on the stored text, so reloading the list for another module's sake
+  // leaves an edit here alone.
+  const storedKey = JSON.stringify(storedConfig);
+  useEffect(() => {
+    setValues(initialValues(spec, storedConfig));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedKey]);
+  // Whether this page's Apply is the save in flight, for its spinner.
+  const [applying, setApplying] = useState(false);
+  useEffect(() => {
+    if (!busy) setApplying(false);
+  }, [busy]);
+  const dirty = unsavedNames(spec, storedConfig, values).length > 0;
+  const formId = `module-${module.id}-settings`;
+  const configurable = isConfigurable(module);
+  const request = permissionRequest(module);
+  const reinstalling = entry !== null && busy === `Installing ${entry.id}…`;
+
+  const sections: [ModuleSection, string][] = [
+    ["overview", t("Overview")],
+    ...(configurable ? [["settings", t("Settings")] as [ModuleSection, string]] : []),
+    ["permissions", t("Permissions")],
+  ];
+  const current = section === "settings" && !configurable ? "overview" : section;
+
+  useEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirty]);
+
+  /** Leaving with settings not applied asks first: they would be lost. */
+  const back = () => {
+    if (dirty && !window.confirm(t("Leave without applying your changes to the settings?"))) return;
+    onBack();
+  };
+
+  return (
+    <>
+      <Button variant="link" className="px-0 mb-2" onClick={back}>
+        <IconArrowLeft className="icon-2 me-1" />
+        <T text="All modules" />
+      </Button>
+      <div className="card" id={moduleCardId(module.id)}>
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">
+              {module.name} <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+            </h3>
+            <div className="text-secondary">{moduleSubtitle(module)}</div>
+          </div>
+          <div className="card-actions btn-list">
+            {/* A module's settings are saved as one: the module reads them
+                together, and each save reloads it. */}
+            {current === "settings" && (
+              <ApplyButton dirty={dirty} busy={!!busy} applying={applying} form={formId} />
+            )}
+            {/* A bundled module is upgraded by the release it ships in, so
+                after a Saltcorn upgrade the copy on disk is newer than the one
+                installed — and reinstalling is the whole of that upgrade. */}
+            {entry && (
+              <Button
+                variant="outline-secondary"
+                size="sm"
+                disabled={!!busy || dirty}
+                title={t("Reinstalling takes the version in this release, keeping its settings and permissions.")}
+                onClick={() => onReinstall(entry)}
+              >
+                {reinstalling ? t("Reinstalling…") : t("Reinstall")}
+              </Button>
+            )}
+            <Button variant="outline-danger" size="sm" disabled={!!busy} onClick={onRemove}>
+              <T text="Remove" />
+            </Button>
+          </div>
+        </div>
+        <div className="card-body">
+          {request && (
+            <Alert variant="warning" className="d-flex align-items-center justify-content-between gap-3">
+              <AlertBody>
+                <T text="This module asks for permissions it has not been granted. Until they are approved it may fail to do what it is for." />
+              </AlertBody>
+              <Button variant="warning" size="sm" disabled={!!busy} onClick={onReviewRequest}>
+                <T text="Review" />
+              </Button>
+            </Alert>
+          )}
+          {module.issues.length > 0 && (
+            <Alert variant="warning">
+              <AlertBody>
+                <ul className="mb-0">
+                  {module.issues.map((issue) => (
+                    <li key={issue}>{issue}</li>
+                  ))}
+                </ul>
+              </AlertBody>
+            </Alert>
+          )}
+
+          <ul className="nav nav-underline mb-3" role="tablist">
+            {sections.map(([id, label]) => (
+              <li className="nav-item" key={id} role="presentation">
+                <button
+                  type="button"
+                  className={`nav-link${current === id ? " active" : ""}`}
+                  role="tab"
+                  aria-selected={current === id}
+                  onClick={() => onSection(id)}
+                >
+                  {label}
+                  {id === "settings" && dirty && <span className="badge bg-primary ms-1" title={t("Not applied")} />}
+                </button>
+              </li>
+            ))}
+          </ul>
+
+          {current === "overview" && <ModuleOverview module={module} />}
+          {current === "settings" && (
+            <form
+              id={formId}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!dirty || busy) return;
+                setApplying(true);
+                onConfigure(values);
+              }}
+            >
+              <ModuleSettings
+                id={moduleSettingsId(module.id)}
+                module={module}
+                spec={spec}
+                values={values}
+                expanded={expanded}
+                onChange={(name, value) => setValues((now) => ({ ...now, [name]: value }))}
+              />
+            </form>
+          )}
+          {current === "permissions" &&
+            (hasPermissions(module) ? (
+              <>
+                <div className="text-secondary">{permissionSummary(modulePermissions(module))}</div>
+                <PermissionsForm
+                  module={module}
+                  busy={!!busy}
+                  permissions={modulePermissions(module)}
+                  onGrant={onGrant}
+                />
+              </>
+            ) : (
+              // What this module may reach: for Python there is no allow-list
+              // (§10), and the sentence is the whole of what this screen can
+              // say — said where the other language's form is, rather than left
+              // to be inferred from a missing one.
+              <>
+                <Alert variant="warning" className="mb-2">
+                  <AlertBody>{NO_SANDBOX}</AlertBody>
+                </Alert>
+                <div className="text-secondary">{PYTHON_RELOAD}</div>
+              </>
+            ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** A module's settings, a fold per heading (v1's `section_header`): the first
+ * open, the others closed, and every one open when a search led here. A fold
+ * whose settings are all hidden by their conditions is not shown. */
+function ModuleSettings({
+  id,
+  module,
+  spec,
+  values,
+  expanded,
+  onChange,
+}: {
+  id: string;
+  module: Module;
+  expanded: boolean;
+  spec: FieldSpec[];
+  values: Record<string, string>;
+  onChange: (name: string, value: string) => void;
+}) {
+  const groups = settingGroups(spec).filter((group) =>
+    group.fields.some((field) => isShown(field, spec, values)),
+  );
+  // Searched for: every fold open, since the match may be in any.
+  const [open, setOpen] = useState<Set<string>>(
+    () => new Set((expanded ? groups : groups.slice(0, 1)).map((g) => g.key)),
+  );
+  const toggle = (key: string) =>
+    setOpen((now) => {
+      const next = new Set(now);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  if (groups.length <= 1) {
+    return (
+      <div id={id}>
+        <SettingsFields spec={spec} values={values} idPrefix={`module-${module.id}`} onChange={onChange} />
+      </div>
+    );
+  }
+  return (
+    <div id={id}>
+      {groups.map((group) => {
+        const showing = open.has(group.key);
+        return (
+          <div className="card mb-2" key={group.key}>
+            <button
+              type="button"
+              className="card-header btn text-start w-100 border-0"
+              aria-expanded={showing}
+              onClick={() => toggle(group.key)}
+            >
+              {showing ? <IconChevronDown className="icon-2 me-2" /> : <IconChevronRight className="icon-2 me-2" />}
+              <span className="fw-semibold">{group.label ?? module.name}</span>
+            </button>
+            {showing && (
+              <div className="card-body">
+                <SettingsFields
+                  spec={group.fields}
+                  conditionSpec={spec}
+                  values={values}
+                  idPrefix={`module-${module.id}`}
+                  onChange={onChange}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** How a target's requirement reads: an operating system by its usual name,
+ * a program or a variable as it is spelled. */
+function needName(need: string): string {
+  return ({ macos: "macOS", linux: "Linux", windows: "Windows" } as Record<string, string>)[need] ?? need;
+}
+
+/** A module's overview: what it is for, in its own words, and what it
+ * supplies as a line of counts; then each kind's entries, sorted into three areas — automation, data and applications —
+ * each a card with a group per kind. */
+function ModuleOverview({ module }: { module: Module }) {
+  const { t } = useT();
+  const census = unsupportedSentence(module);
+  const described = (name: string, description?: string | null): SuppliedItem => ({
+    key: name,
+    name: <code>{name}</code>,
+    detail: description || undefined,
+  });
+  const names = (list: string[]): SuppliedItem[] => list.map((name) => described(name));
+  /** A name with the label the module gives it, when it gives one. */
+  const labelled = (name: string, label?: string | null): ReactNode =>
+    label && label !== name ? (
+      <>
+        <span className="fw-medium">{label}</span> <code className="ms-1">{name}</code>
+      </>
+    ) : (
+      <code>{name}</code>
+    );
+
+  const areas: { title: string; subtitle: string; kinds: SuppliedKind[] }[] = [
+    {
+      title: t("Automation"),
+      subtitle: t("For triggers, workflows and code."),
+      kinds: [
+        {
+          title: t("Actions"),
+          items: module.actions.map((action) => described(action.name, action.description)),
+        },
+        {
+          title: t("Functions"),
+          note: (
+            <>
+              <T text="A code body calls these with" /> <code>await</code><T text=", including the ones this module wrote synchronously; a formula calls them by name, and the call is resolved before the formula runs." />
+            </>
+          ),
+          items: module.functions.map((fn) => ({
+            key: fn.name,
+            name: (
+              <code>
+                {fn.name}({fn.arguments.map((argument) => argument.name).join(", ")})
+              </code>
+            ),
+            detail: fn.description || undefined,
+          })),
+        },
+        {
+          title: t("Services"),
+          note: <T text="Runs in the background and writes to its own tables. A service that fails is restarted, waiting longer each time." />,
+          items: module.services.map((service) => {
+            const state = serviceState(service, t);
+            return {
+              key: service.name,
+              name: (
+                <>
+                  <code>{service.name}</code> <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
+                </>
+              ),
+              detail:
+                service.description || state.detail ? (
+                  <>
+                    {service.description}
+                    {state.detail && <div>{state.detail}</div>}
+                  </>
+                ) : undefined,
+            };
+          }),
+        },
+        {
+          title: t("Receives webhooks at"),
+          note: <T text="Give this address to the service that sends the events. It answers on this host, with no sign-in: the module checks each request itself." />,
+          items: module.webhooks.map((webhook) => ({
+            key: webhook.name,
+            name: <WebhookUrl path={webhook.path} />,
+            detail: webhook.description || undefined,
+          })),
+        },
+        {
+          title: t("Serves"),
+          note: <T text="Served on this host, as whoever calls: signed in here, or with an API token." />,
+          items: module.routes.map((route) => ({
+            key: `${route.method} ${route.url}`,
+            name: (
+              <>
+                <span className="text-secondary">{route.method}</span> <WebhookUrl path={route.path} />
+              </>
+            ),
+          })),
+        },
+      ],
+    },
+    {
+      title: t("Data"),
+      subtitle: t("Tables it brings, reads or connects to."),
+      kinds: [
+        {
+          title: t("Tables"),
+          note: <T text="Created by the module and kept after uninstall. You can add fields, edit rows and add triggers, but not delete the module's fields while it's installed." />,
+          items: (module.table_details ?? []).map((table) => ({
+            key: table.name,
+            name: labelled(table.name, table.label),
+            detail: table.description || undefined,
+          })),
+        },
+        {
+          title: t("Reads"),
+          note: <T text="Tables of yours that its settings name. Its background services and webhooks may read them, and never write them." />,
+          items: names(module.reads),
+        },
+        {
+          title: t("Table providers"),
+          note: <T text="Create a table from one under Data → Tables → New table. Saltcorn reads its rows; it does not write them." />,
+          items: names(module.table_providers),
+        },
+        { title: t("Stream providers"), items: names(module.stream_providers) },
+        { title: t("Model providers"), items: names(module.model_providers) },
+      ],
+    },
+    {
+      title: t("Applications"),
+      subtitle: t("What it adds to applications, their pages and their agents."),
+      kinds: [
+        {
+          title: t("Frameworks"),
+          note: <T text="Picked when an application is created." />,
+          items: (module.frameworks ?? []).map((framework) => ({
+            key: framework.name,
+            name: labelled(framework.name, framework.label),
+            detail: framework.description || undefined,
+          })),
+        },
+        {
+          title: t("Build targets"),
+          note: <T text="Builds beside the web bundle, started from an application's Actions; the file lands in its file store." />,
+          items: (module.frameworks ?? []).flatMap((framework) =>
+            framework.targets.map((target) => ({
+              key: `${framework.name}/${target.name}`,
+              name: labelled(target.name, target.label),
+              detail:
+                target.needs.length > 0
+                  ? t("{framework} · needs {needs}", {
+                      framework: framework.label,
+                      needs: target.needs.map(needName).join(", "),
+                    })
+                  : framework.label,
+            })),
+          ),
+        },
+        {
+          title: t("Screens"),
+          items: (module.admin_screens ?? []).map((screen) => ({
+            key: `${screen.scope}/${screen.name}`,
+            name:
+              screen.scope === "admin" ? (
+                <a href={`#${moduleScreenPath(null, screen.segment, screen.name)}`}>{screen.label}</a>
+              ) : (
+                screen.label
+              ),
+            detail:
+              screen.scope === "admin"
+                ? screen.description || undefined
+                : screen.frameworks.length > 0
+                  ? t("In the sidebar of {frameworks} applications.", { frameworks: screen.frameworks.join(", ") })
+                  : t("In every application's sidebar."),
+          })),
+        },
+        {
+          title: t("Application settings"),
+          note: <T text="Shown on an application's settings." />,
+          items: module.application_settings.map((setting) => ({
+            key: setting.name,
+            name: setting.label,
+            detail: setting.description || undefined,
+          })),
+        },
+        {
+          title: t("Page scripts"),
+          note: <T text="Added to every page of an application whose Security tab switches it on, and nowhere else." />,
+          items: module.page_scripts.map((script) => ({
+            key: script.key,
+            name: <code>{script.name}</code>,
+            detail: script.description || undefined,
+          })),
+        },
+        {
+          title: t("View patterns"),
+          note: <T text="A Saltcorn UI application offers these under Views → New view, beside Saltcorn 1's own." />,
+          items: names(module.view_patterns),
+        },
+        {
+          title: t("Agent traits"),
+          note: <T text="Offered when an agent's traits are picked." />,
+          items: (module.agent_trait_details ?? []).map((trait) => ({
+            key: trait.name,
+            name: labelled(trait.name, trait.label),
+            detail: trait.description || undefined,
+          })),
+        },
+      ],
+    },
+  ]
+    .map((area) => ({ ...area, kinds: area.kinds.filter((kind) => kind.items.length > 0) }))
+    .filter((area) => area.kinds.length > 0);
+
+  const description = module.description?.trim() || null;
+  const kinds = areas.flatMap((area) => area.kinds);
+
+  /** Bring a kind's list into view, and flash it so the eye finds it. */
+  const jump = (title: string) => {
+    const el = document.getElementById(kindId(module.id, title));
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    flash(el);
+  };
+
+  return (
+    <>
+      {/* What it is for in its own words, then what it supplies in one line
+          of counts: each opens its list below, where every entry is described. */}
+      {description && <p className="fs-3 mb-3">{description}</p>}
+      {kinds.length > 0 && (
+        <div className="d-flex flex-wrap align-items-center gap-2 mb-4">
+          <span className="text-secondary"><T text="Supplies" /></span>
+          {kinds.map((kind) => (
+            <button
+              type="button"
+              key={kind.title}
+              className="btn btn-sm btn-outline-secondary"
+              onClick={() => jump(kind.title)}
+            >
+              {kind.title} <span className="badge bg-secondary-lt ms-1">{kind.items.length}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {areas.length === 0 ? (
+        <div className="text-secondary mb-2">
+          <T text="This version of Saltcorn doesn't use anything from this module." />
+        </div>
+      ) : (
+        areas.map((area) => (
+          <div className="card card-sm mb-3" key={area.title}>
+            <div className="card-header">
+              <div>
+                <h4 className="card-title mb-0">{area.title}</h4>
+                <div className="text-secondary small">{area.subtitle}</div>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="row g-4">
+                {area.kinds.map((kind) => (
+                  <SuppliedGroup key={kind.title} id={kindId(module.id, kind.title)} kind={kind} />
+                ))}
+              </div>
+            </div>
+          </div>
+        ))
+      )}
+      {census && <div className="text-secondary">{census}</div>}
+    </>
+  );
+}
+
 /** A webhook's full URL: its path on this host, which is the admin host —
  * where webhooks are served (TODO-payments P1.2). */
 function webhookUrl(path: string): string {
@@ -489,489 +1362,6 @@ function WebhookUrl({ path }: { path: string }) {
         {copied ? <T text="Copied" /> : <T text="Copy" />}
       </Button>
     </>
-  );
-}
-
-function BundledCard({
-  entry,
-  busy,
-  blocked,
-  onInstall,
-}: {
-  entry: BundledModule;
-  busy: string | null;
-  blocked: string | null;
-  onInstall: () => void;
-}) {
-  const downloads = installsSentence(entry);
-  const grant = grantSentence(entry);
-  const danger = unsafeSentence(entry);
-  return (
-    <div className="col-md-6">
-      <div className="card h-100">
-        <div className="card-body">
-          <h4 className="card-title mb-1">
-            {entry.title}{" "}
-            {entry.installed && <StatusBadge tone="green"><T text="Installed" /></StatusBadge>}
-            {entry.unsafe && <StatusBadge tone="red"><T text="Unsafe" /></StatusBadge>}
-          </h4>
-          <div className="text-secondary mb-2">{bundledSubtitle(entry)}</div>
-          <p className="mb-2">{entry.description}</p>
-          {entry.supplies.length > 0 && (
-            <ul className="text-secondary mb-2">
-              {entry.supplies.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          )}
-          {downloads && <div className="text-secondary mb-1">{downloads}</div>}
-          {entry.tables.length > 0 && (
-            <div className="text-secondary mb-1">
-              <T text="Installing creates the tables" />{" "}
-              {entry.tables.map((table, i) => (
-                <span key={table}>
-                  {i > 0 && ", "}
-                  <code>{table}</code>
-                </span>
-              ))}
-              . <T text="Uninstalling keeps them." />
-            </div>
-          )}
-          {entry.services.length > 0 && (
-            <div className="text-secondary mb-1">
-              <T text="Runs in the background and writes to its own tables" /> (
-              {entry.services.map((service, i) => (
-                <span key={service}>
-                  {i > 0 && ", "}
-                  <code>{service}</code>
-                </span>
-              ))}
-              ).
-            </div>
-          )}
-          {entry.webhooks.length > 0 && (
-            <div className="text-secondary mb-1">
-              <T text="Receives webhooks at" />{" "}
-              {entry.webhooks.map((webhook, i) => (
-                <span key={webhook.name}>
-                  {i > 0 && ", "}
-                  <code>{webhookUrl(webhook.path)}</code>
-                </span>
-              ))}
-              .
-            </div>
-          )}
-          {entry.page_scripts.length > 0 && (
-            <div className="text-secondary mb-1">
-              <T text="Supplies scripts for an application's pages, which run only where an admin switches them on" /> (
-              {entry.page_scripts.map((name, i) => (
-                <span key={name}>
-                  {i > 0 && ", "}
-                  <code>{name}</code>
-                </span>
-              ))}
-              ).
-            </div>
-          )}
-          {grant && <div className="text-secondary mb-1">{grant}</div>}
-          {danger && <div className="text-danger mb-1">{danger}</div>}
-          {blocked && <div className="text-secondary mb-1">{blocked}</div>}
-        </div>
-        <div className="card-footer">
-          {/* Installed is **Reinstall**, not a disabled button. A bundled module
-              is upgraded by the release it ships in, so after a Saltcorn upgrade
-              the copy on disk is newer than the one installed — and reinstalling
-              is the whole of that upgrade. A card that went grey when installed
-              would leave no way to do it. */}
-          <Button
-            size="sm"
-            variant={entry.installed ? "outline-secondary" : "primary"}
-            disabled={!!busy || blocked !== null}
-            title={blocked ?? undefined}
-            onClick={onInstall}
-          >
-            {busy === `Installing ${entry.id}…`
-              ? entry.installed
-                ? "Reinstalling…"
-                : "Installing…"
-              : entry.installed
-                ? "Reinstall"
-                : "Install"}
-          </Button>
-          {entry.installed && (
-            <span className="text-secondary ms-2">
-              <T text="Reinstalling takes the version in this release, keeping its settings and permissions." />
-            </span>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** One installed module: what it supplies, what is wrong with it, and its own
- * settings. */
-function ModuleCard({
-  module,
-  busy,
-  onRemove,
-  onConfigure,
-  onGrant,
-  onReviewRequest,
-}: {
-  module: Module;
-  busy: boolean;
-  onRemove: () => void;
-  onConfigure: (values: Record<string, string>) => void;
-  onGrant: (permissions: ModulePermissionSet) => void;
-  onReviewRequest: () => void;
-}) {
-  const { t } = useT();
-  const status = moduleStatus(module);
-  const census = unsupportedSentence(module);
-  const spec = module.config_spec as FieldSpec[];
-  const storedConfig = configValues(module);
-  const [values, setValues] = useState<Record<string, string>>(() =>
-    initialValues(spec, storedConfig),
-  );
-  // When what is stored changes — this card's Apply landed — the form shows
-  // it, as stored. Keyed on the stored text, so reloading the list for another
-  // module's sake leaves an edit here alone.
-  const storedKey = JSON.stringify(storedConfig);
-  useEffect(() => {
-    setValues(initialValues(spec, storedConfig));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storedKey]);
-  // Whether this card's Apply is the save in flight, for its spinner.
-  const [applying, setApplying] = useState(false);
-  useEffect(() => {
-    if (!busy) setApplying(false);
-  }, [busy]);
-  const dirty = unsavedNames(spec, storedConfig, values).length > 0;
-  const formId = `module-${module.id}-settings`;
-  const [open, setOpen] = useState(false);
-  const [showPermissions, setShowPermissions] = useState(false);
-  const permissions = modulePermissions(module);
-  const request = permissionRequest(module);
-
-  return (
-    <div className="card mb-3">
-      <div className="card-header">
-        <div>
-          <h3 className="card-title">
-            {module.name} <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-          </h3>
-          <div className="text-secondary">{moduleSubtitle(module)}</div>
-        </div>
-        <div className="card-actions btn-list">
-          {/* A module's settings are saved as one: the module reads them
-              together, and each save reloads it. */}
-          {open && isConfigurable(module) && (
-            <ApplyButton dirty={dirty} busy={busy} applying={applying} form={formId} />
-          )}
-          {isConfigurable(module) && (
-            <Button
-              variant="outline-secondary"
-              size="sm"
-              onClick={() => setOpen((showing) => !showing)}
-            >
-              {open ? "Close settings" : "Settings"}
-            </Button>
-          )}
-          {hasPermissions(module) && (
-            <Button
-              variant="outline-secondary"
-              size="sm"
-              onClick={() => setShowPermissions((showing) => !showing)}
-            >
-              {showPermissions ? "Close permissions" : "Permissions"}
-            </Button>
-          )}
-          <Button variant="outline-danger" size="sm" disabled={busy} onClick={onRemove}>
-            <T text="Remove" />
-          </Button>
-        </div>
-      </div>
-      <div className="card-body">
-        {request && (
-          <Alert variant="warning" className="d-flex align-items-center justify-content-between gap-3">
-            <AlertBody>
-              <T text="This module asks for permissions it has not been granted. Until they are approved it may fail to do what it is for." />
-            </AlertBody>
-            <Button variant="warning" size="sm" disabled={busy} onClick={onReviewRequest}>
-              <T text="Review" />
-            </Button>
-          </Alert>
-        )}
-        {module.issues.length > 0 && (
-          <Alert variant="warning">
-            <AlertBody>
-              <ul className="mb-0">
-                {module.issues.map((issue) => (
-                  <li key={issue}>{issue}</li>
-                ))}
-              </ul>
-            </AlertBody>
-          </Alert>
-        )}
-
-        {module.actions.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Actions" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.actions.map((action) => (
-                <li key={action.name}>
-                  <code>{action.name}</code>
-                  {action.description && <span className="text-secondary"> — {action.description}</span>}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-
-        {module.functions.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Functions" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.functions.map((fn) => (
-                <li key={fn.name}>
-                  <code>
-                    {fn.name}({fn.arguments.map((argument) => argument.name).join(", ")})
-                  </code>
-                  {fn.description && <span className="text-secondary"> — {fn.description}</span>}
-                </li>
-              ))}
-            </ul>
-            <div className="text-secondary mb-2">
-              <T text="A code body calls these with" /> <code>await</code><T text=", including the ones this module wrote synchronously; a formula calls them by name, and the call is resolved before the formula runs." />
-            </div>
-          </>
-        )}
-
-        {module.tables.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Tables" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.tables.map((table) => (
-                <li key={table}>
-                  <code>{table}</code>
-                </li>
-              ))}
-            </ul>
-            <div className="text-secondary mb-2">
-              <T text="Created by the module and kept after uninstall. You can add fields, edit rows and add triggers, but not delete the module's fields while it's installed." />
-            </div>
-          </>
-        )}
-
-        {module.reads.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Reads" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.reads.map((table) => (
-                <li key={table}>
-                  <code>{table}</code>
-                </li>
-              ))}
-            </ul>
-            <div className="text-secondary mb-2">
-              <T text="Tables of yours that its settings name. Its background services and webhooks may read them, and never write them." />
-            </div>
-          </>
-        )}
-
-        {module.services.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Services" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.services.map((service) => {
-                const state = serviceState(service, t);
-                return (
-                  <li key={service.name}>
-                    <code>{service.name}</code>{" "}
-                    <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
-                    {service.description && (
-                      <span className="text-secondary"> — {service.description}</span>
-                    )}
-                    {state.detail && <div className="text-secondary small">{state.detail}</div>}
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="text-secondary mb-2">
-              <T text="Runs in the background and writes to its own tables. A service that fails is restarted, waiting longer each time." />
-            </div>
-          </>
-        )}
-
-        {module.webhooks.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Receives webhooks at" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.webhooks.map((webhook) => (
-                <li key={webhook.name}>
-                  <WebhookUrl path={webhook.path} />
-                  {webhook.description && (
-                    <span className="text-secondary"> — {webhook.description}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-            <div className="text-secondary mb-2">
-              <T text="Give this address to the service that sends the events. It answers on this host, with no sign-in: the module checks each request itself." />
-            </div>
-          </>
-        )}
-
-        {module.page_scripts.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Page scripts" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.page_scripts.map((script) => (
-                <li key={script.key}>
-                  <code>{script.name}</code>
-                  {script.description && (
-                    <span className="text-secondary"> — {script.description}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-            <div className="text-secondary mb-2">
-              <T text="Added to every page of an application whose Security tab switches it on, and nowhere else." />
-            </div>
-          </>
-        )}
-
-        {module.routes.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Serves" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.routes.map((route) => (
-                <li key={`${route.method} ${route.url}`}>
-                  <span className="text-secondary">{route.method}</span>{" "}
-                  <WebhookUrl path={route.path} />
-                </li>
-              ))}
-            </ul>
-            <div className="text-secondary mb-2">
-              <T text="Served on this host, as whoever calls: signed in here, or with an API token." />
-            </div>
-          </>
-        )}
-
-        {(module.admin_screens ?? []).length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Screens" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.admin_screens.map((screen) => (
-                <li key={`${screen.scope}/${screen.name}`}>
-                  {screen.scope === "admin" ? (
-                    <a href={`#${moduleScreenPath(null, screen.segment, screen.name)}`}>
-                      {screen.label}
-                    </a>
-                  ) : (
-                    <>
-                      {screen.label}{" "}
-                      <span className="text-secondary">
-                        {screen.frameworks.length > 0
-                          ? t("(in the sidebar of {frameworks} applications)", {
-                              frameworks: screen.frameworks.join(", "),
-                            })
-                          : t("(in every application's sidebar)")}
-                      </span>
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-
-        {module.table_providers.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="Table providers" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.table_providers.map((provider) => (
-                <li key={provider}>
-                  <code>{provider}</code>
-                </li>
-              ))}
-            </ul>
-            <div className="text-secondary mb-2">
-              <T text="Create a table from one under Data → Tables → New table. Saltcorn reads its rows; it does not write them." />
-            </div>
-          </>
-        )}
-
-        {module.view_patterns.length > 0 && (
-          <>
-            <div className="text-secondary mb-1"><T text="View patterns" /></div>
-            <ul className="list-unstyled mb-2">
-              {module.view_patterns.map((pattern) => (
-                <li key={pattern}>
-                  <code>{pattern}</code>
-                </li>
-              ))}
-            </ul>
-            <div className="text-secondary mb-2">
-              <T text="A Saltcorn UI application offers these under Views → New view, beside Saltcorn 1's own." />
-            </div>
-          </>
-        )}
-
-        {census && <div className="text-secondary">{census}</div>}
-
-        {/* What this module may reach. For JavaScript that is the allow-list and
-            a form to change it; for Python there is no such thing (§10), and the
-            sentence is the whole of what this screen can say — which is why it
-            is said here, in the place the other language's summary is, rather
-            than left to be inferred from a missing button. */}
-        {hasPermissions(module) ? (
-          <>
-            <div className="text-secondary mt-2">{permissionSummary(permissions)}</div>
-            {showPermissions && (
-              <PermissionsForm
-                module={module}
-                busy={busy}
-                permissions={permissions}
-                onGrant={onGrant}
-              />
-            )}
-          </>
-        ) : (
-          <>
-            <Alert variant="warning" className="mt-2 mb-2">
-              <AlertBody>{NO_SANDBOX}</AlertBody>
-            </Alert>
-            <div className="text-secondary">{PYTHON_RELOAD}</div>
-          </>
-        )}
-
-        {open && isConfigurable(module) && (
-          <form
-            className="mt-3"
-            id={formId}
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!dirty || busy) return;
-              setApplying(true);
-              onConfigure(values);
-            }}
-          >
-            {/* Through SettingsFields, so a module's headings (v1's
-                `section_header`) group its settings as on other forms. */}
-            <SettingsFields
-              spec={module.config_spec as FieldSpec[]}
-              values={values}
-              idPrefix={`module-${module.id}`}
-              onChange={(name, value) =>
-                setValues((current) => ({ ...current, [name]: value }))
-              }
-            />
-          </form>
-        )}
-      </div>
-    </div>
   );
 }
 

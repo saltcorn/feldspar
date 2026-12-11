@@ -12,7 +12,7 @@
 // the builder (**Edit**), and its properties are a form of their own
 // (TODO "The builder" §9).
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
 import Form from "react-bootstrap/Form";
@@ -78,28 +78,42 @@ type Renaming = {
 export function ApplicationTabs({
   app,
   active,
+  search,
+  onSelect,
 }: {
   app: Pick<AppItem, "id" | "settings_tabs">;
   active: AppTab;
+  /** A search box at the end of the row (the settings form's). */
+  search?: ReactNode;
+  /** Called when a tab is clicked (the settings form ends its search). */
+  onSelect?: () => void;
 }) {
   const { t } = useT();
   const tabs = appTabs(app);
-  if (tabs.length < 2) return null;
+  if (tabs.length < 2) return search ? <div className="d-flex justify-content-end mb-3">{search}</div> : null;
   const current = activeTabId(app.settings_tabs, active);
-  return (
-    <ul className="nav nav-underline mb-3">
+  const list = (
+    <ul className={`nav nav-underline${search ? " flex-grow-1" : " mb-3"}`}>
       {tabs.map((tab) => (
         <li className="nav-item" key={tab.id}>
           <a
             className={`nav-link${tab.id === current ? " active" : ""}`}
             aria-current={tab.id === current ? "page" : undefined}
             href={tab.href}
+            onClick={onSelect}
           >
             {settingsTabLabel(tab.label, t)}
           </a>
         </li>
       ))}
     </ul>
+  );
+  if (!search) return list;
+  return (
+    <div className="d-flex flex-wrap align-items-center gap-2 mb-3">
+      {list}
+      {search}
+    </div>
   );
 }
 

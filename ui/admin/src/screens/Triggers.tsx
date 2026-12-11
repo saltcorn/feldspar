@@ -32,9 +32,10 @@ import Modal from "react-bootstrap/Modal";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
+import { EmptyRow } from "../EmptyState";
 import type { ListTriggersResponse } from "../client";
 import { navigate } from "../App";
-import { IconPlus } from "../icons";
+import { IconBolt, IconPlus } from "../icons";
 import { NoticeToast, PageBody, PageHeader, StatusBadge } from "../layout";
 import { T, useT } from "../i18n";
 import {
@@ -247,11 +248,14 @@ export function Triggers() {
             </thead>
             <tbody>
               {triggers?.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="text-muted">
-                    <T text="No triggers yet." />
-                  </td>
-                </tr>
+                <EmptyRow
+                  columns={6}
+                  icon={<IconBolt />}
+                  title={t("No triggers yet")}
+                  actions={[{ label: t("New trigger"), onClick: () => navigate("/triggers/new") }]}
+                >
+                  {t("A trigger runs an action when a row is inserted, updated or deleted, when a user signs in, on a schedule, or when something calls it.")}
+                </EmptyRow>
               )}
               {triggers?.map((trigger) => (
                 <tr key={trigger.id}>

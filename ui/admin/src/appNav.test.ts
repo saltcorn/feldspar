@@ -5,6 +5,8 @@
 
 import { describe, expect, it } from "vitest";
 
+import { actionDescription } from "./screens/ApplicationActions";
+
 import {
   appIdFromRoute,
   appNavLinks,
@@ -16,6 +18,8 @@ import {
   withCodingAgent,
   linkKey,
   onApplicationsList,
+  sidebarLinks,
+  actionLinks,
 } from "./appNav";
 
 /** A Claude Code session can start for it. */
@@ -84,7 +88,7 @@ describe("the current application's sidebar links", () => {
       "Build",
       "Coding agent",
       "Checklists",
-      "Application settings",
+      "Settings",
     ]);
     const edit = links[1];
     expect(edit.href).toBe("/ide/?store=code");
@@ -123,7 +127,7 @@ describe("the current application's sidebar links", () => {
       "Build",
       "Coding agent",
       "Checklists",
-      "Application settings",
+      "Settings",
     ]);
   });
 
@@ -203,7 +207,7 @@ describe("the current application's sidebar links", () => {
       "Pages",
       "Library",
       "Checklists",
-      "Application settings",
+      "Settings",
     ]);
   });
 
@@ -356,3 +360,66 @@ describe("the stored coding-agent choice", () => {
   });
 });
 
+
+describe("the sidebar and the Actions screen", () => {
+  const screens = [
+    {
+      module: "m",
+      name: "plan",
+      label: "Plan & build",
+      description: "Plans the application and builds it.",
+      scope: "application",
+      frameworks: [],
+      segment: "app-constructor",
+      script_url: "",
+    },
+  ];
+
+  it("describes a module's screen in its module's words, or in general when it has none", () => {
+    const t = (text: string) => text;
+    const [plan] = appNavLinks(react, null, admin, screens).filter((l) => l.id === "module");
+    expect(actionDescription(plan, t)).toBe("Plans the application and builds it.");
+    const silent = appNavLinks(react, null, admin, [{ ...screens[0], description: "" }]);
+    expect(actionDescription(silent.find((l) => l.id === "module")!, t)).toBe(
+      "A screen a module adds for this application.",
+    );
+  });
+
+  it("keeps the sidebar to the application's parts, with Actions first", () => {
+    const all = appNavLinks(saltcornUi, "build-crm", admin, screens);
+    expect(sidebarLinks(saltcornUi.id, all).map((l) => l.label)).toEqual([
+      "Actions",
+      "Views",
+      "Pages",
+      "Library",
+      "Settings",
+    ]);
+  });
+
+  it("puts everything one does with the application on its Actions screen", () => {
+    const android = {
+      name: "android",
+      label: "Android APK",
+      readiness: { ready: true, missing: [], from_environment: [] },
+    };
+    const all = appNavLinks({ ...react, targets: [android] }, "build-todo", admin);
+    expect(actionLinks(all).map((l) => l.label)).toEqual([
+      "Application link",
+      "Edit code",
+      "Build",
+      "Build Android APK",
+      "Coding agent",
+      "Checklists",
+    ]);
+    // However many targets: the sidebar does not grow.
+    expect(sidebarLinks(react.id, all)).toHaveLength(2);
+  });
+
+  it("lights up Actions on the screen and on the screens its actions open here", () => {
+    const actions = sidebarLinks(react.id, appNavLinks(react, null, admin))[0];
+    expect(linkActive(actions, "/applications/a1/actions")).toBe(true);
+    expect(linkActive(actions, "/applications/a1/m/app-constructor/plan")).toBe(true);
+    expect(linkActive(actions, "/applications/a1/checklists")).toBe(true);
+    expect(linkActive(actions, "/applications/a1/views")).toBe(false);
+  });
+});

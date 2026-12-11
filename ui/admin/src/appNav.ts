@@ -36,7 +36,8 @@ export type AppNavLink = {
   | "library"
   | "translations"
   | "checklists"
-  | "settings";
+  | "settings"
+  | "actions";
   label: string;
   /** Where it goes. Absent for the links that *do* something (build, build a
    * target) rather than go somewhere. */
@@ -49,6 +50,8 @@ export type AppNavLink = {
   /** The build target a `target` link builds, and whether this server can
    * build it now (a state, not part of the target). */
   target?: TargetLink;
+  /** What a module's screen is for, as its module says. */
+  description?: string;
   /** Why the link cannot be followed now, shown as its tooltip; the link is
    * drawn disabled. */
   unavailable?: string;
@@ -157,7 +160,13 @@ export function appNavLinks(
   ];
   for (const screen of applicationScreens(screens, app.framework.name)) {
     const path = moduleScreenPath(app.id, screen.segment, screen.name);
-    links.push({ id: "module", label: screen.label, href: `#${path}`, matches: [path] });
+    links.push({
+      id: "module",
+      label: screen.label,
+      description: screen.description || undefined,
+      href: `#${path}`,
+      matches: [path],
+    });
   }
   // Any application with a directory of its own — built from it, or (with no
   // framework) serving it as it is — can have it opened in the IDE.
@@ -198,13 +207,50 @@ export function appNavLinks(
   });
   links.push({
     id: "settings",
-    // Not just "Settings": the installation's own Settings entry is in the
-    // same sidebar, a few rows up.
-    label: "Application settings",
+    // The application's settings; the installation's own Settings entry is
+    // in another section of the same sidebar.
+    label: "Settings",
     href: `#${base}/edit`,
     matches: [`${base}/edit`, `${base}/app-settings`],
   });
   return links;
+}
+
+/** The links that *do* something with an application, or open something
+ * beside it — open it, edit its code, start its coding agent, build it, check
+ * it, a module's screen for it — rather than being one of its parts. They are on its
+ * Actions screen (`screens/ApplicationActions.tsx`), not in the sidebar, which
+ * would grow with every target and every module's screen. */
+export const ACTION_LINK_IDS: ReadonlySet<AppNavLink["id"]> = new Set<AppNavLink["id"]>([
+  "app-link",
+  "module",
+  "edit-code",
+  "claude",
+  "chat",
+  "build",
+  "target",
+  "checklists",
+]);
+
+/** The links on an application's Actions screen, out of {@link appNavLinks}. */
+export function actionLinks(links: AppNavLink[]): AppNavLink[] {
+  return links.filter((link) => ACTION_LINK_IDS.has(link.id));
+}
+
+/** The sidebar's links for an application: its Actions screen first, then its
+ * parts. Actions lights up on the screen itself and on the screens its actions
+ * open here: a module's screen, and the checklists. */
+export function sidebarLinks(appId: string, links: AppNavLink[]): AppNavLink[] {
+  const base = `/applications/${encodeURIComponent(appId)}`;
+  return [
+    {
+      id: "actions",
+      label: "Actions",
+      href: `#${base}/actions`,
+      matches: [`${base}/actions`, `${base}/m`, `${base}/checklists`],
+    },
+    ...links.filter((link) => !ACTION_LINK_IDS.has(link.id)),
+  ];
 }
 
 /** Whether a link is the current screen. A prefix must end at a path segment, so

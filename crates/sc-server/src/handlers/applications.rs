@@ -293,7 +293,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 // the one on a build host.
                 let local = apps.target_builds().get(&id.to_string(), target);
                 let remote = sc_app::latest_build_job(&catalog, id.0, target).await?;
-                let body = match (local, remote) {
+                let mut body = match (local, remote) {
                     (Some(local), Some(remote)) if remote.created_at > local.started_at => {
                         remote_job_json(&remote)
                     }
@@ -306,7 +306,37 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                         )));
                     }
                 };
+                // While it runs, `log` is the end of the log so far, so the
+                // admin sees what the build is doing. A host's job writes its
+                // log into the same store as it goes.
+                if body["status"] == "running" && body["log"].is_null() {
+                    if let (Some(app), Some(path)) = (
+                        load_application(&catalog, id).await?,
+                        body["log_path"].as_str(),
+                    ) {
+                        let tail = sc_app::target_log_tail(&catalog, &app, path);
+                        body["log"] = Json::String(tail);
+                    }
+                }
                 Ok(HandlerResponse::ok(body))
+            }
+        }
+    });
+
+    // Cancel a target's running build: abort it here, or end a build host's
+    // job, which stops the build there at its next log upload.
+    reg.handle(sc_api::handler_ids::CANCEL_APPLICATION_TARGET_BUILD, {
+        let catalog = catalog.clone();
+        let apps = apps.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            let apps = apps.clone();
+            async move {
+                let id = parse_app_id(ctx.path_param("id")?)?;
+                let target = ctx.path_param("target")?;
+                let local = apps.target_builds().cancel(&id.to_string(), target);
+                let remote = sc_app::cancel_build_job(&catalog, id.0, target).await?;
+                Ok(HandlerResponse::ok(json!({ "cancelled": local || remote })))
             }
         }
     });
