@@ -9585,6 +9585,7 @@ name = "sc-config"
 version = "0.2.2-dev"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "sc-catalog",
  "sc-db",
  "sc-db-postgres",
@@ -9709,9 +9710,12 @@ name = "sc-email"
 version = "0.2.2-dev"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
+ "chrono",
  "lettre",
  "mrml",
  "rcgen",
+ "reqwest",
  "rustls",
  "sc-catalog",
  "sc-config",

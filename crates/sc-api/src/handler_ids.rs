@@ -340,6 +340,7 @@ pub const GET_ADMIN_ADDRESS: HandlerId<AdminOnly> = HandlerId::new("getAdminAddr
 pub const CREATE_ADMIN_HANDOFF: HandlerId<AdminOnly> = HandlerId::new("createAdminHandoff");
 pub const SEND_TEST_EMAIL: HandlerId<AdminOnly> = HandlerId::new("sendTestEmail");
 pub const GET_EMAIL_STATUS: HandlerId<AdminOnly> = HandlerId::new("getEmailStatus");
+pub const AUTHORIZE_EMAIL: HandlerId<AdminOnly> = HandlerId::new("authorizeEmail");
 pub const GET_PYTHON_STATUS: HandlerId<AdminOnly> = HandlerId::new("getPythonStatus");
 pub const GET_SYSTEM_INFO: HandlerId<AdminOnly> = HandlerId::new("getSystemInfo");
 pub const GET_CLAUDE_CODE_STATUS: HandlerId<AdminOnly> = HandlerId::new("getClaudeCodeStatus");

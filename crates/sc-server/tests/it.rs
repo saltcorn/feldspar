@@ -204,6 +204,8 @@ mod module_agent_skills;
 mod module_apps;
 #[path = "module_consent.rs"]
 mod module_consent;
+#[path = "email_oauth.rs"]
+mod email_oauth;
 #[path = "module_routes.rs"]
 mod module_routes;
 #[path = "module_seams.rs"]

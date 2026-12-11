@@ -201,9 +201,37 @@ pub(super) fn register(set: &mut EndpointSet) {
             Method::Get,
             api().lit("settings").lit("email").lit("status"),
         )
+        .output(TypeSchema::struct_of([
+            StructField::new("configured", TypeSchema::bool()),
+            // `smtp_auth_method` as stored: `password`, `oauth2` or
+            // `microsoft_graph`.
+            StructField::new("method", TypeSchema::text()),
+            // For the two OAuth methods: whether an admin's consent is stored
+            // for the configured client, and when it was given.
+            StructField::new("authorized", TypeSchema::bool()),
+            StructField::new("authorized_at", TypeSchema::optional(TypeSchema::text())),
+        ])),
+    );
+
+    // Settings → Email's *Authorize*, for the OAuth 2.0 sending methods: a
+    // consent flow at the provider the **stored** settings name, answered with
+    // the address to send the browser to (`/_feldspar/oauth/consent/<id>`).
+    // The server exchanges the code and stores the tokens; the browser comes
+    // back to `return_to` (a path on this host), with `oauth_error=…` when it
+    // failed.
+    set.register(
+        Endpoint::new(
+            ids::AUTHORIZE_EMAIL,
+            Method::Post,
+            api().lit("settings").lit("email").lit("authorize"),
+        )
+        .input(TypeSchema::struct_of([StructField::new(
+            "return_to",
+            TypeSchema::optional(TypeSchema::text()),
+        )]))
         .output(TypeSchema::struct_of([StructField::new(
-            "configured",
-            TypeSchema::bool(),
+            "url",
+            TypeSchema::text(),
         )])),
     );
 

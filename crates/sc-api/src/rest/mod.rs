@@ -1597,7 +1597,7 @@ impl RestProvider {
         )
         .await?;
         let truncated = bounded_by_cap && rows.len() as u64 > self.row_cap;
-        rows.truncate(self.row_cap as usize);
+        rows.truncate(usize::try_from(self.row_cap).unwrap_or(usize::MAX));
         let mut resp = ApiResponse::ok(plan.render(table, &rows));
         resp.headers
             .push((HEADER_ROW_CAP.to_owned(), self.row_cap.to_string()));

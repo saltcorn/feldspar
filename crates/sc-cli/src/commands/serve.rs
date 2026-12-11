@@ -674,7 +674,7 @@ mod tests {
     fn this_build_recorded_where_its_language_server_is() {
         // `build.rs` always records it, `--no-ui` or not: whether the file is
         // there is a property of the artifact, not of the build.
-        let recorded = option_env!("SC_LANGUAGE_SERVER").expect("build.rs records it");
+        let recorded = env!("SC_LANGUAGE_SERVER");
         assert!(
             recorded.ends_with("ui/ide/node_modules/typescript-language-server/lib/cli.mjs"),
             "{recorded}"

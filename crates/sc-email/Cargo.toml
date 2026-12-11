@@ -43,7 +43,15 @@ mrml = { workspace = true }
 # `lookup_host`, for an SMTP override: the host is resolved here, once, and
 # checked, and the transport is pointed at the address that was checked
 # (TODO-imap M3.3) rather than left to resolve the name a second time.
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "sync"] }
+# The OAuth 2.0 transports: renewing an access token at the provider's token
+# endpoint, and Microsoft Graph's `sendMail` (`smtp_auth_method`). The tree's
+# one HTTP client, built through `sc_net::client_builder`.
+reqwest.workspace = true
+# When a stored access token lapses.
+chrono.workspace = true
+# A Graph file attachment's bytes.
+base64.workspace = true
 
 [dev-dependencies]
 # `PublicAddr::test_listener`, for pinning a transport to `TestSmtp`.

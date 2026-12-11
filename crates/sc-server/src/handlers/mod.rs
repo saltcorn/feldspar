@@ -68,7 +68,6 @@ use sc_catalog::{
 use sc_catalog::{
     NEW_LOCAL_FILE_STORE, choosable_file_stores, file_store_settings, unique_file_store_name,
 };
-use sc_email::Mailer;
 use sc_error::{Context as _, Error, Result};
 use sc_files::{
     CheckedStore, Entry, FileMeta, FileStoreDef, FileStoreDefId, VisibleEntry, backend_config_spec,

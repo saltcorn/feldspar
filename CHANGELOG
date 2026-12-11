@@ -2,6 +2,49 @@
 
 Changes in reverse chronological order.
 
+## Sending email through Microsoft 365: OAuth 2.0 and the Graph API
+
+The installation's own email (Settings → Email: test messages, account emails, passwords sent by
+email, triggers' `send_email`) can now send from a Microsoft 365 mailbox where basic SMTP
+authentication is turned off. This brings over Saltcorn 1's "authorize emails with oauth" (#3190).
+One thing is different. In Saltcorn 1 the Graph option appeared only when the SMTP host was
+`outlook.office365.com`. Here the choice is a sending method of its own, and the host plays no part.
+
+- **Sending method** (`smtp_auth_method`), a new first field on the Email tab:
+  - *SMTP with a password* (`password`): the default, and what existing installations keep.
+    Nothing changes for them.
+  - *SMTP with OAuth 2.0* (`oauth2`): SMTP signing in with `AUTH XOAUTH2` as the username, using
+    an access token. Needs a username and TLS; `none` is refused because the token would be sent
+    in the clear.
+  - *Microsoft 365 (Graph API)* (`microsoft_graph`): not SMTP. Each message is posted to
+    `https://graph.microsoft.com/v1.0/me/sendMail` with every recipient, the HTML (or text) body
+    and the attachments. No SMTP host is needed, and the host, port, security and certificate
+    fields are hidden. The From address must be the mailbox that authorized sending, or one it may
+    send as; Graph's own error (`ErrorSendAsDenied`, …) is shown as it is.
+- **OAuth settings**, shown for both OAuth methods: authorization URL, token URL, client ID, client
+  secret (a secret, never returned) and scopes. The help text gives Microsoft's addresses and
+  scopes. There is no "redirect URI" setting as v1 had: the redirect is always this server's
+  `/_feldspar/oauth/callback`, and the Email tab shows the full address to register.
+- **Authorize**: a card on the Email tab (`POST /api/settings/email/authorize`) runs the server's
+  usual consent flow (PKCE, binding cookie, only the admin who pressed it can finish it) against
+  the stored settings. The tokens go into a new internal secret setting, `smtp_oauth_tokens`, and
+  never reach the browser. The card shows whether sending is authorized and since when. A failure
+  comes back to the tab as `oauth_error`.
+- **Renewal**: before a send, an access token that expires within 5 minutes is renewed with the
+  refresh token, one renewal at a time, and the new tokens are stored. If the refresh token is
+  missing, refused (`invalid_grant`) or belongs to another client ID, the error says to press
+  Authorize again.
+- `getEmailStatus` now also returns `method`, `authorized` and `authorized_at`. The four UIs'
+  `client.ts` were regenerated. `feldspar send-email` uses the same transport.
+- Internals: `EmailSettings.auth` (`SmtpAuth`), `sc_email::configured_mailer`, `GraphMailer`,
+  `sc_email::oauth::access_token`, and `ConsentFlow.store` is now a `TokenDestination` (`Row` or
+  `EmailSettings`). `TestSmtp` advertises `XOAUTH2`.
+- Tests: `crates/sc-server/tests/email_oauth.rs` covers, against a fake provider, authorizing
+  through the router, renewal plus XOAUTH2 against `TestSmtp`, a changed client ID, and Graph
+  with no host plus the `sendMail` body. Unit tests in `sc-config` (method parsing and rules, the
+  token record) and `sc-email` (Graph message shape), and UI helper tests in
+  `settingsScreen.test.ts`.
+
 ## `fetch()` in code bodies takes `rejectUnauthorized: false` (follow-up to issue #82)
 
 The operator reopened #82: a host list in the server's configuration does not work for a hub and an

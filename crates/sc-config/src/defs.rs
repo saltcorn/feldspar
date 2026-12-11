@@ -267,6 +267,8 @@ pub fn internal_defs() -> &'static [ConfigDef] {
                 )
                 .label("External identity providers"),
             ),
+            // The tokens Settings → Email's Authorize granted.
+            crate::email::oauth_tokens_def(),
             // The account emails' templates and senders, each checked by
             // `account_emails::checked` when it is saved.
             ConfigDef::new(

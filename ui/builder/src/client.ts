@@ -261,7 +261,9 @@ export type GetAdminAddressResponse = { base_domain?: string | null; admin_subdo
 export type CreateAdminHandoffResponse = { host: string; path: string };
 export type SendTestEmailRequest = { to?: string | null };
 export type SendTestEmailResponse = { sent_to: string };
-export type GetEmailStatusResponse = { configured: boolean };
+export type GetEmailStatusResponse = { configured: boolean; method: string; authorized: boolean; authorized_at?: string | null };
+export type AuthorizeEmailRequest = { return_to?: string | null };
+export type AuthorizeEmailResponse = { url: string };
 export type GetPythonStatusResponse = { state: string; version?: string | null; explanation: string; dir?: string | null; site_packages?: string | null; bin?: string | null; packages: Array<{ name: string; version?: string | null }>; max_inflight: number; resident: number; threads: number; stuck: number; max_stuck: number; env_error?: string | null };
 export type GetSystemInfoResponse = { version: string; version_line: string; build_time?: string | null; commit?: string | null; platform: string; pid: number; started_at: string; uptime_seconds: number; database: { product?: string | null; version?: string | null; error?: string | null }; memory?: { process_bytes?: number | null; total_bytes?: number | null; available_bytes?: number | null } | null; cpu?: { process_percent: number; system_percent: number; cores: number; load_average: Array<number> } | null; disk?: { path: string; total_bytes: number; available_bytes: number } | null };
 export type GetClaudeCodeStatusResponse = { enabled: boolean; path?: string | null; source?: string | null; version?: string | null; problem?: string | null };
@@ -832,6 +834,7 @@ export interface ApiClient {
   createAdminHandoff(): Promise<CreateAdminHandoffResponse>;
   sendTestEmail(body: SendTestEmailRequest): Promise<SendTestEmailResponse>;
   getEmailStatus(): Promise<GetEmailStatusResponse>;
+  authorizeEmail(body: AuthorizeEmailRequest): Promise<AuthorizeEmailResponse>;
   getPythonStatus(): Promise<GetPythonStatusResponse>;
   getSystemInfo(): Promise<GetSystemInfoResponse>;
   getClaudeCodeStatus(): Promise<GetClaudeCodeStatusResponse>;
@@ -2635,6 +2638,15 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("getEmailStatus", res);
       return (await res.json()) as GetEmailStatusResponse;
+    },
+    async authorizeEmail(body) {
+      const res = await doFetch(`${baseUrl}/api/settings/email/authorize`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("authorizeEmail", res);
+      return (await res.json()) as AuthorizeEmailResponse;
     },
     async getPythonStatus() {
       const res = await doFetch(`${baseUrl}/api/python`, {

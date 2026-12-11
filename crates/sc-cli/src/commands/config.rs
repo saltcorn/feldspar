@@ -289,10 +289,18 @@ pub(crate) async fn send_email_command(args: &[String]) -> Result<()> {
         false => email.text = Some(body),
     }
     email.check()?;
-    sc_email::Mailer::send(&sc_email::SmtpMailer::new(&settings)?, &email).await?;
-    eprintln!(
-        "feldspar: sent to {} via {}:{}",
-        parsed.to, settings.host, settings.port
-    );
+    sc_email::configured_mailer(&catalog, &settings)
+        .await?
+        .send(&email)
+        .await?;
+    match settings.auth {
+        sc_config::SmtpAuth::MicrosoftGraph(_) => {
+            eprintln!("feldspar: sent to {} via Microsoft Graph", parsed.to);
+        }
+        _ => eprintln!(
+            "feldspar: sent to {} via {}:{}",
+            parsed.to, settings.host, settings.port
+        ),
+    }
     Ok(())
 }

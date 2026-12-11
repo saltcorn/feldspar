@@ -3822,6 +3822,21 @@ means something for one provider is a cost paid by everybody.
   wherever a trigger is shown (`ActionRegistry::redact_trigger`). Templates, and only templates,
   are validated in `template_shape`, which adds Secret fields, so `{{ accountⱵsmtp_password }}`
   is prefetched and then opened (`secrets::reveal_join_value`).
+
+  The installation's **own** transport (Settings → Email, `sc_email::configured_mailer`) signs in
+  as `smtp_auth_method` says — never by recognising a host name: `password` (the default, and
+  what every older installation is), `oauth2` (SMTP with `AUTH XOAUTH2`) or `microsoft_graph`
+  (not SMTP: a JSON `POST` to Graph's `/me/sendMail`, for a Microsoft 365 tenant with SMTP AUTH
+  off; no host, port or TLS settings apply). The two OAuth methods share `smtp_oauth_*` (the
+  provider's two endpoints, client id, secret — a `secret()` — and scopes). Settings → Email's
+  *Authorize* (`authorizeEmail`) begins a consent flow (`ConsentFlow::for_email`) on the same
+  routes, PKCE and binding cookie as every other (§13.x, `sc_server::oauth`), whose destination is
+  `TokenDestination::EmailSettings`: the completion stores `{ access_token, refresh_token,
+  expires_at, client_id, authorized_at }` in the internal, secret key `smtp_oauth_tokens`, and
+  only while its user is still an administrator. A send renews an access token due within five
+  minutes with the refresh token (one renewal at a time) and writes it back; tokens granted to
+  another client id are refused with "press Authorize". Saltcorn 1 did this in #3190, where a
+  Graph switch appeared only when the host was `outlook.office365.com`.
 - `publish` puts one element on an internal stream (§14.10): a stream, a topic formula (blank is
   `user.id` on a stream with a topic per user — the event's user, so a workflow step tells the
   person who started the run) and a formula per declared key. A per-user publish with no user is

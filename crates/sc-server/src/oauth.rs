@@ -1102,7 +1102,12 @@ async fn store_tokens(
     flow: &ConsentFlow,
     tokens: &Value,
 ) -> std::result::Result<(), String> {
-    let store = &flow.store;
+    let store = match &flow.store {
+        sc_auth::consent::TokenDestination::Row(store) => store,
+        sc_auth::consent::TokenDestination::EmailSettings => {
+            return store_email_tokens(catalog, flow, tokens).await;
+        }
+    };
     let mut values = store.set.clone();
     values.insert(store.access_token.clone(), tokens["access_token"].clone());
     if let Some(field) = &store.refresh_token
@@ -1147,6 +1152,36 @@ async fn store_tokens(
         }
     }
     Ok(())
+}
+
+/// Settings → Email's *Authorize*: the tokens become the ones the mail
+/// transport sends with, for the client the flow ran for — and only while the
+/// one who started it is still an administrator, since the flow outlives the
+/// check made when it began.
+async fn store_email_tokens(
+    catalog: &sc_catalog::Catalog,
+    flow: &ConsentFlow,
+    tokens: &Value,
+) -> std::result::Result<(), String> {
+    let failed = |e: sc_error::Error| {
+        log_failure("could not store the email OAuth tokens", &e);
+        "sending email could not be authorized: the tokens could not be stored".to_owned()
+    };
+    let admin = match uuid::Uuid::parse_str(&flow.user) {
+        Ok(id) => sc_auth::load_user(catalog, id)
+            .await
+            .map_err(failed)?
+            .is_some_and(|user| user.is_admin() && !user.is_disabled()),
+        Err(_) => false,
+    };
+    if !admin {
+        return Err("only an administrator can authorize sending email".to_owned());
+    }
+    let granted = sc_config::OAuthTokens::from_response(tokens, &flow.client_id, None)
+        .map_err(|e| e.to_string())?;
+    sc_config::store_oauth_tokens(catalog, &granted)
+        .await
+        .map_err(failed)
 }
 
 #[cfg(test)]

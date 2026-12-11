@@ -42,6 +42,7 @@ import {
 } from "./Settings";
 import { showsDetail, stateBadge } from "./PythonStatus";
 import { testEmailBody } from "./TestEmail";
+import { authorizeReturnTo, isOAuthEmailMethod } from "./EmailAuthorization";
 
 /** The shape `getSettings` returns, trimmed to what the model reads. */
 const sections = [
@@ -365,6 +366,25 @@ describe("the test-email form", () => {
     expect(testEmailBody("  ada@example.com ")).toEqual({
       to: "ada@example.com",
     });
+  });
+});
+
+describe("authorizing an OAuth sending method", () => {
+  /** The card is for the two methods that send with a consented token, and
+   * not for a password (or a form that has not loaded the method yet). */
+  it("is offered for the OAuth methods only", () => {
+    expect(isOAuthEmailMethod("oauth2")).toBe(true);
+    expect(isOAuthEmailMethod("microsoft_graph")).toBe(true);
+    expect(isOAuthEmailMethod("password")).toBe(false);
+    expect(isOAuthEmailMethod(undefined)).toBe(false);
+  });
+
+  /** The provider's answer comes back to this tab: a path on this host, with
+   * the SPA's route in the fragment, where the server puts `oauth_error` in
+   * the query before it. */
+  it("comes back to the Email tab", () => {
+    expect(authorizeReturnTo("/", "#/settings/email")).toBe("/#/settings/email");
+    expect(authorizeReturnTo("", "#/settings/email")).toBe("/#/settings/email");
   });
 });
 

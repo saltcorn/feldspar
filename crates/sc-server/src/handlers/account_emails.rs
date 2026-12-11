@@ -193,7 +193,10 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     sc_email::parse_recipients(&to)?,
                 );
                 email.subject = format!("[Test] {}", email.subject);
-                sc_email::SmtpMailer::new(&settings)?.send(&email).await?;
+                sc_email::configured_mailer(&catalog, &settings)
+                    .await?
+                    .send(&email)
+                    .await?;
                 Ok(HandlerResponse::ok(json!({ "sent_to": to })))
             }
         }

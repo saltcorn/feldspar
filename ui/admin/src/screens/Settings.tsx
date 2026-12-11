@@ -90,6 +90,7 @@ import { Checklists } from "./Checklists";
 import { PythonStatusPanel } from "./PythonStatus";
 import { SystemTab } from "./SystemTab";
 import { TestEmail } from "./TestEmail";
+import { EmailAuthorization, isOAuthEmailMethod } from "./EmailAuthorization";
 import { AccountEmails } from "./AccountEmails";
 import { T, useT } from "../i18n";
 
@@ -689,14 +690,18 @@ function SectionExtra({
   stored: Record<string, string>;
   values: Record<string, string>;
 }) {
-  // Settings → Email: the test message, and the account emails' wording.
-  if (name === "email")
+  // Settings → Email: the consent an OAuth sending method sends with, the
+  // test message, and the account emails' wording.
+  if (name === "email") {
+    const method = values.smtp_auth_method ?? stored.smtp_auth_method ?? "password";
     return (
       <>
+        {isOAuthEmailMethod(method) && <EmailAuthorization method={method} />}
         <TestEmail />
         <AccountEmails />
       </>
     );
+  }
   // Settings → Localisation → Translations (shared) (TODO F6).
   if (name === "localisation") return <SharedTranslationsPanel />;
   // Settings → Authentication → External identity providers: a list of
