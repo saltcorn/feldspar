@@ -99,17 +99,31 @@ const config_fields = [
   // reads none of it. v1's heading, which the form draws above the group,
   // and the application's Mobile settings tab it is shown on.
   { input_type: "section_header", label: "Native apps (Android and iOS)", tab: "mobile" },
+  // Which server the native apps talk to; only "Another URL" asks for one.
+  {
+    name: "mobile_server",
+    label: "Mobile URL",
+    sublabel:
+      "Where the app on the phone gets its data. Usually the application's URL. " +
+      "While Saltcorn runs on this computer, choose Android emulator to try the app in the emulator. " +
+      "After a change, build the app again.",
+    type: "String",
+    required: true,
+    default: "app",
+    attributes: {
+      options: [
+        { name: "app", label: "The application's URL" },
+        { name: "android_emulator", label: "Android emulator (development)" },
+        { name: "url", label: "Another URL" },
+      ],
+    },
+  },
   {
     name: "mobile_url",
-    label: "Server URL for the mobile app (blank: the application's URL)",
-    sublabel:
-      "Needed when a phone cannot reach the application's URL, e.g. while it is localhost. " +
-      "Android emulator: http://<subdomain>.10.0.2.2.nip.io:3032. " +
-      "Phone on your Wi-Fi: http://<subdomain>.<your computer's LAN IP>.nip.io:3032. " +
-      "List that domain (10.0.2.2.nip.io, or <LAN IP>.nip.io) in the server's extra_base_domains, " +
-      "then build the app again: the URL is built into it.",
+    label: "URL",
+    sublabel: "The full address of the server, for example https://todo.example.com.",
     type: "String",
-    default: "",
+    showIf: { mobile_server: "url" },
   },
   // The Android package and the iOS bundle ID. Android allows `_` where iOS
   // allows `-`, so iOS gets the ID with one for the other (`iosBundleId`).
@@ -1022,10 +1036,8 @@ function configTs(ctx) {
   return `${GENERATED}
 /**
  * Where a phone sends its API requests; on the web they stay relative to the
- * page. It is the application's "Server URL for the mobile app" setting, or its
- * own URL when that is blank. A phone cannot reach \`localhost\`: for an emulator
- * or a device on the LAN, set that setting (e.g. \`http://<subdomain>.10.0.2.2.nip.io:3032\`),
- * list the domain in the server's \`extra_base_domains\`, and build again.
+ * page. It is set by the application's "Mobile URL" setting, and changes with
+ * the next build.
  */
 export const APP_URL = ${JSON.stringify(mobileUrl(ctx))};
 `;
@@ -1180,12 +1192,29 @@ function androidScripts() {
   return lines.join(",\n");
 }
 
-/** Where the APK sends its requests: the `mobile_url` setting when the admin
- * gave one, the application's own URL otherwise. Without a trailing slash, since
- * the client appends paths that start with one. */
+/** Where the APK sends its requests, by the `mobile_server` setting: the
+ * application's own URL, that URL as the Android emulator reaches it
+ * ({@link emulatorUrl}), or the `mobile_url` setting (the application's URL
+ * until one is entered: the choice saves before the URL). Without a trailing slash,
+ * since the client appends paths that start with one. */
 function mobileUrl(ctx) {
-  const setting = ((ctx.settings || {}).mobile_url || "").trim();
-  return (setting || ctx.app.url || "").replace(/\/+$/, "");
+  const settings = ctx.settings || {};
+  const own = ctx.app.url || "";
+  const url =
+    settings.mobile_server === "android_emulator"
+      ? emulatorUrl(own)
+      : settings.mobile_server === "url"
+        ? String(settings.mobile_url || "").trim() || own
+        : own;
+  return url.replace(/\/+$/, "");
+}
+
+/** `url` as the Android emulator reaches it: a `localhost` host becomes
+ * `10.0.2.2.nip.io` (the emulator's name for this computer, which a localhost
+ * server answers on), keeping the subdomain and port. Any other URL is one the
+ * emulator reaches as it is. */
+function emulatorUrl(url) {
+  return url.replace(/^(https?:\/\/(?:[^/:]+\.)?)localhost(?=[:/]|$)/i, "$110.0.2.2.nip.io");
 }
 
 /** Whether the APK reaches its server over plain `http://` — a development

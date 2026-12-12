@@ -264,6 +264,7 @@ async fn the_bundled_react_native_module_declares_a_web_framework() {
         [
             "store",
             "project",
+            "mobile_server",
             "mobile_url",
             "app_id",
             "app_version",
@@ -279,6 +280,26 @@ async fn the_bundled_react_native_module_declares_a_web_framework() {
             "simulator_configuration"
         ]
     );
+    // The server choice shows its labels, and only "Another URL" asks for one.
+    let server = rn
+        .config_spec
+        .iter()
+        .find(|f| f.name() == "mobile_server")
+        .unwrap();
+    assert_eq!(
+        server.option_labels,
+        [
+            "The application's URL",
+            "Android emulator (development)",
+            "Another URL"
+        ]
+    );
+    let url = rn
+        .config_spec
+        .iter()
+        .find(|f| f.name() == "mobile_url")
+        .unwrap();
+    assert_eq!(url.show_if.len(), 1);
 
     let config: Attrs = [
         ("store".to_owned(), json!("apps")),
@@ -338,11 +359,11 @@ async fn the_bundled_react_native_module_declares_a_web_framework() {
         .find(|f| f.name() == "app_icon")
         .unwrap();
     // The native apps' settings are a group of their own under a heading,
-    // starting at the server URL; the project's above it have none.
+    // starting at the server choice; the project's above it have none.
     let sections: Vec<(&str, Option<&str>)> = rn
         .config_spec
         .iter()
-        .take(6)
+        .take(7)
         .map(|f| (f.name(), f.section.as_deref()))
         .collect();
     assert_eq!(
@@ -350,7 +371,8 @@ async fn the_bundled_react_native_module_declares_a_web_framework() {
         [
             ("store", None),
             ("project", None),
-            ("mobile_url", Some("Native apps (Android and iOS)")),
+            ("mobile_server", Some("Native apps (Android and iOS)")),
+            ("mobile_url", None),
             ("app_id", None),
             ("app_version", None),
             ("app_icon", None)
@@ -361,7 +383,7 @@ async fn the_bundled_react_native_module_declares_a_web_framework() {
     let tabs: Vec<(&str, Option<&str>)> = rn
         .config_spec
         .iter()
-        .take(6)
+        .take(7)
         .map(|f| (f.name(), f.tab.as_deref()))
         .collect();
     assert_eq!(
@@ -369,6 +391,7 @@ async fn the_bundled_react_native_module_declares_a_web_framework() {
         [
             ("store", None),
             ("project", None),
+            ("mobile_server", Some("mobile")),
             ("mobile_url", Some("mobile")),
             ("app_id", Some("mobile")),
             ("app_version", Some("mobile")),
@@ -1031,11 +1054,38 @@ async fn an_app_served_over_http_lets_its_apk_reach_it() {
 #[tokio::test]
 async fn the_mobile_url_setting_is_where_the_apk_sends_its_requests() {
     skip_without!(have_npm(), "npm is not on the PATH");
-    // An emulator cannot reach the application's own URL, so the admin names one
-    // it can: the setting wins over the URL, and a trailing slash is dropped.
+    // "Another URL": the setting wins over the application's URL, and a
+    // trailing slash is dropped.
     let mut ctx = context(true, vec![tasks_table()]);
-    ctx["settings"] = json!({ "mobile_url": " http://todo.10.0.2.2.nip.io:3032/ " });
+    ctx["settings"] = json!({
+        "mobile_server": "url",
+        "mobile_url": " http://todo.192.168.1.20.nip.io:3032/ "
+    });
     let files = frameworks("bundled-rn-mobile-url")
+        .await
+        .framework_files(FRAMEWORK, FilePhase::Scaffold, ctx)
+        .await
+        .expect("the scaffold runs");
+    assert!(
+        file(&files, "src/feldspar/config.ts")
+            .contains("export const APP_URL = \"http://todo.192.168.1.20.nip.io:3032\";")
+    );
+    // That URL is plain HTTP, so the APK may speak it — although the
+    // application itself is served over HTTPS.
+    assert!(file(&files, "app.config.js").contains("usesCleartextTraffic: true"));
+}
+
+#[tokio::test]
+async fn the_android_emulator_reaches_a_localhost_application_through_nip_io() {
+    skip_without!(have_npm(), "npm is not on the PATH");
+    // A URL that is not chosen is not used.
+    let mut ctx = context(true, vec![tasks_table()]);
+    ctx["app"]["url"] = json!("http://todo.localhost:3032/");
+    ctx["settings"] = json!({
+        "mobile_server": "android_emulator",
+        "mobile_url": "http://elsewhere.example.com"
+    });
+    let files = frameworks("bundled-rn-emulator")
         .await
         .framework_files(FRAMEWORK, FilePhase::Scaffold, ctx)
         .await
@@ -1044,9 +1094,6 @@ async fn the_mobile_url_setting_is_where_the_apk_sends_its_requests() {
         file(&files, "src/feldspar/config.ts")
             .contains("export const APP_URL = \"http://todo.10.0.2.2.nip.io:3032\";")
     );
-    // That URL is plain HTTP, so the APK may speak it — although the
-    // application itself is served over HTTPS.
-    assert!(file(&files, "app.config.js").contains("usesCleartextTraffic: true"));
 }
 
 #[tokio::test]

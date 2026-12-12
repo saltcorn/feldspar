@@ -40,7 +40,7 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::admin_session::{AdminSession, Caller, Who};
-use crate::apps::{AppMounts, MountedApp, subdomain_in};
+use crate::apps::{AppMounts, MountedApp, local_network_domain, subdomain_in};
 use crate::chat::agent_chat_upgrade;
 use crate::config::ServerConfig;
 use crate::fit_progress::fit_progress_upgrade;
@@ -165,8 +165,6 @@ pub(crate) struct AppState {
     pub(crate) apps: Arc<AppMounts>,
     /// The domain apps are served under; `None` disables app routing.
     pub(crate) base_domain: Option<Arc<String>>,
-    /// Further domains the same apps answer under (`--extra-base-domain`).
-    extra_base_domains: Arc<Vec<String>>,
     /// How many more language servers the IDE may start (design §12.1).
     lsp_slots: ServerSlots,
     /// The language server the IDE runs ([`ServerConfig::language_server`]).
@@ -315,7 +313,6 @@ pub fn build_router_with_apps(
         secure_cookies: config.secure_cookies,
         apps,
         base_domain: config.base_domain.clone().map(Arc::new),
-        extra_base_domains: Arc::new(config.extra_base_domains.clone()),
         lsp_slots: server_slots(),
         language_server: Arc::new(
             config
@@ -1347,13 +1344,13 @@ pub(crate) fn resolve_app(
         return Resolved::Admin;
     };
     let admin = state.apps.admin().subdomain();
-    let Some(label) = subdomain_in(host, Some(base), &state.extra_base_domains) else {
+    let Some(label) = subdomain_in(host, Some(base)) else {
         // The base domain itself. Once the admin UI has moved to a subdomain of
         // its own, this is the `@` application's when there is one; otherwise
         // (and always before the move) it is the admin's, as any host that
         // names no application is.
         if admin.is_some()
-            && is_base_host(host, base, &state.extra_base_domains)
+            && is_base_host(host, base)
             && let Some(app) = state.apps.get(sc_config::ROOT_SUBDOMAIN)
         {
             return Resolved::App(app);
@@ -1447,7 +1444,7 @@ pub(crate) fn is_served_host(
             let name = crate::admin_host::hostname(host);
             let admin = state.apps.admin().subdomain();
             std::iter::once(base)
-                .chain(state.extra_base_domains.iter().map(String::as_str))
+                .chain(local_network_domain(host, Some(base)))
                 .any(|domain| match &admin {
                     Some(subdomain) => name.eq_ignore_ascii_case(&format!("{subdomain}.{domain}")),
                     None => name.eq_ignore_ascii_case(domain),
@@ -1472,9 +1469,12 @@ pub(crate) fn instance_hosts(state: &AppState, headers: &axum::http::HeaderMap) 
     let admin = state.apps.admin().subdomain();
     let subdomains = state.apps.subdomains();
     let mut hosts = std::collections::BTreeSet::new();
-    for domain in
-        std::iter::once(base.as_str()).chain(state.extra_base_domains.iter().map(String::as_str))
-    {
+    // A local network name the request came in on is one of them too.
+    let request_domain = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|host| local_network_domain(host, Some(base.as_str())));
+    for domain in std::iter::once(base.as_str()).chain(request_domain) {
         let domain = domain.to_ascii_lowercase();
         if let Some(admin) = &admin {
             hosts.insert(format!("{admin}.{domain}"));
@@ -1521,14 +1521,13 @@ fn webhook_app_of(
     }
 }
 
-/// Whether `host` is the base domain itself, or one of the extra ones — the
-/// hosts the `@` application answers on.
-fn is_base_host(host: &str, base: &str, extra_base_domains: &[String]) -> bool {
+/// Whether `host` is the base domain itself, or a local network name for it
+/// ([`local_network_domain`]) — the hosts the `@` application answers on.
+fn is_base_host(host: &str, base: &str) -> bool {
     let name = crate::admin_host::hostname(host);
     name.eq_ignore_ascii_case(base)
-        || extra_base_domains
-            .iter()
-            .any(|extra| name.eq_ignore_ascii_case(extra))
+        || local_network_domain(host, Some(base))
+            .is_some_and(|domain| name.eq_ignore_ascii_case(domain))
 }
 
 /// The redirect a browser gets for the admin UI's **old** address, once it has
@@ -3758,14 +3757,14 @@ impl SessionClient {
     }
 }
 
-/// The base domain — or extra base domain — that `host` is, or is under:
+/// The base domain — or local network domain — that `host` is, or is under:
 /// where a shared session cookie for a request to `host` is scoped. `None` for
 /// a host under none of them (an IP address, a server with no base domain).
 pub(crate) fn base_domain_of(state: &AppState, host: Option<&str>) -> Option<String> {
     let name = crate::admin_host::hostname(host?);
     let base = state.base_domain.as_deref()?;
     std::iter::once(base.as_str())
-        .chain(state.extra_base_domains.iter().map(String::as_str))
+        .chain(local_network_domain(&name, Some(base.as_str())))
         .find(|base| {
             name.eq_ignore_ascii_case(base)
                 || name.len().checked_sub(base.len() + 1).is_some_and(|dot| {

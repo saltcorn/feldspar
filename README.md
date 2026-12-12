@@ -278,11 +278,13 @@ Notes on that file, all of which §7 covers in full:
   `127.0.0.1:3032`, no TLS) serves its applications under `localhost`:
   `http://<subdomain>.localhost:3032`. Any other server serves no application at all,
   only the admin UI: it has no way to address an app.
-- `extra_base_domains = ["10.0.2.2.nip.io", "192.168.1.50.nip.io"]` (or
-  `--extra-base-domain`, repeatable) makes every application answer under those domains
-  too — `todo.10.0.2.2.nip.io` is the app `todo`. That is how an Android emulator
-  (`10.0.2.2` is the host machine) or a phone on the LAN reaches a development server;
-  bind to `0.0.0.0` for the second. An application's URL stays on `base_domain`.
+- A server with `base_domain = "localhost"` also answers on nip.io names of IP addresses:
+  `todo.10.0.2.2.nip.io` and `todo.192.168.1.50.nip.io` are the app `todo`. That is how
+  the Android emulator (`10.0.2.2` is this computer) or a phone on the Wi-Fi reaches a
+  development server. For a phone, also set `bind = "0.0.0.0:3032"`, and then
+  `base_domain = "localhost"` too, since it is implied only for a loopback bind. A React
+  Native app's Mobile URL setting picks the emulator's name; for a phone, enter the
+  nip.io name under Another URL. Other servers answer on their base domain only.
 - A remote database goes in as a URL instead of the socket parts:
   `url = "postgres://feldspar:change-me@db.internal:5432/feldspar"`.
 - Add a `[environments.staging]` section when you have a second database, and select
@@ -1190,7 +1192,6 @@ name = "claude-haiku-4-5"
 | `--session-ttl-hours <n>` | session lifetime | `24` |
 | `--secure-cookies` | set the `Secure` attribute on session/CSRF cookies (use behind HTTPS) | off |
 | `--base-domain <domain>` | domain that applications are served under: an app with subdomain `blog` is served at `blog.<domain>` | `localhost` if bound to loopback without TLS, else none (app routing off) |
-| `--extra-base-domain <domain>` | a further domain the same applications answer under (repeatable): `blog.<domain>` is the app `blog` too | none |
 | `--code-workers <n>` | V8 isolates serving `run_js_code` trigger bodies | `2` |
 | `--code-max-inflight <n>` | runs each of those isolates keeps resident at once | `256` |
 | `--python <auto\|off>` | whether this process starts its Python interpreter (never in a binary built without the `python` feature) | `auto` |

@@ -580,10 +580,6 @@ pub(crate) fn serving_defaults(db: &DbConfig) -> Vec<String> {
         flags.push("--base-domain".to_owned());
         flags.push(domain.to_owned());
     }
-    for domain in serving.extra_base_domains() {
-        flags.push("--extra-base-domain".to_owned());
-        flags.push(domain.to_owned());
-    }
     if let Some(bind) = serving.bind() {
         flags.push("--bind".to_owned());
         flags.push(bind.to_owned());

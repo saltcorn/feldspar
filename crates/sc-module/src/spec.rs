@@ -182,7 +182,18 @@ fn config_field(field: &Json, owner: &str) -> Result<Option<(FormField, Option<S
         form_field = form_field.default_value(default.clone());
     }
     if let Some(options) = options(field) {
-        form_field = form_field.options(options);
+        form_field = if options.iter().any(|(_, label)| label.is_some()) {
+            // A label-less option among labelled ones shows its value.
+            form_field.labelled_options(options.into_iter().map(|(value, label)| {
+                let shown = label.unwrap_or_else(|| match &value {
+                    Json::String(s) => s.clone(),
+                    other => other.to_string(),
+                });
+                (value, shown)
+            }))
+        } else {
+            form_field.options(options.into_iter().map(|(value, _)| value))
+        };
     }
     // v1 spells "this is a password" three ways depending on how old the plugin
     // is; all three mean the same thing, and this system's word for it is
@@ -283,14 +294,14 @@ fn basic_type(declared: &str) -> Option<BasicType> {
 }
 
 /// The `attributes.options` list — or, for a v1 `Form`'s select, the field's own
-/// `options` — as the stored values.
+/// `options` — as the stored values, each with the label the select shows when
+/// the module gave one.
 ///
 /// v1 writes options three ways — `["a", "b"]`, `[{name: "a", label: "A"}]` and a
 /// select's `[{label: "A", value: 1}]` — and all mean the same set of stored
-/// values. The label is dropped: there is nowhere for it to go today, and
-/// inventing a place for it here would be a second vocabulary. An empty value is the select's "none", which the form
-/// offers of its own accord, so it is not an option.
-fn options(field: &Json) -> Option<Vec<Json>> {
+/// values. An empty value is the select's "none", which the form offers of its
+/// own accord, so it is not an option.
+fn options(field: &Json) -> Option<Vec<(Json, Option<String>)>> {
     let options = field
         .get("attributes")
         .and_then(|a| a.get("options"))
@@ -300,17 +311,23 @@ fn options(field: &Json) -> Option<Vec<Json>> {
         Json::Array(values) => values
             .iter()
             .filter_map(|value| match value {
-                Json::String(s) => Some(Json::String(s.clone())),
-                Json::Object(o) => o.get("value").or_else(|| o.get("name")).cloned(),
-                other => Some(other.clone()),
+                Json::String(s) => Some((Json::String(s.clone()), None)),
+                Json::Object(o) => {
+                    let label = o.get("label").and_then(Json::as_str).map(str::to_owned);
+                    o.get("value")
+                        .or_else(|| o.get("name"))
+                        .cloned()
+                        .map(|v| (v, label))
+                }
+                other => Some((other.clone(), None)),
             })
-            .filter(|value| !value.is_null() && value.as_str() != Some(""))
+            .filter(|(value, _)| !value.is_null() && value.as_str() != Some(""))
             .collect::<Vec<_>>(),
         // v1 also accepts a comma-separated string.
         Json::String(s) => s
             .split(',')
-            .map(|o| Json::String(o.trim().to_owned()))
-            .filter(|o| o.as_str() != Some(""))
+            .map(|o| (Json::String(o.trim().to_owned()), None))
+            .filter(|(o, _)| o.as_str() != Some(""))
             .collect(),
         _ => return None,
     };
@@ -421,6 +438,9 @@ mod tests {
         assert_eq!(fields[0].static_options(), &[json!("mqtt"), json!("mqtts")]);
         assert_eq!(fields[1].static_options(), &[json!("a")]);
         assert_eq!(fields[2].static_options(), &[json!("x"), json!("y")]);
+        // A label is what the select shows; without one, there are none.
+        assert_eq!(fields[1].option_labels, ["A"]);
+        assert!(fields[0].option_labels.is_empty());
     }
 
     #[test]

@@ -2,6 +2,26 @@
 
 Changes in reverse chronological order.
 
+## React Native apps reach a local server from the Android emulator or a phone
+
+- A React Native application's Mobile settings have a "Mobile URL" choice of the server the native apps
+  connect to: the application's URL, the Android emulator, or another URL. Only
+  "Another URL" shows a URL input; until one is entered, the app keeps the application's URL.
+- The emulator choice needs no URL: the app is built against the application's name under
+  `10.0.2.2.nip.io` (the emulator's address for this computer). For a phone, enter this computer's
+  address as another URL (`http://todo.192.168.1.20.nip.io:3032`); the server must listen on the
+  network (`bind = "0.0.0.0:3032"`, `base_domain = "localhost"`).
+- A server whose base domain is `localhost` answers on any `<IPv4>.nip.io` name, so nothing has to be
+  listed. A server with a real domain answers on that domain only.
+- Removed: `extra_base_domains` in `feldspar.toml` and `serve --extra-base-domain`. A file that still
+  has the key is refused at startup; delete the line.
+- Module settings show the labels of their choices (`[{ name, label }]` options) instead of the stored
+  values.
+- Code: `mobile_server`, `emulatorUrl` and `mobileUrl` in `plugins/react-native/index.js`;
+  `local_network_domain` in `crates/sc-server/src/apps.rs`, used by the router; option labels in
+  `crates/sc-module/src/spec.rs`. Tests in `apps.rs`, `spec.rs`, `app_calling_app.rs` and
+  `bundled_react_native.rs`.
+
 ## React Native: build the apps on Expo EAS
 
 - With **Build on Expo EAS** switched on under Settings → Modules → React Native (an Expo access

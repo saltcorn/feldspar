@@ -1614,23 +1614,46 @@ pub fn subdomain_of<'h>(host: &'h str, base_domain: Option<&str>) -> Option<&'h 
     (!label.is_empty() && !label.contains('.')).then_some(label)
 }
 
-/// The application subdomain a `Host` names under the base domain **or any of
-/// the extra base domains** (`--extra-base-domain`).
-///
-/// The extras widen where an application answers, never whether routing is on:
-/// with no base domain, no host names an app, whatever extras were given —
-/// [`subdomain_of`]'s rule, for its reason.
-pub fn subdomain_in<'h>(
-    host: &'h str,
-    base_domain: Option<&str>,
-    extra_base_domains: &[String],
-) -> Option<&'h str> {
-    base_domain?;
+/// The application subdomain a `Host` names under the base domain, or, on a
+/// `localhost` server, under a [`local_network_domain`].
+pub fn subdomain_in<'h>(host: &'h str, base_domain: Option<&str>) -> Option<&'h str> {
     subdomain_of(host, base_domain).or_else(|| {
-        extra_base_domains
-            .iter()
-            .find_map(|extra| subdomain_of(host, Some(extra.as_str())))
+        let domain = local_network_domain(host, base_domain)?;
+        subdomain_of(host, Some(domain))
     })
+}
+
+/// The `<IPv4>.nip.io` domain in `host`, when the server's base domain is
+/// `localhost`; `None` on any other server.
+///
+/// An emulator or a phone cannot use `localhost` to reach this computer, so it
+/// uses a nip.io name instead: nip.io resolves `todo.10.0.2.2.nip.io` to
+/// `10.0.2.2` (this computer, seen from the Android emulator) and
+/// `todo.192.168.1.20.nip.io` to `192.168.1.20` (this computer on the Wi-Fi).
+/// Accepting these names gives no extra access, because anyone who can send
+/// them could also send `todo.localhost` to the same server.
+pub fn local_network_domain<'h>(host: &'h str, base_domain: Option<&str>) -> Option<&'h str> {
+    if !base_domain?.eq_ignore_ascii_case(crate::LOOPBACK_BASE_DOMAIN) {
+        return None;
+    }
+    let name = host.split(':').next()?;
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let suffix_at = name.len().checked_sub(".nip.io".len())?;
+    if !name.is_char_boundary(suffix_at) || !name[suffix_at..].eq_ignore_ascii_case(".nip.io") {
+        return None;
+    }
+    // The four labels before `.nip.io` are the address.
+    let labels: Vec<&str> = name[..suffix_at].rsplitn(5, '.').collect();
+    let address = labels.get(..4)?;
+    if !address
+        .iter()
+        .all(|l| l.parse::<u8>().is_ok() && !l.starts_with('+'))
+    {
+        return None;
+    }
+    // Four labels and the three dots between them.
+    let address_len = address.iter().map(|l| l.len()).sum::<usize>() + 3;
+    Some(&name[suffix_at - address_len..])
 }
 
 /// Whether `path` falls under a provider's `mount`.
@@ -1685,31 +1708,41 @@ mod tests {
     }
 
     #[test]
-    fn an_extra_base_domain_names_the_same_applications() {
-        let extras = [
-            "10.0.2.2.nip.io".to_owned(),
-            "192.168.1.50.nip.io".to_owned(),
-        ];
+    fn a_localhost_server_answers_on_nip_io_names_of_ip_addresses() {
         let base = Some("localhost");
+        assert_eq!(subdomain_in("todo.localhost:3032", base), Some("todo"));
+        // The Android emulator's way to this computer, and a phone's.
         assert_eq!(
-            subdomain_in("todo.localhost:3032", base, &extras),
+            subdomain_in("todo.10.0.2.2.nip.io:3032", base),
             Some("todo")
         );
-        // The emulator's way to this machine, and a phone's on the LAN.
+        assert_eq!(subdomain_in("todo.192.168.1.50.NIP.IO", base), Some("todo"));
         assert_eq!(
-            subdomain_in("todo.10.0.2.2.nip.io:3032", base, &extras),
-            Some("todo")
+            local_network_domain("todo.192.168.1.50.nip.io:3032", base),
+            Some("192.168.1.50.nip.io")
         );
+        // The domain itself is the admin's, as `localhost` is.
+        assert_eq!(subdomain_in("10.0.2.2.nip.io:3032", base), None);
         assert_eq!(
-            subdomain_in("todo.192.168.1.50.nip.io", base, &extras),
-            Some("todo")
+            local_network_domain("10.0.2.2.nip.io", base),
+            Some("10.0.2.2.nip.io")
         );
-        // An extra domain itself is the admin, as the base domain is.
-        assert_eq!(subdomain_in("10.0.2.2.nip.io:3032", base, &extras), None);
-        // A domain nobody configured is still nobody's.
-        assert_eq!(subdomain_in("todo.10.0.2.3.nip.io", base, &extras), None);
-        // And extras never switch routing on by themselves.
-        assert_eq!(subdomain_in("todo.10.0.2.2.nip.io", None, &extras), None);
+        // Not an IPv4 address, or not nip.io: nobody's.
+        for host in [
+            "todo.10.0.2.nip.io",
+            "todo.10.0.2.256.nip.io",
+            "todo.a.0.2.2.nip.io",
+            "todo.10.0.2.2.sslip.io",
+            "todo.evil.com",
+        ] {
+            assert_eq!(subdomain_in(host, base), None, "{host}");
+        }
+        // A server with a real domain answers on that alone.
+        assert_eq!(
+            subdomain_in("todo.10.0.2.2.nip.io", Some("example.com")),
+            None
+        );
+        assert_eq!(subdomain_in("todo.10.0.2.2.nip.io", None), None);
     }
 
     #[test]
