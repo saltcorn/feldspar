@@ -582,6 +582,7 @@ async fn relay_settings(
         },
         certificate_name: None,
         accept_any_certificate: false,
+        auth: sc_config::SmtpAuth::Password,
     }))
 }
 

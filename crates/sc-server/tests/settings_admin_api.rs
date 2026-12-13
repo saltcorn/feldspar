@@ -446,11 +446,17 @@ async fn the_email_section_round_trips_with_its_password_redacted() -> sc_error:
     assert_eq!(
         fields,
         [
+            sc_config::SMTP_AUTH_METHOD,
             SMTP_HOST,
             SMTP_PORT,
             SMTP_SECURITY,
             SMTP_USERNAME,
             SMTP_PASSWORD,
+            sc_config::SMTP_OAUTH_AUTHORIZATION_URL,
+            sc_config::SMTP_OAUTH_TOKEN_URL,
+            sc_config::SMTP_OAUTH_CLIENT_ID,
+            sc_config::SMTP_OAUTH_CLIENT_SECRET,
+            sc_config::SMTP_OAUTH_SCOPES,
             EMAIL_FROM,
             SMTP_CERTIFICATE_NAME,
             SMTP_CERTIFICATE_CHECK
@@ -463,6 +469,8 @@ async fn the_email_section_round_trips_with_its_password_redacted() -> sc_error:
         .find(|f| f["name"] == json!(SMTP_PASSWORD))
         .expect("the password field");
     assert_eq!(password["secret"], json!(true));
+    // A password, as every installation from before the setting sends with.
+    assert_eq!(body["values"][sc_config::SMTP_AUTH_METHOD], json!("password"));
     // Submission over STARTTLS, until an admin says otherwise.
     assert_eq!(body["values"][SMTP_PORT], json!(587));
     assert_eq!(body["values"][SMTP_SECURITY], json!(SECURITY_STARTTLS));

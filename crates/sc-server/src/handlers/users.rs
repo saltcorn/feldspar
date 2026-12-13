@@ -587,7 +587,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                         )
                     },
                 )?;
-                let mailer = sc_email::SmtpMailer::new(&settings)?;
+                let mailer = sc_email::configured_mailer(&catalog, &settings).await?;
                 let recipients = sc_email::parse_recipients(&to)?;
                 // The application the admin chose to send them to, whose
                 // wording and sender the message has; none for the admin UI.

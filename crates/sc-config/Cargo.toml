@@ -37,6 +37,9 @@ base64.workspace = true
 # has to be found again by what it is *for*, and that is a list of arbitrary
 # length rather than a column value.
 sha2.workspace = true
+# When the email transport's OAuth access token lapses (`OAuthTokens`), so it
+# is renewed before a send rather than refused by the provider.
+chrono.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

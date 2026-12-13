@@ -170,6 +170,7 @@ mod tests {
             from: parse_mailbox("orders@example.com").unwrap(),
             certificate_name: None,
             accept_any_certificate: false,
+            auth: sc_config::SmtpAuth::Password,
         }
     }
 

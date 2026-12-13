@@ -25,6 +25,10 @@
 //! before the flow is kept: a module's own declared table, or an application
 //! table the code body's authority may write ([`TokenStore::writer`]).
 //!
+//! A third asker is the server itself: Settings → Email's *Authorize*
+//! ([`ConsentFlow::for_email`]), whose tokens go into the email settings
+//! ([`TokenDestination::EmailSettings`]) for the OAuth 2.0 mail transports.
+//!
 //! Flows live in this process's memory, as sign-in flows do, for ten minutes.
 
 use std::collections::HashMap;
@@ -60,6 +64,18 @@ pub enum Asker {
     Module(String),
     /// An application's own code body.
     Application,
+    /// An administrator authorizing the installation's mail transport.
+    EmailSettings,
+}
+
+/// Where a flow's tokens are written.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenDestination {
+    /// One row of one table.
+    Row(Box<TokenStore>),
+    /// The email settings' OAuth tokens (`sc_config::SMTP_OAUTH_TOKENS`), for
+    /// the client the flow was run for.
+    EmailSettings,
 }
 
 /// Where the granted tokens go: one row of one table.
@@ -101,8 +117,40 @@ pub struct ConsentFlow {
     pub params: Vec<(String, String)>,
     /// A path on the application's host.
     pub return_to: sc_http::RedirectTarget,
-    pub store: TokenStore,
+    pub store: TokenDestination,
     expires: Instant,
+}
+
+impl ConsentFlow {
+    /// The flow Settings → Email's *Authorize* runs for `user`, an
+    /// administrator: consent at the provider the email settings name, and
+    /// the tokens into those settings. The provider's addresses are held to
+    /// [`provider_url`]'s rule, as any other flow's are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_email(
+        user: String,
+        authorization_url: &str,
+        token_url: &str,
+        client_id: String,
+        client_secret: sc_error::Secret<String>,
+        scope: String,
+        return_to: sc_http::RedirectTarget,
+    ) -> Result<ConsentFlow> {
+        let url = |u: &str| provider_url(u).map_err(Error::invalid);
+        Ok(ConsentFlow {
+            asker: Asker::EmailSettings,
+            user,
+            authorization_url: url(authorization_url)?,
+            token_url: url(token_url)?,
+            client_id,
+            client_secret,
+            scope,
+            params: Vec::new(),
+            return_to,
+            store: TokenDestination::EmailSettings,
+            expires: Instant::now() + CONSENT_TTL,
+        })
+    }
 }
 
 /// The flows begun that no browser has taken up yet.
@@ -182,6 +230,7 @@ pub fn consent_flow(
             Asker::Application => "only code answering a signed-in user can ask for their \
                                    consent; a scheduled trigger has nobody to ask"
                 .into(),
+            Asker::EmailSettings => "only a signed-in administrator can authorize email".into(),
         })
     })?;
     let text = |key: &str| -> Result<String> {
@@ -234,7 +283,7 @@ pub fn consent_flow(
         scope,
         params,
         return_to,
-        store,
+        store: TokenDestination::Row(Box::new(store)),
         expires: Instant::now() + CONSENT_TTL,
     })
 }

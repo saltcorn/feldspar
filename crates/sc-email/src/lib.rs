@@ -5,13 +5,14 @@
 //! - [`Email`] is a message with no opinion about how it travels — addresses, a
 //!   subject and one or both bodies. It is what an action produces.
 //! - [`Mailer`] is the transport, one `async fn send`. Everything that sends
-//!   mail goes through it, so changing provider stays a configuration change and
-//!   the OAuth2 and Microsoft Graph transports §18.2 leaves for later are a new
-//!   implementation rather than a rewrite.
-//! - [`SmtpMailer`] is the one implementation that reaches a network, built from
-//!   the [`EmailSettings`](sc_config::EmailSettings) an admin saved, and
-//!   [`SettingsMailer`] is the one a server installs: it reads those settings
-//!   afresh for every message, so changing them takes effect on the next one.
+//!   mail goes through it, so changing provider stays a configuration change.
+//! - [`SmtpMailer`] and [`GraphMailer`] are the implementations that reach a
+//!   network, built from the [`EmailSettings`](sc_config::EmailSettings) an
+//!   admin saved — SMTP with a password or an OAuth 2.0 access token, or
+//!   Microsoft Graph's `sendMail`, as `smtp_auth_method` says
+//!   ([`configured_mailer`]) — and [`SettingsMailer`] is the one a server
+//!   installs: it reads those settings afresh for every message, so changing
+//!   them takes effect on the next one.
 //!
 //! Beside them is [`render_mjml`], which compiles an HTML body written as
 //! [MJML](https://mjml.io) — the markup an email designer writes — into the
@@ -30,7 +31,9 @@
 //! rejected. A template renders `to`, so the string this is handed is whatever a
 //! row held, and "which address was wrong" is the only useful answer.
 
+mod graph;
 mod mjml;
+pub mod oauth;
 mod relay;
 
 use std::sync::{Arc, Mutex};
@@ -43,13 +46,14 @@ use lettre::{
         header::ContentType as LettreContentType,
     },
     transport::smtp::{
-        authentication::Credentials,
+        authentication::{Credentials, Mechanism},
         client::{Tls, TlsParameters},
     },
 };
 use sc_catalog::Catalog;
 use sc_error::{Error, Result};
 
+pub use graph::{GRAPH_SEND_MAIL_URL, GraphMailer, graph_message};
 pub use mjml::render_mjml;
 pub use relay::{
     SUBMISSION_STARTTLS_PORT, SUBMISSION_TLS_PORT, check_relay, relay_mailer, resolve_public,
@@ -59,7 +63,7 @@ pub use relay::{
 // `sc-config`'s: the from-address is a setting, and a setting is parsed and
 // checked where it is declared.
 use sc_config::{CERTIFICATE_ACCEPT_ANY, SMTP_CERTIFICATE_CHECK, SMTP_CERTIFICATE_NAME};
-use sc_config::{EmailSettings, Mailbox, SmtpSecurity, parse_mailbox};
+use sc_config::{EmailSettings, Mailbox, SmtpAuth, SmtpSecurity, parse_mailbox};
 
 /// One message, independent of how it is sent.
 ///
@@ -291,10 +295,32 @@ impl SmtpMailer {
     /// it in combination with credentials. The certificate is checked as
     /// [`tls_for`] says.
     pub fn new(settings: &EmailSettings) -> Result<SmtpMailer> {
+        if !matches!(settings.auth, SmtpAuth::Password) {
+            return Err(Error::invalid(format!(
+                "`{}` is `{}`, so the transport needs an access token: use \
+                 `configured_mailer`",
+                sc_config::SMTP_AUTH_METHOD,
+                settings.auth.as_str()
+            )));
+        }
+        SmtpMailer::build(settings, None)
+    }
+
+    /// A transport for `settings` that signs in as its username with
+    /// `access_token` (`AUTH XOAUTH2`), for `smtp_auth_method = "oauth2"`.
+    pub fn with_access_token(settings: &EmailSettings, access_token: String) -> Result<SmtpMailer> {
+        SmtpMailer::build(settings, Some(access_token))
+    }
+
+    fn build(settings: &EmailSettings, access_token: Option<String>) -> Result<SmtpMailer> {
         let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.host)
             .port(settings.port)
             .tls(tls_for(settings)?);
-        if settings.authenticates() {
+        if let Some(token) = access_token {
+            builder = builder
+                .credentials(Credentials::new(settings.username.clone(), token))
+                .authentication(vec![Mechanism::Xoauth2]);
+        } else if settings.authenticates() {
             builder = builder.credentials(Credentials::new(
                 settings.username.clone(),
                 settings.password.expose().clone(),
@@ -340,6 +366,31 @@ impl Mailer for SmtpMailer {
             })?;
         Ok(())
     }
+}
+
+/// The transport `settings` describe, ready to send: SMTP with a password,
+/// SMTP with an OAuth 2.0 access token, or Microsoft Graph — the access token
+/// read from what the admin's consent stored, and renewed first when it is due
+/// ([`oauth::access_token`]).
+///
+/// What every sender of the installation's own mail builds its transport with,
+/// so a test message, a password sent by email and a trigger's message all go
+/// the same way.
+pub async fn configured_mailer(
+    catalog: &Catalog,
+    settings: &EmailSettings,
+) -> Result<Box<dyn Mailer>> {
+    Ok(match &settings.auth {
+        SmtpAuth::Password => Box::new(SmtpMailer::new(settings)?),
+        SmtpAuth::OAuth2(client) => {
+            let token = oauth::access_token(catalog, client).await?;
+            Box::new(SmtpMailer::with_access_token(settings, token)?)
+        }
+        SmtpAuth::MicrosoftGraph(client) => {
+            let token = oauth::access_token(catalog, client).await?;
+            Box::new(GraphMailer::new(token, settings.from.clone()))
+        }
+    })
 }
 
 /// The TLS a connection to `settings` uses: none for `none`, and otherwise the
@@ -506,8 +557,8 @@ impl SettingsMailer {
     async fn settings(&self) -> Result<EmailSettings> {
         EmailSettings::load(&self.catalog).await?.ok_or_else(|| {
             Error::invalid(
-                "this installation has no mail transport: set an SMTP host in \
-                 Settings → Email and save",
+                "this installation has no mail transport: set an SMTP host (or choose \
+                 Microsoft 365) in Settings → Email and save",
             )
         })
     }
@@ -520,7 +571,11 @@ impl Mailer for SettingsMailer {
     }
 
     async fn send(&self, email: &Email) -> Result<()> {
-        SmtpMailer::new(&self.settings().await?)?.send(email).await
+        let settings = self.settings().await?;
+        configured_mailer(&self.catalog, &settings)
+            .await?
+            .send(email)
+            .await
     }
 }
 
