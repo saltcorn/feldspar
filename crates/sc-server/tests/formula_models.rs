@@ -162,6 +162,7 @@ fn radon(formula: &str, priors: Value) -> Value {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn a_formula_model_is_checked_previewed_and_saved_through_the_api() -> Result<()> {
     let (mut client, _db) = setup().await?;
 

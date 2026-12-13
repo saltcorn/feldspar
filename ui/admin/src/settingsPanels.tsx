@@ -13,6 +13,11 @@ import { ACCOUNT_EMAILS_HEADING, AccountEmails } from "./screens/AccountEmails";
 import { BUILD_HOSTS_HEADING, BuildHostsPanel } from "./screens/BuildHosts";
 import { CLAUDE_CODE_HEADING, ClaudeCodeStatusPanel } from "./screens/ClaudeCodeStatus";
 import { CODE_LIBRARY_HEADING, CodeLibraryPanel } from "./screens/CodeLibraries";
+import {
+  EMAIL_AUTHORIZATION_HEADING,
+  EmailAuthorization,
+  isOAuthEmailMethod,
+} from "./screens/EmailAuthorization";
 import { BRIEFS_HEADING, MARKETING_LINKS_HEADING, MarketingPanels } from "./screens/Marketing";
 import { MCP_TOKENS_HEADING, McpTokensPanel } from "./screens/McpTokens";
 import { OAUTH_PROVIDERS_HEADING, OAuthProvidersPanel } from "./screens/OAuthProviders";
@@ -33,8 +38,14 @@ export type SectionPanel = {
 
 /** The panels of each section, by the section's name, in the order shown. */
 export const SECTION_PANELS: Record<string, SectionPanel[]> = {
-  // The test message, and the account emails' wording.
+  // The consent an OAuth sending method sends with, the test message, and the
+  // account emails' wording.
   email: [
+    {
+      headings: [EMAIL_AUTHORIZATION_HEADING],
+      shown: ({ values, stored }) => isOAuthEmailMethod(emailMethod(values, stored)),
+      render: ({ values, stored }) => <EmailAuthorization method={emailMethod(values, stored)} />,
+    },
     { headings: [TEST_EMAIL_HEADING], render: () => <TestEmail /> },
     { headings: [ACCOUNT_EMAILS_HEADING], render: () => <AccountEmails /> },
   ],
@@ -67,6 +78,11 @@ export const SECTION_PANELS: Record<string, SectionPanel[]> = {
     { headings: [BUILD_HOSTS_HEADING], render: () => <BuildHostsPanel /> },
   ],
 };
+
+/** Settings → Email's sending method, as edited. */
+function emailMethod(values: Record<string, string>, stored: Record<string, string>): string {
+  return values.smtp_auth_method ?? stored.smtp_auth_method ?? "password";
+}
 
 /** The panels of `section` that show for `context`. */
 export function shownPanels(section: string, context: PanelContext): SectionPanel[] {

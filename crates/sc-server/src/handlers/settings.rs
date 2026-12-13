@@ -361,8 +361,8 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
             async move {
                 let settings = sc_config::EmailSettings::load(&catalog).await?.ok_or_else(|| {
                     Error::invalid(
-                        "no SMTP server is configured: set an SMTP host in Settings → Email and \
-                         save before sending a test message",
+                        "no mail transport is configured: set an SMTP host (or choose Microsoft \
+                         365) in Settings → Email and save before sending a test message",
                     )
                 })?;
 
@@ -383,7 +383,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 };
                 let recipients = sc_email::parse_recipients(&to)?;
 
-                let mailer = sc_email::SmtpMailer::new(&settings)?;
+                let mailer = sc_email::configured_mailer(&catalog, &settings).await?;
                 let mut email = sc_email::Email::new(settings.from.clone());
                 email.to = recipients;
                 email.subject = "Saltcorn test message".to_owned();
@@ -407,8 +407,77 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
         move |_ctx| {
             let catalog = catalog.clone();
             async move {
-                let configured = sc_config::EmailSettings::load(&catalog).await?.is_some();
-                Ok(HandlerResponse::ok(json!({ "configured": configured })))
+                // A stored setting that no longer reads is "not configured"
+                // here; saving the form names what is wrong with it.
+                let settings = sc_config::EmailSettings::load(&catalog).await.ok().flatten();
+                let method = settings
+                    .as_ref()
+                    .map_or(sc_config::AUTH_PASSWORD, |s| s.auth.as_str());
+                let tokens = match settings.as_ref().and_then(|s| s.auth.oauth_client()) {
+                    Some(client) => sc_config::oauth_tokens(&catalog)
+                        .await?
+                        .filter(|t| t.client_id == client.client_id),
+                    None => None,
+                };
+                Ok(HandlerResponse::ok(json!({
+                    "configured": settings.is_some(),
+                    "method": method,
+                    "authorized": tokens.is_some(),
+                    "authorized_at": tokens
+                        .and_then(|t| t.authorized_at)
+                        .map(|at| at.to_rfc3339()),
+                })))
+            }
+        }
+    });
+
+    // Settings → Email's *Authorize*: a consent flow at the provider the
+    // stored settings name, for the admin who pressed it. The flow is the
+    // server's own (`sc_auth::consent`): PKCE, the callback on the admin UI's
+    // host, a binding cookie, and only this admin's session may take it up.
+    // The tokens go into the email settings, never to the browser.
+    reg.handle(sc_api::handler_ids::AUTHORIZE_EMAIL, {
+        let catalog = catalog.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            async move {
+                let settings = sc_config::EmailSettings::load(&catalog).await?;
+                let client = settings
+                    .as_ref()
+                    .and_then(|s| s.auth.oauth_client())
+                    .ok_or_else(|| {
+                        Error::invalid(format!(
+                            "authorizing is for the OAuth sending methods: choose `{}` or `{}` \
+                             as the sending method in Settings → Email and save first",
+                            sc_config::AUTH_OAUTH2,
+                            sc_config::AUTH_MICROSOFT_GRAPH
+                        ))
+                    })?;
+                let user = ctx
+                    .user()
+                    .ok_or_else(|| Error::invalid("sign in to authorize sending email"))?;
+                let return_to = match ctx.body.get("return_to") {
+                    Some(Json::String(path)) => sc_http::RedirectTarget::parse(path)
+                        .ok_or_else(|| {
+                            Error::invalid(format!(
+                                "`return_to` is a path on this host, such as \"/\", not {path:?}"
+                            ))
+                        })?,
+                    _ => sc_http::RedirectTarget::root(),
+                };
+                let flow = sc_auth::consent::ConsentFlow::for_email(
+                    user.id().to_string(),
+                    &client.authorization_url,
+                    &client.token_url,
+                    client.client_id.clone(),
+                    client.client_secret.clone(),
+                    client.scopes.clone(),
+                    return_to,
+                )?;
+                let id = sc_auth::consent::flows().begin(flow);
+                Ok(HandlerResponse::ok(
+                    json!({ "url": format!("{}/{id}", sc_auth::consent::CONSENT_PREFIX) }),
+                ))
             }
         }
     });

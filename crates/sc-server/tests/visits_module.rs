@@ -32,6 +32,10 @@
 //!
 //! Needs `npm`, which installs the module, and skips without it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code: it drives its own servers and a Node helper; the replacements are for production paths"
+)]
 
 use std::collections::HashMap;
 use std::path::PathBuf;

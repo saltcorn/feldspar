@@ -90,6 +90,7 @@ async fn only(catalog: &Catalog, of: &Workspace, site: &str) -> Value {
     conditions
 }
 
+#[allow(clippy::too_many_lines)]
 async fn reports(backend: Backend, tag: &str) {
     let server: Server = setup(backend, tag, &[("shop", &["v"]), ("blog", &["v"])])
         .await

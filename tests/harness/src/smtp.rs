@@ -136,7 +136,8 @@ async fn converse(listener: TcpListener) -> SmtpMessage {
         let reply: &[u8] = if upper.starts_with("EHLO") {
             // The capability list is what makes a client offer AUTH at all — so
             // "did it authenticate" is a question this transcript can answer.
-            b"250-test.localhost\r\n250-AUTH PLAIN LOGIN\r\n250 SMTPUTF8\r\n"
+            // XOAUTH2 too, for the OAuth 2.0 transport.
+            b"250-test.localhost\r\n250-AUTH PLAIN LOGIN XOAUTH2\r\n250 SMTPUTF8\r\n"
         } else if upper.starts_with("DATA") {
             in_data = true;
             b"354 End data with <CR><LF>.<CR><LF>\r\n"

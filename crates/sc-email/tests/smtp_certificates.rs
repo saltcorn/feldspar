@@ -137,6 +137,7 @@ fn at_ip(port: u16) -> EmailSettings {
         from: parse_mailbox("Saltcorn <saltcorn@example.com>").unwrap(),
         certificate_name: None,
         accept_any_certificate: false,
+        auth: sc_config::SmtpAuth::Password,
     }
 }
 
