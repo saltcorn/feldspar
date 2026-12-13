@@ -209,6 +209,35 @@ impl FrameworkHost for ModuleFrameworks {
             .await?;
         operation_answer(&answer, operation, &module)
     }
+
+    async fn check_settings(&self, name: &str, context: Json) -> Result<Vec<String>> {
+        let module = self.require(name)?.to_owned();
+        let answer = self
+            .host
+            .check_framework_settings(&module, name, &context)
+            .await?;
+        settings_warnings(&answer, name, &module)
+    }
+}
+
+/// A `check_settings` answer: a list of sentences, blank ones dropped. Checked
+/// rather than trusted, as a generated file is ([`declared_file`]).
+fn settings_warnings(answer: &Json, framework: &str, module: &str) -> Result<Vec<String>> {
+    let not_a_list = || {
+        Error::config(format!(
+            "the settings check of framework `{framework}` of module {module} answered \
+             {answer}, which is not a list of sentences"
+        ))
+    };
+    let Json::Array(items) = answer else {
+        return Err(not_a_list());
+    };
+    items
+        .iter()
+        .map(|item| item.as_str().map(str::trim).ok_or_else(not_a_list))
+        .filter(|item| !matches!(item, Ok("")))
+        .map(|item| item.map(str::to_owned))
+        .collect()
 }
 
 /// An operation's answer, `{ files: [{ path, base64 }], settings, message }`,
@@ -325,6 +354,7 @@ fn declaration(manifest: &FrameworkManifest, module: &str) -> Result<(FrameworkD
         },
         checks: checks(&manifest.checks)?,
         scaffolds: manifest.scaffolds,
+        checks_settings: manifest.checks_settings,
     };
     Ok((decl, tab_problems))
 }
@@ -1137,6 +1167,18 @@ mod tests {
             json!({ "settings": [1] }),
         ] {
             assert!(operation_answer(&bad, "op", "m").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_settings_check_answers_sentences_and_anything_else_is_refused() {
+        assert_eq!(
+            settings_warnings(&json!(["Use https.", " "]), "vue", "m").unwrap(),
+            ["Use https."]
+        );
+        assert!(settings_warnings(&json!([]), "vue", "m").unwrap().is_empty());
+        for bad in [json!("Use https."), json!([1]), json!({})] {
+            assert!(settings_warnings(&bad, "vue", "m").is_err(), "{bad}");
         }
     }
 

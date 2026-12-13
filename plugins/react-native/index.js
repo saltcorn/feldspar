@@ -105,7 +105,8 @@ const config_fields = [
     label: "Mobile URL",
     sublabel:
       "Where the app on the phone gets its data. Usually the application's URL. " +
-      "While Saltcorn runs on this computer, choose Android emulator to try the app in the emulator. " +
+      "While Saltcorn runs on this computer, choose Android emulator to try the app in the emulator; " +
+      "this works with Saltcorn's default settings (no bind or base_domain in feldspar.toml). " +
       "After a change, build the app again.",
     type: "String",
     required: true,
@@ -1199,14 +1200,30 @@ function androidScripts() {
  * since the client appends paths that start with one. */
 function mobileUrl(ctx) {
   const settings = ctx.settings || {};
-  const own = ctx.app.url || "";
+  const appUrl = ctx.app.url || "";
   const url =
     settings.mobile_server === "android_emulator"
-      ? emulatorUrl(own)
+      ? emulatorUrl(appUrl)
       : settings.mobile_server === "url"
-        ? String(settings.mobile_url || "").trim() || own
-        : own;
+        ? String(settings.mobile_url || "").trim() || appUrl
+        : appUrl;
   return url.replace(/\/+$/, "");
+}
+
+/** Warnings shown above the application's settings (`check_settings`): a
+ * choice that saves but will not do what the admin expects. */
+function checkSettings(ctx) {
+  const settings = ctx.settings || {};
+  const appUrl = ctx.app?.url || "";
+  const warnings = [];
+  if (settings.mobile_server === "android_emulator" && emulatorUrl(appUrl) === appUrl) {
+    warnings.push(
+      "Android emulator only works while Saltcorn runs on your computer at localhost " +
+        "(e.g. http://todo.localhost:3032). This application's URL is not on localhost, " +
+        "so choose \"The application's URL\" instead.",
+    );
+  }
+  return warnings;
 }
 
 /** `url` as the Android emulator reaches it: a `localhost` host becomes
@@ -2276,6 +2293,7 @@ module.exports = {
       settings_tabs,
       scaffold,
       runtime,
+      check_settings: checkSettings,
     },
   }),
 };

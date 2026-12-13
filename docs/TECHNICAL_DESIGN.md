@@ -8223,9 +8223,17 @@ frameworks: {
     builder_prompt: "You maintain {{ app }} in {{ root }} …",
     scaffold: async (ctx) => [{ path, contents }, …],  // the project, written once
     runtime:  async (ctx) => [{ path, contents }, …],  // rewritten on every build
+    check_settings: (ctx) => ["…"],          // warnings about an app's settings
   },
 }
 ```
+
+**Settings warnings.** A setting can be valid and still not do what the admin expects: the React
+Native app's "Android emulator" choice does nothing on a server that is not on `localhost`.
+`check_settings(ctx)` gets `{ app: { name, subdomain, url }, settings }` and answers sentences;
+the settings form asks for them (`applicationSettingsWarnings`) after it loads and after each
+save, and shows them as warnings. They never block a save: settings save as they are edited, and
+a warning is advice. A check that throws shows as a warning too.
 
 The paths and the prompt are **`{{ }}` templates over the framework's own settings**, parsed by
 `sc-expr`'s one template parser — the same one an email subject, an ownership rule and a

@@ -95,6 +95,7 @@ mod none;
 mod react;
 mod scaffold;
 pub mod server_render;
+mod settings_check;
 mod settings_tabs;
 mod skill;
 mod store;
@@ -227,6 +228,7 @@ pub use streams::{
     ExposedStream, app_streams, app_streams_with, catalog_stream_registry, element_value_schema,
     install_stream_registry, is_live_path, live_socket_path, stream_exports, stream_registry,
 };
+pub use settings_check::framework_settings_warnings;
 pub use target_ops::{OperationOutcome, run_target_operation};
 pub use uploads::{
     DEFAULT_SLOT_MIN_ROLE, DEFAULT_SLOT_READ_ROLE, UPLOAD_SEGMENT, UPLOADS_TABLE, UploadRecord,

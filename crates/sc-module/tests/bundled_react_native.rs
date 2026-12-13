@@ -1097,6 +1097,25 @@ async fn the_android_emulator_reaches_a_localhost_application_through_nip_io() {
 }
 
 #[tokio::test]
+async fn the_emulator_choice_on_a_server_not_on_localhost_is_warned_about() {
+    let frameworks = frameworks("bundled-rn-check").await;
+    let warnings = |url: &str, server: &str| {
+        let context = json!({
+            "app": { "name": "Todo", "subdomain": "todo", "url": url },
+            "settings": { "mobile_server": server },
+        });
+        frameworks.check_settings(FRAMEWORK, context)
+    };
+    // The emulator reaches a localhost server; any other choice is the admin's.
+    assert!(warnings("http://todo.localhost:3032", "android_emulator").await.unwrap().is_empty());
+    assert!(warnings("https://todo.example.com", "app").await.unwrap().is_empty());
+    // A server elsewhere: the emulator choice does nothing there.
+    let warned = warnings("https://todo.example.com", "android_emulator").await.unwrap();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("The application's URL"), "{warned:?}");
+}
+
+#[tokio::test]
 async fn the_apk_settings_reach_native_json_on_every_build() {
     skip_without!(have_npm(), "npm is not on the PATH");
     let mut ctx = context(true, vec![tasks_table()]);

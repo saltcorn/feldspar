@@ -2910,6 +2910,7 @@ async function evalFrameworks(plugin, configuration) {
       builder_prompt: typeof impl.builder_prompt === "string" ? impl.builder_prompt : "",
       checks: Array.isArray(impl.checks) ? impl.checks.filter((c) => typeof c === "string") : [],
       scaffolds: typeof impl.scaffold === "function",
+      checks_settings: typeof impl.check_settings === "function",
       targets: impl.targets && typeof impl.targets === "object" ? impl.targets : {},
       settings_tabs: Array.isArray(impl.settings_tabs) ? impl.settings_tabs : null,
     });
@@ -3100,6 +3101,19 @@ async function callTargetOperation({ module: name, framework: frameworkName, tar
     );
   const answer = await op.run(context || {});
   return answer && typeof answer === "object" ? answer : {};
+}
+
+/** A framework's warnings about an application's settings: its
+ * `check_settings(ctx)`, answering a list of sentences (none: `[]`). Checked
+ * again on the Rust side. */
+async function checkFrameworkSettings({ module: name, framework: frameworkName, context }) {
+  const entry = loaded.get(name);
+  if (!entry) throw new Error(`the module ${name} is not loaded in this host`);
+  const impl = entry.frameworks && entry.frameworks[frameworkName];
+  if (!impl) throw new Error(`the module ${name} has no framework ${frameworkName}`);
+  if (typeof impl.check_settings !== "function") return [];
+  const answer = await impl.check_settings(context || {});
+  return answer === undefined || answer === null ? [] : answer;
 }
 
 /** The loaded model provider, or a sentence naming what is missing. */
@@ -6291,6 +6305,11 @@ async function handle(request) {
       const pending = loading.get(request.module);
       if (pending) await pending;
       return await callTargetOperation(request);
+    }
+    case "check_framework_settings": {
+      const pending = loading.get(request.module);
+      if (pending) await pending;
+      return await checkFrameworkSettings(request);
     }
     case "service_start": {
       const key = serviceKey(request.module, request.service);

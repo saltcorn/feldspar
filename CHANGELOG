@@ -15,12 +15,16 @@ Changes in reverse chronological order.
   listed. A server with a real domain answers on that domain only.
 - Removed: `extra_base_domains` in `feldspar.toml` and `serve --extra-base-domain`. A file that still
   has the key is refused at startup; delete the line.
+- If "Android emulator" is chosen on a server that is not on `localhost`, the settings form warns
+  that the app will be built against the application's own URL. Any framework module can warn
+  about its settings this way, with `check_settings(ctx)`; a warning never blocks a save.
 - Module settings show the labels of their choices (`[{ name, label }]` options) instead of the stored
   values.
 - Code: `mobile_server`, `emulatorUrl` and `mobileUrl` in `plugins/react-native/index.js`;
   `local_network_domain` in `crates/sc-server/src/apps.rs`, used by the router; option labels in
-  `crates/sc-module/src/spec.rs`. Tests in `apps.rs`, `spec.rs`, `app_calling_app.rs` and
-  `bundled_react_native.rs`.
+  `crates/sc-module/src/spec.rs`; settings warnings in `crates/sc-app/src/settings_check.rs`, the
+  `applicationSettingsWarnings` endpoint and `ApplicationForm.tsx`. Tests in `apps.rs`, `spec.rs`,
+  `frameworks.rs`, `app_calling_app.rs`, `build_updates_client.rs` and `bundled_react_native.rs`.
 
 ## React Native: build the apps on Expo EAS
 

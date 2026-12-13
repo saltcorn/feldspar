@@ -81,6 +81,8 @@ fn shell_framework() -> FrameworkDecl {
         builder_prompt: None,
         checks: Vec::new(),
         scaffolds: true,
+        // Warns about every application's store (`StubHost::check_settings`).
+        checks_settings: true,
         settings_tabs: None,
         // A target whose operation makes a key, as the Android one makes a
         // keystore — and one that misbehaves.
@@ -110,6 +112,7 @@ fn shell_framework() -> FrameworkDecl {
 fn installing_framework() -> FrameworkDecl {
     let mut decl = shell_framework();
     decl.name = "shell-installs".to_owned();
+    decl.checks_settings = false;
     decl.build.install = Some(InstallSpec {
         command: "sh".to_owned(),
         args: vec!["install.sh".to_owned()],
@@ -189,6 +192,14 @@ impl FrameworkHost for StubHost {
             answer.files[0].0 = "keys/stray.key".to_owned();
         }
         Ok(answer)
+    }
+
+    async fn check_settings(&self, _name: &str, context: Value) -> sc_error::Result<Vec<String>> {
+        Ok(vec![format!(
+            "{} keeps its project in store {}.",
+            context["app"]["subdomain"].as_str().unwrap_or(""),
+            context["settings"]["store"].as_str().unwrap_or("")
+        )])
     }
 }
 
@@ -574,5 +585,41 @@ async fn a_target_operation_writes_its_file_and_saves_its_settings() -> sc_error
     // An operation the target does not declare is not run at all.
     let (status, _) = client.send("POST", &url("nope"), Some(json!({}))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_settings_form_shows_what_the_framework_warns_about() -> sc_error::Result<()> {
+    let (mut client, catalog, _dir, _db) = serve("warnings").await?;
+    let warned = save_application(
+        &catalog,
+        &Application::new(
+            "Site",
+            "site",
+            FrameworkRef::new("shell").with("store", "apps"),
+        ),
+    )
+    .await?;
+    let (status, body) = client
+        .send("GET", &format!("/api/applications/{}/settings-warnings", warned.id), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "warnings": ["site keeps its project in store apps."] }));
+
+    // A framework that declares no check is not asked.
+    let quiet = save_application(
+        &catalog,
+        &Application::new(
+            "Other",
+            "other",
+            FrameworkRef::new("shell-installs").with("store", "apps"),
+        ),
+    )
+    .await?;
+    let (status, body) = client
+        .send("GET", &format!("/api/applications/{}/settings-warnings", quiet.id), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "warnings": [] }));
     Ok(())
 }

@@ -581,6 +581,14 @@ export function ApplicationForm({
   // a time (`Autosaver`). The `stored` row follows each save, so the tabs
   // follow a change of framework.
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
+  // What the framework warns about the saved settings (its `check_settings`):
+  // asked after loading and after each save. Never blocks a save.
+  const [settingsWarnings, setSettingsWarnings] = useState<string[]>([]);
+  const loadSettingsWarnings = (id: string) =>
+    api.applicationSettingsWarnings(id).then(
+      (answer) => setSettingsWarnings(answer.warnings),
+      () => setSettingsWarnings([]),
+    );
   const saverRef = useRef<Autosaver<CreateApplicationRequest> | null>(null);
   if (appId && !saverRef.current) {
     saverRef.current = new Autosaver<CreateApplicationRequest>(
@@ -589,11 +597,17 @@ export function ApplicationForm({
         // The listing's extras (Claude Code's availability) are not in the
         // answer, and have not changed.
         setStored((prev) => (prev ? { ...prev, ...saved } : prev));
+        void loadSettingsWarnings(appId);
       },
       setSaveState,
       (err) => errorMessage(err, "Could not save the application."),
     );
   }
+  const storedId = stored?.id;
+  useEffect(() => {
+    if (appId && storedId) void loadSettingsWarnings(appId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appId, storedId]);
   // How soon the change just made is saved: set by the event that made it.
   const delayRef = useRef(TYPING_DELAY_MS);
   const baselined = useRef(false);
@@ -1602,6 +1616,11 @@ export function ApplicationForm({
             {t("Not saved: {reason}", { reason: saveState.message })}
           </Alert>
         )}
+        {settingsWarnings.map((warning) => (
+          <Alert key={warning} variant="warning">
+            {warning}
+          </Alert>
+        ))}
 
         <Form
           onSubmit={submit}

@@ -77,6 +77,11 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
     );
 
     reg.handle(
+        sc_api::handler_ids::APPLICATION_SETTINGS_WARNINGS,
+        typed(state, application_settings_warnings),
+    );
+
+    reg.handle(
         sc_api::handler_ids::BUILD_APPLICATION,
         typed(state, build_application),
     );
@@ -1631,6 +1636,20 @@ pub(crate) async fn visits_dashboards(
     Ok(HandlerResponse::ok(
         crate::visits::links(&catalog, &apps, &app).await?,
     ))
+}
+
+/// The `applicationSettingsWarnings` endpoint.
+pub(crate) async fn application_settings_warnings(
+    state: HandlerState,
+    ctx: HandlerCtx<Admin>,
+    _body: Json,
+) -> Result<HandlerResponse> {
+    let id = parse_app_id(ctx.path_param("id")?)?;
+    let app = load_application(&state.catalog, id)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("no application with id {id}")))?;
+    let warnings = sc_app::framework_settings_warnings(&state.catalog, &app).await;
+    Ok(HandlerResponse::ok(json!({ "warnings": warnings })))
 }
 
 /// The `buildApplication` endpoint.

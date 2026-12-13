@@ -278,6 +278,9 @@ pub struct FrameworkDecl {
     /// scaffold phase — i.e. whether an application of this framework has a
     /// project Saltcorn writes, or one the admin brought.
     pub scaffolds: bool,
+    /// Whether the module answers [`FrameworkHost::check_settings`]: warnings
+    /// about an application's settings, shown above its settings form.
+    pub checks_settings: bool,
     /// The builds it offers beside the web bundle, in declaration order. Empty
     /// for a framework that only serves.
     pub targets: Vec<TargetTemplate>,
@@ -626,6 +629,14 @@ pub trait FrameworkHost: Send + Sync {
             "framework `{name}`'s target `{target}` has no operation `{operation}` this host runs"
         )))
     }
+
+    /// Framework `name`'s warnings about an application's settings, one
+    /// sentence each, for `context` (`{ app: { name, subdomain, url }, settings }`).
+    /// A host whose frameworks declare no check need not answer.
+    async fn check_settings(&self, name: &str, context: Json) -> Result<Vec<String>> {
+        let _ = (name, context);
+        Ok(Vec::new())
+    }
 }
 
 /// The installed set: the declarations, and the host that generates their files.
@@ -718,6 +729,17 @@ impl FrameworkSet {
         })?;
         host.call_target_operation(name, target, operation, context)
             .await
+    }
+
+    /// Framework `name`'s warnings about an application's settings; none when
+    /// it declares no check.
+    pub async fn check_settings(&self, name: &str, context: Json) -> Result<Vec<String>> {
+        match &self.host {
+            Some(host) if self.find(name).is_some_and(|f| f.checks_settings) => {
+                host.check_settings(name, context).await
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 }
 
@@ -912,6 +934,7 @@ pub(crate) mod tests {
             )),
             checks: vec!["typecheck".to_owned()],
             scaffolds: true,
+            checks_settings: false,
             settings_tabs: None,
             targets: vec![TargetTemplate {
                 name: "android".to_owned(),
