@@ -467,6 +467,14 @@ fn print_usage() {
     eprintln!(
         "    --https-port N           the port HTTPS is served on when TLS is on (default 443)"
     );
+    eprintln!(
+        "    --public-https-port N    the port browsers reach HTTPS on, when a port forward
+                             makes it differ from --https-port; public links carry it"
+    );
+    eprintln!(
+        "    --insecure-tls-host H    outbound HTTPS to H skips the certificate check (repeatable):
+                             a host, *.domain, an address or a network such as 10.0.0.0/8"
+    );
     eprintln!("    --base-domain DOMAIN     apps are served at <subdomain>.<domain>");
     eprintln!(
         "    --browser PATH           the headless Chromium view_app drives (default: chromium,
@@ -535,7 +543,7 @@ fn print_usage() {
     eprintln!();
     eprintln!(
         "  a feldspar.toml environment may also carry `base_domain`, `bind`,
-  `secure_cookies`, `https_port`, `browser`, `browser_sandbox`, `max_upload_bytes`, `cmdstan` and the `stan_*` keys, so `serve --environment NAME` needs none of those flags —
+  `secure_cookies`, `https_port`, `public_https_port`, `insecure_tls_hosts`, `browser`, `browser_sandbox`, `max_upload_bytes`, `cmdstan` and the `stan_*` keys, so `serve --environment NAME` needs none of those flags —
   and so a build from the command line writes the same application URL into the
   generated documentation that the server would."
     );

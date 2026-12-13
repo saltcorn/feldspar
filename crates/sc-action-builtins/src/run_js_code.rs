@@ -263,7 +263,7 @@ pub struct RunJsCode {
     /// like the [`Fetch`](crate::Fetch) action's and for the same reason: it
     /// carries the connection pool and the TLS configuration, and building
     /// those per firing would pay for a handshake every time a trigger runs.
-    client: reqwest::Client,
+    client: sc_net::Outbound,
 }
 
 impl RunJsCode {

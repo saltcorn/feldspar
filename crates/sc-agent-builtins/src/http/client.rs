@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, LOCATION, SET_COOKIE};
 use reqwest::{Method, StatusCode, Url};
-use sc_error::{Error, Result, format_causes};
+use sc_error::{Error, Result};
 use serde_json::Value as Json;
 
 use super::cookies::CookieJar;
@@ -33,9 +33,14 @@ const DEFAULT_ACCEPT: &str =
 
 /// The two clients a policy chooses between: one that resolves names to
 /// public addresses only, and one that does not filter.
+///
+/// The second is an [`sc_net::Outbound`]: a host the operator listed in
+/// `insecure_tls_hosts` is reached without verifying its certificate, each hop
+/// chosen on its own (issue #82). The public-only client always verifies:
+/// the hosts such a list exists for are internal ones, which it does not reach.
 pub struct HttpClient {
     public: sc_net::PublicClient,
-    open: reqwest::Client,
+    open: sc_net::Outbound,
 }
 
 impl HttpClient {
@@ -44,7 +49,10 @@ impl HttpClient {
     pub fn new() -> Result<HttpClient> {
         Ok(HttpClient {
             public: sc_net::PublicClient::new(builder(), REFUSAL, sc_net::Redirects::None)?,
-            open: builder().build().map_err(build_failed)?,
+            open: sc_net::Outbound::new(
+                |b| with_agent_settings(b).build().map_err(build_failed),
+                sc_net::Redirects::None,
+            )?,
         })
     }
 
@@ -93,7 +101,7 @@ impl HttpClient {
                 hop_headers.insert(COOKIE, value);
             }
             let request = match policy.private_network() {
-                true => self.open.request(method.clone(), url.clone()),
+                true => self.open.request(method.clone(), url.clone())?,
                 false => self.public.request(method.clone(), url.clone())?,
             };
             let mut builder = request.timeout(remaining).headers(hop_headers);
@@ -193,8 +201,13 @@ impl HttpClient {
 /// which would take the address check out of this process — and a user agent
 /// that says what it is.
 fn builder() -> reqwest::ClientBuilder {
-    sc_net::client_builder()
-        .redirect(reqwest::redirect::Policy::none())
+    with_agent_settings(sc_net::client_builder()).redirect(reqwest::redirect::Policy::none())
+}
+
+/// [`builder`]'s settings but the redirect rule, which [`sc_net::Outbound`]
+/// sets itself.
+fn with_agent_settings(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    builder
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
         .user_agent(concat!("feldspar-agent/", env!("CARGO_PKG_VERSION")))
@@ -212,7 +225,10 @@ fn send_failed(url: &Url, e: &reqwest::Error) -> Error {
     if e.is_timeout() {
         return timed_out(url);
     }
-    Error::invalid(format!("the request to {url} failed: {}", format_causes(e)))
+    Error::invalid(format!(
+        "the request to {url} failed: {}",
+        sc_net::transport_failure(url, e)
+    ))
 }
 
 /// One request, as the trait builds it from a tool call.

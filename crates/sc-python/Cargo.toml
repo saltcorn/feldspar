@@ -109,6 +109,9 @@ serde_json.workspace = true
 # isolate while the Python run waits — and phase 2.7's parity case runs the same
 # question as a JavaScript body, which needs the engine that runs one.
 sc-expr = { workspace = true, features = ["eval"] }
+# A self-signed HTTPS server on loopback, for `fetch(…, { rejectUnauthorized:
+# false })` against a real handshake (issue #82).
+sc-net = { workspace = true, features = ["test-tls-server"] }
 
 [lints]
 workspace = true

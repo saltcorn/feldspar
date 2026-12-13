@@ -78,12 +78,6 @@ const INVITE_SUBJECT: &str = "Your new account";
 const INVITE_TEXT: &str = "An account has been created for you ({{email}}).\n\n\
     To choose your password and sign in, open this link:\n\n{{link}}\n\n\
     The link works once, and expires in 7 days.\n";
-const RESET_SUBJECT: &str = "Reset your password";
-const RESET_TEXT: &str = "Somebody asked to reset the password for {{email}}.\n\n\
-    To choose a new password, open this link:\n\n{{link}}\n\n\
-    The link works once, and expires in an hour. If you did not ask for this, \
-    you can ignore this email: your password has not changed.\n";
-
 /// The keys an invitation body may carry. Anything else is refused by name —
 /// a misspelt `subjct` silently sending the default message is the failure a
 /// caller would never see.
@@ -200,12 +194,72 @@ impl Template {
     }
 }
 
+/// The application a provider serves, as its account emails name it: whose
+/// templates and sender they use (Settings → Email → Account emails).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AccountApp {
+    /// Its id, where the provider was told it.
+    pub(crate) id: Option<String>,
+    /// Its name, for `{{app_name}}`.
+    pub(crate) name: String,
+}
+
+/// An account email to `to` from the admin's templates: the application's,
+/// the instance's or the built-in one, in `language` where there is one.
+/// `from` (the call's) wins over the application's sender, which wins over
+/// `sender` (the transport's).
+#[allow(clippy::too_many_arguments)]
+async fn configured_message(
+    cat: &Catalog,
+    kind: sc_config::AccountEmailKind,
+    app: &AccountApp,
+    language: Option<&str>,
+    to: &str,
+    link: String,
+    valid_for: sc_config::Validity,
+    from: Option<Mailbox>,
+    sender: Mailbox,
+) -> Result<Email> {
+    let recipient = parse_mailbox(to).map_err(|e| {
+        Error::invalid(format!("the account's address `{to}` is not usable: {e}"))
+    })?;
+    let mut made = sc_config::account_email(
+        cat,
+        kind,
+        app.id.as_deref(),
+        language,
+        &sc_config::Placeholders {
+            email: to.to_owned(),
+            app_name: app.name.clone(),
+            link,
+            valid_for: Some(valid_for),
+            password: None,
+        },
+    )
+    .await;
+    if from.is_some() {
+        made.sender = from;
+    }
+    let email = Email::account(made, sender, vec![recipient]);
+    email.check()?;
+    Ok(email)
+}
+
+/// What an invitation says: the call's own message, or — when it writes none
+/// — the admin's invitation template, sent from `from` where the call names
+/// one.
+enum InviteMessage {
+    Written(Template),
+    Configured { from: Option<Mailbox> },
+}
+
 /// `POST {mount}/invite`.
 pub(crate) async fn invite(
     req: &ApiRequest,
     cat: &Catalog,
     inviter: Option<&User>,
     mailer: Option<&Arc<dyn Mailer>>,
+    app: &AccountApp,
 ) -> Result<ApiResponse> {
     // The endpoint's `MinRole` already refused an anonymous caller.
     let inviter = inviter.ok_or_else(|| Error::auth("sign in to invite somebody"))?;
@@ -227,7 +281,21 @@ pub(crate) async fn invite(
 
     // Everything that can be wrong with the *message* is found before an
     // account exists, so a bad template never leaves one behind.
-    let origin = link_origin(req, optional_text(obj, "app")?.as_deref())?;
+    let target = optional_text(obj, "app")?;
+    let origin = link_origin(req, target.as_deref())?;
+    // An invitation into another application is in that application's words.
+    let app = match target.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(subdomain) => req
+            .links
+            .as_ref()
+            .and_then(|links| links.0.app_identity(subdomain))
+            .map(|(id, name)| AccountApp {
+                id: Some(id.to_string()),
+                name,
+            })
+            .unwrap_or_else(|| app.clone()),
+        None => app.clone(),
+    };
     let template = invite_template(obj)?;
     let mailer = mailer.ok_or_else(no_mailer)?;
     let sender = mailer.sender().await?;
@@ -251,7 +319,25 @@ pub(crate) async fn invite(
         }
     };
     let to = user_email(&user).unwrap_or_default().to_owned();
-    let sent = match template.render(sender, &to, &link(&origin, &token)) {
+    let link = link(&origin, &token);
+    let message = match template {
+        InviteMessage::Written(template) => template.render(sender, &to, &link),
+        InviteMessage::Configured { from } => {
+            configured_message(
+                cat,
+                sc_config::AccountEmailKind::Invitation,
+                &app,
+                sc_auth::user_language(&user),
+                &to,
+                link,
+                sc_config::Validity::Days(sc_auth::INVITE_TTL_DAYS),
+                from,
+                sender,
+            )
+            .await
+        }
+    };
+    let sent = match message {
         Ok(message) => mailer.send(&message).await,
         Err(e) => Err(e),
     };
@@ -293,6 +379,7 @@ pub(crate) async fn forgot_password(
     req: &ApiRequest,
     cat: &Catalog,
     mailer: Option<&Arc<dyn Mailer>>,
+    app: &AccountApp,
 ) -> Result<ApiResponse> {
     let obj = require_object(&req.body)?;
     let email = required_text(obj, "email")?;
@@ -317,20 +404,30 @@ pub(crate) async fn forgot_password(
         return ok();
     };
     let token = issue_password_token(cat, user.id(), PasswordTokenPurpose::Reset).await?;
-    let template = Template {
-        from: None,
-        subject: RESET_SUBJECT.to_owned(),
-        text: Some(RESET_TEXT.to_owned()),
-        html: None,
+    // The message is made here, where the catalog is, and only sent off the
+    // request. A transport that cannot say who it sends as, or a template that
+    // will not render, is logged like a send that fails.
+    let message = match mailer.sender().await {
+        Ok(sender) => {
+            configured_message(
+                cat,
+                sc_config::AccountEmailKind::PasswordReset,
+                app,
+                sc_auth::user_language(&user),
+                &to,
+                link(&origin, &token),
+                sc_config::Validity::Minutes(sc_auth::RESET_TTL_MINUTES),
+                None,
+                sender,
+            )
+            .await
+        }
+        Err(e) => Err(e),
     };
     let mailer = Arc::clone(mailer);
-    let link = link(&origin, &token);
     tokio::spawn(async move {
-        let sent = match mailer.sender().await {
-            Ok(sender) => match template.render(sender, &to, &link) {
-                Ok(message) => mailer.send(&message).await,
-                Err(e) => Err(e),
-            },
+        let sent = match message {
+            Ok(message) => mailer.send(&message).await,
             Err(e) => Err(e),
         };
         if let Err(e) = sent {
@@ -396,15 +493,22 @@ pub(crate) fn link_origin(req: &ApiRequest, app: Option<&str>) -> Result<PublicB
     }
 }
 
-/// The invitation's message, from the call where it says so and the default
-/// where it does not.
-fn invite_template(obj: &Map<String, Json>) -> Result<Template> {
+/// The invitation's message: the call's where it writes one (anything it
+/// leaves out is the default's), and the admin's invitation template where it
+/// writes none of `subject`, `body` and `html`.
+fn invite_template(obj: &Map<String, Json>) -> Result<InviteMessage> {
     let from = optional_text(obj, "from")?
         .map(|from| {
             parse_mailbox(&from)
                 .map_err(|e| Error::invalid(format!("`from`: `{from}` is not usable: {e}")))
         })
         .transpose()?;
+    let writes = ["subject", "body", "html"]
+        .iter()
+        .any(|key| obj.get(*key).is_some_and(|v| !v.is_null()));
+    if !writes {
+        return Ok(InviteMessage::Configured { from });
+    }
     let subject = optional_text(obj, "subject")?.unwrap_or_else(|| INVITE_SUBJECT.to_owned());
     let mut text = optional_text(obj, "body")?;
     let html = optional_text(obj, "html")?;
@@ -420,12 +524,12 @@ fn invite_template(obj: &Map<String, Json>) -> Result<Template> {
              where the link to choose a password goes"
         )));
     }
-    Ok(Template {
+    Ok(InviteMessage::Written(Template {
         from,
         subject,
         text,
         html,
-    })
+    }))
 }
 
 /// The admin-added columns an invitation sets on the new account, coerced to
@@ -497,9 +601,17 @@ mod tests {
 
     #[test]
     fn an_invitation_template_must_carry_the_link() {
-        let t = invite_template(&obj(json!({}))).expect("the default carries it");
+        // A call that writes nothing uses the admin's template.
+        assert!(matches!(
+            invite_template(&obj(json!({}))),
+            Ok(InviteMessage::Configured { from: None })
+        ));
+        // One that writes a subject alone gets the default body, which carries it.
+        let Ok(InviteMessage::Written(t)) = invite_template(&obj(json!({ "subject": "Hi" }))) else {
+            panic!("a written invitation");
+        };
         assert!(t.text.unwrap().contains(LINK_PLACEHOLDER));
-        assert_eq!(t.subject, INVITE_SUBJECT);
+        assert_eq!(t.subject, "Hi");
 
         let err = invite_template(&obj(json!({ "body": "Welcome!" })))
             .err()
@@ -516,12 +628,13 @@ mod tests {
 
     #[test]
     fn a_rendered_message_fills_both_placeholders_and_goes_only_to_the_account() {
-        let t = invite_template(&obj(json!({
+        let Ok(InviteMessage::Written(t)) = invite_template(&obj(json!({
             "subject": "Hello {{email}}",
             "body": "Open {{link}} now",
             "from": "Clinic <clinic@example.com>",
-        })))
-        .unwrap();
+        }))) else {
+            panic!("a written invitation");
+        };
         let sender = parse_mailbox("system@example.com").unwrap();
         let email = t
             .render(

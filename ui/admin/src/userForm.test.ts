@@ -18,6 +18,7 @@ import {
   adminUserFields,
   ADMIN_SIGN_IN_TARGET,
   credentialsText,
+  createUserBody,
   signInTargets,
   defaultUserRole,
   editUserForm,
@@ -231,5 +232,21 @@ describe("signInTargets", () => {
     const targets = signInTargets([], "https://admin.example.com", urlOf);
     expect(targets).toHaveLength(1);
     expect(targets[0].key).toBe(ADMIN_SIGN_IN_TARGET);
+  });
+});
+
+describe("createUserBody", () => {
+  const form = { ...newUserForm([]), email: " dee@example.com ", password: "typed" };
+
+  it("is the plain body when nobody is invited", () => {
+    expect(createUserBody(form, null)).toEqual(userBody(form));
+    expect(createUserBody(form, "")).not.toHaveProperty("invite_app");
+  });
+
+  it("names the application and drops any typed password for an invitation", () => {
+    const body = createUserBody(form, "app-1");
+    expect(body.invite_app).toBe("app-1");
+    expect(body.password).toBe("");
+    expect(body.email).toBe("dee@example.com");
   });
 });

@@ -51,7 +51,7 @@ pub struct Fetch {
     /// One client, built at registration: it carries the connection pool and the
     /// TLS configuration, and rebuilding those per request would pay for a new
     /// handshake on every firing.
-    client: reqwest::Client,
+    client: sc_net::Outbound,
     /// The client for a URL whose **host** a token fills in: public addresses
     /// only, checked as each name is resolved and on every redirect.
     ///
@@ -111,10 +111,19 @@ fn host_is_templated(source: &str) -> bool {
 /// `fetch` (`crate::code_fetch`). One builder for both, so a deployment's TLS
 /// settings and connection pooling are one thing to reason about rather than
 /// two that could drift.
-pub(crate) fn http_client() -> Result<reqwest::Client> {
-    sc_net::client_builder()
-        .build()
-        .map_err(|e| Error::config(format!("could not build the HTTP client: {e}")))
+///
+/// An [`sc_net::Outbound`]: a host the operator listed in `insecure_tls_hosts`
+/// is reached without verifying its certificate, and every other host as
+/// before (issue #82).
+pub(crate) fn http_client() -> Result<sc_net::Outbound> {
+    sc_net::Outbound::new(
+        |builder| {
+            builder
+                .build()
+                .map_err(|e| Error::config(format!("could not build the HTTP client: {e}")))
+        },
+        sc_net::Redirects::Follow(MAX_REDIRECTS),
+    )
 }
 
 #[async_trait::async_trait]
@@ -208,7 +217,7 @@ impl Action for Fetch {
             }
             self.public.request(method.clone(), url.clone())?
         } else {
-            self.client.request(method.clone(), url.clone())
+            self.client.request(method.clone(), url.clone())?
         };
         let mut request = request.timeout(timeout);
         let mut sent_body = Json::Null;
@@ -432,7 +441,7 @@ fn failed(trigger: &str, url: &reqwest::Url, e: reqwest::Error) -> Error {
     let what = if e.is_timeout() {
         "timed out".to_owned()
     } else {
-        e.to_string()
+        format!("failed: {}", sc_net::transport_failure(url, &e))
     };
     Error::invalid(format!("trigger `{trigger}`: request to {url} {what}"))
 }

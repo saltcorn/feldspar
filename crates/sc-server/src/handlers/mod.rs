@@ -97,6 +97,7 @@ use sc_backup::codec::*;
 use crate::apps::{AppMounts, build_and_mount};
 use crate::handler::{Admin, HandlerCtx, HandlerRegistry, HandlerResponse, typed};
 
+mod account_emails;
 mod agents;
 pub(crate) mod applications;
 mod auth;
@@ -211,6 +212,7 @@ pub fn admin_handlers_with(
     simulation::register(&mut reg, &state);
     streams::register(&mut reg, &state);
     settings::register(&mut reg, &state);
+    account_emails::register(&mut reg, &state);
     backup::register(&mut reg, &state);
     registry::register(&mut reg, &state);
     source_control::register(&mut reg, &state);

@@ -576,3 +576,219 @@ async fn a_link_stops_working_when_it_should() -> sc_error::Result<()> {
     assert_eq!(answer.status, StatusCode::SEE_OTHER, "{}", answer.text);
     Ok(())
 }
+
+/// Settings → Email → Account emails: the admin's wording, per locale and per
+/// application, is what the password emails say; "reset to default" brings the
+/// built-in text back; a template without its link is refused.
+#[tokio::test]
+async fn the_password_emails_use_the_admins_templates() -> sc_error::Result<()> {
+    let fx = setup().await?;
+    let notes = fx.ids["notes"].to_string();
+    let bea = sc_auth::create_user_with(
+        &fx.catalog,
+        sc_auth::NewUser {
+            email: "bea@example.com".to_owned(),
+            password: sc_error::Secret::new(PASSWORD.to_owned()),
+            role: MEMBER,
+            language: Some("de-CH".to_owned()),
+            extra: Default::default(),
+        },
+    )
+    .await?
+    .user;
+    let mut admin = Browser::admin(&fx).await;
+    let put = |path: &'static str, body: Value| (path, body.to_string());
+
+    // Every application's English invitation…
+    let (path, body) = put(
+        "/api/account-emails",
+        json!({ "kind": "invitation", "locale": "en",
+                "subject": "Welcome to {{app_name}}",
+                "text": "Hi {{email}}, open {{link}} within {{valid_for}}." }),
+    );
+    let saved = admin.send("PUT", path, "application/json", body).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    // …and the notes application's own German reset, with its own sender.
+    let (path, body) = put(
+        "/api/account-emails",
+        json!({ "app": notes, "kind": "password_reset", "locale": "de",
+                "subject": "Neues Passwort für {{ app_name }}",
+                "html": "<p><a href=\"{{link}}\">{{link}}</a> ({{valid_for}})</p>" }),
+    );
+    let saved = admin.send("PUT", path, "application/json", body).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    let (path, body) = put(
+        "/api/account-emails/sender",
+        json!({ "app": notes, "from": "Notes Support <help@example.com>" }),
+    );
+    let saved = admin.send("PUT", path, "application/json", body).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+
+    // A message nobody could act on is refused.
+    let (path, body) = put(
+        "/api/account-emails",
+        json!({ "kind": "password_reset", "locale": "en", "subject": "Hi", "text": "Hello" }),
+    );
+    let refused = admin.send("PUT", path, "application/json", body).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.text);
+    assert!(refused.text.contains("{{link}}"), "{}", refused.text);
+
+    // Ann has no language: the instance's English invitation.
+    assert_eq!(email(&fx, &fx.ann, "notes", "initial").await.status, StatusCode::OK);
+    let sent = fx.mailer.sent().last().cloned().unwrap();
+    assert_eq!(sent.subject, "Welcome to notes");
+    let text = sent.text.unwrap();
+    assert!(text.starts_with("Hi ann@example.com, open http://notes.example.com/"), "{text}");
+    assert!(text.ends_with("within 7 days."), "{text}");
+    assert_eq!(sent.from.address, "help@example.com", "the application's sender");
+
+    // Bea reads German: notes' own reset, in HTML, the value escaped…
+    assert_eq!(email(&fx, &bea, "notes", "forgot").await.status, StatusCode::OK);
+    let sent = fx.mailer.sent().last().cloned().unwrap();
+    assert_eq!(sent.subject, "Neues Passwort für notes");
+    assert!(sent.text.is_none());
+    assert!(sent.html.unwrap().contains("(60 Minuten)"));
+    // …another application has no German reset of its own: the built-in one.
+    assert_eq!(email(&fx, &bea, "other", "forgot").await.status, StatusCode::OK);
+    let sent = fx.mailer.sent().last().cloned().unwrap();
+    assert_eq!(sent.subject, "Setzen Sie Ihr Passwort für other zurück");
+    assert_eq!(sent.from.address, "noreply@example.com");
+
+    // What the editor starts from says whose text it is.
+    let effective = admin
+        .get(&format!(
+            "/api/account-emails/effective?kind=password_reset&locale=de&app={notes}"
+        ))
+        .await;
+    assert_eq!(effective.json()["source"], "app", "{}", effective.text);
+    assert_eq!(effective.json()["stored"], true);
+
+    // A preview fills the typed draft with the admin's own address.
+    let preview = admin
+        .post(
+            "/api/account-emails/preview",
+            json!({ "app": notes, "kind": "initial_password", "locale": "en",
+                    "subject": "{{app_name}} for {{email}}", "text": "pw {{password}}" }),
+        )
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.text);
+    assert_eq!(preview.json()["subject"], "notes for admin@example.com");
+    assert_eq!(preview.json()["from"], "Notes Support <help@example.com>");
+
+    // Reset to default: the built-in German text again.
+    let reset = admin
+        .post(
+            "/api/account-emails/reset",
+            json!({ "app": notes, "kind": "password_reset", "locale": "de" }),
+        )
+        .await;
+    assert_eq!(reset.json()["removed"], true, "{}", reset.text);
+    assert_eq!(email(&fx, &bea, "notes", "forgot").await.status, StatusCode::OK);
+    let sent = fx.mailer.sent().last().cloned().unwrap();
+    assert_eq!(sent.subject, "Setzen Sie Ihr Passwort für notes zurück");
+
+    let list = admin.get("/api/account-emails").await.json();
+    assert_eq!(list["templates"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["senders"][0]["from"], "Notes Support <help@example.com>");
+    Ok(())
+}
+
+/// Issue #80: "Add user" with `invite_app` creates the account without a
+/// password and mails a set-initial-password link to that application, which
+/// signs the new user in with the password they choose.
+#[tokio::test]
+async fn add_user_can_invite_instead_of_setting_a_password() -> sc_error::Result<()> {
+    let fx = setup().await?;
+    let mut admin = Browser::admin(&fx).await;
+    let answer = admin
+        .post(
+            "/api/users",
+            json!({
+                "email": "bea@example.com",
+                "role": i64::from(MEMBER),
+                "invite_app": fx.ids["notes"].to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.text);
+    let body = answer.json();
+    assert_eq!(body["generated_password"], Value::Null);
+    assert_eq!(body["invitation"]["sent_to"], "bea@example.com");
+    assert_eq!(body["invitation"]["error"], Value::Null);
+    let id = Uuid::parse_str(body["user"]["id"].as_str().unwrap()).unwrap();
+    assert!(!sc_auth::user_has_password(&fx.catalog, id).await?);
+    let sent = fx.mailer.sent();
+    assert_eq!(sent.last().unwrap().subject, "Set your password for notes");
+    assert_eq!(sent.last().unwrap().to[0].address, "bea@example.com");
+
+    let token = mailed_token(&fx);
+    let mut bea = Browser::new(&fx, NOTES).await;
+    let done = bea
+        .form(
+            "/_feldspar/set-password",
+            format!("token={token}&password=bea-pass&repeat=bea-pass"),
+        )
+        .await;
+    assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.text);
+    assert_eq!(bea.whoami().await.as_deref(), Some("bea@example.com"));
+    assert!(
+        authenticate(&fx.catalog, "bea@example.com", "bea-pass")
+            .await?
+            .is_some()
+    );
+    Ok(())
+}
+
+/// What refuses an invitation refuses it before the account exists: a
+/// password given as well, and an application the new role may not use.
+#[tokio::test]
+async fn a_refused_invitation_creates_no_account() -> sc_error::Result<()> {
+    let fx = setup().await?;
+    let mut admin = Browser::admin(&fx).await;
+    for (app, password, says) in [
+        ("notes", "typed-one", "without one"),
+        ("staff", "", "may not use"),
+    ] {
+        let answer = admin
+            .post(
+                "/api/users",
+                json!({
+                    "email": "cy@example.com",
+                    "password": password,
+                    "role": i64::from(MEMBER),
+                    "invite_app": fx.ids[app].to_string(),
+                }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.text);
+        assert!(answer.text.contains(says), "{}", answer.text);
+    }
+    let unknown = admin
+        .post(
+            "/api/users",
+            json!({
+                "email": "cy@example.com",
+                "role": i64::from(MEMBER),
+                "invite_app": Uuid::new_v4().to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.text);
+    assert!(
+        sc_auth::load_user_by_email(&fx.catalog, "cy@example.com")
+            .await?
+            .is_none()
+    );
+    assert!(fx.mailer.sent().is_empty());
+    // Without `invite_app`, "Add user" is what it was: a generated password.
+    let plain = admin
+        .post(
+            "/api/users",
+            json!({ "email": "cy@example.com", "role": i64::from(MEMBER) }),
+        )
+        .await;
+    assert_eq!(plain.status, StatusCode::CREATED, "{}", plain.text);
+    assert!(plain.json()["generated_password"].is_string());
+    assert!(plain.json().get("invitation").is_none());
+    Ok(())
+}

@@ -435,6 +435,9 @@ pub struct RestProvider {
     /// The application this provider serves — whose code libraries a code
     /// query imports (TODO F3.2), and whose devices offline sync registers.
     application: Option<uuid::Uuid>,
+    /// The application's name, for its account emails' `{{app_name}}`
+    /// ([`with_application_name`](RestProvider::with_application_name)).
+    application_name: Option<String>,
     /// The application's tables by name: the ones offline sync may deliver,
     /// checked for `sync` again on each pull.
     tables: Vec<String>,
@@ -780,6 +783,7 @@ impl RestProvider {
             row_cap: DEFAULT_ROW_CAP,
             file_urls: None,
             application: None,
+            application_name: None,
             tables: tables.iter().map(|t| t.name.clone()).collect(),
         }
     }
@@ -789,6 +793,20 @@ impl RestProvider {
     pub fn with_application(mut self, application: uuid::Uuid) -> RestProvider {
         self.application = Some(application);
         self
+    }
+
+    /// Say what the application is called, so its account emails can say so.
+    pub fn with_application_name(mut self, name: impl Into<String>) -> RestProvider {
+        self.application_name = Some(name.into());
+        self
+    }
+
+    /// The application, as its account emails name it.
+    fn account_app(&self) -> password::AccountApp {
+        password::AccountApp {
+            id: self.application.map(|id| id.to_string()),
+            name: self.application_name.clone().unwrap_or_default(),
+        }
     }
 
     /// Say where the application serves store files, so a code query's
@@ -2366,10 +2384,11 @@ impl RestProvider {
                 self.start_guest_session(&req, cat, user).await
             }
             HandlerRef::Named(_) if endpoint.name == INVITE && self.invite_min_role.is_some() => {
-                password::invite(&req, cat, user, self.mailer.as_ref()).await
+                password::invite(&req, cat, user, self.mailer.as_ref(), &self.account_app()).await
             }
             HandlerRef::Named(_) if endpoint.name == FORGOT_PASSWORD => {
-                password::forgot_password(&req, cat, self.mailer.as_ref()).await
+                password::forgot_password(&req, cat, self.mailer.as_ref(), &self.account_app())
+                    .await
             }
             HandlerRef::Named(_) if endpoint.name == SET_PASSWORD => {
                 password::set_password(&req, cat).await

@@ -726,3 +726,53 @@ async fn the_users_table_shows_no_hash_and_hands_out_no_power() -> sc_error::Res
     );
     Ok(())
 }
+
+/// An application's own password mails — a reset its users ask for, and an
+/// invitation whose call writes no message — use the admin's account email
+/// templates (Settings → Email), named for the application the link opens.
+#[tokio::test]
+async fn an_applications_mails_use_the_admins_templates() -> sc_error::Result<()> {
+    let fx = setup().await?;
+    sc_config::bootstrap(&fx.catalog).await?;
+    let template = |subject: &str, text: &str| sc_config::MessageTemplate {
+        subject: subject.to_owned(),
+        text: Some(text.to_owned()),
+        html: None,
+    };
+    sc_config::save_account_email(
+        &fx.catalog,
+        None,
+        sc_config::AccountEmailKind::PasswordReset,
+        "en",
+        template("{{app_name}}: new password", "{{link}} ({{valid_for}})"),
+    )
+    .await?;
+    sc_config::save_account_email(
+        &fx.catalog,
+        None,
+        sc_config::AccountEmailKind::Invitation,
+        "en",
+        template("Join {{app_name}}", "{{email}}: {{link}}"),
+    )
+    .await?;
+
+    create_user(&fx.catalog, "pat@example.com", "old-pw", ROLE_PATIENT).await?;
+    let mut patient = Client::new(&fx.router, PATIENTS).await;
+    let ask = Some(json!({ "email": "pat@example.com" }));
+    let (status, _) = patient.send("POST", "/api/forgot-password", ask).await;
+    assert_eq!(status, StatusCode::OK);
+    let sent = sent_after(&fx.mailer, 1).await;
+    assert_eq!(sent[0].subject, "Patients: new password");
+    assert!(sent[0].text.as_deref().unwrap().ends_with("(60 minutes)"));
+    token_in(&sent[0], "http://patients.example.com");
+
+    let mut ther = Client::new(&fx.router, THERAPISTS).await;
+    assert_eq!(ther.login("ther@example.com", "ther-pw").await, StatusCode::OK);
+    let invitation = json!({ "email": "new@example.com", "role": ROLE_PATIENT, "app": "patients" });
+    let (status, body) = ther.send("POST", "/api/invite", Some(invitation)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sent = sent_after(&fx.mailer, 2).await;
+    assert_eq!(sent[1].subject, "Join Patients", "the application the link opens");
+    assert!(sent[1].text.as_deref().unwrap().starts_with("new@example.com: http://patients"));
+    Ok(())
+}

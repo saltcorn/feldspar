@@ -2832,6 +2832,56 @@ async fn the_options_a_browser_needs_are_ignored_and_a_typo_is_not() {
 }
 
 #[tokio::test]
+async fn reject_unauthorized_is_a_boolean_and_reaches_the_host_only_when_false() {
+    // Node's option (issue #82 follow-up): `false` asks the host to skip
+    // certificate verification; `true` or nothing leaves the request as it
+    // always was, so the host sees no new field.
+    let net = FakeNet::ok(json!({}));
+    let rt = CodeRuntime::new();
+    rt.run(with_net(
+        r#"await fetch("https://x.test/a", { rejectUnauthorized: false });
+               await fetch("https://x.test/b", { rejectUnauthorized: true });
+               await fetch("https://x.test/c");
+               return null;"#,
+        &*net,
+    ))
+    .await
+    .unwrap();
+    let sent = net.sent();
+    assert_eq!(sent[0]["reject_unauthorized"], json!(false), "{}", sent[0]);
+    assert!(sent[1].get("reject_unauthorized").is_none(), "{}", sent[1]);
+    assert!(sent[2].get("reject_unauthorized").is_none(), "{}", sent[2]);
+
+    // Anything but a boolean is refused by name, not coerced: `0`, `"false"`
+    // and `null` would each mean the opposite of what someone expected.
+    for bad in ["0", "\"false\"", "null", "1", "{}"] {
+        let code = format!(r#"await fetch("https://x.test/", {{ rejectUnauthorized: {bad} }});"#);
+        let err = rt
+            .run(with_net(&code, &*net))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`rejectUnauthorized` is true or false"),
+            "{code}\n{err}"
+        );
+    }
+    // And a typo's error lists it among the options.
+    let err = rt
+        .run(with_net(
+            r#"await fetch("https://x.test/", { rejectunauthorized: false });"#,
+            &*net,
+        ))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("the options are:") && err.contains("rejectUnauthorized"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn a_response_body_is_read_once_and_cloned_to_read_twice() {
     let net = FakeNet::ok(json!({ "n": 1 }));
     let rt = CodeRuntime::new();

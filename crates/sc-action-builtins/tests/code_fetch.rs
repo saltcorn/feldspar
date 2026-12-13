@@ -403,3 +403,73 @@ async fn a_scheme_that_is_not_http_is_refused_by_name() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn reject_unauthorized_false_reaches_a_host_with_a_certificate_that_fails() -> Result<()> {
+    // Issue #82's follow-up: the firewall with an expired certificate, called
+    // the way Saltcorn 1 code called it. Not on any `insecure_tls_hosts` list.
+    let db = TestDb::new().await?;
+    let catalog = Arc::new(setup(&db).await?);
+    db.on_teardown(catalog.teardown_hook());
+    let port =
+        sc_net::test_tls::self_signed_server(sc_net::test_tls::UNAUTHORIZED.to_owned()).await;
+    let url = format!("https://127.0.0.1:{port}/prod/check_mk/api/1.0/version");
+
+    // `false`: the endpoint's own 401, as a value.
+    let result = run(
+        &catalog,
+        &fired(json!({ "url": url })),
+        r#"const res = await fetch(payload.url, {
+             headers: { accept: "application/json", authorization: "Bearer u s" },
+             rejectUnauthorized: false,
+           });
+           return [res.status, res.ok];"#,
+    )
+    .await?;
+    assert_eq!(result, json!([401, false]));
+
+    // `true`, or nothing: verified as ever, and the error says how to change it.
+    for options in ["{ rejectUnauthorized: true }", "{}"] {
+        let code = format!(
+            r#"try {{
+                 await fetch(payload.url, {options});
+                 return "reached";
+               }} catch (e) {{
+                 return e.message;
+               }}"#
+        );
+        let said = run(&catalog, &fired(json!({ "url": url })), &code).await?;
+        let said = said.as_str().unwrap_or_default();
+        assert!(said.contains("was not accepted"), "{options}: {said}");
+        assert!(
+            said.contains("rejectUnauthorized: false"),
+            "{options}: {said}"
+        );
+        assert!(said.contains("insecure_tls_hosts"), "{options}: {said}");
+    }
+
+    // A value that is not a boolean is a TypeError naming the option.
+    let said = run(
+        &catalog,
+        &fired(json!({ "url": url })),
+        r#"const out = [];
+           for (const bad of ["false", 0, null]) {
+             try {
+               await fetch(payload.url, { rejectUnauthorized: bad });
+               out.push("sent");
+             } catch (e) {
+               out.push(e.name + ": " + e.message);
+             }
+           }
+           return out;"#,
+    )
+    .await?;
+    for line in said.as_array().unwrap() {
+        let line = line.as_str().unwrap();
+        assert!(
+            line.starts_with("TypeError") && line.contains("`rejectUnauthorized`"),
+            "{said}"
+        );
+    }
+    Ok(())
+}

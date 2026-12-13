@@ -85,6 +85,9 @@ sc-email.workspace = true
 # action is pinned against a real socket rather than a mocked client, so the
 # request it builds and the response it parses are the real bytes.
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
+# A self-signed HTTPS server on loopback, for `fetch(…, { rejectUnauthorized:
+# false })` against a real handshake (issue #82).
+sc-net = { workspace = true, features = ["test-tls-server"] }
 
 [lints]
 workspace = true

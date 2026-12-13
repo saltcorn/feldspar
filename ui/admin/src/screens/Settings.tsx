@@ -90,6 +90,7 @@ import { Checklists } from "./Checklists";
 import { PythonStatusPanel } from "./PythonStatus";
 import { SystemTab } from "./SystemTab";
 import { TestEmail } from "./TestEmail";
+import { AccountEmails } from "./AccountEmails";
 import { T, useT } from "../i18n";
 
 /** One section as the API describes it. */
@@ -688,7 +689,14 @@ function SectionExtra({
   stored: Record<string, string>;
   values: Record<string, string>;
 }) {
-  if (name === "email") return <TestEmail />;
+  // Settings → Email: the test message, and the account emails' wording.
+  if (name === "email")
+    return (
+      <>
+        <TestEmail />
+        <AccountEmails />
+      </>
+    );
   // Settings → Localisation → Translations (shared) (TODO F6).
   if (name === "localisation") return <SharedTranslationsPanel />;
   // Settings → Authentication → External identity providers: a list of

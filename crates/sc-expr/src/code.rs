@@ -1673,6 +1673,11 @@ Object.defineProperty(globalThis, "__scMakeOauth", {
 ///   rather than ignored, so a body that thinks it can cancel is told it cannot.
 /// - **`timeout_ms`** is an option of our own, since the browser's answer to
 ///   that question is the `AbortSignal` we do not have.
+/// - **`rejectUnauthorized: false`** is Node's option, not the browser's: it
+///   skips TLS certificate verification for this one request and every
+///   redirect it follows (an internal host with an expired or self-signed
+///   certificate, issue #82). Only `true`, `false` or absent; any other value
+///   is a `TypeError`.
 /// - **An object body** is JSON: `body: { id: 1 }` sends
 ///   `application/json`, because the alternative — `[object Object]` on the
 ///   wire, which is what the web does — is a bug every time it happens.
@@ -2101,7 +2106,9 @@ pub(crate) const FETCH_PRELUDE: &str = r#"
     "mode", "credentials", "cache", "referrer", "referrerPolicy", "integrity",
     "keepalive", "window", "priority", "duplex",
   ];
-  const KNOWN = ["method", "headers", "body", "redirect", "signal", "timeout_ms"].concat(IGNORED);
+  const KNOWN = [
+    "method", "headers", "body", "redirect", "signal", "timeout_ms", "rejectUnauthorized",
+  ].concat(IGNORED);
   const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
   const plan = (input, init) => {
@@ -2176,7 +2183,18 @@ pub(crate) const FETCH_PRELUDE: &str = r#"
         throw new TypeError("fetch()'s `timeout_ms` must be a positive number of milliseconds");
       }
     }
-    return {
+    // Node's option, so code ported from Saltcorn 1's `https.Agent({
+    // rejectUnauthorized: false })` keeps working: `false` skips certificate
+    // verification for this request (and its redirects). A boolean or nothing;
+    // `0` or `"false"` is refused rather than read as one.
+    const reject = options.rejectUnauthorized;
+    if (reject !== undefined && reject !== true && reject !== false) {
+      throw new TypeError(
+        "fetch()'s `rejectUnauthorized` is true or false, not " +
+        (typeof reject === "string" ? JSON.stringify(reject) : String(reject))
+      );
+    }
+    const request = {
       url: url.trim(),
       method: method,
       headers: headers.__scPairs(),
@@ -2184,6 +2202,9 @@ pub(crate) const FETCH_PRELUDE: &str = r#"
       body_base64: base64,
       timeout_ms: timeout,
     };
+    // Only when it changes something, so every other request reads as it did.
+    if (reject === false) request.reject_unauthorized = false;
+    return request;
   };
 
   // One run's `fetch`, over one run's token — the same shape `__scMakeDb` has,

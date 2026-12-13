@@ -238,8 +238,10 @@ async fn serve_with_tls(
     // terminal's MCP traffic from this machine is still served); serving the
     // application there too is the deployment that is reachable both ways on
     // purpose.
+    // The redirect goes where browsers reach HTTPS, which behind a port
+    // forward is not the port bound here.
     let http_app = if config.tls.redirect_http() {
-        redirect_router(port, app.clone())
+        redirect_router(config.public_https_port.unwrap_or(port), app.clone())
     } else {
         app.clone()
     };

@@ -129,27 +129,74 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
 
     reg.handle(sc_api::handler_ids::CREATE_USER, {
         let catalog = catalog.clone();
+        let apps = state.apps.clone();
         move |ctx| {
             let catalog = catalog.clone();
+            let apps = apps.clone();
             async move {
                 let obj = require_object(&ctx.body)?;
                 let users = catalog.require(USERS_TABLE)?;
-                let created = create_user_with(
+                let new = NewUser {
+                    email: obj.non_empty_str_field("email")?.to_owned(),
+                    // Absent or blank asks for a generated password, which
+                    // comes back in this response and nowhere else.
+                    password: optional_str(obj, "password").into(),
+                    role: user_role_field(obj)?,
+                    language: user_language_field(obj)?,
+                    extra: user_extra_values(&users, obj)?,
+                };
+                let Some(app) = invite_app_field(obj)? else {
+                    let created = create_user_with(&catalog, new).await?;
+                    return Ok(HandlerResponse::ok(json!({
+                        "user": user_row_json(&created.user),
+                        "generated_password": created.generated_password,
+                    }))
+                    .with_status(201));
+                };
+                // An invitation (issue #80): no password, and a link to choose
+                // one on `app`. Everything that can refuse the mail is checked
+                // on the account as it will be stored, before it is.
+                if !new.password.is_empty() {
+                    return Err(Error::invalid(
+                        "a user invited to choose their own password is created without one;                          leave `password` blank or leave out `invite_app`",
+                    ));
+                }
+                let mut pending = User::new(uuid::Uuid::nil(), new.role)
+                    .with_field(COL_EMAIL, Value::Text(new.email.trim().to_owned()));
+                if let Some(language) = &new.language {
+                    pending = pending
+                        .with_field(sc_auth::COL_LANGUAGE, Value::Text(language.clone()));
+                }
+                for (name, value) in &new.extra {
+                    pending = pending.with_field(name.clone(), value.clone());
+                }
+                let mail = crate::account_links::PasswordMail::prepare(
                     &catalog,
-                    NewUser {
-                        email: obj.non_empty_str_field("email")?.to_owned(),
-                        // Absent or blank asks for a generated password, which
-                        // comes back in this response and nowhere else.
-                        password: optional_str(obj, "password").into(),
-                        role: user_role_field(obj)?,
-                        language: user_language_field(obj)?,
-                        extra: user_extra_values(&users, obj)?,
-                    },
+                    &apps,
+                    &pending,
+                    app,
+                    crate::account_links::PasswordEmail::Initial,
                 )
                 .await?;
+                let user = sc_auth::create_invited_user(&catalog, new).await?;
+                // The account exists now. A transport that fails at this point
+                // leaves it, without a password, for the row menu's "Send
+                // password email…" to invite again; the answer says so rather
+                // than claiming nothing happened.
+                let (sent_to, error) = match mail.send(&catalog, user.id()).await {
+                    Ok(to) => (Some(to), None),
+                    Err(e) => {
+                        sc_log::log_warn!(
+                            "could not send the invitation to new user {}: {e}",
+                            user.id()
+                        );
+                        (None, Some(e.to_string()))
+                    }
+                };
                 Ok(HandlerResponse::ok(json!({
-                    "user": user_row_json(&created.user),
-                    "generated_password": created.generated_password,
+                    "user": user_row_json(&user),
+                    "generated_password": Json::Null,
+                    "invitation": { "sent_to": sent_to, "error": error },
                 }))
                 .with_status(201))
             }
@@ -541,10 +588,41 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     },
                 )?;
                 let mailer = sc_email::SmtpMailer::new(&settings)?;
-                let mut email = sc_email::Email::new(settings.from.clone());
-                email.to = sc_email::parse_recipients(&to)?;
-                email.subject = "Your sign-in details".to_owned();
-                email.text = Some(credentials_email_text(&url, &to, &password));
+                let recipients = sc_email::parse_recipients(&to)?;
+                // The application the admin chose to send them to, whose
+                // wording and sender the message has; none for the admin UI.
+                let app = match obj.get("app").and_then(Json::as_str).map(str::trim) {
+                    None | Some("") => None,
+                    Some(id) => {
+                        let id = uuid::Uuid::parse_str(id)
+                            .map_err(|_| Error::invalid("`app` must be an application's id"))?;
+                        Some(
+                            sc_app::load_application(&catalog, sc_app::AppId(id))
+                                .await?
+                                .ok_or_else(|| Error::not_found("no such application"))?,
+                        )
+                    }
+                };
+                let app_name = match &app {
+                    Some(app) => app.name.clone(),
+                    None => admin_ui_name(&catalog).await?,
+                };
+                let app_id = app.as_ref().map(|app| app.id.0.to_string());
+                let made = sc_config::account_email(
+                    &catalog,
+                    sc_config::AccountEmailKind::InitialPassword,
+                    app_id.as_deref(),
+                    user.get(sc_auth::COL_LANGUAGE).and_then(sc_query::Value::as_text),
+                    &sc_config::Placeholders {
+                        email: to.clone(),
+                        app_name,
+                        link: url,
+                        valid_for: None,
+                        password: Some(password),
+                    },
+                )
+                .await;
+                let email = sc_email::Email::account(made, settings.from.clone(), recipients);
                 mailer.send(&email).await?;
                 Ok(HandlerResponse::ok(json!({ "sent_to": to })))
             }
@@ -851,11 +929,26 @@ fn credit_amount(value: Option<&Json>, key: &str) -> Result<Option<rust_decimal:
 /// the admin UI's dialog shows and copies (`credentialsText`), under one
 /// sentence saying what they are. Plain text only, so nothing in the password
 /// or the URL needs escaping.
-fn credentials_email_text(url: &str, email: &str, password: &str) -> String {
-    format!(
-        "A password has been set for your account. Sign in with these details:\n\n\
-         Site:     {url}\nEmail:    {email}\nPassword: {password}\n"
-    )
+/// What `{{app_name}}` is in a message about no application: the admin UI's
+/// own name (Settings → System), or the product's.
+pub(crate) async fn admin_ui_name(catalog: &Catalog) -> Result<String> {
+    Ok(sc_config::branding(catalog)
+        .await?
+        .name
+        .unwrap_or_else(|| "Saltcorn".to_owned()))
+}
+
+/// The application a new user is invited to choose a password on: `invite_app`,
+/// its id, or `None` when absent, null or blank.
+fn invite_app_field(obj: &serde_json::Map<String, Json>) -> Result<Option<uuid::Uuid>> {
+    match obj.get("invite_app") {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(raw)) if raw.trim().is_empty() => Ok(None),
+        Some(Json::String(raw)) => uuid::Uuid::parse_str(raw.trim())
+            .map(Some)
+            .map_err(|_| Error::invalid("`invite_app` must be an application's id")),
+        Some(_) => Err(Error::invalid("`invite_app` must be an application's id")),
+    }
 }
 
 /// The application an action on a user is about: `app`, its id.

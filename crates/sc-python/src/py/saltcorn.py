@@ -946,6 +946,8 @@ def fetch(
     data=None,
     timeout=None,
     timeout_ms=None,
+    verify=None,
+    rejectUnauthorized=None,
 ):
     """Call one endpoint, and answer a :class:`Response`.
 
@@ -958,6 +960,13 @@ def fetch(
     and is in **seconds**; ``timeout_ms=`` is this system's and is in
     milliseconds. Whichever is given is clamped to what is left of this code's
     own time limit, so a request may only ever be shorter than the run.
+
+    **Two spellings of certificate checking.** ``verify=False`` is ``requests``'
+    and ``rejectUnauthorized=False`` is Node's (and the JavaScript ``fetch()``'s);
+    either skips TLS certificate verification for this one request and every
+    redirect it follows: an internal host with an expired or self-signed
+    certificate. Each is ``True`` or ``False``; leaving both out verifies, except
+    for the hosts the server's operator listed in ``insecure_tls_hosts``.
     """
     if not isinstance(url, str) or url.strip() == "":
         raise TypeError("fetch() takes an absolute http(s) URL as its first argument")
@@ -969,18 +978,41 @@ def fetch(
         )
     head = Headers(headers)
     body, base64 = _fetch_body(name, head, json, data)
-    return Response(
-        _call_fetch(
-            {
-                "url": url.strip(),
-                "method": name,
-                "headers": head.pairs(),
-                "body": body,
-                "body_base64": base64,
-                "timeout_ms": _fetch_timeout(timeout, timeout_ms),
-            }
+    request = {
+        "url": url.strip(),
+        "method": name,
+        "headers": head.pairs(),
+        "body": body,
+        "body_base64": base64,
+        "timeout_ms": _fetch_timeout(timeout, timeout_ms),
+    }
+    # Only when it changes something, so every other request reads as it did.
+    if not _fetch_verify(verify, rejectUnauthorized):
+        request["reject_unauthorized"] = False
+    return Response(_call_fetch(request))
+
+
+def _fetch_verify(verify, reject_unauthorized):
+    """Whether to verify the certificate, from either spelling.
+
+    A ``bool`` or nothing: ``0`` or ``"false"`` is refused rather than read as
+    one, and two spellings that disagree are refused rather than one chosen.
+    """
+    for name, value in (("verify", verify), ("rejectUnauthorized", reject_unauthorized)):
+        if value is not None and not isinstance(value, bool):
+            raise TypeError(
+                f"fetch()'s `{name}=` is True or False, not {value!r}"
+            )
+    if verify is not None and reject_unauthorized is not None and verify != reject_unauthorized:
+        raise TypeError(
+            "fetch() was given `verify=` and `rejectUnauthorized=` with different "
+            "values; give one of them"
         )
-    )
+    if verify is not None:
+        return verify
+    if reject_unauthorized is not None:
+        return reject_unauthorized
+    return True
 
 
 def _fetch_body(method, headers, json, data):

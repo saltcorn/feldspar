@@ -9557,6 +9557,11 @@ Neither action is offered as an MCP tool.
   link opens a built-in, unbranded one, `/_feldspar/set-password`, on the application's host. It
   signs in through `apply_session`, so the second factor and the access settings apply. The links
   the REST API sends still open the application's own page.
+  *Add user* (`createUser`) can send the same `initial` email: with `invite_app` (an application's
+  id) the account is created without a password (`create_invited_user`), and the check of the
+  application, its admission of the new account, the address and the mail transport runs
+  (`PasswordMail::prepare`) before the row is inserted. A send that fails after that leaves the
+  account and reports `invitation.error`; the menu's action invites again.
 - *Create impersonation link* (`createImpersonationLink`): off unless `impersonation_links`
   (Settings → Authentication) is on. The link opens `/_feldspar/impersonate`, works once, for 5
   minutes, on one application, and is spent by a click on the confirmation page, not by opening
@@ -10062,7 +10067,10 @@ remains available.
 `off`/`letsencrypt`/`custom`, the pasted chain and key, the ACME contact and directory URL,
 extra domains, `redirect_http_to_https`); the HTTPS port is the host's, not a stored
 setting — `https_port` in the `feldspar.toml` environment or `serve --https-port`, default
-443 — so a backup does not carry it to another deployment. The same environment may also
+443 — so a backup does not carry it to another deployment. Where a port forward makes the port browsers
+reach differ from it, `public_https_port` (`serve --public-https-port`) names the public one:
+the public origin (`Catalog::public_origin`, which the admin's password and impersonation links
+are built on) and the HTTP→HTTPS redirect use it, and it implies HTTPS for URLs and cookies. The same environment may also
 **pin** `ssl_mode`, `acme_contact_email`, `acme_directory_url`, `redirect_http_to_https` and
 `ssl_extra_domains` (`sc_config::set_host_config`, held on the `Catalog` for the life of the
 process): a pinned key wins over its row, the settings screen shows it read-only (`host_keys`

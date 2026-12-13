@@ -48,6 +48,7 @@ use crate::handler_ids as ids;
 use crate::mcp::{Area, Grant};
 use crate::schema::{StructField, TypeSchema, ValueType};
 
+mod account_emails;
 mod agent_memory;
 mod agents;
 mod applications;
@@ -103,6 +104,7 @@ pub fn admin_endpoints() -> EndpointSet {
     agents::register(&mut set);
     files::register(&mut set);
     settings::register(&mut set);
+    account_emails::register(&mut set);
     applications::register(&mut set);
     marketing::register(&mut set);
     views::register(&mut set);

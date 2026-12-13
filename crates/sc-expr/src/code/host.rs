@@ -46,6 +46,13 @@ pub trait CodeHost: Send + Sync {
 ///   "text": "{\"ok\":true}" }
 /// ```
 ///
+/// `reject_unauthorized` is present only as `false`, when the body passed
+/// `rejectUnauthorized: false` (Python: `verify=False`): the request, and every
+/// redirect it follows, is sent without verifying the server's TLS certificate.
+/// Absent means `true`: verify, except for the hosts the operator listed in
+/// `insecure_tls_hosts`. An implementation refuses any value that is not a
+/// boolean rather than trusting the guest.
+///
 /// `timeout_ms` is filled in by the op from what the guest asked for and what is
 /// left of the run's wall clock, so an implementation may take it as given. An
 /// `Err` is a **transport** failure and is thrown into the guest as a

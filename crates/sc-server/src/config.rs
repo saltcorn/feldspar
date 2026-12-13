@@ -237,6 +237,24 @@ pub struct ServerConfig {
     /// proxy expect — and a stored one would travel with a backup into a
     /// deployment that does not listen there.
     pub https_port: u16,
+    /// The port browsers reach HTTPS on, when it is not the one this process
+    /// serves it on (`--public-https-port`, or `public_https_port` in
+    /// `feldspar.toml`): a server that terminates TLS on 8443 behind a
+    /// firewall forwarding 443 to it. When set, it is the port the public
+    /// URLs carry (password and invitation links, impersonation links, an
+    /// application's address) and the one the plain-HTTP port redirects to,
+    /// and it says the deployment is reached over HTTPS, so the public URLs
+    /// are `https://` and the session cookie is `Secure`. `None` leaves both
+    /// to [`https_port`](Self::https_port) and the bind address, as before.
+    pub public_https_port: Option<u16>,
+    /// Hosts outbound HTTPS reaches **without verifying their certificate**
+    /// (`--insecure-tls-host`, repeatable, or `insecure_tls_hosts` in
+    /// `feldspar.toml`): internal systems with a self-signed or expired
+    /// certificate that a code body's `fetch()`, the `fetch` action or an
+    /// agent's HTTP tool must reach (issue #82). Each entry is checked when it
+    /// is parsed; `serve` installs the list for the process
+    /// ([`sc_net::set_tls_exceptions`]). Empty: every certificate is verified.
+    pub insecure_tls_hosts: Vec<String>,
     /// The headless Chromium `view_app` drives (`--browser`, TODO §7b). `None`
     /// searches `PATH`; see [`detect_browser`](crate::browser::detect_browser).
     pub browser: Option<PathBuf>,
@@ -338,6 +356,8 @@ impl Default for ServerConfig {
             streams: sc_stream::StreamConfig::default(),
             tls: TlsSettings::Off,
             https_port: DEFAULT_HTTPS_PORT,
+            public_https_port: None,
+            insecure_tls_hosts: Vec::new(),
             browser: None,
             browser_sandbox: true,
             browser_contexts: DEFAULT_BROWSER_CONTEXTS,
@@ -354,10 +374,25 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// The port browsers reach this deployment on, which the public URLs carry:
+    /// [`public_https_port`](Self::public_https_port) when given, else the HTTPS
+    /// port when `https` (TLS here or at a proxy, `ssl_mode` not `off`), else the
+    /// bound one.
+    pub fn public_port(&self, https: bool) -> u16 {
+        match self.public_https_port {
+            Some(port) => port,
+            None if https => self.https_port,
+            None => self.addr.port(),
+        }
+    }
+}
+
+impl ServerConfig {
     /// Parse configuration from CLI arguments (everything after the subcommand).
     ///
     /// Recognised flags: `--bind <addr>`, `--static-dir <path>`,
     /// `--session-ttl-hours <n>`, `--secure-cookies`, `--https-port <n>`,
+    /// `--public-https-port <n>`, `--insecure-tls-host <host>` (repeatable),
     /// `--base-domain <domain>`, `--code-workers <n>`,
     /// `--code-max-inflight <n>`, `--module-workers <n>`,
     /// `--modules-dir <path>`, `--python <auto|off>`,
@@ -537,6 +572,29 @@ impl ServerConfig {
                             )));
                         }
                     };
+                }
+                "--public-https-port" => {
+                    let raw = next_value(&mut it, "--public-https-port")?;
+                    cfg.public_https_port = match raw.parse::<u16>() {
+                        Ok(port) if port > 0 => Some(port),
+                        _ => {
+                            return Err(Error::config(format!(
+                                "invalid --public-https-port `{raw}`: should be a TCP port \
+                                 (1–65535)"
+                            )));
+                        }
+                    };
+                }
+                "--insecure-tls-host" => {
+                    let raw = next_value(&mut it, "--insecure-tls-host")?;
+                    // Checked now, so a typo stops the server at start rather
+                    // than leaving a host verified that was meant not to be.
+                    let entry = sc_net::TlsExceptions::parse(&[raw.as_str()])?;
+                    for written in entry.entries() {
+                        if !cfg.insecure_tls_hosts.contains(written) {
+                            cfg.insecure_tls_hosts.push(written.clone());
+                        }
+                    }
                 }
                 "--browser" => {
                     cfg.browser = Some(PathBuf::from(next_value(&mut it, "--browser")?));
@@ -977,6 +1035,63 @@ mod tests {
         }
         assert!(ServerConfig::from_args(["--stan-summary-max-elements", "-1"]).is_err());
         assert!(ServerConfig::from_args(["--cmdstan"]).is_err());
+    }
+
+    #[test]
+    fn insecure_tls_hosts_are_collected_and_checked_as_parsed() {
+        let cfg = ServerConfig::from_args(["--bind", "127.0.0.1:3032"]).expect("parse");
+        assert!(cfg.insecure_tls_hosts.is_empty());
+        let cfg = ServerConfig::from_args([
+            "--insecure-tls-host",
+            "*.camdata.de",
+            "--insecure-tls-host",
+            "10.0.0.0/8",
+            "--insecure-tls-host",
+            "*.camdata.de",
+        ])
+        .expect("parse");
+        assert_eq!(cfg.insecure_tls_hosts, ["*.camdata.de", "10.0.0.0/8"]);
+        for bad in ["*", "https://fw.example.com", "fw.example.com:8081"] {
+            let err = ServerConfig::from_args(["--insecure-tls-host", bad])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("insecure_tls_hosts"), "{bad}: {err}");
+        }
+        assert!(ServerConfig::from_args(["--insecure-tls-host"]).is_err());
+    }
+
+    #[test]
+    fn the_public_https_port_is_what_public_urls_carry() {
+        let cfg = ServerConfig::from_args(["--bind", "0.0.0.0:8080", "--https-port", "8443"])
+            .expect("parse");
+        assert_eq!(cfg.public_https_port, None);
+        assert_eq!(
+            cfg.public_port(true),
+            8443,
+            "TLS on: the HTTPS port, as before"
+        );
+        assert_eq!(
+            cfg.public_port(false),
+            8080,
+            "TLS off: the bound port, as before"
+        );
+        let cfg = ServerConfig::from_args([
+            "--bind",
+            "0.0.0.0:8080",
+            "--https-port",
+            "8443",
+            "--public-https-port",
+            "443",
+        ])
+        .expect("parse");
+        assert_eq!(cfg.https_port, 8443, "still where HTTPS is served");
+        assert_eq!(cfg.public_https_port, Some(443));
+        assert_eq!(cfg.public_port(true), 443);
+        assert_eq!(cfg.public_port(false), 443);
+        for bad in ["0", "70000", "https"] {
+            assert!(ServerConfig::from_args(["--public-https-port", bad]).is_err());
+        }
+        assert!(ServerConfig::from_args(["--public-https-port"]).is_err());
     }
 
     #[test]

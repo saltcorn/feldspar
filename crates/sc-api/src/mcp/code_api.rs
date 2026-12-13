@@ -114,6 +114,8 @@ mod tests {
             "return response({ status: 201",
             "isDirectory, size, modified",
             "api.myQuery({ anything: 1 })",
+            // Issue #82's follow-up: an internal host's bad certificate.
+            "{ rejectUnauthorized: false }",
         ] {
             assert!(JS_CODE_API.contains(taught), "missing `{taught}`");
         }

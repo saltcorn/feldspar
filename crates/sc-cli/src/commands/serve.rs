@@ -71,6 +71,16 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
     // same order of authority the database settings follow, expressed as
     // argument order rather than as a second merge to keep in step.
     let mut config = ServerConfig::from_args(serving_defaults(&db).iter().chain(&server_args))?;
+    // The hosts outbound HTTPS does not verify (issue #82), installed before
+    // anything that could send a request is built, and said out loud: an
+    // operator should see in the log which certificates go unchecked.
+    let insecure_tls = sc_net::TlsExceptions::parse(&config.insecure_tls_hosts)?;
+    if !insecure_tls.is_empty() {
+        eprintln!(
+            "feldspar: TLS certificates are NOT verified for outbound requests to: {insecure_tls}"
+        );
+    }
+    sc_net::set_tls_exceptions(insecure_tls);
     // When the binary was built with the admin bundle (the default — see
     // `build.rs`) and no explicit `--static-dir` was given, serve that bundle.
     if config.static_dir.is_none() {
@@ -145,12 +155,18 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
         // without either, so this only ever adds.
         config.secure_cookies = true;
     }
+    // A public HTTPS port says browsers reach this deployment over HTTPS,
+    // whatever this process serves: the same as `proxy` for cookies and URLs.
+    let public_https = ssl.public_https() || config.public_https_port.is_some();
+    if config.public_https_port.is_some() {
+        config.secure_cookies = true;
+    }
     // A server on this machine only, given no base domain, serves its
     // applications under `localhost` rather than not at all. Decided here,
     // after TLS: everything below (the public origin, the mounts, the
     // certificate's names) reads the base domain.
     if config.base_domain.is_none()
-        && let Some(domain) = sc_server::implied_base_domain(&config.addr, ssl.public_https())
+        && let Some(domain) = sc_server::implied_base_domain(&config.addr, public_https)
     {
         eprintln!(
             "feldspar: no base_domain is set and this server listens on {} only, so \
@@ -165,12 +181,10 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
     // to open, and this is the only place that knows it (§13.2).
     if let Some(domain) = &config.base_domain {
         // Behind a proxy the outside world reaches the proxy's HTTPS port, not
-        // the one bound here; `https_port` names it when it is not 443.
-        let port = if ssl.public_https() {
-            config.https_port
-        } else {
-            config.addr.port()
-        };
+        // the one bound here; `https_port` names it when it is not 443, and
+        // `public_https_port` when browsers reach a port other than the one
+        // TLS is served on here (a firewall forwarding 443 to 8443).
+        let port = config.public_port(ssl.public_https());
         catalog.set_public_origin(
             sc_catalog::PublicOrigin::new(domain, port).secure(config.secure_cookies),
         );
@@ -590,6 +604,14 @@ pub(crate) fn serving_defaults(db: &DbConfig) -> Vec<String> {
     if let Some(port) = serving.https_port() {
         flags.push("--https-port".to_owned());
         flags.push(port.to_string());
+    }
+    if let Some(port) = serving.public_https_port() {
+        flags.push("--public-https-port".to_owned());
+        flags.push(port.to_string());
+    }
+    for host in serving.insecure_tls_hosts() {
+        flags.push("--insecure-tls-host".to_owned());
+        flags.push(host.to_owned());
     }
     if let Some(browser) = serving.browser() {
         flags.push("--browser".to_owned());

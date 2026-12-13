@@ -639,3 +639,65 @@ async fn a_body_with_no_network_has_no_name_for_it() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn verify_false_reaches_a_host_with_a_certificate_that_fails() -> Result<()> {
+    // Issue #82's follow-up, in Python: `requests`' `verify=False` and Node's
+    // `rejectUnauthorized=False` are the same switch.
+    let db = TestDb::new().await?;
+    let catalog = Arc::new(setup(&db).await?);
+    db.on_teardown(catalog.teardown_hook());
+    let port =
+        sc_net::test_tls::self_signed_server(sc_net::test_tls::UNAUTHORIZED.to_owned()).await;
+    let url = format!("https://127.0.0.1:{port}/prod/check_mk/api/1.0/version");
+
+    let result = run(
+        &catalog,
+        &fired(json!({ "url": url })),
+        r#"
+said = {}
+said["verify"] = fetch(payload["url"], verify=False).status
+said["reject"] = fetch(payload["url"], rejectUnauthorized=False).status
+said["both"] = fetch(payload["url"], verify=False, rejectUnauthorized=False).status
+for name, kwargs in (("default", {}), ("true", {"verify": True})):
+    try:
+        fetch(payload["url"], **kwargs)
+        said[name] = "reached"
+    except Exception as e:
+        said[name] = str(e)
+for name, kwargs in (
+    ("string", {"verify": "false"}),
+    ("zero", {"rejectUnauthorized": 0}),
+    ("disagree", {"verify": False, "rejectUnauthorized": True}),
+):
+    try:
+        fetch(payload["url"], **kwargs)
+        said[name] = "sent"
+    except TypeError as e:
+        said[name] = "TypeError: " + str(e)
+return said
+"#,
+    )
+    .await?;
+    for key in ["verify", "reject", "both"] {
+        assert_eq!(result[key], json!(401), "{key}: {result}");
+    }
+    for key in ["default", "true"] {
+        let said = result[key].as_str().unwrap();
+        assert!(said.contains("was not accepted"), "{key}: {said}");
+        assert!(said.contains("verify=False"), "{key}: {said}");
+    }
+    let string = result["string"].as_str().unwrap();
+    assert!(
+        string.starts_with("TypeError") && string.contains("`verify=`"),
+        "{result}"
+    );
+    let zero = result["zero"].as_str().unwrap();
+    assert!(
+        zero.starts_with("TypeError") && zero.contains("`rejectUnauthorized=`"),
+        "{result}"
+    );
+    let disagree = result["disagree"].as_str().unwrap();
+    assert!(disagree.contains("different values"), "{result}");
+    Ok(())
+}

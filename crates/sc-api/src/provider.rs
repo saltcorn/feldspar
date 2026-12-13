@@ -90,6 +90,13 @@ pub trait AppDirectory: Send + Sync {
     /// this request reached its own — or `None` when no application is served
     /// there.
     fn app_origin(&self, subdomain: &str) -> Option<PublicBaseUrl>;
+
+    /// The id and name of the application served on `subdomain` — whose
+    /// account emails an invitation into it uses. `None` where this directory
+    /// does not know.
+    fn app_identity(&self, _subdomain: &str) -> Option<(uuid::Uuid, String)> {
+        None
+    }
 }
 
 /// An [`AppDirectory`] as a request carries it.

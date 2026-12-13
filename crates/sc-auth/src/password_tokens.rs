@@ -632,8 +632,10 @@ pub(crate) async fn sweep_expired_password_tokens(catalog: &Catalog) -> Result<u
 ///
 /// The same checks [`create_user_with`](crate::create_user_with) makes — a
 /// non-blank email, a role that exists, no system column among the extras — and
-/// the same `UNIQUE` constraint behind them.
-pub(crate) async fn create_invited_user(catalog: &Catalog, new: NewUser) -> Result<User> {
+/// the same `UNIQUE` constraint behind them. The caller issues the invitation
+/// ([`issue_password_token`] with [`PasswordTokenPurpose::Invite`]); until it
+/// is redeemed nobody can sign in to the account with a password.
+pub async fn create_invited_user(catalog: &Catalog, new: NewUser) -> Result<User> {
     insert_user(catalog, new, None).await
 }
 
@@ -733,6 +735,15 @@ fn check_invite_role(role: Role, inviter_role: Role) -> Result<()> {
 pub fn user_email(user: &User) -> Option<&str> {
     match user.get(COL_EMAIL) {
         Some(Value::Text(email)) if !email.trim().is_empty() => Some(email.as_str()),
+        _ => None,
+    }
+}
+
+/// The account's language (`language` column), when it has one: what its
+/// account emails are written in.
+pub fn user_language(user: &User) -> Option<&str> {
+    match user.get(crate::COL_LANGUAGE) {
+        Some(Value::Text(lang)) if !lang.trim().is_empty() => Some(lang.trim()),
         _ => None,
     }
 }

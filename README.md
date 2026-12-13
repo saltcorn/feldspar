@@ -1192,6 +1192,7 @@ name = "claude-haiku-4-5"
 | `--session-ttl-hours <n>` | session lifetime | `24` |
 | `--secure-cookies` | set the `Secure` attribute on session/CSRF cookies (use behind HTTPS) | off |
 | `--base-domain <domain>` | domain that applications are served under: an app with subdomain `blog` is served at `blog.<domain>` | `localhost` if bound to loopback without TLS, else none (app routing off) |
+| `--insecure-tls-host <host>` | outbound HTTPS to this host skips TLS certificate verification (repeatable; `insecure_tls_hosts` in `feldspar.toml`): a host name, `*.domain`, an address or a network such as `10.0.0.0/8`. For internal systems with self-signed or expired certificates; applies to `fetch()` in code, the `fetch` action and agents' HTTP tool. Code can also skip the check for one request: `fetch(url, { rejectUnauthorized: false })` in JavaScript, `fetch(url, verify=False)` in Python | none (every certificate verified) |
 | `--code-workers <n>` | V8 isolates serving `run_js_code` trigger bodies | `2` |
 | `--code-max-inflight <n>` | runs each of those isolates keeps resident at once | `256` |
 | `--python <auto\|off>` | whether this process starts its Python interpreter (never in a binary built without the `python` feature) | `auto` |
@@ -1263,6 +1264,15 @@ the environment's section of `feldspar.toml` (`https_port = 8443`) or on the com
 (`serve --https-port 8443`), and only needs saying when it is not 443. Keeping it out of
 the database keeps it out of backups, so a restore cannot move a server onto a port its
 firewall does not know about.
+
+When browsers reach HTTPS on a different port from the one this server serves it on (it
+serves TLS on 8443 because it does not run as root, and a firewall or load balancer forwards
+443 to it), say so with `public_https_port = 443` (`serve --public-https-port 443`). Links
+the server sends — password and invitation emails, impersonation links, an application's
+address — and the plain-HTTP redirect then use the public port, and `https_port` stays the
+port it listens on. Without it those links carry `:8443`, which nobody outside can reach.
+Setting it also says the deployment is reached over HTTPS, so it works behind a
+TLS-terminating proxy on a non-standard port too.
 
 ACME notes:
 
