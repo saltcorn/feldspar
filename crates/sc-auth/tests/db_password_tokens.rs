@@ -15,8 +15,8 @@ use chrono::Duration;
 use sc_auth::{
     InviteOutcome, NewUser, PASSWORD_TOKENS_TABLE, PasswordTokenPurpose, RoleDef, SESSIONS_TABLE,
     authenticate, bootstrap, claim_unproven_account, create_session, create_user, invite_user,
-    issue_password_token, load_user, password_token_issued_within, redeem_password_token,
-    save_role, set_user_disabled, sign_up_user, user_has_password,
+    issue_password_token, issue_password_token_valid_for, load_user, password_token_issued_within,
+    redeem_password_token, save_role, set_user_disabled, sign_up_user, user_has_password,
 };
 use sc_catalog::Catalog;
 use sc_db::DatabaseDriver;
@@ -46,6 +46,67 @@ fn patient(email: &str) -> NewUser {
     }
 }
 
+/// The default invitation link lifetime, as the Authentication settings give it.
+const INVITE: Duration = Duration::days(7);
+
+/// Every token's expiry, in the order the table gives them.
+async fn expiries(catalog: &Catalog) -> Result<Vec<chrono::DateTime<chrono::Utc>>> {
+    let rows: Vec<sc_db::Row> = catalog
+        .primary(sc_catalog::Unchecked::system("test"))
+        .query(&Statement::from(Select::from(Source::table(
+            PASSWORD_TOKENS_TABLE,
+        ))))
+        .await?
+        .try_collect()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| match row.get("expires_at") {
+            Some(Value::Timestamp(at)) => Some(*at),
+            _ => None,
+        })
+        .collect())
+}
+
+/// A link token works for the lifetime it was issued with — the Authentication
+/// settings' — and an invitation passes its lifetime on.
+#[tokio::test]
+async fn a_token_expires_after_the_lifetime_it_was_issued_with() -> Result<()> {
+    let f = fixture().await?;
+    let user = create_user(&f.catalog, "pat@example.com", "pw", Role::of(80)).await?;
+    let before = chrono::Utc::now();
+    issue_password_token_valid_for(
+        &f.catalog,
+        user.id(),
+        PasswordTokenPurpose::Reset,
+        Duration::minutes(15),
+    )
+    .await?;
+    let [at] = expiries(&f.catalog).await?[..] else {
+        panic!("one token");
+    };
+    let lifetime = at - before;
+    assert!(
+        lifetime >= Duration::minutes(15) - Duration::seconds(1)
+            && lifetime < Duration::minutes(16),
+        "{lifetime}"
+    );
+
+    let InviteOutcome::Created { .. } = invite_user(
+        &f.catalog,
+        patient("new@example.com"),
+        Role::of(40),
+        Duration::days(30),
+    )
+    .await?
+    else {
+        panic!("a new address is a new account");
+    };
+    let latest = expiries(&f.catalog).await?.into_iter().max().unwrap();
+    assert!(latest - before > Duration::days(29), "{latest}");
+    Ok(())
+}
+
 async fn count(catalog: &Catalog, table: &str) -> Result<usize> {
     let rows: Vec<sc_db::Row> = catalog
         .primary(sc_catalog::Unchecked::system("test"))
@@ -59,8 +120,13 @@ async fn count(catalog: &Catalog, table: &str) -> Result<usize> {
 #[tokio::test]
 async fn an_invited_account_chooses_its_password_with_its_token_once() -> Result<()> {
     let f = fixture().await?;
-    let InviteOutcome::Created { user, token } =
-        invite_user(&f.catalog, patient(" pat@example.com "), Role::of(40)).await?
+    let InviteOutcome::Created { user, token } = invite_user(
+        &f.catalog,
+        patient(" pat@example.com "),
+        Role::of(40),
+        INVITE,
+    )
+    .await?
     else {
         panic!("a new address is a new account");
     };
@@ -89,7 +155,7 @@ async fn an_invited_account_chooses_its_password_with_its_token_once() -> Result
     assert!(redeem_password_token(&f.catalog, &token, "").await.is_err());
     // Resending is a second live token; spending either ends both.
     let InviteOutcome::Resent { token: second, .. } =
-        invite_user(&f.catalog, patient("pat@example.com"), Role::of(40)).await?
+        invite_user(&f.catalog, patient("pat@example.com"), Role::of(40), INVITE).await?
     else {
         panic!("a pending account is resent");
     };
@@ -114,7 +180,7 @@ async fn an_invited_account_chooses_its_password_with_its_token_once() -> Result
 
     // Now it is active, and an invitation is not a way to reset it.
     assert!(matches!(
-        invite_user(&f.catalog, patient("pat@example.com"), Role::of(40)).await?,
+        invite_user(&f.catalog, patient("pat@example.com"), Role::of(40), INVITE).await?,
         InviteOutcome::AlreadyActive
     ));
     Ok(())
@@ -202,19 +268,25 @@ async fn an_invitation_is_only_to_less_power() -> Result<()> {
     let mut peer = patient("peer@example.com");
     peer.role = Role::of(40);
     assert!(
-        invite_user(&f.catalog, peer.clone(), Role::of(40))
+        invite_user(&f.catalog, peer.clone(), Role::of(40), INVITE)
             .await
             .is_err()
     );
     // A pending account at the therapist's level cannot be resent by a
     // therapist, though an admin made it.
-    let InviteOutcome::Created { .. } = invite_user(&f.catalog, peer, Role::ADMIN).await? else {
+    let InviteOutcome::Created { .. } = invite_user(&f.catalog, peer, Role::ADMIN, INVITE).await?
+    else {
         panic!("an admin may invite a therapist");
     };
     assert!(
-        invite_user(&f.catalog, patient("peer@example.com"), Role::of(40))
-            .await
-            .is_err()
+        invite_user(
+            &f.catalog,
+            patient("peer@example.com"),
+            Role::of(40),
+            INVITE
+        )
+        .await
+        .is_err()
     );
     Ok(())
 }
@@ -287,7 +359,7 @@ async fn a_signup_is_unproven_until_a_link_is_redeemed_and_is_claimed_whole() ->
 async fn a_failed_redemption_leaves_the_token_and_the_password_as_they_were() -> Result<()> {
     let f = fixture().await?;
     let InviteOutcome::Created { user, token } =
-        invite_user(&f.catalog, patient("pat@example.com"), Role::of(40)).await?
+        invite_user(&f.catalog, patient("pat@example.com"), Role::of(40), INVITE).await?
     else {
         panic!("a new address is a new account");
     };

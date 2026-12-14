@@ -2,6 +2,37 @@
 
 Changes in reverse chronological order.
 
+## How long invitation and password-reset links work is now a setting
+
+Feedback on the account emails: the `{{valid_for}}` placeholder could be used in a template, but
+nothing let an admin set it. It said how long the link works, and that came from fixed constants:
+7 days for an invitation, 60 minutes for a reset.
+
+- **Settings → Authentication** has two new fields:
+  - *Invitation link lifetime (days)* (`invite_link_ttl_days`): default 7, from 1 to 365.
+  - *Password reset link lifetime (minutes)* (`reset_link_ttl_minutes`): default 60, from 5 to
+    10080 (a week).
+
+  A value out of range is refused when it is saved. Installations that store neither keep the
+  old lifetimes, so nothing changes on upgrade.
+- The same value sets both the token's expiry and the `{{valid_for}}` its email states, so the two
+  cannot disagree. It is used by every path that sends a link: the Users screen's "send a link
+  to set a password" / "send a reset link" and Add user's invitation, an application's `invite`
+  and `forgot-password` endpoints, and the template editor's preview and test send.
+- The expiry is fixed when the token is issued, so a change applies to links sent afterwards.
+  Links already sent keep the lifetime they were issued with.
+- If the settings cannot be read, the email is still sent with the defaults and a warning is
+  logged, as is already done for unreadable templates.
+- `sc_config::password_link_lifetimes{,_from}` / `PasswordLinkLifetimes` read the settings.
+  `sc_auth::issue_password_token_valid_for` issues a token with an explicit lifetime.
+  `sc_auth::invite_user` now takes the lifetime as an argument.
+- The new labels and help texts are translated into German. Other locales fall back to English
+  until `feldspar i18n translate` is run.
+- Tests: `sc-config` (defaults and ranges), `sc-auth`
+  `db_password_tokens::a_token_expires_after_the_lifetime_it_was_issued_with`, `sc-server`
+  `account_links::the_link_lifetimes_are_the_admins_to_set` (save the settings, then check the
+  mail text, the stored expiry, and that a bad value is refused).
+
 ## Sending email through Microsoft 365: OAuth 2.0 and the Graph API
 
 The installation's own email (Settings → Email: test messages, account emails, passwords sent by

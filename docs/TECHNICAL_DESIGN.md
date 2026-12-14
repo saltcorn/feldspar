@@ -2649,7 +2649,7 @@ a sparse value goes into `attributes`.**
 | `_fd_streams` | streams: dataflows as an entity | **not an overlay** — there is nothing to introspect a stream from, so the row is its only definition (§14.3): the provider, the `configuration` its `config_spec` declares (secrets stored as given, redacted on the way to a form), `min_role` (the floor for **observing** it through an application; `None` is admin-only, the trigger rule for the trigger reason), and in `attributes` the sparse `enabled` flag. The **element type is not a column**: it is a pure function of `provider` + `configuration`, computed on read, because a stored copy would be a second answer that drifts the day a provider's declaration changes. Nor are the elements — a flow is made durable by a trigger that writes a row, and there is no `_fd_stream_elements` |
 | `_fd_roles` | roles | **not an overlay** — a role is a row carrying a name and role-specific settings; `users.role` is a foreign key onto it (§7.4). Two built-ins (admin, public) seeded at bootstrap |
 | `_fd_sessions` | live sessions | **`UNLOGGED`** where the backend allows it (§7.2): the SHA-256 of the token, the user it names, and when it lapses. Shared by every node, cached per node behind an LRU + freshness TTL. `user_id` is deliberately **not** a foreign key — the schema layer renders no `ON DELETE` action, so one would block deleting a signed-in user; a session resolves by reading the user, so a deleted one's session resolves to nobody |
-| `_fd_password_tokens` | invitation and password-reset links | the SHA-256 of the emailed token (never the token), the user it sets a password for, its purpose (`invite` or `reset`) and when it lapses. Redeemed with `DELETE … RETURNING`, so a link works once. `user_id` is not a foreign key, for the reason `_fd_sessions` gives |
+| `_fd_password_tokens` | invitation and password-reset links | the SHA-256 of the emailed token (never the token), the user it sets a password for, its purpose (`invite` or `reset`) and when it lapses (fixed at issue from Settings → Authentication's `invite_link_ttl_days` / `reset_link_ttl_minutes`, which the email's `{{valid_for}}` states). Redeemed with `DELETE … RETURNING`, so a link works once. `user_id` is not a foreign key, for the reason `_fd_sessions` gives |
 | `_fd_impersonation_links` | administrators' impersonation links (§7.2) | the SHA-256 of the token, the user, the application, the administrator, when it was made, lapses and was used. Kept once used, as the record of who impersonated whom |
 | `users` | users | UUID PK (not `_fd_`-prefixed; it is user-facing and extensible) |
 
@@ -2857,7 +2857,7 @@ erDiagram
     uuid user_id "deliberately NOT a foreign key"
     text purpose "invite | reset | verify | second_factor | second_factor_session"
     timestamp created_at
-    timestamp expires_at "7 days for an invitation, 1 hour for a reset"
+    timestamp expires_at "Settings → Authentication: 7 days for an invitation, 1 hour for a reset by default"
     int auth_epoch "a challenge's: the account's epoch at its password"
   }
   IMPERSONATIONLINKS["_fd_impersonation_links"] {

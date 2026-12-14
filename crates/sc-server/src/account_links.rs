@@ -95,16 +95,14 @@ impl PasswordEmail {
         }
     }
 
-    fn template(self) -> (sc_config::AccountEmailKind, sc_config::Validity) {
+    /// The template, and how long the link works (Settings → Authentication).
+    fn template(
+        self,
+        lifetimes: sc_config::PasswordLinkLifetimes,
+    ) -> (sc_config::AccountEmailKind, sc_config::Validity) {
         match self {
-            PasswordEmail::Initial => (
-                sc_config::AccountEmailKind::Invitation,
-                sc_config::Validity::Days(sc_auth::INVITE_TTL_DAYS),
-            ),
-            PasswordEmail::Forgot => (
-                sc_config::AccountEmailKind::PasswordReset,
-                sc_config::Validity::Minutes(sc_auth::RESET_TTL_MINUTES),
-            ),
+            PasswordEmail::Initial => (sc_config::AccountEmailKind::Invitation, lifetimes.invite),
+            PasswordEmail::Forgot => (sc_config::AccountEmailKind::PasswordReset, lifetimes.reset),
         }
     }
 }
@@ -235,9 +233,16 @@ impl PasswordMail {
             recipients,
             sender,
         } = self;
-        let token = sc_auth::issue_password_token(catalog, user_id, kind.purpose()).await?;
+        let lifetimes = sc_config::password_link_lifetimes(catalog).await;
+        let (template, valid_for) = kind.template(lifetimes);
+        let token = sc_auth::issue_password_token_valid_for(
+            catalog,
+            user_id,
+            kind.purpose(),
+            valid_for.duration(),
+        )
+        .await?;
         let link = base.join(&format!("{SET_PASSWORD_ROUTE}#token={token}"));
-        let (template, valid_for) = kind.template();
         let app_id = app.id.0.to_string();
         let made = sc_config::account_email(
             catalog,
