@@ -146,7 +146,7 @@ export const onboardingEffects: OnboardingFx = {
 
   async installConstructor() {
     await installConstructor();
-    // Its screen is on each React application's Tools from now on.
+    // Its screen is a link under each application it builds in the sidebar from now on.
     noteApplicationsChanged();
   },
 

@@ -1204,7 +1204,7 @@ function ModuleOverview({ module }: { module: Module }) {
         },
         {
           title: t("Build targets"),
-          note: <T text="Builds beside the web bundle, started from an application's Actions; the file lands in its file store." />,
+          note: <T text="Builds beside the web bundle, started from an application's links in the sidebar; the file lands in its file store." />,
           items: (module.frameworks ?? []).flatMap((framework) =>
             framework.targets.map((target) => ({
               key: `${framework.name}/${target.name}`,

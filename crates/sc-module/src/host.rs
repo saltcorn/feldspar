@@ -782,8 +782,8 @@ pub struct AdminScreenManifest {
     pub name: String,
     /// The sidebar's label.
     pub label: String,
-    /// What the screen is for, in a sentence: shown under its label on an
-    /// application's Tools screen. Empty when the module says nothing.
+    /// What the screen is for, in a sentence: the tooltip of an application's
+    /// link to it in the sidebar. Empty when the module says nothing.
     #[serde(default)]
     pub description: String,
     /// The module route serving its script, as the module declared it.

@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   INITIAL_APP_ACTIONS,
-  appActivity,
   buildFinished,
   buildStarted,
   buildStatus,
@@ -209,40 +208,31 @@ describe("what is running now", () => {
     log: "> Task :app:merge\n\u001b[32m> Task :app:assembleRelease\u001b[0m\n\n",
   };
 
-  it("lists the build and each target build of one application, with how it is going", () => {
+  it("keeps how each target build is going until it ends", () => {
     let state = buildStarted(INITIAL_APP_ACTIONS, "a1");
     state = targetStarted(state, "a1", "android");
-    state = targetStarted(state, "other", "android");
-    expect(appActivity(state, "a1").map((a) => a.key)).toEqual(["build", "a1/android"]);
-    expect(appActivity(state, "a1")[0].since).toBeDefined();
-    // Before the first answer: only the target's name.
-    expect(appActivity(state, "a1")[1]).toMatchObject({ label: "android", status: "running" });
+    expect(state.buildSince.a1).toBeDefined();
+    expect(targetBuilding(state, "a1", "android")).toBe(true);
+    expect(targetBuilding(state, "other", "android")).toBe(false);
 
     state = targetProgress(state, "a1", job);
-    expect(appActivity(state, "a1")[1]).toMatchObject({
-      label: "Android APK",
-      since: job.started_at,
-      host: "Mac mini",
-      logPath: job.log_path,
-    });
-    expect(appActivity(targetProgress(state, "a1", { ...job, status: "queued" }), "a1")[1].status).toBe("queued");
+    expect(state.jobs["a1/android"]).toMatchObject({ label: "Android APK", build_host: "Mac mini" });
 
     state = buildFinished(state, app, { ok: true, log: "" });
     state = targetFinished(state, app, { name: "android", label: "Android APK" }, { ok: false, error: "x" });
-    expect(appActivity(state, "a1")).toEqual([]);
+    expect(targetBuilding(state, "a1", "android")).toBe(false);
     expect(state.jobs).toEqual({});
     expect(state.buildSince).toEqual({});
   });
 
   it("marks a build being cancelled, and its end brings no failure news", () => {
     let state = targetStarted(INITIAL_APP_ACTIONS, "a1", "android");
-    expect(appActivity(state, "a1")[0]).toMatchObject({ target: "android", cancelling: false });
+    expect(state.cancelling).toEqual({});
     state = targetCancelling(state, "a1", "android");
-    expect(appActivity(state, "a1")[0].cancelling).toBe(true);
+    expect(state.cancelling["a1/android"]).toBe(true);
     state = targetFinished(state, app, { name: "android", label: "Android APK" }, { ok: false, error: "the build was cancelled" });
     expect(state.outcome).toBeNull();
     expect(state.cancelling).toEqual({});
-    expect(appActivity(state, "a1")).toEqual([]);
   });
 
   it("reads the step a build is on from the end of its log", () => {

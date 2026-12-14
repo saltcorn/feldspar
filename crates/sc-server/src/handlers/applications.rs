@@ -81,6 +81,26 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
         typed(state, build_application),
     );
 
+    // What ran on this server, newest first (`crate::activity`).
+    reg.handle(sc_api::handler_ids::LIST_ACTIVITIES, {
+        let catalog = catalog.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            async move {
+                let limit = match ctx.query_get("limit") {
+                    Some(raw) => Some(
+                        raw.parse::<u64>()
+                            .map_err(|_| Error::invalid("`limit` is not a whole number"))?,
+                    ),
+                    None => None,
+                };
+                Ok(HandlerResponse::ok(
+                    crate::activity::list(&catalog, limit).await?,
+                ))
+            }
+        }
+    });
+
     // Create one more agent that builds the application (§15.1j's `create`).
     reg.handle(sc_api::handler_ids::CREATE_APPLICATION_AGENT, {
         let catalog = catalog.clone();
@@ -198,7 +218,12 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 sc_app::require_target_ready(&spec)?;
                 // Owned, because `spec` moves into the build below.
                 let (name, label) = (spec.name.clone(), spec.label.clone());
+                // Its row of `_fd_build_jobs`, so its outcome outlives a
+                // restart: written as it starts (a click that joins a running
+                // build writes none) and ended as it ends, cancelled included.
+                let row = uuid::Uuid::new_v4();
                 let job = crate::target_builds::NewJob {
+                    row: Some(row),
                     target: &name,
                     label: &label,
                     store: &store,
@@ -208,7 +233,20 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 let build = {
                     let catalog = catalog.clone();
                     let log_path = log_path.clone();
+                    let (name, label, store) = (name.clone(), label.clone(), store.clone());
                     async move {
+                        let queued = sc_app::QueuedJob {
+                            application: id.0,
+                            target: &name,
+                            label: &label,
+                            store: &store,
+                            log_path: &log_path,
+                        };
+                        // Its history, not the build: a row that cannot be
+                        // written is a line in the server log.
+                        if let Err(e) = sc_app::start_local_build_job(&catalog, row, queued).await {
+                            sc_log::log_error!("the build of `{name}` could not be recorded: {e}");
+                        }
                         let report = sc_app::build_application_target(
                             &catalog,
                             &app,
@@ -224,7 +262,28 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                         })
                     }
                 };
-                let job = apps.target_builds().start(&id.to_string(), job, build);
+                let finished = {
+                    let catalog = catalog.clone();
+                    move |job: crate::target_builds::TargetJob| async move {
+                        let outcome = match (job.artifact, job.error) {
+                            (Some(artifact), _) => sc_app::JobOutcome::Succeeded {
+                                artifact: artifact.path,
+                                size: i64::try_from(artifact.size).unwrap_or(i64::MAX),
+                                log: artifact.log,
+                            },
+                            (None, error) => sc_app::JobOutcome::Failed(
+                                error.unwrap_or_else(|| "the build failed".to_owned()),
+                            ),
+                        };
+                        // Cancelled, the row has ended already, and stays as it is.
+                        if let Err(e) = sc_app::finish_build_job(&catalog, row, outcome).await {
+                            sc_log::log_error!("the end of build {row} could not be recorded: {e}");
+                        }
+                    }
+                };
+                let job = apps
+                    .target_builds()
+                    .start_with(&id.to_string(), job, build, finished);
                 Ok(HandlerResponse::ok(target_job_json(&job)))
             }
         }
@@ -292,7 +351,11 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 // Report whichever build started last: the one on this server or
                 // the one on a build host.
                 let local = apps.target_builds().get(&id.to_string(), target);
-                let remote = sc_app::latest_build_job(&catalog, id.0, target).await?;
+                // The local build's own row is not a build host's job: the
+                // registry answers for it, with its artifact and log.
+                let remote = sc_app::latest_build_job(&catalog, id.0, target)
+                    .await?
+                    .filter(|job| local.as_ref().and_then(|l| l.row) != Some(job.id));
                 let mut body = match (local, remote) {
                     (Some(local), Some(remote)) if remote.created_at > local.started_at => {
                         remote_job_json(&remote)

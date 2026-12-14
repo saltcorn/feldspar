@@ -1,10 +1,14 @@
-//! Target builds that run on a build host (`TODO-build-hosts.md` B2, design
-//! §13.3 "Build hosts").
+//! Target builds (`TODO-build-hosts.md` B2, design §13.3 "Build hosts"): each
+//! is a row of **`_fd_build_jobs`**, on a build host or on this server, so the
+//! admin's Activity card has their history whatever restarts in between.
 //!
-//! A local target build is a task of the server and lives in its memory. A job
-//! for a build host is a row of **`_fd_build_jobs`** instead, because it waits
-//! for an agent to ask for it and then runs on another machine for a quarter of
-//! an hour: a restart of the server in between must not lose it.
+//! A job for a build host waits for an agent to ask for it and then runs on
+//! another machine for a quarter of an hour: a restart of the server in between
+//! must not lose it. A local build runs as a task of the server
+//! (`sc_server::target_builds`), which writes its row as it starts
+//! ([`start_local_build_job`]: `running`, no host, no lease, so no host claims it
+//! and no lease expires) and ends it with [`finish_build_job`]. A restart ends
+//! the task, so the bootstrap ends its row as failed.
 //!
 //! A job is `queued` until an agent that builds its target claims it, then
 //! `running` on that host until the agent sends the artifact (`succeeded`) or
@@ -76,11 +80,30 @@ fn build_job_fields() -> Vec<DataField> {
     ]
 }
 
-/// Ensure the build job table exists. Idempotent, like every bootstrap.
+/// What a local build's row says when a restart cut it off.
+pub const CUT_OFF_BY_RESTART: &str = "the server restarted while this built";
+
+/// Ensure the build job table exists, and end the local builds a restart cut
+/// off: their task is gone with the old process. Idempotent, like every
+/// bootstrap.
 pub async fn bootstrap_build_jobs(catalog: &Catalog) -> Result<()> {
     catalog
         .bootstrap_table(BUILD_JOBS_TABLE, &build_job_fields())
         .await?;
+    let update = Update::new(
+        BUILD_JOBS_TABLE,
+        vec![
+            set(COL_STATE, Value::Text(JobState::Failed.as_str().to_owned())),
+            set(COL_FINISHED_AT, Value::Timestamp(Utc::now())),
+            set(COL_ERROR, Value::Text(CUT_OFF_BY_RESTART.to_owned())),
+        ],
+    )
+    .filter(
+        Expr::col(COL_STATE)
+            .eq(Expr::lit(JobState::Running.as_str().to_owned()))
+            .and(Expr::unary(sc_query::UnOp::IsNull, Expr::col(COL_HOST))),
+    );
+    rows(catalog, Statement::from(update)).await?;
     Ok(())
 }
 
@@ -253,6 +276,50 @@ pub async fn latest_build_job(
         .await?
         .into_iter()
         .max_by_key(|j| j.created_at))
+}
+
+/// The newest `limit` jobs, here and on build hosts, newest first: the builds
+/// on the admin's Activity card.
+pub async fn recent_build_jobs(catalog: &Catalog, limit: u64) -> Result<Vec<BuildJob>> {
+    expire_leases(catalog).await?;
+    let mut select = Select::from(Source::table(BUILD_JOBS_TABLE)).limit(limit);
+    select.order = vec![sc_query::OrderBy::desc(Expr::col(COL_CREATED_AT))];
+    jobs(catalog, select).await
+}
+
+/// Record that a build of `job.target` started on this server, as row `id`,
+/// which [`finish_build_job`] ends. `running` from the start, with no host and
+/// no lease: no build host claims it, and no lease runs out.
+pub async fn start_local_build_job(catalog: &Catalog, id: Uuid, job: QueuedJob<'_>) -> Result<()> {
+    let now = Utc::now().trunc_subsecs(6);
+    let columns = [
+        COL_ID,
+        COL_APPLICATION,
+        COL_TARGET,
+        COL_LABEL,
+        COL_STORE,
+        COL_LOG_PATH,
+        COL_STATE,
+        COL_CREATED_AT,
+        COL_STARTED_AT,
+    ];
+    let insert = Insert::row(
+        BUILD_JOBS_TABLE,
+        columns.iter().map(|c| (*c).to_owned()).collect(),
+        vec![
+            Expr::Lit(Value::Uuid(id)),
+            Expr::Lit(Value::Uuid(job.application)),
+            Expr::Lit(Value::Text(job.target.to_owned())),
+            Expr::Lit(Value::Text(job.label.to_owned())),
+            Expr::Lit(Value::Text(job.store.to_owned())),
+            Expr::Lit(Value::Text(job.log_path.to_owned())),
+            Expr::Lit(Value::Text(JobState::Running.as_str().to_owned())),
+            Expr::Lit(Value::Timestamp(now)),
+            Expr::Lit(Value::Timestamp(now)),
+        ],
+    );
+    rows(catalog, Statement::from(insert)).await?;
+    Ok(())
 }
 
 /// Hand `host` the oldest queued job for one of its targets, marked `running`

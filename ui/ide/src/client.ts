@@ -302,6 +302,8 @@ export type RunApplicationTargetOperationRequest = { config: unknown };
 export type RunApplicationTargetOperationResponse = { message: string; store: string; files: Array<string>; git_repo: boolean; settings: unknown };
 export type GetApplicationTargetBuildResponse = { target: string; label: string; status: string; build_host?: string | null; store: string; log_path: string; started_at: string; finished_at?: string | null; artifact?: string | null; size?: number | null; log?: string | null; error?: string | null };
 export type CancelApplicationTargetBuildResponse = { cancelled: boolean };
+export type ListActivitiesQuery = { limit?: number };
+export type ListActivitiesResponse = { activities: Array<{ id: string; kind: string; application_id?: string | null; application?: string | null; target?: string | null; checklist_id?: string | null; label: string; status: string; ok: boolean; started_at: string; finished_at?: string | null; build_host?: string | null; store?: string | null; log_path?: string | null; artifact?: string | null; size?: number | null; log?: string | null; error?: string | null }> };
 export type UpdateApplicationClientResponse = { scaffolded: boolean; files: Array<string>; log: string };
 export type RunApplicationGraphqlRequest = { query: string; variables?: unknown | null; operationName?: string | null };
 export type RunApplicationGraphqlResponse = unknown;
@@ -862,6 +864,7 @@ export interface ApiClient {
   runApplicationTargetOperation(id: string, target: string, operation: string, body: RunApplicationTargetOperationRequest): Promise<RunApplicationTargetOperationResponse>;
   getApplicationTargetBuild(id: string, target: string): Promise<GetApplicationTargetBuildResponse>;
   cancelApplicationTargetBuild(id: string, target: string): Promise<CancelApplicationTargetBuildResponse>;
+  listActivities(query?: ListActivitiesQuery): Promise<ListActivitiesResponse>;
   updateApplicationClient(id: string): Promise<UpdateApplicationClientResponse>;
   runApplicationGraphql(id: string, body: RunApplicationGraphqlRequest): Promise<RunApplicationGraphqlResponse>;
   listFrameworks(): Promise<ListFrameworksResponse>;
@@ -2875,6 +2878,17 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("cancelApplicationTargetBuild", res);
       return (await res.json()) as CancelApplicationTargetBuildResponse;
+    },
+    async listActivities(query) {
+      const search = new URLSearchParams();
+      if (query?.limit !== undefined && query?.limit !== null) search.append("limit", String(query?.limit));
+      const qs = search.toString();
+      const res = await doFetch(`${baseUrl}/api/activities${qs ? `?${qs}` : ""}`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listActivities", res);
+      return (await res.json()) as ListActivitiesResponse;
     },
     async updateApplicationClient(id) {
       const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/client`, {

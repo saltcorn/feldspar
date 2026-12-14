@@ -142,9 +142,10 @@ pub use build_hosts::{
     delete_build_host, heartbeat_answer, list_build_hosts, record_heartbeat, update_build_host,
 };
 pub use build_jobs::{
-    BuildJob, CANCELLED, JobOutcome, JobState, QueuedJob, cancel_build_job, claim_build_job,
-    finish_build_job, held_build_job, host_for_target, latest_build_job, lock_build_queue,
-    queue_build_job, renew_leases, target_spec_from_json, target_spec_json,
+    BuildJob, CANCELLED, CUT_OFF_BY_RESTART, JobOutcome, JobState, QueuedJob, cancel_build_job,
+    claim_build_job, finish_build_job, held_build_job, host_for_target, latest_build_job,
+    lock_build_queue, queue_build_job, recent_build_jobs, renew_leases, start_local_build_job,
+    target_spec_from_json, target_spec_json,
 };
 pub use builder_agent::{
     BuilderAgentSpec, BuilderTrait, EDIT_FORMAT_AUTO, HTTP_NAME_WEB, TRAIT_CFG_APPLICATION,

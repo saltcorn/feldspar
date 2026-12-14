@@ -449,6 +449,20 @@ async fn a_build_host_takes_the_job_and_its_artifact_lands_in_the_store() -> sc_
             .is_some_and(|l| l.ends_with("step 1\n")),
         "{progress}"
     );
+    // Home's Activity card lists it too, with its host and its log so far.
+    let (status, activity) = client.send("GET", "/api/activities", None).await;
+    assert_eq!(status, StatusCode::OK, "{activity}");
+    let listed = &activity["activities"][0];
+    assert_eq!(listed["kind"], json!("target"), "{activity}");
+    assert_eq!(listed["application"], json!("Site"), "{activity}");
+    assert_eq!(listed["status"], json!("running"), "{activity}");
+    assert_eq!(listed["build_host"], json!("Mac mini"), "{activity}");
+    assert!(
+        listed["log"]
+            .as_str()
+            .is_some_and(|l| l.ends_with("step 1\n")),
+        "{activity}"
+    );
 
     // The artifact lands at the target's path in the store.
     let (status, _) = client
@@ -475,6 +489,15 @@ async fn a_build_host_takes_the_job_and_its_artifact_lands_in_the_store() -> sc_
     assert!(
         done["log"].as_str().unwrap_or_default().contains("step 1"),
         "{done}"
+    );
+    let (_, activity) = client.send("GET", "/api/activities?limit=1", None).await;
+    let listed = &activity["activities"][0];
+    assert_eq!(listed["status"], json!("succeeded"), "{activity}");
+    assert_eq!(listed["ok"], json!(true), "{activity}");
+    assert_eq!(
+        listed["artifact"],
+        json!("site/remote-output/app.bin"),
+        "{activity}"
     );
 
     // A finished job takes nothing more.

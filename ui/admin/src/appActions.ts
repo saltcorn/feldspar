@@ -265,58 +265,6 @@ export function targetFinished(
   return { ...state, targets, jobs, cancelling, outcome };
 }
 
-/** One thing running for an application, as the Actions screen lists it. */
-export type Activity = {
-  key: string;
-  /** What runs: "Build", or a target's label. */
-  label: string;
-  /** `queued` while a target build waits for a build host. */
-  status: "running" | "queued";
-  /** When it started, if known. */
-  since?: string;
-  /** The build host it runs on. */
-  host?: string;
-  /** The end of its log so far. */
-  log?: string;
-  /** Where the whole log is. */
-  store?: string;
-  logPath?: string;
-  /** The target, for a target build: it can be cancelled. */
-  target?: string;
-  /** Asked to cancel, not ended yet. */
-  cancelling?: boolean;
-};
-
-/** What is running for `appId` right now: its build or code rewrite, then its
- * target builds. */
-export function appActivity(state: AppActionsState, appId: string): Activity[] {
-  const running: Activity[] = [];
-  if (buildStatus(state, appId) === "building") {
-    running.push({ key: "build", label: "Build", status: "running", since: state.buildSince[appId] });
-  }
-  if (state.updating[appId]) {
-    running.push({ key: "update", label: "Rewriting the generated code", status: "running" });
-  }
-  const prefix = targetKey(appId, "");
-  for (const key of Object.keys(state.targets).sort()) {
-    if (!key.startsWith(prefix)) continue;
-    const job = state.jobs[key];
-    running.push({
-      key,
-      label: job?.label ?? key.slice(prefix.length),
-      status: job?.status === "queued" ? "queued" : "running",
-      since: job?.started_at,
-      host: job?.build_host ?? undefined,
-      log: job?.log ?? undefined,
-      store: job?.store,
-      logPath: job?.log_path,
-      target: key.slice(prefix.length),
-      cancelling: Boolean(state.cancelling[key]),
-    });
-  }
-  return running;
-}
-
 /** The last non-empty line of a log, without terminal colour codes: the step a
  * build is on. */
 export function lastLogLine(log: string | undefined): string {
@@ -443,7 +391,7 @@ export async function buildApplicationTarget(
 
 /** Cancel a running target build. Its row says so until the build has
  * stopped, which the polling then reports. */
-export async function cancelTargetBuild(app: AppItem, target: string): Promise<void> {
+export async function cancelTargetBuild(app: Pick<AppItem, "id" | "name">, target: string): Promise<void> {
   publish(targetCancelling(state, app.id, target));
   try {
     await api.cancelApplicationTargetBuild(app.id, target);

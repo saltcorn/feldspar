@@ -2,25 +2,28 @@
 
 Changes in reverse chronological order.
 
-## An application's Actions show what is running, and a target build can be cancelled
+## Activity on Home: what runs and what ran, and a target build can be cancelled
 
-- An application's Actions screen starts with an **Activity** card. While something runs (the build, a code
-  rewrite, or a target build such as Android or iOS) it lists each with how long it has run, the build host it
-  runs on (or that it waits for one), and the step it is on, which is the last line of its log. **Show log**
-  opens the end of the log, updated every few seconds and kept scrolled to the newest line, with a link to the
-  whole log in Files. When nothing runs, it says so. The news when a build ends still comes as a toast.
-- A target build has a **Cancel** button. A build on this server is stopped with its processes (Gradle
-  included); a build host's job ends at once, and the host stops the build at its next log upload. A
-  cancelled build ends as failed, "the build was cancelled", without a failure toast. New endpoint
-  `cancelApplicationTargetBuild` (`POST /api/applications/<id>/targets/<target>/build/cancel`).
-- While a target build runs, `getApplicationTargetBuild` answers the end of its log so far in `log` (before,
-  only once it succeeded), for builds on this server and on a build host. Only the end of the log file is
-  read, not the whole of it.
-- Code: `appActivity`, `targetProgress` and `cancelTargetBuild` in `ui/admin/src/appActions.ts`,
-  `ActivityCard` in `screens/ApplicationActions.tsx`, `TargetBuilds::cancel` in
-  `crates/sc-server/src/target_builds.rs`, `cancel_build_job` in `crates/sc-app/src/build_jobs.rs`,
-  `target_log_tail` in `crates/sc-app/src/build.rs`. Tests in `appActions.test.ts`, `target_builds.rs` and
-  `crates/sc-server/tests/build_jobs.rs`.
+- Home has an **Activity** card: what runs on this server now, then the five newest that finished, for every
+  application: each Android or iOS build, on this server or on a build host, and checklist runs. It only
+  watches; builds are still started from the application's links in the sidebar.
+- A running build shows how long it has run, the build host it runs on (or that it waits for one) and the
+  step it is on, the last line of its log. **Show log** opens the end of the log, updated every few seconds.
+  A target build has a **Cancel** button: a build on this server is stopped with its processes (Gradle
+  included); a build host's job ends at once, and the host stops at its next log upload. A cancelled build
+  ends as failed, "the build was cancelled", without a failure toast.
+- A finished one shows how it went, when, how long it took, the build host, the error of a failed one, and
+  links to the file and the log in Files, or to the checklist run.
+- A build on this server is now kept in `_fd_build_jobs` like a build host's job, so it outlives a restart.
+  One still running when the server stops ends as failed, "the server restarted while this built".
+- API: `listActivities` (`GET /api/activities?limit=`), newest first; and `cancelApplicationTargetBuild`
+  (`POST /api/applications/<id>/targets/<target>/build/cancel`). While a target build runs,
+  `getApplicationTargetBuild` answers the end of its log so far in `log`, here and on a build host.
+- Code: `start_local_build_job` and the bootstrap in `crates/sc-app/src/build_jobs.rs`, the list in
+  `crates/sc-server/src/activity.rs`, `TargetBuilds::start_with` and `cancel` in
+  `crates/sc-server/src/target_builds.rs`; `ui/admin/src/ActivityList.tsx` and `activity.ts`, the card in
+  `screens/Home.tsx`. Tests in `crates/sc-app/tests/local_build_jobs.rs`, `crates/sc-server/tests/build_jobs.rs`,
+  `activity.test.ts` and `appActions.test.ts`. New strings in all five languages.
 
 ## Settings → Modules: a list, and a page per module
 
@@ -62,22 +65,12 @@ Changes in reverse chronological order.
   CSS Custom Highlight API), with Settings' rule (`foundIn` in `settingsSearch.ts`); `keepInView.ts` is
   shared with Settings. Tests in `settingsSearch.test.ts` and `ApplicationTabs.test.tsx`.
 
-## An application's Actions
+## A module's screen says what it is for
 
-- The application's tools moved out of the sidebar into a new **Actions** view: the application link, Edit
-  code, the coding agent, Build, each build target, Checklists, and the screens modules add (Plan & build).
-  The sidebar keeps the application's parts (Views, Pages, Library, Settings) and one Actions
-  link, so it stays the same length however many targets and module screens an application has. Actions
-  stays lit while a module's screen or the checklists are open.
-- Actions groups them under Open and edit, Build, Check, and From modules. A line at the top says what the view is
-  for. Each row is clickable and says in a line what it does; a build target says what it still needs, or
-  which build host builds it.
-- A module's screen can say what it is for: `admin_screens` entries take a `description`, shown under the
-  screen's label on Actions (App Constructor's Plan & build has one). A screen without one gets a general line.
-- Code: `ui/admin/src/screens/ApplicationActions.tsx` (route `/applications/<id>/actions`), `actionLinks` and
-  `sidebarLinks` in `appNav.ts`; the screen's `description` goes from `module-host.mjs` through
-  `AdminScreenManifest` to the modules API. Which actions an application has is still `appNavLinks`'s answer.
-  Tests in `appNav.test.ts` and `module_apps.rs`. New strings in all five languages.
+- `admin_screens` entries take a `description`: what the screen is for, in a sentence, shown as the tooltip
+  of its link in the application's sidebar (App Constructor's Plan & build has one).
+- Code: the `description` goes from `module-host.mjs` through `AdminScreenManifest` to the modules API and
+  `appNavLinks` in `ui/admin/src/appNav.ts`. Tests in `appNav.test.ts` and `module_apps.rs`.
 
 ## Empty lists explain themselves
 
