@@ -81,20 +81,26 @@ export function FromDescriptionModal({
       live = false;
     };
   }, [loadAgents]);
-  // React alone needs no choice; it is the default when the list fails.
-  const [frameworks, setFrameworks] = useState<{ name: string; label: string }[]>([]);
+  // React until the list is loaded, and when loading it fails.
+  const [frameworks, setFrameworks] = useState([{ name: "react", label: "React" }]);
   const [framework, setFramework] = useState("react");
+  // Bumped after installing the module, which changes what it builds.
+  const [frameworksLoad, setFrameworksLoad] = useState(0);
   useEffect(() => {
     let live = true;
     loadFrameworks()
-      .then((list) => live && setFrameworks(list))
+      .then((list) => {
+        if (!live || list.length === 0) return;
+        setFrameworks(list);
+        setFramework((current) => (list.some((f) => f.name === current) ? current : list[0].name));
+      })
       .catch(() => {});
     return () => {
       live = false;
     };
     // React's rule (react-hooks/exhaustive-deps): an effect lists every prop it uses.
-    // This one never changes, so the effect only runs once.
-  }, [loadFrameworks]);
+    // The prop never changes, so this runs on opening and after an install.
+  }, [loadFrameworks, frameworksLoad]);
   const [name, setName] = useState("My application");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,6 +111,7 @@ export function FromDescriptionModal({
     try {
       await install();
       setPresence("installed");
+      setFrameworksLoad((n) => n + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -164,23 +171,21 @@ export function FromDescriptionModal({
             </Form.Label>
             <Form.Control value={name} onChange={(e) => setName(e.target.value)} autoFocus />
           </Form.Group>
-          {frameworks.length > 1 && (
-            <Form.Group className="mb-3" controlId="from-description-framework">
-              <Form.Label>
-                <T text="Framework" />
-              </Form.Label>
-              <Form.Select value={framework} onChange={(e) => setFramework(e.target.value)}>
-                {frameworks.map((f) => (
-                  <option key={f.name} value={f.name}>
-                    {f.label}
-                  </option>
-                ))}
-              </Form.Select>
-              <Form.Text muted>
-                <T text="React and Vue make web applications. React Native makes a phone app for Android and iOS, which also runs on the web." />
-              </Form.Text>
-            </Form.Group>
-          )}
+          <Form.Group className="mb-3" controlId="from-description-framework">
+            <Form.Label>
+              <T text="Framework" />
+            </Form.Label>
+            <Form.Select value={framework} onChange={(e) => setFramework(e.target.value)}>
+              {frameworks.map((f) => (
+                <option key={f.name} value={f.name}>
+                  {f.label}
+                </option>
+              ))}
+            </Form.Select>
+            <Form.Text muted>
+              <T text="React and Vue make web applications. React Native makes a phone app for Android and iOS, which also runs on the web." />
+            </Form.Text>
+          </Form.Group>
           {agents && (
             <Form.Group controlId="from-description-agent">
               <Form.Label>
