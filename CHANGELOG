@@ -2,6 +2,21 @@
 
 Changes in reverse chronological order.
 
+## Plan & build builds Vue and React Native applications
+
+- Plan & build (the App Constructor module) builds Vue and React Native applications as well as React ones:
+  their Plan & build screen, its agent settings and new constructions are no longer React only. The feature
+  tasks are coded by the framework's own builder agent, as for React. Astro and the other frameworks are still
+  refused, with a message naming the three it builds.
+- A React Native application is planned and drawn as a phone app: the plan and mockup runs are told so, and
+  the mockups are phone screens with phone navigation.
+- "Application from a description" asks which framework to use when Vue or React Native is installed;
+  React stays the default.
+- Code: `FRAMEWORKS` in `plugins/app-constructor/server/http/agents.js`, `frameworkNote` in
+  `server/rules/messages.js`, `constructible` in `ui/src/construction.ts`; `constructorFrameworks` in
+  `ui/admin/src/appConstructor.ts` and the choice in `screens/FromDescription.tsx`. Tests in the module's
+  `routes.test.mjs`, `messages.test.mjs` and `construction.test.ts`, and in `appConstructor.test.ts`.
+
 ## `fetch()` in code bodies takes `rejectUnauthorized: false` (follow-up to issue #82)
 
 The operator reopened #82: a host list in the server's configuration does not work for a hub and an

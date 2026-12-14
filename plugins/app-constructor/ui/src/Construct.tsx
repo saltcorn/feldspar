@@ -756,7 +756,7 @@ export function Construct({
         {confirmedRun.modal}
         {construction === null && app && !constructible(app) && (
           <Alert variant="secondary">
-            <T text="Plan & build builds React applications. This application uses another framework." />
+            <T text="Plan & build builds React, Vue and React Native applications. This application uses another framework." />
           </Alert>
         )}
         {shown && tab && (

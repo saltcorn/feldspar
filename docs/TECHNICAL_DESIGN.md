@@ -6704,7 +6704,10 @@ starts each run with `skill_context` (§15.1i), the application's id and nothing
 reads it as `run.context` to load the construction by its unique `application` column. A run Plan & build did not start, such as a
 chat with the agent, has no context: its planning tools refuse and it gets no session header.
 
-**One construction per application,** a React application only. It belongs to the application:
+**One construction per application,** of a React, Vue or React Native application (`FRAMEWORKS`
+in `server/http/agents.js`): app projects whose Task agent is the framework's builder agent. A React
+Native application's plan and mockups are told it is a phone app. Astro is left out: a website of
+pages and content needs other planning. It belongs to the application:
 its screen is a link in the application's sidebar section, and it is deleted with the
 application, through the module's deletion hook. The agent stays: it is the admin's.
 

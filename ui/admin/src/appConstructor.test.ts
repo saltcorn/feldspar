@@ -4,8 +4,8 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { constructPath, constructorState, createConstruction } from "./appConstructor";
-import type { ListModulesResponse } from "./client";
+import { constructPath, constructorFrameworks, constructorState, createConstruction } from "./appConstructor";
+import type { ListFrameworksResponse, ListModulesResponse } from "./client";
 
 const listing = (
   modules: Array<{ name: string; loaded: boolean }>,
@@ -64,5 +64,33 @@ describe("Plan & build", () => {
     sent.length = 0;
     await createConstruction("a1", null);
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("constructorFrameworks", () => {
+  const framework = (name: string, label: string) => ({ name, label }) as ListFrameworksResponse[number];
+  const all = [framework("astro", "Astro"), framework("react-native", "React Native"), framework("react", "React"), framework("vue", "Vue")];
+  const withScreen = (frameworks: string[]) =>
+    ({
+      modules: [{ name: "@feldspar/app-constructor", loaded: true, admin_screens: [{ name: "construct", frameworks }] }],
+      bundled: [],
+    }) as unknown as ListModulesResponse;
+
+  it("offers the frameworks the module's screen names, in its order, those the server has", () => {
+    expect(constructorFrameworks(withScreen(["react", "vue", "react-native"]), all).map((f) => f.name)).toEqual([
+      "react",
+      "vue",
+      "react-native",
+    ]);
+    // Vue's module not installed: not offered.
+    expect(constructorFrameworks(withScreen(["react", "vue"]), [framework("react", "React")])).toEqual([
+      { name: "react", label: "React" },
+    ]);
+  });
+
+  it("offers React alone before the module is installed", () => {
+    expect(constructorFrameworks(listing([], [{ id: "x", name: "@feldspar/app-constructor" }]), all)).toEqual([
+      { name: "react", label: "React" },
+    ]);
   });
 });

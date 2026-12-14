@@ -34,7 +34,7 @@
 const { tables } = require("./data/tables.js");
 const { routes, applicationDeleted, CONSTRUCTOR_AGENT } = require("./http/routes.js");
 const { ConstructorSkill } = require("./agent/skill.js");
-const { TASK_AGENT, REQUIRED_TRAITS, TASK_TRAITS } = require("./http/agents.js");
+const { TASK_AGENT, REQUIRED_TRAITS, TASK_TRAITS, FRAMEWORKS } = require("./http/agents.js");
 const runner = require("./agent/runner.js");
 
 module.exports = {
@@ -48,7 +48,7 @@ module.exports = {
       start: (ctx) => runner.start(ctx),
     },
   },
-  // The settings this module adds to a React application's Development settings: the agent
+  // The settings this module adds to the Development settings of an application it builds: the agent
   // that plans and builds it, and the one that builds its feature tasks. Plan & build's Settings
   // shows and changes the same settings.
   application_settings: [
@@ -56,7 +56,7 @@ module.exports = {
       name: CONSTRUCTOR_AGENT,
       label: "Plan & build agent",
       kind: "agent",
-      frameworks: ["react"],
+      frameworks: FRAMEWORKS,
       // Only agents with these are offered; Plan & build's Settings lists every agent and adds them.
       traits: REQUIRED_TRAITS,
       description: "Asks the questions, plans the phases and tasks and builds the data model. One agent can do this for every application. Only agents with the `constructor` skill and the `data_model` trait are listed; Plan & build's Settings can add them.",
@@ -65,13 +65,13 @@ module.exports = {
       name: TASK_AGENT,
       label: "Task agent",
       kind: "agent",
-      frameworks: ["react"],
+      frameworks: FRAMEWORKS,
       traits: TASK_TRAITS,
       // A button beside it creates the agent this application's framework declares, and chooses it.
       create: true,
       description: "Builds the feature tasks by editing this application's code. Only agents with the `coding` trait are listed, and their `coding` must edit this application. Set one up by hand on the Agents page, or create one here.",
     },
   ],
-  admin_screens: [{ name: "construct", label: "Plan & build", script: "/ui.js", scope: "application", frameworks: ["react"] }],
+  admin_screens: [{ name: "construct", label: "Plan & build", script: "/ui.js", scope: "application", frameworks: FRAMEWORKS }],
   on_application_deleted: (app, ctx) => applicationDeleted(app, ctx),
 };

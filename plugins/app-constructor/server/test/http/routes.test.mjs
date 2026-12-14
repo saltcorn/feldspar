@@ -1,5 +1,5 @@
 // The Plan & build routes (ported from crates/sc-server/tests/constructions_api.rs), over fake
-// agents and applications: admins only and React only; the agent the application's settings
+// agents and applications: admins only and its frameworks only; the agent the application's settings
 // choose, shown, changed and given its tools in Plan & build's Settings, and every run started on
 // it with the application as its skill context; planning, questions, mockups and feedback
 // launched as runs the runner follows and judges; the chosen mockup written into the project;
@@ -34,7 +34,7 @@ async function created(env, body = {}) {
   return answer.body;
 }
 
-test("only an admin constructs, and only a React application; no agent is made", async () => {
+test("only an admin constructs, and only an application of a framework it builds; no agent is made", async () => {
   const env = await world();
   const refused = await call(env, "POST", env.base, {}, STAFF);
   assert.equal(refused.status, 403);
@@ -58,11 +58,15 @@ test("only an admin constructs, and only a React application; no agent is made",
   const list = await call(env, "GET", "/constructions");
   assert.deepEqual(list.body, [{ id: construction.id, application: env.app.id, status: "draft", phases: 0, phases_done: 0 }]);
 
-  // Another framework is refused.
-  const vue = await world({ app: { framework: "vue" } });
-  const refusedVue = await call(vue, "POST", vue.base, {});
-  assert.equal(refusedVue.status, 400);
-  assert.match(refusedVue.body.error, /builds React applications/);
+  // Vue and React Native are built too; another framework is refused.
+  for (const framework of ["vue", "react-native"]) {
+    const other = await world({ app: { framework } });
+    assert.equal((await created(other)).status, "draft", framework);
+  }
+  const astro = await world({ app: { framework: "astro" } });
+  const refusedAstro = await call(astro, "POST", astro.base, {});
+  assert.equal(refusedAstro.status, 400);
+  assert.match(refusedAstro.body.error, /builds React, Vue and React Native applications/);
 });
 
 test("Settings shows the agent the application chooses, changes it, and adds the tools it lacks", async () => {

@@ -98,10 +98,13 @@ export function constructRoute(path: string): {
   };
 }
 
-/** Whether the App Constructor can build `app`: React applications only, as
- * the server's `createConstruction` checks. */
+/** The frameworks the App Constructor builds, as the server's
+ * `createConstruction` checks (`FRAMEWORKS` in `server/http/agents.js`). */
+const FRAMEWORKS = ["react", "vue", "react-native"];
+
+/** Whether the App Constructor can build `app`. */
 export function constructible(app: { framework: { name: string } }): boolean {
-  return app.framework.name === "react";
+  return FRAMEWORKS.includes(app.framework.name);
 }
 
 /** The step the screen opens on. */
