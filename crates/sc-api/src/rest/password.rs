@@ -33,8 +33,9 @@ use sc_types::Role;
 use std::sync::Arc;
 
 use sc_auth::{
-    InviteOutcome, NewUser, PasswordTokenPurpose, User, invite_user, issue_password_token,
-    load_user_by_email, password_token_issued_within, redeem_password_token, user_email,
+    InviteOutcome, NewUser, PasswordTokenPurpose, User, invite_user,
+    issue_password_token_valid_for, load_user_by_email, password_token_issued_within,
+    redeem_password_token, user_email,
 };
 use sc_catalog::{Catalog, PublicBaseUrl};
 use sc_config::{Mailbox, parse_mailbox};
@@ -220,9 +221,8 @@ async fn configured_message(
     from: Option<Mailbox>,
     sender: Mailbox,
 ) -> Result<Email> {
-    let recipient = parse_mailbox(to).map_err(|e| {
-        Error::invalid(format!("the account's address `{to}` is not usable: {e}"))
-    })?;
+    let recipient = parse_mailbox(to)
+        .map_err(|e| Error::invalid(format!("the account's address `{to}` is not usable: {e}")))?;
     let mut made = sc_config::account_email(
         cat,
         kind,
@@ -307,17 +307,19 @@ pub(crate) async fn invite(
         language,
         extra,
     };
-    let (user, token, created) = match invite_user(cat, new, inviter.role()).await? {
-        InviteOutcome::Created { user, token } => (user, token, true),
-        InviteOutcome::Resent { user, token } => (user, token, false),
-        InviteOutcome::AlreadyActive => {
-            return Ok(ApiResponse::error(
-                409,
-                "there is already an account with this email address, and it is in \
+    let lifetimes = sc_config::password_link_lifetimes(cat).await;
+    let (user, token, created) =
+        match invite_user(cat, new, inviter.role(), lifetimes.invite.duration()).await? {
+            InviteOutcome::Created { user, token } => (user, token, true),
+            InviteOutcome::Resent { user, token } => (user, token, false),
+            InviteOutcome::AlreadyActive => {
+                return Ok(ApiResponse::error(
+                    409,
+                    "there is already an account with this email address, and it is in \
                  use: its owner can reset their password from the sign-in page",
-            ));
-        }
-    };
+                ));
+            }
+        };
     let to = user_email(&user).unwrap_or_default().to_owned();
     let link = link(&origin, &token);
     let message = match template {
@@ -330,7 +332,7 @@ pub(crate) async fn invite(
                 sc_auth::user_language(&user),
                 &to,
                 link,
-                sc_config::Validity::Days(sc_auth::INVITE_TTL_DAYS),
+                lifetimes.invite,
                 from,
                 sender,
             )
@@ -403,7 +405,14 @@ pub(crate) async fn forgot_password(
     let Some(to) = user_email(&user).map(str::to_owned) else {
         return ok();
     };
-    let token = issue_password_token(cat, user.id(), PasswordTokenPurpose::Reset).await?;
+    let valid_for = sc_config::password_link_lifetimes(cat).await.reset;
+    let token = issue_password_token_valid_for(
+        cat,
+        user.id(),
+        PasswordTokenPurpose::Reset,
+        valid_for.duration(),
+    )
+    .await?;
     // The message is made here, where the catalog is, and only sent off the
     // request. A transport that cannot say who it sends as, or a template that
     // will not render, is logged like a send that fails.
@@ -416,7 +425,7 @@ pub(crate) async fn forgot_password(
                 sc_auth::user_language(&user),
                 &to,
                 link(&origin, &token),
-                sc_config::Validity::Minutes(sc_auth::RESET_TTL_MINUTES),
+                valid_for,
                 None,
                 sender,
             )
@@ -607,7 +616,8 @@ mod tests {
             Ok(InviteMessage::Configured { from: None })
         ));
         // One that writes a subject alone gets the default body, which carries it.
-        let Ok(InviteMessage::Written(t)) = invite_template(&obj(json!({ "subject": "Hi" }))) else {
+        let Ok(InviteMessage::Written(t)) = invite_template(&obj(json!({ "subject": "Hi" })))
+        else {
             panic!("a written invitation");
         };
         assert!(t.text.unwrap().contains(LINK_PLACEHOLDER));

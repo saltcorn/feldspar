@@ -159,6 +159,9 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 // number of hours, and live for the next sign-in after the save.
                 let session_ttl_hours = sc_config::session_ttl_hours_from(&merged)?;
                 let persistent_session_cookie = sc_config::persistent_session_cookie_from(&merged);
+                // How long the account emails' links work: refused here when
+                // out of range, and read again each time a link is sent.
+                sc_config::password_link_lifetimes_from(&merged)?;
                 // Visitor ids and locations (TODO-web-analytics WA1.8, WA1.9):
                 // a GeoIP file that does not open is refused here, where the
                 // admin typed its path, not discovered at the first lookup. Only
