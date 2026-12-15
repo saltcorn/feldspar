@@ -84,7 +84,7 @@ describe("the current application's sidebar links", () => {
       "Build",
       "Coding agent",
       "Checklists",
-      "Settings",
+      "Application settings",
     ]);
     const edit = links[1];
     expect(edit.href).toBe("/ide/?store=code");
@@ -123,7 +123,7 @@ describe("the current application's sidebar links", () => {
       "Build",
       "Coding agent",
       "Checklists",
-      "Settings",
+      "Application settings",
     ]);
   });
 
@@ -203,7 +203,7 @@ describe("the current application's sidebar links", () => {
       "Pages",
       "Library",
       "Checklists",
-      "Settings",
+      "Application settings",
     ]);
   });
 
@@ -384,7 +384,7 @@ describe("the sidebar", () => {
       "Build Android APK",
       "Coding agent",
       "Checklists",
-      "Settings",
+      "Application settings",
     ]);
     // A module's screen says what it is for, as the link's tooltip.
     expect(all.find((l) => l.id === "module")?.description).toBe("Plans the application and builds it.");
