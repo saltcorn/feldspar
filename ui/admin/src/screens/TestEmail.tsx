@@ -25,6 +25,7 @@ import Form from "react-bootstrap/Form";
 import { api } from "../api";
 import { AlertBody } from "../layout";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 
 /** What the test-email form sends: an address, or nothing at all.
  *
@@ -36,6 +37,11 @@ export function testEmailBody(to: string): { to?: string } {
   const trimmed = to.trim();
   return trimmed === "" ? {} : { to: trimmed };
 }
+
+/** This panel's heading (`panelHeading.ts`). Its subtitle has a <strong> in it, so it stays in the panel. */
+export const TEST_EMAIL_HEADING: PanelHeading = {
+  title: (t) => t("Send test email"),
+};
 
 export function TestEmail() {
   const { t } = useT();
@@ -63,7 +69,7 @@ export function TestEmail() {
     <div className="card mb-4">
       <div className="card-header">
         <div>
-          <h3 className="card-title"><T text="Send test email" /></h3>
+          <h3 className="card-title">{TEST_EMAIL_HEADING.title(t)}</h3>
           <p className="card-subtitle text-secondary mb-0">
             <T text="Sends one message through the settings as they are" /> <strong><T text="stored" /></strong><T text=". Save your changes above first, or this tests the previous configuration." />
           </p>

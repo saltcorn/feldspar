@@ -3525,7 +3525,7 @@ erDiagram
     uuid application_id "by value"
     text target "ios"
     text state "queued, running, succeeded, failed"
-    uuid build_host_id "the host that claimed it, by value"
+    uuid build_host_id "the host that claimed it, by value; none for a local build"
     timestamp lease_until "renewed by its host's heartbeats"
     text log_path "relative to the store"
     text artifact "relative to the store, once built"
@@ -8369,6 +8369,12 @@ reason is kept on the host for the admin to see. Readiness then says where a tar
 on a named build host, or nowhere. The distribution certificate's private key stays in the
 Mac's keychain, as it does for a local build. The profile travels in the archive, and the App
 Store Connect key in the job's environment, only to an agent that holds a valid token.
+
+**A local build is a job too.** A build on this server runs as a task of the server, and its
+row of `_fd_build_jobs` is written as it starts: `running`, with no build host and no lease, so
+no host claims it and no lease runs out. It ends with the task, cancelled included. A restart
+ends the task, so the bootstrap ends a host-less `running` row as failed. The admin's Activity
+card on Home reads these rows with the checklist runs, newest first (`listActivities`).
 
 **A target's own settings are application settings, shown under the target.** A target may
 declare `options`, fields in the same vocabulary as `config_fields`. They configure that target
@@ -15764,7 +15770,7 @@ agents, for a module that chooses one.
 A module adds screens to the admin with `admin_screens`. Each names a GET route of the module's
 that serves the screen's script, an ES module exporting `mount(element, host)`. An application's
 screen (`scope: "application"`) is a link in the sidebar of the applications on the frameworks it
-names, at `#/applications/<id>/m/<module>/<screen>`. The admin's (`scope: "admin"`) is at
+names, with its `description` as the link's tooltip, at `#/applications/<id>/m/<module>/<screen>`. The admin's (`scope: "admin"`) is at
 `#/m/<module>/<screen>` and is linked from the module's card.
 
 **A script the admin imports, not a page it frames.** The screen renders in the admin's own page,

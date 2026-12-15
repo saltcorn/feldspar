@@ -16,6 +16,12 @@ import { api } from "../api";
 import { AlertBody } from "../layout";
 import { T, useT } from "../i18n";
 import { callbackUrl, oauthErrorFrom } from "../oauthProviders";
+import type { PanelHeading } from "../panelHeading";
+
+/** This panel's heading (`panelHeading.ts`). Its subtitle has a <strong> in it, so it stays in the panel. */
+export const EMAIL_AUTHORIZATION_HEADING: PanelHeading = {
+  title: (t) => t("Authorize sending"),
+};
 
 /** The sending methods that authorize with OAuth 2.0. */
 export const OAUTH_EMAIL_METHODS = ["oauth2", "microsoft_graph"];
@@ -76,7 +82,7 @@ export function EmailAuthorization({ method }: { method: string }) {
     <div className="card mb-4">
       <div className="card-header">
         <div>
-          <h3 className="card-title"><T text="Authorize sending" /></h3>
+          <h3 className="card-title">{EMAIL_AUTHORIZATION_HEADING.title(t)}</h3>
           <p className="card-subtitle text-secondary mb-0">
             <T text="Sign in at the provider as the mailbox that sends, and consent. Uses the settings as they are" /> <strong><T text="stored" /></strong><T text=": save your changes above first." />
           </p>

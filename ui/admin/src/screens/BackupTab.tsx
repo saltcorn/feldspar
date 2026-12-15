@@ -64,6 +64,7 @@ import { AlertBody } from "../layout";
 import { MultiSelect } from "../multiSelect";
 import type { RestoreBackupResponse } from "../client";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 
 /** What the restore flow is doing: nothing, waiting for the password of a
  * protected file, holding an uploaded file's contents, or showing what a
@@ -78,6 +79,20 @@ type Restore =
 type BackupPassword = { password: string; repeat: string };
 
 const NO_PASSWORD: BackupPassword = { password: "", repeat: "" };
+
+const BACKUP_HEADING: PanelHeading = { title: (t) => t("Backup") };
+const RESTORE_HEADING: PanelHeading = { title: (t) => t("Restore") };
+const AUTOMATED_BACKUPS_HEADING: PanelHeading = {
+  title: (t) => t("Automated backups"),
+  subtitle: (t) =>
+    t(
+      "Scheduled backups to a directory on the server, an SFTP server or an S3-compatible bucket, with a set retention period.",
+    ),
+};
+
+/** Every panel on the Backup tab (`panelHeading.ts`), which the panels render
+ * and Search in Settings finds. */
+export const BACKUP_TAB_HEADINGS: PanelHeading[] = [BACKUP_HEADING, RESTORE_HEADING, AUTOMATED_BACKUPS_HEADING];
 
 export function BackupTab() {
   const { t } = useT();
@@ -202,7 +217,7 @@ export function BackupTab() {
           <div className="card h-100">
             <div className="card-header">
               <div>
-                <h3 className="card-title"><T text="Backup" /></h3>
+                <h3 className="card-title">{BACKUP_HEADING.title(t)}</h3>
               </div>
             </div>
             <div className="card-body">
@@ -230,7 +245,7 @@ export function BackupTab() {
           <div className="card h-100">
             <div className="card-header">
               <div>
-                <h3 className="card-title"><T text="Restore" /></h3>
+                <h3 className="card-title">{RESTORE_HEADING.title(t)}</h3>
               </div>
             </div>
             <div className="card-body">
@@ -1102,10 +1117,8 @@ function AutomatedBackups({
     <div className="card">
       <div className="card-header">
         <div>
-          <h3 className="card-title"><T text="Automated backups" /></h3>
-          <p className="card-subtitle text-secondary mb-0">
-            <T text="Scheduled backups to a directory on the server, an SFTP server or an S3-compatible bucket, with a set retention period." />
-          </p>
+          <h3 className="card-title">{AUTOMATED_BACKUPS_HEADING.title(t)}</h3>
+          <p className="card-subtitle text-secondary mb-0">{AUTOMATED_BACKUPS_HEADING.subtitle?.(t)}</p>
         </div>
         <div className="card-actions">
           <Button

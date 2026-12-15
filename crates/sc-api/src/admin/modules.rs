@@ -225,6 +225,9 @@ fn module_schema() -> TypeSchema {
         StructField::new("source", TypeSchema::text()),
         StructField::new("location", TypeSchema::text()),
         StructField::new("version", TypeSchema::optional(TypeSchema::text())),
+        // What it is for, in a sentence or two: the bundled catalog's
+        // description, or its `package.json`'s. Only in the list.
+        StructField::new("description", TypeSchema::optional(TypeSchema::text())),
         StructField::new("configuration", TypeSchema::json()),
         // What its worker may reach (§2): `{ net, read, write, env }`, every
         // one an allow-list and every empty one meaning *nothing*. Closed
@@ -255,6 +258,15 @@ fn module_schema() -> TypeSchema {
         StructField::new("table_providers", TypeSchema::array(TypeSchema::text())),
         // The tables it declares (TODO-imap M4), created when it loaded.
         StructField::new("tables", TypeSchema::array(TypeSchema::text())),
+        // The same tables with their label and description, for its page.
+        StructField::new(
+            "table_details",
+            TypeSchema::array(TypeSchema::struct_of([
+                StructField::new("name", TypeSchema::text()),
+                StructField::new("label", TypeSchema::optional(TypeSchema::text())),
+                StructField::new("description", TypeSchema::optional(TypeSchema::text())),
+            ])),
+        ),
         // The application tables it reads because its settings name them
         // (TODO-payments P4.1): read only, by its services and webhooks.
         StructField::new("reads", TypeSchema::array(TypeSchema::text())),
@@ -307,6 +319,33 @@ fn module_schema() -> TypeSchema {
         // The agent traits it supplies (TODO-app-constructor AC12.1) — names
         // only: what one asks for is on `agentTraits`, beside the built-ins.
         StructField::new("agent_traits", TypeSchema::array(TypeSchema::text())),
+        // The application frameworks it supplies, with their build targets and
+        // what each target needs on the machine that builds it.
+        StructField::new(
+            "frameworks",
+            TypeSchema::array(TypeSchema::struct_of([
+                StructField::new("name", TypeSchema::text()),
+                StructField::new("label", TypeSchema::text()),
+                StructField::new("description", TypeSchema::text()),
+                StructField::new(
+                    "targets",
+                    TypeSchema::array(TypeSchema::struct_of([
+                        StructField::new("name", TypeSchema::text()),
+                        StructField::new("label", TypeSchema::text()),
+                        StructField::new("needs", TypeSchema::array(TypeSchema::text())),
+                    ])),
+                ),
+            ])),
+        ),
+        // The same traits with the trait picker's label and line.
+        StructField::new(
+            "agent_trait_details",
+            TypeSchema::array(TypeSchema::struct_of([
+                StructField::new("name", TypeSchema::text()),
+                StructField::new("label", TypeSchema::optional(TypeSchema::text())),
+                StructField::new("description", TypeSchema::optional(TypeSchema::text())),
+            ])),
+        ),
         // The fields it adds to an application's settings form
         // (TODO-app-constructor AC12.9), each stored as the application's
         // attribute `name`. `kind` is `text`, `switch`, `llm_provider` or
@@ -338,6 +377,7 @@ fn module_schema() -> TypeSchema {
             TypeSchema::array(TypeSchema::struct_of([
                 StructField::new("name", TypeSchema::text()),
                 StructField::new("label", TypeSchema::text()),
+                StructField::new("description", TypeSchema::text()),
                 StructField::new("scope", TypeSchema::text()),
                 StructField::new("frameworks", TypeSchema::array(TypeSchema::text())),
                 StructField::new("segment", TypeSchema::text()),

@@ -28,6 +28,7 @@ import { api } from "../api";
 import type { GetSystemInfoResponse } from "../client";
 import { AlertBody } from "../layout";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 import {
   formatBytes,
   formatUptime,
@@ -36,11 +37,38 @@ import {
   usage,
 } from "../systemInfo";
 import { BrandingPanel } from "./BrandingPanel";
-import { ClearAllPanel } from "./ClearAll";
+import { CLEAR_ALL_HEADING, ClearAllPanel } from "./ClearAll";
 
 /** How often, and for how long, the tab asks whether the restart is over. */
 const POLL_MS = 1000;
 const GIVE_UP_MS = 120_000;
+
+/** The headings of this tab's panels (`panelHeading.ts`), which the panels
+ * render and Search in Settings finds. */
+const VERSION_HEADING: PanelHeading = {
+  title: (t) => t("Version"),
+  subtitle: (t) =>
+    t("Which build of feldspar this server is running. Quote the line below when reporting a problem."),
+};
+const DATABASE_HEADING: PanelHeading = { title: (t) => t("Database") };
+const PROCESS_HEADING: PanelHeading = {
+  title: (t) => t("Process and resources"),
+  subtitle: (t) => t("Read from the running server when this tab was opened."),
+};
+const RESTART_HEADING: PanelHeading = {
+  title: (t) => t("Restart"),
+  subtitle: (t) =>
+    t("Stop this server process so that its service manager starts it again. Requests in progress are cut off."),
+};
+
+/** Every panel on the System tab, in the order it shows them. */
+export const SYSTEM_TAB_HEADINGS: PanelHeading[] = [
+  VERSION_HEADING,
+  DATABASE_HEADING,
+  PROCESS_HEADING,
+  RESTART_HEADING,
+  CLEAR_ALL_HEADING,
+];
 
 export function SystemTab() {
   const { t } = useT();
@@ -76,8 +104,8 @@ export function SystemTab() {
       {info && (
         <>
           <Card
-            title={t("Version")}
-            subtitle={t("Which build of feldspar this server is running. Quote the line below when reporting a problem.")}
+            title={VERSION_HEADING.title(t)}
+            subtitle={VERSION_HEADING.subtitle?.(t)}
           >
             <dl className="row mb-3">
               <Reading label={t("Version")} value={info.version} />
@@ -97,7 +125,7 @@ export function SystemTab() {
             <code className="d-block user-select-all">{info.version_line}</code>
           </Card>
 
-          <Card title={t("Database")}>
+          <Card title={DATABASE_HEADING.title(t)}>
             {info.database.error ? (
               <p className="text-danger mb-0">{info.database.error}</p>
             ) : (
@@ -109,8 +137,8 @@ export function SystemTab() {
           </Card>
 
           <Card
-            title={t("Process and resources")}
-            subtitle={t("Read from the running server when this tab was opened.")}
+            title={PROCESS_HEADING.title(t)}
+            subtitle={PROCESS_HEADING.subtitle?.(t)}
             action={
               <Button variant="outline-secondary" size="sm" disabled={loading} onClick={() => void load()}>
                 {loading && <Spinner size="sm" className="me-2" />}
@@ -230,8 +258,8 @@ function RestartPanel({ info }: { info: GetSystemInfoResponse }) {
 
   return (
     <Card
-      title={t("Restart")}
-      subtitle={t("Stop this server process so that its service manager starts it again. Requests in progress are cut off.")}
+      title={RESTART_HEADING.title(t)}
+      subtitle={RESTART_HEADING.subtitle?.(t)}
     >
       {error && (
         <Alert variant="danger" dismissible onClose={() => setError(null)}>

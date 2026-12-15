@@ -247,6 +247,39 @@ pub(super) fn register(set: &mut EndpointSet) {
         .output(target_build_schema()),
     );
 
+    // Cancel a target's running build, on this server or on a build host. It
+    // ends as failed, "the build was cancelled". `cancelled` is false when
+    // nothing was running.
+    set.register(
+        Endpoint::new(
+            ids::CANCEL_APPLICATION_TARGET_BUILD,
+            Method::Post,
+            api()
+                .lit("applications")
+                .param("id", ValueType::Uuid)
+                .lit("targets")
+                .param("target", ValueType::Text)
+                .lit("build")
+                .lit("cancel"),
+        )
+        .output(TypeSchema::struct_of([StructField::new(
+            "cancelled",
+            TypeSchema::bool(),
+        )])),
+    );
+
+    // What runs and ran on this server, newest first, at most `limit`: every
+    // application's target builds (here or on a build host) and every
+    // checklist run. Home's Activity card.
+    set.register(
+        Endpoint::new(ids::LIST_ACTIVITIES, Method::Get, api().lit("activities"))
+            .query([QueryParam::new("limit", ValueType::Int)])
+            .output(TypeSchema::struct_of([StructField::new(
+                "activities",
+                TypeSchema::array(activity_schema()),
+            )])),
+    );
+
     // Rewrite an application's **generated** code from its current definition —
     // `src/feldspar/**`: the typed client, the hooks, the schema and the README
     // (§13.3). No bundler runs; this is the "if the API definition changes, the
@@ -914,9 +947,44 @@ fn target_build_schema() -> TypeSchema {
         StructField::new("finished_at", TypeSchema::optional(TypeSchema::timestamp())),
         StructField::new("artifact", TypeSchema::optional(TypeSchema::text())),
         StructField::new("size", TypeSchema::optional(TypeSchema::int())),
-        // The end of the log, once finished; the whole of it is at `log_path`.
+        // The end of the log: so far while running, the last of it once it
+        // succeeded. The whole of it is at `log_path`.
         StructField::new("log", TypeSchema::optional(TypeSchema::text())),
         StructField::new("error", TypeSchema::optional(TypeSchema::text())),
+    ])
+}
+
+/// One thing that ran, as the Activity card lists it.
+fn activity_schema() -> TypeSchema {
+    let opt_text = || TypeSchema::optional(TypeSchema::text());
+    TypeSchema::struct_of([
+        StructField::new("id", TypeSchema::text()),
+        // `target` or `checklist`.
+        StructField::new("kind", TypeSchema::text()),
+        // The application it ran for, and its name now; none for a checklist
+        // of data only, or an application since deleted (then no name).
+        StructField::new("application_id", opt_text()),
+        StructField::new("application", opt_text()),
+        // The target's key, for a target build; the checklist's id, for a run.
+        StructField::new("target", opt_text()),
+        StructField::new("checklist_id", opt_text()),
+        // What ran: `Build`, `Android APK`, a checklist's name.
+        StructField::new("label", TypeSchema::text()),
+        // `queued` (waiting for a build host), `running`, `succeeded` or
+        // `failed`; a checklist run's own status (`passed`, `failed`,
+        // `error`, `incomplete`).
+        StructField::new("status", TypeSchema::text()),
+        StructField::new("ok", TypeSchema::bool()),
+        StructField::new("started_at", TypeSchema::timestamp()),
+        StructField::new("finished_at", TypeSchema::optional(TypeSchema::timestamp())),
+        StructField::new("build_host", opt_text()),
+        StructField::new("store", opt_text()),
+        StructField::new("log_path", opt_text()),
+        StructField::new("artifact", opt_text()),
+        StructField::new("size", TypeSchema::optional(TypeSchema::int())),
+        // The end of the log so far, while a target build runs.
+        StructField::new("log", opt_text()),
+        StructField::new("error", opt_text()),
     ])
 }
 

@@ -250,9 +250,9 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
     assert_eq!(
         screens
             .iter()
-            .map(|s| (s.name.as_str(), s.scope.as_str(), s.script.as_str()))
+            .map(|s| (s.name.as_str(), s.description.as_str(), s.scope.as_str(), s.script.as_str()))
             .collect::<Vec<_>>(),
-        [("notes", "application", "/ui.js")]
+        [("notes", "The notes kept for this application.", "application", "/ui.js")]
     );
     assert!(
         loaded

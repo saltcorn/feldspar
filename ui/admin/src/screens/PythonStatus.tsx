@@ -28,6 +28,7 @@ import { api } from "../api";
 import type { GetPythonStatusResponse } from "../client";
 import { AlertBody } from "../layout";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 
 /** How each state is labelled, and how loudly. `unavailable` is the process
  * that booted no runtime at all — a test or an admin-only server — and is not
@@ -57,6 +58,15 @@ export function showsDetail(state: string): boolean {
   return state !== "not_built" && state !== "unavailable";
 }
 
+/** This panel's heading (`panelHeading.ts`). */
+export const PYTHON_HEADING: PanelHeading = {
+  title: (t) => t("Python"),
+  subtitle: (t) =>
+    t(
+      "What this process can do about Python triggers, and what it is doing now. Nothing here is a setting: it is read from the running server.",
+    ),
+};
+
 export function PythonStatusPanel() {
   const { t } = useT();
   const [status, setStatus] = useState<GetPythonStatusResponse | null>(null);
@@ -78,10 +88,8 @@ export function PythonStatusPanel() {
     <div className="card mb-4">
       <div className="card-header">
         <div>
-          <h3 className="card-title"><T text="Python" /></h3>
-          <p className="card-subtitle text-secondary mb-0">
-            <T text="What this process can do about Python triggers, and what it is doing now. Nothing here is a setting: it is read from the running server." />
-          </p>
+          <h3 className="card-title">{PYTHON_HEADING.title(t)}</h3>
+          <p className="card-subtitle text-secondary mb-0">{PYTHON_HEADING.subtitle?.(t)}</p>
         </div>
       </div>
       <div className="card-body">

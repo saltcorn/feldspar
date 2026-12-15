@@ -59,6 +59,7 @@ type AgentItem = ListAgentsResponse[number];
 
 const CURRENT_APP_KEY = "saltcorn-admin-application";
 
+/** Each kind of application link's icon. */
 const LINK_ICONS: Record<AppNavLink["id"], ReactNode> = {
   "app-link": <IconExternalLink />,
   module: <IconApps />,
@@ -203,7 +204,8 @@ export function ApplicationsNav({ route, folded }: { route: string; folded: bool
 }
 
 /** One of the current application's links: somewhere to go, or (Build, Build
- * a target) something to do, which reports back through `appActions`. */
+ * a target) something to do, which reports back through `appActions`. What it
+ * started shows on Home's Activity card. */
 function AppLink({
   link,
   app,
@@ -218,7 +220,7 @@ function AppLink({
   busy: boolean;
 }) {
   const { t } = useT();
-  const text = busy ? "Building…" : link.label;
+  const text = busy ? t("Building…") : link.label;
   // A target this server cannot build yet: the button says so with a warning
   // and its tooltip, and pressing it shows what is missing instead of building.
   const missing = link.target?.readiness.missing ?? [];
@@ -242,12 +244,15 @@ function AppLink({
     : buildHost
       ? t("Builds on the build host {host}", { host: buildHost })
       : fromEnvironment.length
-      ? fromEnvironment.join("\n")
-      : folded
-      ? text
-      : link.id === "build"
-        ? "Rewrite this application's generated client, hooks and schema from its current definition, then build it"
-        : undefined;
+        ? fromEnvironment.join("\n")
+        : folded
+          ? text
+          : link.id === "build"
+            ? t(
+                "Rewrite this application's generated client, hooks and schema from its current definition, then build it",
+              )
+            : // A module's screen says what it is for, as its module wrote it.
+              link.description;
 
   // Not Bootstrap's `disabled`, whose `pointer-events: none` would also take
   // away the tooltip that says why.

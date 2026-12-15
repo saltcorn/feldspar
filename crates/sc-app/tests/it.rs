@@ -35,6 +35,8 @@ mod declared_framework;
 mod graphql_scaffold;
 #[path = "live_doc.rs"]
 mod live_doc;
+#[path = "local_build_jobs.rs"]
+mod local_build_jobs;
 #[path = "scaffold_app.rs"]
 mod scaffold_app;
 #[path = "stream_registry.rs"]

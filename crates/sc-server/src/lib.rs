@@ -45,6 +45,7 @@ pub(crate) const ADMIN_TASKS: sc_catalog::Unchecked<'static> = sc_catalog::Unche
 );
 
 mod account_links;
+mod activity;
 mod admin_host;
 mod admin_session;
 mod agents;
