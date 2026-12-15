@@ -18,7 +18,7 @@ export const POLL_RUNNING_MS = 3000;
 export const POLL_IDLE_MS = 15000;
 
 /** Whether it has still to finish: running, or waiting for a build host. */
-export function isRunning(item: Pick<ActivityItem, "status">): boolean {
+export function isRunning(item: ActivityItem): boolean {
   return item.status === "running" || item.status === "queued";
 }
 
@@ -35,12 +35,12 @@ export function homeActivities(
 }
 
 /** How soon to read the list again. */
-export function pollDelay(items: Pick<ActivityItem, "status">[]): number {
+export function pollDelay(items: ActivityItem[]): number {
   return items.some(isRunning) ? POLL_RUNNING_MS : POLL_IDLE_MS;
 }
 
 /** What ran, in a few words. */
-export function activityTitle(item: Pick<ActivityItem, "kind" | "label">, t: Translate): string {
+export function activityTitle(item: ActivityItem, t: Translate): string {
   switch (item.kind) {
     case "target":
       return t("Build {target}", { target: item.label });
@@ -52,7 +52,7 @@ export function activityTitle(item: Pick<ActivityItem, "kind" | "label">, t: Tra
 }
 
 /** How it went, in a word. */
-export function outcomeLabel(item: Pick<ActivityItem, "status">, t: Translate): string {
+export function outcomeLabel(item: ActivityItem, t: Translate): string {
   switch (item.status) {
     case "queued":
       return t("Waiting for a build host");
@@ -77,10 +77,7 @@ function dirOf(path: string): string {
 }
 
 /** Where to look further: the artifact, the log, or the checklist run. */
-export function activityLinks(
-  item: Pick<ActivityItem, "kind" | "id" | "application_id" | "store" | "artifact" | "log_path">,
-  t: Translate,
-): { label: string; href: string }[] {
+export function activityLinks(item: ActivityItem, t: Translate): { label: string; href: string }[] {
   if (item.kind === "checklist") {
     return [{ label: t("Open the run"), href: `#${checklistRunPath(item.id, item.application_id)}` }];
   }

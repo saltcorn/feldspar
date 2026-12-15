@@ -38,10 +38,10 @@ function item(overrides: Partial<ActivityItem>): ActivityItem {
 
 describe("activity", () => {
   it("counts a build waiting for a build host as running", () => {
-    expect(isRunning({ status: "queued" })).toBe(true);
-    expect(isRunning({ status: "running" })).toBe(true);
-    expect(isRunning({ status: "failed" })).toBe(false);
-    expect(isRunning({ status: "passed" })).toBe(false);
+    expect(isRunning(item({ status: "queued" }))).toBe(true);
+    expect(isRunning(item({ status: "running" }))).toBe(true);
+    expect(isRunning(item({ status: "failed" }))).toBe(false);
+    expect(isRunning(item({ status: "passed" }))).toBe(false);
   });
 
   it("shows on Home what runs, then only the newest that finished", () => {
@@ -53,16 +53,16 @@ describe("activity", () => {
   });
 
   it("reads the list again sooner while something runs", () => {
-    expect(pollDelay([{ status: "running" }, { status: "failed" }])).toBe(POLL_RUNNING_MS);
-    expect(pollDelay([{ status: "succeeded" }])).toBe(POLL_IDLE_MS);
+    expect(pollDelay([item({ status: "running" }), item({ status: "failed" })])).toBe(POLL_RUNNING_MS);
+    expect(pollDelay([item({ status: "succeeded" })])).toBe(POLL_IDLE_MS);
     expect(pollDelay([])).toBe(POLL_IDLE_MS);
   });
 
   it("names each kind of activity", () => {
-    expect(activityTitle({ kind: "target", label: "Android APK" }, t)).toBe("Build Android APK");
-    expect(activityTitle({ kind: "checklist", label: "Sign in" }, t)).toBe("Checklist Sign in");
-    expect(outcomeLabel({ status: "queued" }, t)).toBe("Waiting for a build host");
-    expect(outcomeLabel({ status: "incomplete" }, t)).toBe("Incomplete");
+    expect(activityTitle(item({ kind: "target", label: "Android APK" }), t)).toBe("Build Android APK");
+    expect(activityTitle(item({ kind: "checklist", label: "Sign in" }), t)).toBe("Checklist Sign in");
+    expect(outcomeLabel(item({ status: "queued" }), t)).toBe("Waiting for a build host");
+    expect(outcomeLabel(item({ status: "incomplete" }), t)).toBe("Incomplete");
   });
 
   it("links a build to its file and log, and a checklist run to its run", () => {
