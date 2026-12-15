@@ -34,7 +34,7 @@ describe("ApplicationTabs", () => {
     const html = renderToStaticMarkup(
       <ApplicationTabs app={{ id: "a1", settings_tabs: tabs }} active="" search={<input type="search" />} />,
     );
-    expect(html).toMatch(/^<div class="d-flex flex-wrap align-items-center gap-2 mb-3"><ul class="nav nav-underline flex-grow-1">/);
+    expect(html).toMatch(/^<div class="d-flex flex-wrap-reverse align-items-center gap-2 mb-3"><ul class="nav nav-underline flex-grow-1">/);
     expect(html).toMatch(/<\/ul><input type="search"\/><\/div>$/);
     expect(html).not.toContain("active");
     // A single tab has no strip, and keeps its search box.

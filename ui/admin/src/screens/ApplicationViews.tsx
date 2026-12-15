@@ -109,8 +109,10 @@ export function ApplicationTabs({
     </ul>
   );
   if (!search) return list;
+  // Reverse wrap: once the search box does not fit beside the tabs, it moves
+  // above them.
   return (
-    <div className="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div className="d-flex flex-wrap-reverse align-items-center gap-2 mb-3">
       {list}
       {search}
     </div>

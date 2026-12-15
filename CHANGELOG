@@ -53,7 +53,8 @@ Changes in reverse chronological order.
 
 ## Search in an application's settings
 
-- An application's settings have a search box beside their tabs (`/` focuses it, Esc clears it), like
+- An application's settings have a search box beside their tabs, or above them on a narrow screen (`/`
+  focuses it, Esc clears it), like
   Settings. It searches every form tab at once and shows the parts that match, editable as on their tab,
   under their tab's name with an **Open the tab** button that scrolls to the first match and flashes it.
 - A part is found by what it shows as names (labels, card headers, headings, dropdown options), never its
@@ -86,7 +87,8 @@ Changes in reverse chronological order.
 
 ## Search in Settings
 
-- Settings has a search box beside its tabs (`/` focuses it, Esc clears it). It searches every tab at once,
+- Settings has a search box beside its tabs, or above them on a narrow screen (`/` focuses it, Esc clears
+  it). It searches every tab at once,
   and only what the screen shows: a setting is found by its label or the options of its dropdown, never by
   its key (`email_from`) or its help text. Its section's label and description count as context: every
   word typed must be in one of them, and at least one in the setting's own label or options. So "claude"

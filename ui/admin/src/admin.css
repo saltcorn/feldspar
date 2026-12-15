@@ -3041,8 +3041,8 @@ button.story-tool:hover,
   text-overflow: ellipsis;
 }
 
-/* Settings' search box, beside the tab strip; full width once the tabs wrap
-   on a phone. */
+/* Settings' search box, beside the tab strip, or above it when both do not
+   fit on one line (`flex-wrap-reverse` on their row); full width on a phone. */
 .settings-search {
   min-width: 14rem;
 }

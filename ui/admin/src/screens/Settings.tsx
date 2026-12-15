@@ -501,7 +501,9 @@ export function Settings({ requestedTab = null }: { requestedTab?: string | null
             with nothing but classes doing the work. Each panel is mounted only
             while it is showing, which is what makes the Backup tab's first render
             the thing that loads its options. */}
-        <div className="d-flex flex-wrap align-items-center gap-2 mb-3">
+        {/* Reverse wrap: once the search box does not fit beside the tabs, it
+            moves above them. */}
+        <div className="d-flex flex-wrap-reverse align-items-center gap-2 mb-3">
           <ul className="nav nav-underline flex-grow-1" role="tablist">
             {settingsTabs(sections).map((entry) => (
               <li className="nav-item" key={entry.id} role="presentation">
