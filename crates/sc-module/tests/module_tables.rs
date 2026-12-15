@@ -326,6 +326,30 @@ async fn a_table_another_module_declared_is_left_alone() -> Result<()> {
     Ok(())
 }
 
+/// A table the module declares `internal` (the App Constructor's `ac_*`) is
+/// kept out of the tables lists while the module is installed, and listed
+/// again once it is uninstalled. The other tables are listed as before.
+#[tokio::test]
+async fn an_internal_table_is_listed_only_once_the_module_is_gone() -> Result<()> {
+    let db = TestDb::new().await?;
+    let cat = catalog(&db).await?;
+    let tables = decls(json!([
+        { "name": "ac_tasks", "internal": true, "fields": [{ "name": "title", "type": "text" }] },
+        { "name": "ac_notes", "fields": [{ "name": "body", "type": "text" }] },
+    ]));
+    let report = sync(&cat, MODULE, &tables, &ModuleTables::new()).await;
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    let listed = |cat: &Catalog, name: &str| cat.is_listed(&cat.get(name).unwrap().unwrap());
+
+    cat.set_module_tables(claims([(MODULE, tables.as_slice())]))?;
+    assert!(!listed(&cat, "ac_tasks"));
+    assert!(listed(&cat, "ac_notes"));
+
+    cat.set_module_tables(ModuleTables::new())?;
+    assert!(listed(&cat, "ac_tasks"));
+    Ok(())
+}
+
 // --- M4.4: ownership that joins through the module's own tables ----------------
 
 /// A host acting for `user` — `asUser()`, the authority a module action reads

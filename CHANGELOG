@@ -2,6 +2,17 @@
 
 Changes in reverse chronological order.
 
+## The App Constructor's tables are no longer listed
+
+- The App Constructor's eight `ac_*` tables are no longer in the Tables list, on Home or in the agents' schema, so
+  an application can no longer be built on them. They are still ordinary tables: the module reads and writes them,
+  backups include them, and a table's page still opens by its name.
+- A module can mark a declared table `internal: true` for this. It is part of what the module claims on every load,
+  not a stored setting, so it applies as soon as the module loads. Once the module is uninstalled its tables are
+  listed again, for the admin to keep or drop.
+- Code: `ModuleTables::is_internal` and `Catalog::is_listed` (`crates/sc-catalog`), used by `listTables`, Home's
+  entities and the MCP schema. Test: `module_tables::an_internal_table_is_listed_only_once_the_module_is_gone`.
+
 ## Plan & build builds Vue and React Native applications
 
 - Plan & build (the App Constructor module) builds Vue and React Native applications as well as React ones:

@@ -17,7 +17,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 let tables = catalog.tables()?;
                 let out: Vec<Json> = tables
                     .iter()
-                    .filter(|t| !t.is_hidden())
+                    .filter(|t| catalog.is_listed(t))
                     .map(|t| table_json(&catalog, t, rls, &ctx.locale))
                     .collect();
                 Ok(HandlerResponse::ok(Json::Array(out)))

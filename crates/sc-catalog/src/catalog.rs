@@ -1870,6 +1870,13 @@ impl Catalog {
         Ok(())
     }
 
+    /// Whether `table` belongs in the lists of tables an admin, Home and an
+    /// agent see: not a system table (`_fd_*`), and not a table an installed
+    /// module keeps to itself (`internal: true` in its declaration).
+    pub fn is_listed(&self, table: &crate::Table) -> bool {
+        !table.is_hidden() && !self.module_tables().is_internal(&table.name)
+    }
+
     /// The tables the installed modules declare. Empty where none do; a
     /// poisoned lock reads as empty too, which costs only the protection
     /// against dropping a module's table, never a read.

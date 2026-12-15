@@ -15121,6 +15121,7 @@ tables: [{                                   // or (configuration) => [...]
   indexes: [["thread_key"]],                 // indexes, each a field list (TODO-imap M9.4)
   ownership: "<formula>",                    // §7.3
   min_role_read, min_role_write,
+  internal,                                  // true: the module's bookkeeping, not listed
 }]
 ```
 
@@ -15157,6 +15158,12 @@ The rules, each chosen so that "on every load" is safe:
   inserted from then on; the rows already there stay null.
 - **Table settings belong to the creation.** `label`, `ownership` and the minimum roles go into
   the `CreateTable`; after that they are the admin's, and a reload does not reassert them.
+- **`internal: true` is not a setting but part of the claim** (`ModuleTables`, read on every
+  load, never stored). The table is the module's own bookkeeping (the App Constructor's `ac_*`),
+  so `Catalog::is_listed` keeps it out of `listTables`, Home's entities and the agents' MCP
+  schema, and an application cannot be built on it from those lists. It is still an ordinary
+  table: REST, triggers and backups see it, and its page opens by name. Once the module is
+  uninstalled the claim is gone and the table is listed again, for the admin to keep or drop.
 - **Running it twice is a no-op.** That is what lets it run on every load — install, a reinstall
   of a newer package (which is how a module is upgraded), a configuration change, a restart — so
   "install" and "upgrade" are one code path rather than two that drift.

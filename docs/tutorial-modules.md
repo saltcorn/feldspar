@@ -387,7 +387,9 @@ module.exports = {
 
 The table itself may give a `label`, a `description`, jointly-`unique` field lists, `indexes`
 (field lists to index, `[["thread_key"]]`, for what a client searches or groups by), an
-`ownership` formula and the two minimum roles.
+`ownership` formula and the two minimum roles. `internal: true` marks a table as the module's own
+bookkeeping: while the module is installed it is left out of the Tables list, Home and the
+agents' schema, so nobody builds an application on it.
 
 **What the server does with it.** The tables are created through the same schema editor the
 admin's **Tables** screen uses, so they are ordinary tables: triggers, live streams, REST,

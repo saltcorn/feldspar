@@ -38,6 +38,9 @@
 //!   and `min_role_write` are applied when the table is created; after that they
 //!   belong to the admin, who may tighten or widen them, and a module upgrade
 //!   does not undo that.
+//! - **`internal: true`** keeps the table out of the tables list, Home and the
+//!   agents' schema while the module is installed: it is the module's own
+//!   bookkeeping. It is not stored, so it applies on the next load.
 //! - **A field added by an upgrade is nullable**, whatever it declares: the
 //!   table has rows already, and nothing can say what they should hold.
 //! - A `file_store` names a file store. If none of that name exists, a local
@@ -98,6 +101,12 @@ pub struct TableDecl {
     /// The least role that may write rows, applied when the table is created.
     #[serde(default)]
     pub min_role_write: Option<Role>,
+    /// The module's own bookkeeping, not data to build an application on: kept
+    /// out of the tables list while the module is installed
+    /// ([`sc_catalog::Catalog::is_listed`]). It is read on every load, so it
+    /// is not a creation setting.
+    #[serde(default)]
+    pub internal: bool,
 }
 
 /// One declared field.
@@ -333,7 +342,9 @@ pub fn claims<'a>(modules: impl IntoIterator<Item = (&'a str, &'a [TableDecl])>)
         for decl in decls {
             let mut fields = vec![MODULE_TABLE_KEY.to_owned()];
             fields.extend(decl.fields.iter().map(|f| f.name.trim().to_owned()));
-            tables.claim(decl.name.trim(), module, fields);
+            if tables.claim(decl.name.trim(), module, fields) && decl.internal {
+                tables.mark_internal(decl.name.trim());
+            }
         }
     }
     tables

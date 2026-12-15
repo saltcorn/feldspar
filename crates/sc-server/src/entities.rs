@@ -125,7 +125,7 @@ async fn list_entities(
     // --- tables
     let edited = sc_catalog::updated_at_by(catalog, sc_catalog::TABLE_EDITS_TABLE, "name").await?;
     let rls = catalog.primary_info().capabilities().row_level_security;
-    for table in catalog.tables()?.iter().filter(|t| !t.is_hidden()) {
+    for table in catalog.tables()?.iter().filter(|t| catalog.is_listed(t)) {
         let mut details = Vec::new();
         if let Some((_, provider)) = table.provider() {
             details.push(provider.to_owned());
