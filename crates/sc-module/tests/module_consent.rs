@@ -103,10 +103,13 @@ mod deno {
             flow.params
                 .contains(&("login_hint".into(), "ada@outlook.com".into()))
         );
-        assert_eq!(flow.store.table, "oa_accounts");
-        assert_eq!(flow.store.id, "1");
-        assert_eq!(flow.store.refresh_token.as_deref(), Some("refresh_token"));
-        assert_eq!(flow.store.set["auth"], json!("oauth2"));
+        let sc_auth::consent::TokenDestination::Row(store) = &flow.store else {
+            panic!("a module's consent stores into a row");
+        };
+        assert_eq!(store.table, "oa_accounts");
+        assert_eq!(store.id, "1");
+        assert_eq!(store.refresh_token.as_deref(), Some("refresh_token"));
+        assert_eq!(store.set["auth"], json!("oauth2"));
         assert!(flows().take(id).is_none(), "taken once");
 
         // Refusals, each naming what is wrong.

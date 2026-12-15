@@ -8429,7 +8429,7 @@ is how a secret setting (the keystore password) reaches the build without being 
 the project. An application's secret framework settings are masked in what the admin API sends
 and kept when a save hands the mask back, as a provider's are; a backup keeps them.
 A target may also declare `operations`, buttons under its settings shown on a `showIf`: the module
-runs its own code (`plugins/react-native` generates a signing keystore with node-forge, so no JDK
+runs its own code (`plugins/react-native` generates a signing keystore: the key from WebCrypto, the certificate and PKCS12 file with node-forge, so no JDK
 or permission to run one is needed) and answers files and settings. The server writes the files
 into the application's store, never over an existing file (a replaced keystore is an app that
 can no longer be updated), saves the settings, which must be the target's own, and says when the
