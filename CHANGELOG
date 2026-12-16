@@ -2,6 +2,13 @@
 
 Changes in reverse chronological order.
 
+## Visits tutorial: the Google ads module for spend (TODO-google-ads GA17.3)
+
+- `docs/tutorial-visits.md` §13 names **Google ads** (`@saltcorn/feldspar-google-ads` on npm) next
+  to Meta ads: it puts Google's spend beside `mk_results`, tags its campaigns with §4's suffix (and
+  Performance Max's asset group), sends no conversion (those stay with §10's destination), and its
+  README and tutorial are in its repository.
+
 ## Activity on Home: what runs and what ran, and a target build can be cancelled
 
 - Home has an **Activity** card: what runs on this server now, then the five newest that finished, for every
