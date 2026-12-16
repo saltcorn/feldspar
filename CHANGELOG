@@ -2,6 +2,24 @@
 
 Changes in reverse chronological order.
 
+## Modules: installing from npm over a bundled copy installs the registry's package (TODO-google-ads GA18.2)
+
+- A module that moves out of Feldspar into an npm package keeps its name, so the admin installs that
+  name from npm over the bundled copy. `npm install <name>` with no version keeps the specifier the
+  modules root already saved for the name, here `file:…/plugins/<id>`, so the row said npm while
+  the files stayed the bundled copy. The installer now asks for `<name>@latest` when a bare name's
+  saved specifier is not a registry range (a `file:` path, a git or URL specifier); npm then saves
+  `^<version>`. A name with a version, a path or a URL is passed as typed, and a name already from
+  the registry is unchanged. Test: `install::tests::a_bare_name_saved_from_a_directory_is_asked_for_at_latest`
+  in `sc-module`; checked by hand with `@saltcorn/feldspar-google-ads` 0.1.0 from the registry.
+
+## Visits tutorial: the Google ads module for spend (TODO-google-ads GA17.3)
+
+- `docs/tutorial-visits.md` §13 names **Google ads** (`@saltcorn/feldspar-google-ads` on npm) next
+  to Meta ads: it puts Google's spend beside `mk_results`, tags its campaigns with §4's suffix (and
+  Performance Max's asset group), sends no conversion (those stay with §10's destination), and its
+  README and tutorial are in its repository.
+
 ## Activity on Home: what runs and what ran, and a target build can be cancelled
 
 - Home has an **Activity** card: what runs on this server now, then the five newest that finished, for every
