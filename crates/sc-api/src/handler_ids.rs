@@ -63,6 +63,9 @@ pub const RUN_APPLICATION_TARGET_OPERATION: HandlerId<AdminOnly> =
     HandlerId::new("runApplicationTargetOperation");
 pub const GET_APPLICATION_TARGET_BUILD: HandlerId<AdminOnly> =
     HandlerId::new("getApplicationTargetBuild");
+pub const CANCEL_APPLICATION_TARGET_BUILD: HandlerId<AdminOnly> =
+    HandlerId::new("cancelApplicationTargetBuild");
+pub const LIST_ACTIVITIES: HandlerId<AdminOnly> = HandlerId::new("listActivities");
 pub const UPDATE_APPLICATION_CLIENT: HandlerId<AdminOnly> =
     HandlerId::new("updateApplicationClient");
 pub const RUN_APPLICATION_GRAPHQL: HandlerId<AdminOnly> = HandlerId::new("runApplicationGraphql");
@@ -340,6 +343,7 @@ pub const GET_ADMIN_ADDRESS: HandlerId<AdminOnly> = HandlerId::new("getAdminAddr
 pub const CREATE_ADMIN_HANDOFF: HandlerId<AdminOnly> = HandlerId::new("createAdminHandoff");
 pub const SEND_TEST_EMAIL: HandlerId<AdminOnly> = HandlerId::new("sendTestEmail");
 pub const GET_EMAIL_STATUS: HandlerId<AdminOnly> = HandlerId::new("getEmailStatus");
+pub const AUTHORIZE_EMAIL: HandlerId<AdminOnly> = HandlerId::new("authorizeEmail");
 pub const GET_PYTHON_STATUS: HandlerId<AdminOnly> = HandlerId::new("getPythonStatus");
 pub const GET_SYSTEM_INFO: HandlerId<AdminOnly> = HandlerId::new("getSystemInfo");
 pub const GET_CLAUDE_CODE_STATUS: HandlerId<AdminOnly> = HandlerId::new("getClaudeCodeStatus");

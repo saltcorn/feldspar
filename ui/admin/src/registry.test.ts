@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   NEW_KINDS,
+  afterSave,
   canConfirm,
   changeLine,
   confirmationWord,
@@ -18,7 +19,9 @@ import {
   tickable,
   wholeInstanceOnly,
   type PlannedOp,
+  type RegistryEntity,
   type RegistryEntry,
+  type RegistryReceipt,
 } from "./registry";
 
 const t = (s: string) => s;
@@ -167,5 +170,67 @@ describe("the save review", () => {
     expect(changeLine({ path: "fields[title]", after: { name: "title" } })).toBe(
       'fields[title]: — → {"name":"title"}',
     );
+  });
+});
+
+describe("afterSave", () => {
+  const opened: RegistryEntity = {
+    path: "tables/tickets.json",
+    kind: "table",
+    name: "tickets",
+    application: null,
+    instance_only: null,
+    version: "v1",
+    value: { name: "tickets" },
+    schema: null,
+    sync: null,
+  };
+  const list: RegistryEntry[] = [
+    entry({ path: "tables/tickets.json", name: "tickets", version: "v1" }),
+    entry({ path: "tables/other.json", name: "other", version: "o1" }),
+  ];
+  const receipt = (over: Partial<RegistryReceipt>): RegistryReceipt => ({
+    id: "r",
+    result: "converged",
+    applied: [],
+    deferred: [],
+    not_reached: [],
+    failed: null,
+    needs_secret: [],
+    notes: [],
+    drift: [],
+    backups: [],
+    needs_secrets: [],
+    needs_credentials: [],
+    path: "tables/tickets.json",
+    stored: { name: "tickets", description: "All" },
+    stored_version: "v2",
+    changes: [],
+    ...over,
+  });
+
+  it("shows an entry saved in place from the receipt, without asking the server", () => {
+    const shown = afterSave(opened, list, receipt({}));
+    expect(shown?.open.value).toEqual({ name: "tickets", description: "All" });
+    expect(shown?.open.version).toBe("v2");
+    expect(shown?.open.kind).toBe("table");
+    expect(shown?.entries.map((e) => [e.path, e.version])).toEqual([
+      ["tables/tickets.json", "v2"],
+      ["tables/other.json", "o1"],
+    ]);
+  });
+
+  it("asks the server when the list or the comparison with the link changes", () => {
+    // Deleted.
+    expect(afterSave(opened, list, receipt({ path: null, stored: null, stored_version: null }))).toBeNull();
+    // Moved by the save.
+    expect(afterSave(opened, list, receipt({ path: "tables/renamed.json" }))).toBeNull();
+    // Linked: the base and tip comparison changes with the save.
+    expect(afterSave({ ...opened, sync: { class: "clean" } }, list, receipt({}))).toBeNull();
+    // Nothing open, or the list not loaded.
+    expect(afterSave(null, list, receipt({}))).toBeNull();
+    expect(afterSave(opened, null, receipt({}))).toBeNull();
+    // Not in the list (a new entry).
+    expect(afterSave(opened, [list[1]], receipt({}))).toBeNull();
   });
 });

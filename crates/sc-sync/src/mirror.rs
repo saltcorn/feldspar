@@ -17,6 +17,7 @@
 //! Trees are read from the commit object (§6 step 2), not from files on disk.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::Serialize;
 
@@ -30,6 +31,43 @@ use crate::tree::{StructureTree, TreeEntry};
 /// The mirror's directory inside a data directory.
 pub fn mirror_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("sync-repo")
+}
+
+/// Which tree [`TREES`] keeps: a commit's, in one mirror, under one
+/// subdirectory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TreeKey {
+    root: PathBuf,
+    subdirectory: Option<String>,
+    commit: String,
+}
+
+/// The trees read most recently, newest last.
+struct TreeCache(Mutex<Vec<(TreeKey, StructureTree)>>);
+
+/// How many trees [`TREES`] keeps: the tip, and the one it just moved from. A
+/// tree holds its synced store files' bytes, so not more.
+const TREES_KEPT: usize = 2;
+
+static TREES: TreeCache = TreeCache(Mutex::new(Vec::new()));
+
+impl TreeCache {
+    fn get(&self, key: &TreeKey) -> Option<StructureTree> {
+        let mut trees = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let at = trees.iter().position(|(k, _)| k == key)?;
+        let entry = trees.remove(at);
+        let tree = entry.1.clone();
+        trees.push(entry);
+        Some(tree)
+    }
+
+    fn put(&self, key: TreeKey, tree: &StructureTree) {
+        let mut trees = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        trees.retain(|(k, _)| *k != key);
+        trees.push((key, tree.clone()));
+        let over = trees.len().saturating_sub(TREES_KEPT);
+        trees.drain(..over);
+    }
 }
 
 /// What a pull did.
@@ -135,16 +173,30 @@ impl Mirror {
 
     /// The structure tree at `commit` — the link's subdirectory of it — or
     /// an empty tree for no commit.
+    ///
+    /// A commit never changes, so the last few trees read are kept, by
+    /// commit, and Status, an entity's sides and a diff do not each read the
+    /// tip out of git again.
     pub async fn tree_at(&self, commit: Option<&str>) -> Result<StructureTree> {
         let Some(commit) = commit else {
             return Ok(StructureTree::new());
         };
+        let key = TreeKey {
+            root: self.repo.root().to_path_buf(),
+            subdirectory: self.subdirectory.clone(),
+            commit: commit.to_owned(),
+        };
+        if let Some(tree) = TREES.get(&key) {
+            return Ok(tree);
+        }
         let files = self
             .repo
             .read_files_at(commit, self.subdirectory.as_deref())
             .await?;
-        StructureTree::from_files(files)
-            .with_context(|| format!("reading commit {}", short(commit)))
+        let tree = StructureTree::from_files(files)
+            .with_context(|| format!("reading commit {}", short(commit)))?;
+        TREES.put(key, &tree);
+        Ok(tree)
     }
 
     /// Commit `tree` on top of `parent` (the tip it was built from) with
@@ -246,4 +298,42 @@ fn push_refused(url: &str, branch: &str, said: &str) -> Error {
         "the push to {url} was refused: {why} (git said: {})",
         said.trim()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(commit: &str) -> TreeKey {
+        TreeKey {
+            root: PathBuf::from("/data/sync-repo"),
+            subdirectory: None,
+            commit: commit.to_owned(),
+        }
+    }
+
+    fn tree(n: u64) -> StructureTree {
+        let mut t = StructureTree::new();
+        t.insert_json("n.json", serde_json::json!(n));
+        t
+    }
+
+    #[test]
+    fn the_trees_read_last_are_kept_by_commit() {
+        let cache = TreeCache(Mutex::new(Vec::new()));
+        cache.put(key("a"), &tree(1));
+        cache.put(key("b"), &tree(2));
+        assert_eq!(cache.get(&key("a")), Some(tree(1)));
+        // `a` was read last, so `b` is the one a third tree pushes out.
+        cache.put(key("c"), &tree(3));
+        assert_eq!(cache.get(&key("b")), None);
+        assert_eq!(cache.get(&key("a")), Some(tree(1)));
+        assert_eq!(cache.get(&key("c")), Some(tree(3)));
+        // The same commit under another subdirectory is another tree.
+        let sub = TreeKey {
+            subdirectory: Some("site".into()),
+            ..key("c")
+        };
+        assert_eq!(cache.get(&sub), None);
+    }
 }

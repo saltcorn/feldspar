@@ -476,6 +476,14 @@ brief's `live_url` as the landing page and the tags of section 4 on every ad, an
 portal of their own results. Its README, and a tutorial that goes from a brief to results, are in [its
 repository](https://github.com/saltcorn/feldspar-meta-ads).
 
+For Google ads, the module **Google ads** (`@saltcorn/feldspar-google-ads` on npm, installed next to
+Marketing) does the same for Search, Display, Performance Max and Demand Gen campaigns, reaching the
+clients' Google Ads accounts through your agency's manager account. Its campaigns carry the final URL
+suffix of section 4, and Performance Max its asset group, which needs `assetgroup` named on the
+property's link (*Asset groups*, below). It never sends a conversion: those still go through Visits'
+Google destination (section 10). Its README, and a tutorial with a Search launch and a Display launch
+from a brief to results, are in [its repository](https://github.com/saltcorn/feldspar-google-ads).
+
 **What happens to a brief.** It appears on the property under Settings → Visitors.
 
 1. **Build a draft**: the application's coding agent makes the page in a copy of the project. The application

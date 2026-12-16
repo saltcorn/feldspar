@@ -195,6 +195,56 @@ async fn the_instance_tree_holds_what_is_this_instances_own_and_no_secret() -> R
     Ok(())
 }
 
+/// The portable tree taken out of an instance export is the portable export,
+/// byte for byte: a git store's own settings, a local store's directory, the
+/// instance-only settings and the build hosts are all that differ. With a
+/// second application, each application's views come from one read of them
+/// all.
+#[tokio::test]
+async fn an_instance_exports_portable_tree_is_the_portable_export() -> Result<()> {
+    let (inst, _) = installation().await?;
+    let checkout = inst.dir.join("web-checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    crate::fixture::git(&checkout, &["init", "-q"]);
+    crate::fixture::put(&checkout, "index.html", b"<h1>v1</h1>");
+    crate::fixture::git(&checkout, &["add", "."]);
+    crate::fixture::git(&checkout, &["commit", "-q", "-m", "v1"]);
+    let def = sc_files::FileStoreDef::git("web", "git@github.com:acme/web.git")
+        .with(sc_files::CFG_DIR, checkout.to_string_lossy())
+        .with(sc_files::CFG_KEY_PATH, "/var/lib/feldspar/keys/web")
+        .with(sc_files::CFG_PUBLIC_KEY, "ssh-ed25519 AAAA web");
+    sc_catalog::save_file_store(&inst.catalog, &def).await?;
+    let mut body = code_app("site", "web", "", "dist");
+    body["file_stores"] = json!(["web"]);
+    body["tables"] = json!(["tickets"]);
+    let site = inst.application(body).await?;
+    let view = sc_viewpattern::View::new(site.id, "board", "List", "tickets");
+    sc_viewpattern::save_view(&inst.catalog, &view).await?;
+
+    let instance = inst.deployer().instance_export().await?;
+    let portable = inst.export().await?;
+    assert!(
+        instance.instance_only.contains_key("file-stores/web.json"),
+        "{:?}",
+        instance.instance_only
+    );
+    let derived = instance.portable();
+    assert_eq!(derived.tree, portable.tree);
+    assert_eq!(derived.tree.digest(), portable.tree.digest());
+    assert_eq!(derived.warnings, portable.warnings);
+    assert!(derived.instance_only.is_empty());
+    // A portable export answers itself.
+    assert_eq!(portable.portable().tree, portable.tree);
+    // Both applications' views are there.
+    for path in [
+        "applications/helpdesk/views/list.json",
+        "applications/site/views/board.json",
+    ] {
+        assert!(portable.tree.json(path).is_some(), "{path}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_view_edit_applies_shows_as_local_and_is_recorded() -> Result<()> {
     let (inst, app) = installation().await?;

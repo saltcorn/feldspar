@@ -349,11 +349,33 @@ impl<'a> SourceControl<'a> {
         let Some(link) = self.link().await? else {
             return Ok(None);
         };
-        let mirror = self.mirror(&link)?;
+        let live = self.deployer.live_in(Mode::Portable).await?;
+        self.sides_against(&link, path, &live).await.map(Some)
+    }
+
+    /// [`SourceControl::sides`] against `export`, an export of live made a
+    /// moment ago — an instance export's portable tree is taken out of it
+    /// ([`crate::Export::portable`]) — so a caller that has exported already
+    /// does not export again.
+    pub async fn sides_in(&self, path: &str, export: &crate::Export) -> Result<Option<Sides>> {
+        let Some(link) = self.link().await? else {
+            return Ok(None);
+        };
+        self.sides_against(&link, path, &export.portable().tree)
+            .await
+            .map(Some)
+    }
+
+    async fn sides_against(
+        &self,
+        link: &SyncLink,
+        path: &str,
+        live: &StructureTree,
+    ) -> Result<Sides> {
+        let mirror = self.mirror(link)?;
         let tip = mirror.tree_at(mirror.tip().await?.as_deref()).await?;
         let base = self.base().await?;
-        let live = self.deployer.live_in(Mode::Portable).await?;
-        let status = Status::of(&base.tree, &tip, &live);
+        let status = Status::of(&base.tree, &tip, live);
         let at_path: Vec<&StatusEntry> = status
             .entries
             .iter()
@@ -362,7 +384,7 @@ impl<'a> SourceControl<'a> {
         let file = |tree: &StructureTree, side: Option<&crate::entity::Entity>| {
             tree.json(side.map_or(path, |e| e.path.as_str())).cloned()
         };
-        Ok(Some(match at_path.as_slice() {
+        Ok(match at_path.as_slice() {
             [one] if one.live.as_ref().is_some_and(|l| l.id.is_some()) => Sides {
                 class: Some(one.class),
                 key: Some(one.key.clone()),
@@ -379,7 +401,7 @@ impl<'a> SourceControl<'a> {
                 base: file(&base.tree, None),
                 tip: file(&tip, None),
             },
-        }))
+        })
     }
 
     /// Pull: fetch and move the branch to the remote's tip. Live does not

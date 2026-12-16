@@ -587,7 +587,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                         )
                     },
                 )?;
-                let mailer = sc_email::SmtpMailer::new(&settings)?;
+                let mailer = sc_email::configured_mailer(&catalog, &settings).await?;
                 let recipients = sc_email::parse_recipients(&to)?;
                 // The application the admin chose to send them to, whose
                 // wording and sender the message has; none for the admin UI.
@@ -612,7 +612,8 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     &catalog,
                     sc_config::AccountEmailKind::InitialPassword,
                     app_id.as_deref(),
-                    user.get(sc_auth::COL_LANGUAGE).and_then(sc_query::Value::as_text),
+                    user.get(sc_auth::COL_LANGUAGE)
+                        .and_then(sc_query::Value::as_text),
                     &sc_config::Placeholders {
                         email: to.clone(),
                         app_name,

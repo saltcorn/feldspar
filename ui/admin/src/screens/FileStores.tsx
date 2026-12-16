@@ -24,6 +24,7 @@ import Dropdown from "react-bootstrap/Dropdown";
 import Table from "react-bootstrap/Table";
 
 import { api, errorMessage } from "../api";
+import { EmptyRow } from "../EmptyState";
 import type { ListFileStoreBackendsResponse, ListFileStoresResponse } from "../client";
 import { ideUrl, navigate } from "../App";
 import {
@@ -33,7 +34,7 @@ import {
   sourceControlHref,
   type OperationInfo,
 } from "../fileStoreMenu";
-import { IconDots, IconPlus } from "../icons";
+import { IconDots, IconFolder, IconPlus } from "../icons";
 import { PageBody, PageHeader, StatusBadge } from "../layout";
 import { asString } from "../settings";
 import { T, useT } from "../i18n";
@@ -169,11 +170,14 @@ export function FileStores() {
             </thead>
             <tbody>
               {stores?.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="text-muted">
-                    <T text="No file stores yet." />
-                  </td>
-                </tr>
+                <EmptyRow
+                  columns={5}
+                  icon={<IconFolder />}
+                  title={t("No file stores yet")}
+                  actions={[{ label: t("New file store"), onClick: () => navigate("/file-stores/new") }]}
+                >
+                  {t("A file store is where uploaded files and application projects are kept, such as a folder on this server or a git repository.")}
+                </EmptyRow>
               )}
               {stores?.map((store) => (
                 <tr key={store.id ?? `flag:${store.name}`}>

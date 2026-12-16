@@ -574,6 +574,18 @@ pub async fn runs_of(catalog: &Catalog, checklist: Uuid, limit: u64) -> Result<V
         .collect()
 }
 
+/// Every checklist's newest `limit` runs, newest first: the checklists' share
+/// of the admin's Activity card.
+pub async fn recent_runs(catalog: &Catalog, limit: u64) -> Result<Vec<ChecklistRun>> {
+    let mut select = Select::from(Source::table(RUNS_TABLE)).limit(limit);
+    select.order = vec![OrderBy::desc(Expr::col("started_at"))];
+    rows(catalog, select)
+        .await?
+        .iter()
+        .map(run_from_row)
+        .collect()
+}
+
 /// The checklist's newest run.
 pub async fn last_run(catalog: &Catalog, checklist: Uuid) -> Result<Option<ChecklistRun>> {
     Ok(runs_of(catalog, checklist, 1).await?.into_iter().next())

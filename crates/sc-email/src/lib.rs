@@ -5,13 +5,14 @@
 //! - [`Email`] is a message with no opinion about how it travels — addresses, a
 //!   subject and one or both bodies. It is what an action produces.
 //! - [`Mailer`] is the transport, one `async fn send`. Everything that sends
-//!   mail goes through it, so changing provider stays a configuration change and
-//!   the OAuth2 and Microsoft Graph transports §18.2 leaves for later are a new
-//!   implementation rather than a rewrite.
-//! - [`SmtpMailer`] is the one implementation that reaches a network, built from
-//!   the [`EmailSettings`](sc_config::EmailSettings) an admin saved, and
-//!   [`SettingsMailer`] is the one a server installs: it reads those settings
-//!   afresh for every message, so changing them takes effect on the next one.
+//!   mail goes through it, so changing provider stays a configuration change.
+//! - [`SmtpMailer`] and [`GraphMailer`] are the implementations that reach a
+//!   network, built from the [`EmailSettings`](sc_config::EmailSettings) an
+//!   admin saved — SMTP with a password or an OAuth 2.0 access token, or
+//!   Microsoft Graph's `sendMail`, as `smtp_auth_method` says
+//!   ([`configured_mailer`]) — and [`SettingsMailer`] is the one a server
+//!   installs: it reads those settings afresh for every message, so changing
+//!   them takes effect on the next one.
 //!
 //! Beside them is [`render_mjml`], which compiles an HTML body written as
 //! [MJML](https://mjml.io) — the markup an email designer writes — into the
@@ -30,8 +31,11 @@
 //! rejected. A template renders `to`, so the string this is handed is whatever a
 //! row held, and "which address was wrong" is the only useful answer.
 
+mod graph;
 mod mjml;
+pub mod oauth;
 mod relay;
+mod trace;
 
 use std::sync::{Arc, Mutex};
 
@@ -43,23 +47,25 @@ use lettre::{
         header::ContentType as LettreContentType,
     },
     transport::smtp::{
-        authentication::Credentials,
+        authentication::{Credentials, Mechanism},
         client::{Tls, TlsParameters},
     },
 };
 use sc_catalog::Catalog;
 use sc_error::{Error, Result};
 
+pub use graph::{GRAPH_SEND_MAIL_URL, GraphMailer, graph_message};
 pub use mjml::render_mjml;
 pub use relay::{
     SUBMISSION_STARTTLS_PORT, SUBMISSION_TLS_PORT, check_relay, relay_mailer, resolve_public,
     security_for_port,
 };
+pub use trace::{Reporter, STEP_TIMEOUT, Step, StepKind, send_smtp_traced, send_traced};
 // The address vocabulary and the settings a server is described by are
 // `sc-config`'s: the from-address is a setting, and a setting is parsed and
 // checked where it is declared.
 use sc_config::{CERTIFICATE_ACCEPT_ANY, SMTP_CERTIFICATE_CHECK, SMTP_CERTIFICATE_NAME};
-use sc_config::{EmailSettings, Mailbox, SmtpSecurity, parse_mailbox};
+use sc_config::{EmailSettings, Mailbox, SmtpAuth, SmtpSecurity, parse_mailbox};
 
 /// One message, independent of how it is sent.
 ///
@@ -267,6 +273,10 @@ fn split_on_unquoted_commas(raw: &str) -> Vec<&str> {
     parts
 }
 
+/// The longest one message may take over SMTP, from connecting to the server's
+/// answer to the message.
+const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// SMTP, over [`lettre`].
 ///
 /// Built from the stored settings, so what it sends through is what the admin
@@ -291,10 +301,32 @@ impl SmtpMailer {
     /// it in combination with credentials. The certificate is checked as
     /// [`tls_for`] says.
     pub fn new(settings: &EmailSettings) -> Result<SmtpMailer> {
+        if !matches!(settings.auth, SmtpAuth::Password) {
+            return Err(Error::invalid(format!(
+                "`{}` is `{}`, so the transport needs an access token: use \
+                 `configured_mailer`",
+                sc_config::SMTP_AUTH_METHOD,
+                settings.auth.as_str()
+            )));
+        }
+        SmtpMailer::build(settings, None)
+    }
+
+    /// A transport for `settings` that signs in as its username with
+    /// `access_token` (`AUTH XOAUTH2`), for `smtp_auth_method = "oauth2"`.
+    pub fn with_access_token(settings: &EmailSettings, access_token: String) -> Result<SmtpMailer> {
+        SmtpMailer::build(settings, Some(access_token))
+    }
+
+    fn build(settings: &EmailSettings, access_token: Option<String>) -> Result<SmtpMailer> {
         let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.host)
             .port(settings.port)
             .tls(tls_for(settings)?);
-        if settings.authenticates() {
+        if let Some(token) = access_token {
+            builder = builder
+                .credentials(Credentials::new(settings.username.clone(), token))
+                .authentication(vec![Mechanism::Xoauth2]);
+        } else if settings.authenticates() {
             builder = builder.credentials(Credentials::new(
                 settings.username.clone(),
                 settings.password.expose().clone(),
@@ -316,30 +348,60 @@ impl Mailer for SmtpMailer {
 
     async fn send(&self, email: &Email) -> Result<()> {
         let message = build_message(email)?;
-        self.transport
-            .send(message)
+        // lettre bounds the TCP connect and nothing after it: a server that
+        // accepts the connection and then says nothing — the usual sign of
+        // STARTTLS spoken to an implicit-TLS port — would hold this send, and
+        // whatever is waiting on it, for ever.
+        let sent = tokio::time::timeout(SEND_TIMEOUT, self.transport.send(message))
             .await
+            .map_err(|_| {
+                Error::msg(format!(
+                    "the mail server `{}` did not finish the conversation within {} seconds. \
+                     If its port expects implicit TLS (usually 465) or STARTTLS (usually 587), \
+                     check that the security setting matches; Send test email on Settings → \
+                     Email shows the step it stops at",
+                    self.host,
+                    SEND_TIMEOUT.as_secs()
+                ))
+            })?;
+        sent
             // The transport's own words, verbatim: "connection refused",
             // "relay denied" and "authentication failed" are three different
             // problems with three different fixes, and no summary this crate
             // could write beats naming which one happened.
             .map_err(|e| {
-                let mut message =
-                    format!("the mail server `{}` rejected the message: {e}", self.host);
-                // The two certificate problems have settings that fix them, and
-                // "invalid peer certificate" names neither.
-                if message.contains("invalid peer certificate") {
-                    message.push_str(&format!(
-                        ". If the server's certificate is issued for another name — as it is \
-                         when the SMTP host is an IP address — set `{SMTP_CERTIFICATE_NAME}` to \
-                         that name. If it is self-signed, `{SMTP_CERTIFICATE_CHECK}` \
-                         `{CERTIFICATE_ACCEPT_ANY}` accepts it"
-                    ));
-                }
-                Error::msg(message)
+                Error::msg(with_certificate_hint(format!(
+                    "the mail server `{}` rejected the message: {e}",
+                    self.host
+                )))
             })?;
         Ok(())
     }
+}
+
+/// The transport `settings` describe, ready to send: SMTP with a password,
+/// SMTP with an OAuth 2.0 access token, or Microsoft Graph — the access token
+/// read from what the admin's consent stored, and renewed first when it is due
+/// ([`oauth::access_token`]).
+///
+/// What every sender of the installation's own mail builds its transport with,
+/// so a test message, a password sent by email and a trigger's message all go
+/// the same way.
+pub async fn configured_mailer(
+    catalog: &Catalog,
+    settings: &EmailSettings,
+) -> Result<Box<dyn Mailer>> {
+    Ok(match &settings.auth {
+        SmtpAuth::Password => Box::new(SmtpMailer::new(settings)?),
+        SmtpAuth::OAuth2(client) => {
+            let token = oauth::access_token(catalog, client).await?;
+            Box::new(SmtpMailer::with_access_token(settings, token)?)
+        }
+        SmtpAuth::MicrosoftGraph(client) => {
+            let token = oauth::access_token(catalog, client).await?;
+            Box::new(GraphMailer::new(token, settings.from.clone()))
+        }
+    })
 }
 
 /// The TLS a connection to `settings` uses: none for `none`, and otherwise the
@@ -355,6 +417,18 @@ fn tls_for(settings: &EmailSettings) -> Result<Tls> {
     if settings.security == SmtpSecurity::None {
         return Ok(Tls::None);
     }
+    let (parameters, _) = tls_parameters(settings)?;
+    Ok(match settings.security {
+        SmtpSecurity::Tls => Tls::Wrapper(parameters),
+        _ => Tls::Required(parameters),
+    })
+}
+
+/// The TLS parameters for `settings`, whatever its security mode, and the name
+/// the certificate is checked against: the one place that decides how a mail
+/// server's certificate is checked, for the transport and for the traced test
+/// message ([`send_traced`]) alike.
+fn tls_parameters(settings: &EmailSettings) -> Result<(TlsParameters, String)> {
     let name = settings.certificate_name.clone().unwrap_or_else(|| {
         settings
             .host
@@ -376,10 +450,22 @@ fn tls_for(settings: &EmailSettings) -> Result<Tls> {
                 settings.host
             ))
         })?;
-    Ok(match settings.security {
-        SmtpSecurity::Tls => Tls::Wrapper(parameters),
-        _ => Tls::Required(parameters),
-    })
+    Ok((parameters, name))
+}
+
+/// `message`, with what to change when it is a certificate refusal: the two
+/// certificate problems have settings that fix them, and "invalid peer
+/// certificate" names neither.
+fn with_certificate_hint(mut message: String) -> String {
+    if message.contains("invalid peer certificate") {
+        message.push_str(&format!(
+            ". If the server's certificate is issued for another name — as it is \
+             when the SMTP host is an IP address — set `{SMTP_CERTIFICATE_NAME}` to \
+             that name. If it is self-signed, `{SMTP_CERTIFICATE_CHECK}` \
+             `{CERTIFICATE_ACCEPT_ANY}` accepts it"
+        ));
+    }
+    message
 }
 
 /// An [`Email`] as the MIME message that goes on the wire.
@@ -506,8 +592,8 @@ impl SettingsMailer {
     async fn settings(&self) -> Result<EmailSettings> {
         EmailSettings::load(&self.catalog).await?.ok_or_else(|| {
             Error::invalid(
-                "this installation has no mail transport: set an SMTP host in \
-                 Settings → Email and save",
+                "this installation has no mail transport: set an SMTP host (or choose \
+                 Microsoft 365) in Settings → Email and save",
             )
         })
     }
@@ -520,7 +606,11 @@ impl Mailer for SettingsMailer {
     }
 
     async fn send(&self, email: &Email) -> Result<()> {
-        SmtpMailer::new(&self.settings().await?)?.send(email).await
+        let settings = self.settings().await?;
+        configured_mailer(&self.catalog, &settings)
+            .await?
+            .send(email)
+            .await
     }
 }
 

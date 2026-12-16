@@ -54,6 +54,8 @@ import { PageBody, PageHeader, StatusBadge } from "../layout";
 import { formatBytes, formatUptime, usage } from "../systemInfo";
 import { createButtons } from "./Entities";
 import { FromDescriptionModal } from "./FromDescription";
+import { HOME_RECENT, homeActivities } from "../activity";
+import { ActivityRows, useActivities } from "../ActivityList";
 
 /** A list as Home holds it: not yet answered, answered, or refused (`null`). */
 type Loaded<V> = V | null | undefined;
@@ -149,6 +151,7 @@ export function Home() {
                 canDescribe={!!providers?.length}
                 onDescribe={() => setFromDescription(true)}
               />
+              <RecentActivity />
             </div>
           </div>
           <div className="col-lg-4">
@@ -164,6 +167,30 @@ export function Home() {
         <FromDescriptionModal onClose={() => setFromDescription(false)} />
       )}
     </>
+  );
+}
+
+/** What runs now, then the newest few that finished: target builds, here
+ * or on a build host, and checklist runs. */
+function RecentActivity() {
+  const { t } = useT();
+  // Enough to hold what runs as well as the newest that finished.
+  const { items, error } = useActivities(HOME_RECENT + 15);
+  const { running, finished } = homeActivities(items ?? []);
+  const shown = [...running, ...finished];
+  return (
+    <div className="card" aria-live="polite">
+      <div className="card-header">
+        <h3 className="card-title"><T text="Activity" /></h3>
+      </div>
+      {shown.length > 0 ? (
+        <ActivityRows items={shown} />
+      ) : (
+        <div className="card-body text-secondary">
+          {error ?? (items === null ? t("Loading…") : t("Nothing has run yet."))}
+        </div>
+      )}
+    </div>
   );
 }
 

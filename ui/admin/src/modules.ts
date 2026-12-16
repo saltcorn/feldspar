@@ -14,6 +14,7 @@
 
 import type { ListModulesResponse } from "./client";
 import { format, type Translator } from "./i18n";
+import type { FieldSpec } from "./settings";
 
 /** One installed module, as `listModules` describes it. */
 export type Module = ListModulesResponse["modules"][number];
@@ -305,7 +306,7 @@ export function suppliedSummary(module: Module): string {
   const parts = counts
     .filter(([count]) => count > 0)
     .map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
-  if (parts.length === 0) return "nothing this version of Saltcorn loads";
+  if (parts.length === 0) return "nothing Saltcorn uses";
   if (parts.length === 1) return parts[0];
   return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
@@ -799,3 +800,80 @@ export function bundledPermissions(entry: BundledModule): ModulePermissionSet {
 export function catalogOrder(entries: BundledModule[]): BundledModule[] {
   return [...entries].sort((a, b) => Number(a.installed) - Number(b.installed));
 }
+
+/** The catalog entry an installed module came from, or `null` if it is not a
+ * bundled module. Matched by package name, as `list_modules` does. */
+export function bundledEntryOf(module: Module, catalog: BundledModule[]): BundledModule | null {
+  return catalog.find((entry) => entry.installed && entry.name === module.name) ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// The tab's views
+// ---------------------------------------------------------------------------
+
+/** The parts of one module's page. */
+export type ModuleSection = "overview" | "settings" | "permissions";
+
+/** What the Modules tab shows: the installed list, the bundled catalog, or one
+ * module's page. */
+export type ModulesView =
+  | { kind: "installed" }
+  | { kind: "bundled" }
+  | { kind: "module"; id: string; section: ModuleSection; expanded?: boolean };
+
+/** The element ids a Settings search result scrolls to: an installed module's
+ * row, its settings form, a bundled module's card, the catalog, and the
+ * button that installs a package. */
+export const moduleCardId = (id: string) => `module-card-${id}`;
+export const moduleSettingsId = (id: string) => `module-settings-${id}`;
+export const bundledCardId = (id: string) => `bundled-module-${id}`;
+export const BUNDLED_LIST_ID = "modules-bundled";
+export const INSTALL_BUTTON_ID = "modules-install";
+
+/** The view that shows the element `target` (one of the ids above), or `null`
+ * for an element the tab does not know, which leaves the view alone. */
+export function viewFor(target: string | null | undefined): ModulesView | null {
+  if (!target) return null;
+  if (target === BUNDLED_LIST_ID || target.startsWith(bundledCardId("")))
+    return { kind: "bundled" };
+  if (target.startsWith(moduleSettingsId(""))) {
+    // A search found one of its settings: every fold open, since it may be in any.
+    return {
+      kind: "module",
+      id: target.slice(moduleSettingsId("").length),
+      section: "settings",
+      expanded: true,
+    };
+  }
+  if (target === INSTALL_BUTTON_ID || target.startsWith(moduleCardId("")))
+    return { kind: "installed" };
+  return null;
+}
+
+/** One heading of a module's settings and the settings under it. */
+export type SettingGroup = {
+  key: string;
+  label: string | null;
+  fields: FieldSpec[];
+};
+
+/** A module's settings split at its headings (v1's `section_header`, which
+ * lands as `section` on the group's first field), so each group can be folded
+ * on its own. The heading moves from the field to the group. Settings before
+ * the first heading are a group with no label. */
+export function settingGroups(spec: FieldSpec[]): SettingGroup[] {
+  const groups: SettingGroup[] = [];
+  for (const field of spec) {
+    const label = field.section?.trim();
+    if (label || groups.length === 0) {
+      groups.push({ key: field.name, label: label || null, fields: [] });
+    }
+    groups[groups.length - 1].fields.push(
+      label ? { ...field, section: null } : field
+    );
+  }
+  return groups;
+}
+
+/** How many entries of a list the module's overview shows before "Show all". */
+export const OVERVIEW_LIMIT = 5;

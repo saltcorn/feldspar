@@ -137,6 +137,7 @@ fn at_ip(port: u16) -> EmailSettings {
         from: parse_mailbox("Saltcorn <saltcorn@example.com>").unwrap(),
         certificate_name: None,
         accept_any_certificate: false,
+        auth: sc_config::SmtpAuth::Password,
     }
 }
 
@@ -218,4 +219,38 @@ async fn a_self_signed_certificate_needs_accept_any() {
         transcript.contains("RCPT TO:<ada@example.com>"),
         "{transcript}"
     );
+}
+
+/// The traced test message over implicit TLS: the handshake is told with the
+/// name the certificate was checked against, and everything after it is told
+/// in the clear — the tap is above the TLS, not below it.
+#[tokio::test]
+async fn the_traced_send_tells_the_handshake_and_the_conversation_inside_it() {
+    let (port, smtp) = tls_smtp(&certificates().issued).await;
+    let settings = EmailSettings {
+        certificate_name: Some("mail.test".to_owned()),
+        ..at_ip(port)
+    };
+    let steps = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let kept = steps.clone();
+    sc_email::send_smtp_traced(
+        &settings,
+        None,
+        &email(),
+        Arc::new(move |s: sc_email::Step| {
+            kept.lock()
+                .unwrap()
+                .push(format!("{}: {}", s.kind.as_str(), s.text));
+        }),
+    )
+    .await
+    .unwrap();
+    smtp.message().await.unwrap();
+    let told = steps.lock().unwrap().join("\n");
+    assert!(
+        told.contains("ok: TLS established; the certificate is valid for `mail.test`"),
+        "{told}"
+    );
+    assert!(told.contains("server: 220 test.localhost ESMTP"), "{told}");
+    assert!(told.contains("client: RCPT TO:<ada@example.com>"), "{told}");
 }

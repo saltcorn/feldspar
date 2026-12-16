@@ -18,6 +18,7 @@ import type {
   ListMarketingCallsResponse,
 } from "../client";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 import { AlertBody } from "../layout";
 import {
   type LinkForm,
@@ -46,6 +47,24 @@ const REFRESH_MS = 4000;
 type Applications = ListApplicationsResponse;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** The links panel's heading (`panelHeading.ts`). */
+export const MARKETING_LINKS_HEADING: PanelHeading = {
+  title: (t) => t("Marketing links"),
+  subtitle: (t) =>
+    t(
+      "Lets another Feldspar instance, which runs your ads, ask for pages and read totals here. It gets nothing else.",
+    ),
+};
+
+/** The briefs panel's heading (`panelHeading.ts`). */
+export const BRIEFS_HEADING: PanelHeading = {
+  title: (t) => t("Briefs"),
+  subtitle: (t) =>
+    t(
+      "Pages that were asked for. The application's coding agent makes a draft, and you decide whether it goes live.",
+    ),
+};
 
 export function MarketingPanels() {
   const [apps, setApps] = useState<Applications>([]);
@@ -152,10 +171,8 @@ function LinksPanel({
     <div className="card mb-4">
       <div className="card-header">
         <div>
-          <h3 className="card-title"><T text="Marketing links" /></h3>
-          <p className="card-subtitle text-secondary mb-0">
-            <T text="Lets another Feldspar instance, which runs your ads, ask for pages and read totals here. It gets nothing else." />
-          </p>
+          <h3 className="card-title">{MARKETING_LINKS_HEADING.title(t)}</h3>
+          <p className="card-subtitle text-secondary mb-0">{MARKETING_LINKS_HEADING.subtitle?.(t)}</p>
         </div>
       </div>
       <div className="card-body">
@@ -354,10 +371,8 @@ function BriefsPanel({
     <div className="card mb-4">
       <div className="card-header">
         <div>
-          <h3 className="card-title"><T text="Briefs" /></h3>
-          <p className="card-subtitle text-secondary mb-0">
-            <T text="Pages that were asked for. The application's coding agent makes a draft, and you decide whether it goes live." />
-          </p>
+          <h3 className="card-title">{BRIEFS_HEADING.title(t)}</h3>
+          <p className="card-subtitle text-secondary mb-0">{BRIEFS_HEADING.subtitle?.(t)}</p>
         </div>
       </div>
       <div className="card-body">

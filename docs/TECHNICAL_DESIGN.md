@@ -2649,7 +2649,7 @@ a sparse value goes into `attributes`.**
 | `_fd_streams` | streams: dataflows as an entity | **not an overlay** — there is nothing to introspect a stream from, so the row is its only definition (§14.3): the provider, the `configuration` its `config_spec` declares (secrets stored as given, redacted on the way to a form), `min_role` (the floor for **observing** it through an application; `None` is admin-only, the trigger rule for the trigger reason), and in `attributes` the sparse `enabled` flag. The **element type is not a column**: it is a pure function of `provider` + `configuration`, computed on read, because a stored copy would be a second answer that drifts the day a provider's declaration changes. Nor are the elements — a flow is made durable by a trigger that writes a row, and there is no `_fd_stream_elements` |
 | `_fd_roles` | roles | **not an overlay** — a role is a row carrying a name and role-specific settings; `users.role` is a foreign key onto it (§7.4). Two built-ins (admin, public) seeded at bootstrap |
 | `_fd_sessions` | live sessions | **`UNLOGGED`** where the backend allows it (§7.2): the SHA-256 of the token, the user it names, and when it lapses. Shared by every node, cached per node behind an LRU + freshness TTL. `user_id` is deliberately **not** a foreign key — the schema layer renders no `ON DELETE` action, so one would block deleting a signed-in user; a session resolves by reading the user, so a deleted one's session resolves to nobody |
-| `_fd_password_tokens` | invitation and password-reset links | the SHA-256 of the emailed token (never the token), the user it sets a password for, its purpose (`invite` or `reset`) and when it lapses. Redeemed with `DELETE … RETURNING`, so a link works once. `user_id` is not a foreign key, for the reason `_fd_sessions` gives |
+| `_fd_password_tokens` | invitation and password-reset links | the SHA-256 of the emailed token (never the token), the user it sets a password for, its purpose (`invite` or `reset`) and when it lapses (fixed at issue from Settings → Authentication's `invite_link_ttl_days` / `reset_link_ttl_minutes`, which the email's `{{valid_for}}` states). Redeemed with `DELETE … RETURNING`, so a link works once. `user_id` is not a foreign key, for the reason `_fd_sessions` gives |
 | `_fd_impersonation_links` | administrators' impersonation links (§7.2) | the SHA-256 of the token, the user, the application, the administrator, when it was made, lapses and was used. Kept once used, as the record of who impersonated whom |
 | `users` | users | UUID PK (not `_fd_`-prefixed; it is user-facing and extensible) |
 
@@ -2857,7 +2857,7 @@ erDiagram
     uuid user_id "deliberately NOT a foreign key"
     text purpose "invite | reset | verify | second_factor | second_factor_session"
     timestamp created_at
-    timestamp expires_at "7 days for an invitation, 1 hour for a reset"
+    timestamp expires_at "Settings → Authentication: 7 days for an invitation, 1 hour for a reset by default"
     int auth_epoch "a challenge's: the account's epoch at its password"
   }
   IMPERSONATIONLINKS["_fd_impersonation_links"] {
@@ -3525,7 +3525,7 @@ erDiagram
     uuid application_id "by value"
     text target "ios"
     text state "queued, running, succeeded, failed"
-    uuid build_host_id "the host that claimed it, by value"
+    uuid build_host_id "the host that claimed it, by value; none for a local build"
     timestamp lease_until "renewed by its host's heartbeats"
     text log_path "relative to the store"
     text artifact "relative to the store, once built"
@@ -3822,6 +3822,21 @@ means something for one provider is a cost paid by everybody.
   wherever a trigger is shown (`ActionRegistry::redact_trigger`). Templates, and only templates,
   are validated in `template_shape`, which adds Secret fields, so `{{ accountⱵsmtp_password }}`
   is prefetched and then opened (`secrets::reveal_join_value`).
+
+  The installation's **own** transport (Settings → Email, `sc_email::configured_mailer`) signs in
+  as `smtp_auth_method` says — never by recognising a host name: `password` (the default, and
+  what every older installation is), `oauth2` (SMTP with `AUTH XOAUTH2`) or `microsoft_graph`
+  (not SMTP: a JSON `POST` to Graph's `/me/sendMail`, for a Microsoft 365 tenant with SMTP AUTH
+  off; no host, port or TLS settings apply). The two OAuth methods share `smtp_oauth_*` (the
+  provider's two endpoints, client id, secret — a `secret()` — and scopes). Settings → Email's
+  *Authorize* (`authorizeEmail`) begins a consent flow (`ConsentFlow::for_email`) on the same
+  routes, PKCE and binding cookie as every other (§13.x, `sc_server::oauth`), whose destination is
+  `TokenDestination::EmailSettings`: the completion stores `{ access_token, refresh_token,
+  expires_at, client_id, authorized_at }` in the internal, secret key `smtp_oauth_tokens`, and
+  only while its user is still an administrator. A send renews an access token due within five
+  minutes with the refresh token (one renewal at a time) and writes it back; tokens granted to
+  another client id are refused with "press Authorize". Saltcorn 1 did this in #3190, where a
+  Graph switch appeared only when the host was `outlook.office365.com`.
 - `publish` puts one element on an internal stream (§14.10): a stream, a topic formula (blank is
   `user.id` on a stream with a topic per user — the event's user, so a workflow step tells the
   person who started the run) and a formula per declared key. A per-user publish with no user is
@@ -8372,6 +8387,12 @@ on a named build host, or nowhere. The distribution certificate's private key st
 Mac's keychain, as it does for a local build. The profile travels in the archive, and the App
 Store Connect key in the job's environment, only to an agent that holds a valid token.
 
+**A local build is a job too.** A build on this server runs as a task of the server, and its
+row of `_fd_build_jobs` is written as it starts: `running`, with no build host and no lease, so
+no host claims it and no lease runs out. It ends with the task, cancelled included. A restart
+ends the task, so the bootstrap ends a host-less `running` row as failed. The admin's Activity
+card on Home reads these rows with the checklist runs, newest first (`listActivities`).
+
 **A target's own settings are application settings, shown under the target.** A target may
 declare `options`, fields in the same vocabulary as `config_fields`. They configure that target
 for one application (an APK's build type and signing, an iOS app's provisioning profile), so they are not the
@@ -8425,7 +8446,7 @@ is how a secret setting (the keystore password) reaches the build without being 
 the project. An application's secret framework settings are masked in what the admin API sends
 and kept when a save hands the mask back, as a provider's are; a backup keeps them.
 A target may also declare `operations`, buttons under its settings shown on a `showIf`: the module
-runs its own code (`plugins/react-native` generates a signing keystore with node-forge, so no JDK
+runs its own code (`plugins/react-native` generates a signing keystore: the key from WebCrypto, the certificate and PKCS12 file with node-forge, so no JDK
 or permission to run one is needed) and answers files and settings. The server writes the files
 into the application's store, never over an existing file (a replaced keystore is an app that
 can no longer be updated), saves the settings, which must be the target's own, and says when the
@@ -15779,7 +15800,7 @@ agents, for a module that chooses one.
 A module adds screens to the admin with `admin_screens`. Each names a GET route of the module's
 that serves the screen's script, an ES module exporting `mount(element, host)`. An application's
 screen (`scope: "application"`) is a link in the sidebar of the applications on the frameworks it
-names, at `#/applications/<id>/m/<module>/<screen>`. The admin's (`scope: "admin"`) is at
+names, with its `description` as the link's tooltip, at `#/applications/<id>/m/<module>/<screen>`. The admin's (`scope: "admin"`) is at
 `#/m/<module>/<screen>` and is linked from the module's card.
 
 **A script the admin imports, not a page it frames.** The screen renders in the admin's own page,

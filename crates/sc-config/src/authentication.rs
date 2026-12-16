@@ -20,6 +20,7 @@ use sc_types::Role;
 use sc_types::{Attrs, BasicType, FormField};
 use serde_json::Value as Json;
 
+use crate::account_emails::Validity;
 use crate::defs::{ConfigDef, ConfigSection};
 
 /// Whether the session cookie is scoped to the base domain, so that one sign-in
@@ -47,6 +48,13 @@ pub const SECOND_FACTOR_ISSUER: &str = "second_factor_issuer";
 /// Whether administrators may make links that sign a browser in to an
 /// application as another user. Off unless stored as `true`.
 pub const IMPERSONATION_LINKS: &str = "impersonation_links";
+/// How long an **invitation link** works (one that sets a first password), in
+/// days: what `{{valid_for}}` says in the Invitation email. A token keeps the
+/// expiry it was issued with, so a change applies to links sent afterwards.
+pub const INVITE_LINK_TTL_DAYS: &str = "invite_link_ttl_days";
+/// How long a **password-reset link** works, in minutes: what `{{valid_for}}`
+/// says in the Password reset email. Applies to links sent afterwards.
+pub const RESET_LINK_TTL_MINUTES: &str = "reset_link_ttl_minutes";
 /// The external identity providers: a list of provider records (see
 /// [`oauth_provider_spec`]). Internal: the Authentication tab edits it a
 /// provider at a time, not as a form field.
@@ -76,6 +84,19 @@ pub const DEFAULT_SESSION_TTL_HOURS: i64 = 24;
 /// The longest session the setting allows: a year. Past that a session is a
 /// password nobody chose.
 pub const MAX_SESSION_TTL_HOURS: i64 = 24 * 365;
+
+/// An invitation link's lifetime when nothing is stored: a week.
+pub const DEFAULT_INVITE_LINK_TTL_DAYS: i64 = 7;
+/// The longest invitation link the setting allows: a year.
+pub const MAX_INVITE_LINK_TTL_DAYS: i64 = 365;
+/// A reset link's lifetime when nothing is stored: an hour.
+pub const DEFAULT_RESET_LINK_TTL_MINUTES: i64 = 60;
+/// The shortest reset link the setting allows: a message can take a few
+/// minutes to arrive.
+pub const MIN_RESET_LINK_TTL_MINUTES: i64 = 5;
+/// The longest reset link the setting allows: a week. A reset link is a
+/// password for whoever reads the mailbox, so it should not linger.
+pub const MAX_RESET_LINK_TTL_MINUTES: i64 = 7 * 24 * 60;
 
 /// The authentication settings, as one section of the settings screen.
 pub fn authentication_section() -> ConfigSection {
@@ -123,6 +144,22 @@ pub fn authentication_section() -> ConfigSection {
                     .default_value(true),
                 "Keep sign-ins across browser restarts. Unticking \"Remember me\" still ends a \
                  sign-in with the browser.",
+            ),
+            // Live: read each time a link is sent. A link already sent keeps
+            // the expiry it was issued with.
+            ConfigDef::help(
+                FormField::new(INVITE_LINK_TTL_DAYS, BasicType::Int)
+                    .label("Invitation link lifetime (days)")
+                    .default_value(DEFAULT_INVITE_LINK_TTL_DAYS),
+                "How long a link to set a first password works: valid_for in the Invitation email. \
+                 Applies to links sent afterwards.",
+            ),
+            ConfigDef::help(
+                FormField::new(RESET_LINK_TTL_MINUTES, BasicType::Int)
+                    .label("Password reset link lifetime (minutes)")
+                    .default_value(DEFAULT_RESET_LINK_TTL_MINUTES),
+                "How long a link to choose a new password works: valid_for in the Password reset \
+                 email. Applies to links sent afterwards.",
             ),
             ConfigDef::help(
                 FormField::new(SECOND_FACTOR_ISSUER, BasicType::Text)
@@ -216,6 +253,94 @@ pub fn session_ttl_hours_from(config: &Attrs) -> Result<i64> {
 /// Read the session lifetime, in hours, out of `_fd_config`.
 pub async fn session_ttl_hours(catalog: &Catalog) -> Result<i64> {
     session_ttl_hours_from(&crate::store::all_config(catalog).await?)
+}
+
+/// How long the links in the account emails work: the token's lifetime and the
+/// `{{valid_for}}` its message states, which are the same value by
+/// construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordLinkLifetimes {
+    /// An invitation link (a first password): [`Validity::Days`].
+    pub invite: Validity,
+    /// A password-reset link: [`Validity::Minutes`].
+    pub reset: Validity,
+}
+
+impl Default for PasswordLinkLifetimes {
+    fn default() -> Self {
+        PasswordLinkLifetimes {
+            invite: Validity::Days(DEFAULT_INVITE_LINK_TTL_DAYS),
+            reset: Validity::Minutes(DEFAULT_RESET_LINK_TTL_MINUTES),
+        }
+    }
+}
+
+/// Read the link lifetimes out of a settings bag (stored values over the
+/// declared defaults).
+///
+/// Refused outside their ranges rather than clamped, so the admin who typed `0`
+/// is told on the screen they typed it into.
+pub fn password_link_lifetimes_from(config: &Attrs) -> Result<PasswordLinkLifetimes> {
+    Ok(PasswordLinkLifetimes {
+        invite: Validity::Days(bounded_int(
+            config,
+            INVITE_LINK_TTL_DAYS,
+            DEFAULT_INVITE_LINK_TTL_DAYS,
+            1..=MAX_INVITE_LINK_TTL_DAYS,
+            "days",
+        )?),
+        reset: Validity::Minutes(bounded_int(
+            config,
+            RESET_LINK_TTL_MINUTES,
+            DEFAULT_RESET_LINK_TTL_MINUTES,
+            MIN_RESET_LINK_TTL_MINUTES..=MAX_RESET_LINK_TTL_MINUTES,
+            "minutes",
+        )?),
+    })
+}
+
+/// The link lifetimes an account email is sent with, out of `_fd_config`.
+///
+/// Never fails: a password reset goes out whatever happened to the settings,
+/// as it does whatever happened to the templates
+/// ([`account_email`](crate::account_email)). Settings that cannot be read are
+/// logged, and the defaults used.
+pub async fn password_link_lifetimes(catalog: &Catalog) -> PasswordLinkLifetimes {
+    let read = match crate::store::all_config(catalog).await {
+        Ok(config) => password_link_lifetimes_from(&config),
+        Err(e) => Err(e),
+    };
+    read.unwrap_or_else(|e| {
+        sc_log::log_warn!(
+            "the link lifetimes could not be read, so the defaults are used: {}",
+            sc_error::format_chain(&e)
+        );
+        PasswordLinkLifetimes::default()
+    })
+}
+
+/// `key` out of `config` as a whole number in `range`, or `default` when unset.
+fn bounded_int(
+    config: &Attrs,
+    key: &str,
+    default: i64,
+    range: std::ops::RangeInclusive<i64>,
+    unit: &str,
+) -> Result<i64> {
+    let n = match config.get(key) {
+        None | Some(Json::Null) => return Ok(default),
+        Some(value) => value
+            .as_i64()
+            .ok_or_else(|| Error::invalid(format!("`{key}` should be a number of {unit}")))?,
+    };
+    if !range.contains(&n) {
+        return Err(Error::invalid(format!(
+            "`{key}` must be from {} to {} {unit}, got {n}",
+            range.start(),
+            range.end()
+        )));
+    }
+    Ok(n)
 }
 
 /// Whether impersonation links are on. Anything but a stored `true` is off.
@@ -819,10 +944,45 @@ mod tests {
                 SHARED_VISITOR_COOKIE,
                 SESSION_TTL_HOURS,
                 PERSISTENT_SESSION_COOKIE,
+                INVITE_LINK_TTL_DAYS,
+                RESET_LINK_TTL_MINUTES,
                 SECOND_FACTOR_ISSUER,
                 IMPERSONATION_LINKS,
             ]
         );
+    }
+
+    #[test]
+    fn the_link_lifetimes_default_to_a_week_and_an_hour_and_refuse_nonsense() {
+        assert_eq!(
+            password_link_lifetimes_from(&Attrs::new()).unwrap(),
+            PasswordLinkLifetimes {
+                invite: Validity::Days(7),
+                reset: Validity::Minutes(60),
+            }
+        );
+        assert_eq!(
+            password_link_lifetimes_from(&attrs(
+                json!({ INVITE_LINK_TTL_DAYS: 14, RESET_LINK_TTL_MINUTES: 30 })
+            ))
+            .unwrap(),
+            PasswordLinkLifetimes {
+                invite: Validity::Days(14),
+                reset: Validity::Minutes(30),
+            }
+        );
+        for bad in [
+            json!({ INVITE_LINK_TTL_DAYS: 0 }),
+            json!({ INVITE_LINK_TTL_DAYS: MAX_INVITE_LINK_TTL_DAYS + 1 }),
+            json!({ INVITE_LINK_TTL_DAYS: "x" }),
+            json!({ RESET_LINK_TTL_MINUTES: MIN_RESET_LINK_TTL_MINUTES - 1 }),
+            json!({ RESET_LINK_TTL_MINUTES: MAX_RESET_LINK_TTL_MINUTES + 1 }),
+        ] {
+            assert!(
+                password_link_lifetimes_from(&attrs(bad.clone())).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     /// On when nothing is stored, and off only for a stored `false`.

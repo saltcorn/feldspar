@@ -45,11 +45,14 @@ impl Location {
     }
 }
 
+/// A read MaxMind DB, and the modification time of the file it was read from.
+type Loaded = (Option<SystemTime>, Arc<maxminddb::Reader<Vec<u8>>>);
+
 /// A MaxMind DB file and what was last read from it.
 struct GeoIp {
     path: String,
     /// The reader, and the modification time of the file it read.
-    loaded: Mutex<Option<(Option<SystemTime>, Arc<maxminddb::Reader<Vec<u8>>>)>>,
+    loaded: Mutex<Option<Loaded>>,
     /// The modification time whose failure was last logged, so a broken file
     /// is reported once, not once per request.
     reported: Mutex<Option<Option<SystemTime>>>,

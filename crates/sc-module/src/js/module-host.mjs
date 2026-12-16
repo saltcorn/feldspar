@@ -1968,6 +1968,8 @@ function evalAdminScreens(plugin, routes) {
     screens.push({
       name,
       label: typeof screen.label === "string" ? screen.label : name,
+      // What it is for, in a sentence: the tooltip of its link in the sidebar.
+      description: typeof screen.description === "string" ? screen.description : "",
       script,
       scope,
       frameworks: Array.isArray(screen.frameworks) ? screen.frameworks.filter((f) => typeof f === "string") : [],

@@ -509,42 +509,10 @@ async fn write_entries<W: Write + Seek>(
         // than costing the tenant its whole backup (#47). Each caller says so
         // in its own way ([`Written::skipped`]).
         if let Ok(store) = catalog.require_file_store(&def.name, crate::BACKUP_TASKS) {
-            let mut skip = |what: String| skipped.push(what);
-            let listed = walk(
-                store.as_ref(),
-                super::is_installed_dependency,
-                &mut |path, e| {
-                    skip(format!(
-                        "`{path}` in file store `{}`: {}",
-                        def.name,
-                        e.causes()
-                    ));
-                },
-            )
+            files = write_store_files(store.as_ref(), &def.name, &dir, zip, &mut |what| {
+                skipped.push(what)
+            })
             .await?;
-            for (path, size) in listed {
-                let reader = match store.open_read(&path, None).await {
-                    Ok(reader) => reader,
-                    Err(e) => {
-                        skip(format!(
-                            "`{path}` in file store `{}`: {}",
-                            def.name,
-                            e.causes()
-                        ));
-                        continue;
-                    }
-                };
-                let written =
-                    copy_file(reader, &path, size, zip, &format!("{dir}/files/{path}")).await?;
-                let meta = store.get_meta(&path).await.unwrap_or_default();
-                let mode = file_mode(store.as_ref(), &path);
-                files.push(backup_file_meta_json(
-                    path.as_str(),
-                    Some(written),
-                    &meta,
-                    mode,
-                ));
-            }
         }
         let count = i64::try_from(files.len()).unwrap_or(i64::MAX);
         zip.json(
@@ -1010,6 +978,49 @@ async fn library_of(
     sc_viewpattern::list_library(catalog, app.id).await
 }
 
+/// A file store's files, into `<dir>/files/`, answering the `files` entry of
+/// its `store.json`.
+///
+/// One file the store cannot name or open — a name on disk the path rules
+/// refuse, one that is not UTF-8, one removed since it was listed (a nightly
+/// import tidying up as the backup runs) — is left out and handed to `skip`,
+/// rather than costing the tenant its whole backup (#47). So is a directory
+/// removed between the listing of its parent and its own ([`walk`]). The
+/// reader is opened before the zip entry is started, so a file left out leaves
+/// nothing half-written behind.
+async fn write_store_files<W: Write + Seek>(
+    store: &dyn sc_files::FileStore,
+    name: &str,
+    dir: &str,
+    zip: &mut ZipBuilder<W>,
+    skip: &mut (dyn FnMut(String) + Send),
+) -> Result<Vec<Json>> {
+    let mut files = Vec::new();
+    let listed = walk(store, super::is_installed_dependency, &mut |path, e| {
+        skip(format!("`{path}` in file store `{name}`: {}", e.causes()));
+    })
+    .await?;
+    for (path, size) in listed {
+        let reader = match store.open_read(&path, None).await {
+            Ok(reader) => reader,
+            Err(e) => {
+                skip(format!("`{path}` in file store `{name}`: {}", e.causes()));
+                continue;
+            }
+        };
+        let written = copy_file(reader, &path, size, zip, &format!("{dir}/files/{path}")).await?;
+        let meta = store.get_meta(&path).await.unwrap_or_default();
+        let mode = file_mode(store, &path);
+        files.push(backup_file_meta_json(
+            path.as_str(),
+            Some(written),
+            &meta,
+            mode,
+        ));
+    }
+    Ok(files)
+}
+
 /// A file's permission bits, where the store keeps it on disk and the platform
 /// has them.
 ///
@@ -1092,7 +1103,8 @@ fn is_module_build_output(path: &str) -> bool {
 /// file store, a `node_modules` ([`super::is_installed_dependency`]).
 ///
 /// An entry whose name is not a store path goes to `refused` and is passed
-/// over, so one odd name does not stop the walk.
+/// over, so one odd name does not stop the walk; so does a directory removed
+/// between the listing of its parent and its own.
 async fn walk(
     store: &dyn sc_files::FileStore,
     skip: fn(&str) -> bool,
@@ -1101,7 +1113,18 @@ async fn walk(
     let mut out = Vec::new();
     let mut pending = vec![StorePath::root()];
     while let Some(dir) = pending.pop() {
-        for entry in store.list(&dir).await? {
+        let entries = match store.list(&dir).await {
+            Ok(entries) => entries,
+            // A directory removed since its parent was listed: nothing in it
+            // is there to back up any more, which is not the whole walk's
+            // failure. The root missing is the store's, and stays an error.
+            Err(e) if !dir.is_root() && matches!(e.repr(), sc_error::Repr::NotFound(_)) => {
+                refused(dir.as_str(), e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
             if skip(&entry.path) {
                 continue;
             }
@@ -1559,6 +1582,120 @@ mod tests {
             at = header + 4;
         }
         panic!("no central directory entry for {name}");
+    }
+
+    /// A local store whose files are tidied away just after its root is
+    /// listed: what a nightly import does to its temporary files while a
+    /// backup of the instance is running.
+    struct TidiedAfterListing {
+        inner: sc_files::LocalFileStore,
+        gone: Vec<std::path::PathBuf>,
+    }
+
+    #[async_trait::async_trait]
+    impl sc_files::FileStore for TidiedAfterListing {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        async fn read(&self, path: &StorePath) -> Result<bytes::Bytes> {
+            self.inner.read(path).await
+        }
+        async fn write(&self, path: &StorePath, data: bytes::Bytes) -> Result<()> {
+            self.inner.write(path, data).await
+        }
+        async fn list(&self, dir: &StorePath) -> Result<Vec<sc_files::Entry>> {
+            let entries = self.inner.list(dir).await?;
+            if dir.is_root() {
+                for gone in &self.gone {
+                    if gone.is_dir() {
+                        std::fs::remove_dir_all(gone).unwrap();
+                    } else {
+                        std::fs::remove_file(gone).unwrap();
+                    }
+                }
+            }
+            Ok(entries)
+        }
+        async fn mkdir(&self, path: &StorePath) -> Result<()> {
+            self.inner.mkdir(path).await
+        }
+        async fn delete(&self, path: &StorePath) -> Result<bool> {
+            self.inner.delete(path).await
+        }
+        async fn rename(&self, from: &StorePath, to: &StorePath) -> Result<()> {
+            self.inner.rename(from, to).await
+        }
+        fn is_git_repo(&self) -> bool {
+            false
+        }
+        async fn open_read(
+            &self,
+            path: &StorePath,
+            range: Option<std::ops::Range<u64>>,
+        ) -> Result<sc_files::BoxAsyncRead> {
+            self.inner.open_read(path, range).await
+        }
+        async fn get_meta(&self, path: &StorePath) -> Result<sc_files::FileMeta> {
+            self.inner.get_meta(path).await
+        }
+        async fn set_meta(&self, path: &StorePath, meta: &sc_files::FileMeta) -> Result<()> {
+            self.inner.set_meta(path, meta).await
+        }
+    }
+
+    /// A file deleted after the store was listed but before it was read, and a
+    /// directory removed before the walk reached it, are left out and named,
+    /// and the rest of the store is backed up: neither fails the backup.
+    #[tokio::test]
+    async fn a_file_or_directory_removed_during_the_backup_is_left_out() {
+        let root = std::env::temp_dir().join(format!("sc-backup-tidied-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("tmp/batch")).unwrap();
+        std::fs::create_dir_all(root.join("kept")).unwrap();
+        std::fs::write(root.join("a.txt"), "first").unwrap();
+        std::fs::write(root.join("z-late.txt"), "removed").unwrap();
+        std::fs::write(root.join("tmp/batch/part.bin"), "removed").unwrap();
+        std::fs::write(root.join("kept/b.txt"), "second").unwrap();
+        let store = TidiedAfterListing {
+            inner: sc_files::LocalFileStore::new("cases", &root).unwrap(),
+            gone: vec![root.join("z-late.txt"), root.join("tmp")],
+        };
+
+        let spool = SpoolFile::new("backup");
+        let mut zip = ZipBuilder::new(std::io::BufWriter::new(spool.create().unwrap()));
+        let mut skipped = Vec::new();
+        let files = write_store_files(
+            &store,
+            "cases",
+            "file-stores/cases",
+            &mut zip,
+            &mut |what| skipped.push(what),
+        )
+        .await
+        .expect("the backup goes on past what was removed");
+        zip.finish().unwrap().into_inner().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let paths: Vec<&str> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, ["a.txt", "kept/b.txt"]);
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.contains("`tmp`") && s.contains("file store `cases`")),
+            "{skipped:?}"
+        );
+        assert!(
+            skipped.iter().any(|s| s.contains("`z-late.txt`")),
+            "{skipped:?}"
+        );
+        let archive = Archive::open_zip(spool.path(), None).unwrap();
+        assert_eq!(
+            archive.names_under("file-stores/cases/files/"),
+            [
+                "file-stores/cases/files/a.txt",
+                "file-stores/cases/files/kept/b.txt"
+            ]
+        );
     }
 
     #[tokio::test]

@@ -13,9 +13,13 @@
 //! in the same project directory. The last job is kept after it finishes, so a
 //! page that polls a moment late still reads the outcome.
 //!
-//! The registry lives in this process and nowhere else. A restart ends the
-//! builds it was running and forgets their outcomes; the artifact of a finished
-//! one is still in the file store, which is the record that matters. A server
+//! The registry lives in this process and answers how a build is going while
+//! it runs. Each build is also a row of `_fd_build_jobs`, written as it starts
+//! and ended through `start_with`'s `finished`, so its outcome outlives a
+//! restart (which ends the build itself, and the bootstrap its row).
+//!
+//! A running build can be cancelled: its task is aborted, and dropping the
+//! build's process kills its whole process group, Gradle included. A server
 //! stopped with Ctrl-C or `systemctl stop` takes its builds with it — the
 //! terminal and systemd signal every process the server started — but one
 //! killed on its own, or crashing, leaves a Gradle to finish or fail by itself.
@@ -63,6 +67,9 @@ pub struct TargetArtifact {
 /// One target build of one application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetJob {
+    /// Its row of `_fd_build_jobs`, which keeps it past a restart; none when
+    /// the caller keeps no row (a test).
+    pub row: Option<uuid::Uuid>,
     /// The target's key — `android`.
     pub target: String,
     /// The target's label — `Android APK`.
@@ -88,6 +95,8 @@ pub struct TargetJob {
 #[derive(Default)]
 pub struct TargetBuilds {
     jobs: Arc<Mutex<HashMap<(String, String), TargetJob>>>,
+    /// The tasks of the running builds, to cancel one.
+    tasks: Arc<Mutex<HashMap<(String, String), tokio::task::AbortHandle>>>,
 }
 
 impl TargetBuilds {
@@ -100,19 +109,48 @@ impl TargetBuilds {
             .cloned()
     }
 
+    /// Cancel the running build of `target` of application `app`. It ends as
+    /// failed, "the build was cancelled". Answers whether one was running.
+    pub fn cancel(&self, app: &str, target: &str) -> bool {
+        let key = (app.to_owned(), target.to_owned());
+        let Some(task) = self.tasks.lock().ok().and_then(|t| t.get(&key).cloned()) else {
+            return false;
+        };
+        task.abort();
+        true
+    }
+
     /// Start `build` as the job for `target` of application `app`, unless one
     /// is already running — in which case that one is answered and `build` is
     /// dropped without being run.
     ///
     /// Answers the job as it stands once started, which is `running`. The
     /// build runs on its own task, so the caller's request can end at once.
+    pub fn start<F>(&self, app: &str, job: NewJob<'_>, build: F) -> TargetJob
+    where
+        F: Future<Output = Result<TargetArtifact>> + Send + 'static,
+    {
+        self.start_with(app, job, build, |_| async {})
+    }
+
+    /// [`start`](Self::start), and call `finished` with the job once it has
+    /// ended — succeeded, failed or cancelled. Only a build that starts calls
+    /// it: one that joins a running build is dropped with its `finished`.
     #[allow(
         clippy::disallowed_methods,
         reason = "tokio::spawn: detached on purpose; the work outlives the request that started it and must not run in that request's changeset"
     )]
-    pub fn start<F>(&self, app: &str, job: NewJob<'_>, build: F) -> TargetJob
+    pub fn start_with<F, D, DF>(
+        &self,
+        app: &str,
+        job: NewJob<'_>,
+        build: F,
+        finished: D,
+    ) -> TargetJob
     where
         F: Future<Output = Result<TargetArtifact>> + Send + 'static,
+        D: FnOnce(TargetJob) -> DF + Send + 'static,
+        DF: Future<Output = ()> + Send + 'static,
     {
         let key = (app.to_owned(), job.target.to_owned());
         let job = {
@@ -123,6 +161,7 @@ impl TargetBuilds {
                 return running.clone();
             }
             let job = TargetJob {
+                row: job.row,
                 target: job.target.to_owned(),
                 label: job.label.to_owned(),
                 store: job.store.to_owned(),
@@ -138,35 +177,48 @@ impl TargetBuilds {
         };
 
         let jobs = Arc::clone(&self.jobs);
+        let tasks = Arc::clone(&self.tasks);
         // The build runs on a task of its own and a supervisor awaits it, so a
         // build that **panics** is recorded as failed rather than leaving the job
         // `running` for good — which would make every later start join a dead
         // job and the admin UI poll it forever.
         let build = tokio::spawn(build);
+        if let Ok(mut running) = self.tasks.lock() {
+            running.insert(key.clone(), build.abort_handle());
+        }
         tokio::spawn(async move {
+            // The error the job keeps, as the admin reads it.
             let outcome = match build.await {
-                Ok(outcome) => outcome,
-                Err(joined) => Err(sc_error::Error::msg(if joined.is_panic() {
-                    "the build stopped unexpectedly (a panic in the server); see the server log"
-                } else {
-                    "the build was cancelled"
-                })),
-            };
-            let Ok(mut jobs) = jobs.lock() else { return };
-            let Some(job) = jobs.get_mut(&key) else {
-                return;
-            };
-            job.finished_at = Some(Utc::now());
-            match outcome {
-                Ok(artifact) => {
-                    job.status = JobStatus::Succeeded;
-                    job.artifact = Some(artifact);
+                Ok(outcome) => outcome.map_err(|e| sc_error::format_chain(&e)),
+                Err(joined) if joined.is_panic() => {
+                    Err(sc_error::format_chain(&sc_error::Error::msg(
+                        "the build stopped unexpectedly (a panic in the server); see the server log",
+                    )))
                 }
-                Err(e) => {
-                    job.status = JobStatus::Failed;
-                    job.error = Some(sc_error::format_chain(&e));
-                }
+                Err(_) => Err(sc_app::CANCELLED.to_owned()),
+            };
+            if let Ok(mut running) = tasks.lock() {
+                running.remove(&key);
             }
+            let ended = {
+                let Ok(mut jobs) = jobs.lock() else { return };
+                let Some(job) = jobs.get_mut(&key) else {
+                    return;
+                };
+                job.finished_at = Some(Utc::now());
+                match outcome {
+                    Ok(artifact) => {
+                        job.status = JobStatus::Succeeded;
+                        job.artifact = Some(artifact);
+                    }
+                    Err(error) => {
+                        job.status = JobStatus::Failed;
+                        job.error = Some(error);
+                    }
+                }
+                job.clone()
+            };
+            finished(ended).await;
         });
         job
     }
@@ -175,6 +227,8 @@ impl TargetBuilds {
 /// What a job is about, before it has started.
 #[derive(Debug, Clone, Copy)]
 pub struct NewJob<'a> {
+    /// Its row of `_fd_build_jobs`, if the caller keeps one.
+    pub row: Option<uuid::Uuid>,
     /// The target's key — `android`.
     pub target: &'a str,
     /// Its label — `Android APK`.
@@ -190,6 +244,7 @@ pub struct NewJob<'a> {
 fn failed_now(job: NewJob<'_>, error: &str) -> TargetJob {
     let now = Utc::now();
     TargetJob {
+        row: job.row,
         target: job.target.to_owned(),
         label: job.label.to_owned(),
         store: job.store.to_owned(),
@@ -209,6 +264,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     const ANDROID: NewJob<'static> = NewJob {
+        row: None,
         target: "android",
         label: "Android APK",
         store: "apps",
@@ -300,6 +356,43 @@ mod tests {
         // The target is free again.
         let again = builds.start("app-1", ANDROID, async { Ok(artifact()) });
         assert_eq!(again.status, JobStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_build_stops_and_ends_as_failed() {
+        let builds = TargetBuilds::default();
+        let (_hold, held) = oneshot::channel::<()>();
+        let (dropped, was_dropped) = oneshot::channel::<()>();
+        let (started, has_started) = oneshot::channel::<()>();
+        builds.start("app-1", ANDROID, async move {
+            // Dropped when the task is aborted, as a build's process would be.
+            let _guard = Defer(Some(dropped));
+            let _ = started.send(());
+            let _ = held.await;
+            Ok(artifact())
+        });
+        has_started.await.unwrap();
+        assert!(!builds.cancel("app-1", "ios"));
+        assert!(builds.cancel("app-1", "android"));
+        let cancelled = settled(&builds, "app-1", "android").await;
+        assert_eq!(cancelled.status, JobStatus::Failed);
+        assert_eq!(cancelled.error.as_deref(), Some("the build was cancelled"));
+        assert!(was_dropped.await.is_ok());
+        // Nothing left to cancel, and the target is free again.
+        assert!(!builds.cancel("app-1", "android"));
+        let again = builds.start("app-1", ANDROID, async { Ok(artifact()) });
+        assert_eq!(again.status, JobStatus::Running);
+    }
+
+    /// Sends on its channel when dropped.
+    struct Defer(Option<oneshot::Sender<()>>);
+
+    impl Drop for Defer {
+        fn drop(&mut self) {
+            if let Some(sender) = self.0.take() {
+                let _ = sender.send(());
+            }
+        }
     }
 
     #[tokio::test]

@@ -75,6 +75,35 @@ pub async fn stored_config(catalog: &Catalog, key: &str) -> Result<Option<Json>>
     Ok(Some(value))
 }
 
+/// [`stored_config`] for each of `keys`, read in one query: the keys that have a
+/// stored value, each checked against its declaration as [`stored_config`]
+/// checks it. Rows for other keys are not looked at.
+pub async fn stored_configs(
+    catalog: &Catalog,
+    keys: &[&str],
+) -> Result<std::collections::BTreeMap<String, Json>> {
+    let fields = keys
+        .iter()
+        .map(|key| require_definition(key).map(|field| (*key, field)))
+        .collect::<Result<std::collections::BTreeMap<&str, FormField>>>()?;
+    let mut out = std::collections::BTreeMap::new();
+    if fields.is_empty() {
+        return Ok(out);
+    }
+    for row in rows(catalog, Select::from(Source::table(CONFIG_TABLE))).await? {
+        let Some(Value::Text(key)) = row.get(COL_KEY) else {
+            continue;
+        };
+        let Some(field) = fields.get(key.as_str()) else {
+            continue;
+        };
+        let value = value_of(&row, key)?;
+        check(field, &value)?;
+        out.insert(key.clone(), value);
+    }
+    Ok(out)
+}
+
 /// The value the server should act on for `key`: what this host pins
 /// ([`set_host_config`]), else what is stored, else the declared default, else
 /// `Json::Null` for a key with none of them.

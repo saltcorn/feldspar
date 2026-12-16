@@ -45,7 +45,7 @@ use sc_backup::codec::{
     library_item_json, page_json, role_json, server_json, table_json, trigger_json, view_json,
     workspace_json,
 };
-use sc_catalog::{Catalog, FIELD_META_TABLE, Table, list_field_meta_for_table, list_file_stores};
+use sc_catalog::{Catalog, FIELD_META_TABLE, Table, list_field_meta, list_file_stores};
 use sc_error::{Error, Result};
 use sc_files::{
     ATTR_CLONE_PATH, CFG_DIR, CFG_KEY_PATH, CFG_PATH, CFG_PUBLIC_KEY, FileStoreDef, GIT_BACKEND,
@@ -95,6 +95,51 @@ pub struct Export {
     /// In an instance export, the files (by path) that are, or hold values
     /// that are, this instance's alone. Empty in a portable export.
     pub instance_only: BTreeMap<String, InstanceOnly>,
+}
+
+impl Export {
+    /// The portable export (§7.6) of the installation this instance export was
+    /// made of, without exporting it again: every file marked as this
+    /// instance's alone left out, and each marked value taken out of the file
+    /// that holds it — which is all an instance export adds. A portable export
+    /// answers itself.
+    pub fn portable(&self) -> Export {
+        let mut tree = self.tree.clone();
+        for (path, only) in &self.instance_only {
+            match only {
+                InstanceOnly::Whole => {
+                    tree.remove(path);
+                }
+                InstanceOnly::Keys { keys } => {
+                    let Some(mut value) = tree.json(path).cloned() else {
+                        continue;
+                    };
+                    for key in keys {
+                        remove_pointer(&mut value, key);
+                    }
+                    tree.insert_json(path.clone(), value);
+                }
+            }
+        }
+        Export {
+            tree,
+            warnings: self.warnings.clone(),
+            overlays_created: self.overlays_created,
+            instance_only: BTreeMap::new(),
+        }
+    }
+}
+
+/// Take the value at the JSON pointer `pointer` out of `value`'s object that
+/// holds it; nothing when there is none.
+fn remove_pointer(value: &mut Json, pointer: &str) {
+    let Some((parent, last)) = pointer.rsplit_once('/') else {
+        return;
+    };
+    let last = last.replace("~1", "/").replace("~0", "~");
+    if let Some(Json::Object(map)) = value.pointer_mut(parent) {
+        map.remove(&last);
+    }
 }
 
 /// The settings section an instance export puts the keys no settings form
@@ -169,8 +214,10 @@ pub async fn export_mode(catalog: &Catalog, registries: &Registries, mode: Mode)
     if mode == Mode::Instance {
         build_hosts(catalog, &mut out).await?;
     }
-    users(catalog, &mut out).await?;
-    tables(catalog, &mut out).await?;
+    // After `ensure_overlays`, so the ids it just gave are among them.
+    let ids = field_ids(catalog).await?;
+    users(catalog, &ids, &mut out).await?;
+    tables(catalog, &ids, &mut out).await?;
     db_connections(catalog, &mut out).await?;
     let warnings = file_stores(catalog, &mut out).await?;
     code_libraries(catalog, &mut out).await?;
@@ -310,10 +357,18 @@ async fn modules(catalog: &Catalog, registries: &Registries, out: &mut Writer) -
 /// (§3.4), and declared defaults, which are the receiving build's to supply.
 /// A secret is the sentinel.
 async fn settings(catalog: &Catalog, out: &mut Writer) -> Result<()> {
-    for (name, fields, portable) in sections(out.mode) {
+    let sections = sections(out.mode);
+    let keys: Vec<&str> = sections
+        .iter()
+        .flat_map(|(_, fields, _)| fields.iter().map(|f| f.name()))
+        .collect();
+    // Every section's stored values in one query, not one per key.
+    let stored = sc_config::stored_configs(catalog, &keys).await?;
+    for (name, fields, portable) in sections {
         let mut values = Map::new();
         for field in fields {
-            if let Some(value) = sc_config::stored_config(catalog, field.name()).await? {
+            // A key two sections both list is written to each.
+            if let Some(value) = stored.get(field.name()).cloned() {
                 values.insert(field.name().to_owned(), redact_setting(field, value));
             }
         }
@@ -414,32 +469,43 @@ async fn build_hosts(catalog: &Catalog, out: &mut Writer) -> Result<()> {
     Ok(())
 }
 
-async fn users(catalog: &Catalog, out: &mut Writer) -> Result<()> {
+async fn users(catalog: &Catalog, ids: &FieldIds, out: &mut Writer) -> Result<()> {
     let Some(users) = catalog.get(sc_auth::USERS_TABLE)? else {
         return Ok(());
     };
-    let ids = field_ids(catalog, &users).await?;
+    let ids = ids_of(ids, &users);
     let fields: Vec<Json> = users
         .fields
         .iter()
         .filter(|f| !sc_auth::is_system_user_column(&f.base.name))
-        .map(|f| one_field(f, &ids))
+        .map(|f| one_field(f, ids))
         .collect();
     out.put("users.json", json!({ "fields": fields }))
 }
 
 // --- tables -------------------------------------------------------------------
 
-/// Each field's overlay id and description, by name.
-async fn field_ids(catalog: &Catalog, table: &Table) -> Result<BTreeMap<String, (String, String)>> {
+/// Each field's overlay id and description, by name, by table.
+type FieldIds = BTreeMap<String, BTreeMap<String, (String, String)>>;
+
+/// Every table's [`FieldIds`], read in one query rather than one per table.
+async fn field_ids(catalog: &Catalog) -> Result<FieldIds> {
+    let mut out = FieldIds::new();
     if !has_table(catalog, FIELD_META_TABLE)? {
-        return Ok(BTreeMap::new());
+        return Ok(out);
     }
-    Ok(list_field_meta_for_table(catalog, &table.name)
-        .await?
-        .into_iter()
-        .map(|m| (m.field_name, (m.id.0.to_string(), m.description)))
-        .collect())
+    for m in list_field_meta(catalog).await? {
+        out.entry(m.table_name)
+            .or_default()
+            .insert(m.field_name, (m.id.0.to_string(), m.description));
+    }
+    Ok(out)
+}
+
+/// The field ids of `table`: none when it has no overlays.
+fn ids_of<'a>(ids: &'a FieldIds, table: &Table) -> &'a BTreeMap<String, (String, String)> {
+    static NONE: BTreeMap<String, (String, String)> = BTreeMap::new();
+    ids.get(&table.name).unwrap_or(&NONE)
 }
 
 fn one_field(field: &sc_catalog::DataField, ids: &BTreeMap<String, (String, String)>) -> Json {
@@ -452,7 +518,7 @@ fn one_field(field: &sc_catalog::DataField, ids: &BTreeMap<String, (String, Stri
     value
 }
 
-async fn tables(catalog: &Catalog, out: &mut Writer) -> Result<()> {
+async fn tables(catalog: &Catalog, ids: &FieldIds, out: &mut Writer) -> Result<()> {
     let rls = catalog.primary_info().capabilities().row_level_security;
     let mut tables: Vec<Table> = catalog
         .tables()?
@@ -481,8 +547,8 @@ async fn tables(catalog: &Catalog, out: &mut Writer) -> Result<()> {
                 )),
             });
         }
-        let ids = field_ids(catalog, table).await?;
-        value["fields"] = Json::Array(table.fields.iter().map(|f| one_field(f, &ids)).collect());
+        let ids = ids_of(ids, table);
+        value["fields"] = Json::Array(table.fields.iter().map(|f| one_field(f, ids)).collect());
         value["constraints"] = Json::Array(table.constraints.iter().map(constraint_json).collect());
         out.put(format!("tables/{}.json", path_segment(&table.name)), value)?;
     }
@@ -835,7 +901,26 @@ async fn applications(catalog: &Catalog, out: &mut Writer) -> Result<()> {
     if !has_table(catalog, sc_app::APPLICATIONS_TABLE)? {
         return Ok(());
     }
-    for app in sc_app::list_applications(catalog).await? {
+    let apps = sc_app::list_applications(catalog).await?;
+    let ids: Vec<sc_app::AppId> = apps.iter().map(|app| app.id).collect();
+    // Every application's views, pages and library in a query each, not three
+    // queries per application.
+    let mut views = if has_table(catalog, sc_viewpattern::VIEWS_TABLE)? {
+        sc_viewpattern::list_views_of(catalog, &ids).await?
+    } else {
+        Default::default()
+    };
+    let mut pages = if has_table(catalog, sc_viewpattern::PAGES_TABLE)? {
+        sc_viewpattern::list_pages_of(catalog, &ids).await?
+    } else {
+        Default::default()
+    };
+    let mut library = if has_table(catalog, sc_viewpattern::LIBRARY_TABLE)? {
+        sc_viewpattern::list_library_of(catalog, &ids).await?
+    } else {
+        Default::default()
+    };
+    for app in apps {
         let dir = format!("applications/{}", path_segment(&app.subdomain));
         let mut value = application_json(&app);
         strip(&mut value, &APPLICATION_DERIVED);
@@ -845,29 +930,23 @@ async fn applications(catalog: &Catalog, out: &mut Writer) -> Result<()> {
         }
         out.put(format!("{dir}/application.json"), value)?;
 
-        if has_table(catalog, sc_viewpattern::VIEWS_TABLE)? {
-            for view in sc_viewpattern::list_views(catalog, app.id).await? {
-                out.put(
-                    format!("{dir}/views/{}.json", path_segment(&view.name)),
-                    view_json(&view),
-                )?;
-            }
+        for view in views.remove(&app.id).unwrap_or_default() {
+            out.put(
+                format!("{dir}/views/{}.json", path_segment(&view.name)),
+                view_json(&view),
+            )?;
         }
-        if has_table(catalog, sc_viewpattern::PAGES_TABLE)? {
-            for page in sc_viewpattern::list_pages(catalog, app.id).await? {
-                out.put(
-                    format!("{dir}/pages/{}.json", path_segment(&page.name)),
-                    page_json(&page),
-                )?;
-            }
+        for page in pages.remove(&app.id).unwrap_or_default() {
+            out.put(
+                format!("{dir}/pages/{}.json", path_segment(&page.name)),
+                page_json(&page),
+            )?;
         }
-        if has_table(catalog, sc_viewpattern::LIBRARY_TABLE)? {
-            for item in sc_viewpattern::list_library(catalog, app.id).await? {
-                out.put(
-                    format!("{dir}/library/{}.json", path_segment(&item.name)),
-                    library_item_json(&item),
-                )?;
-            }
+        for item in library.remove(&app.id).unwrap_or_default() {
+            out.put(
+                format!("{dir}/library/{}.json", path_segment(&item.name)),
+                library_item_json(&item),
+            )?;
         }
         // A code application's catalogues are files in its repository and
         // travel with its store; a Saltcorn UI application's are rows.

@@ -72,7 +72,8 @@ pub use account_emails::{
 pub use acme::{ACME_CACHE_TABLE, AcmeCache, bootstrap_acme_cache};
 pub use authentication::{
     DEFAULT_SESSION_TTL_HOURS, FIRST_USER_TOKEN, FIRST_USER_TOKEN_ENV, IMPERSONATION_LINKS,
-    MAX_SESSION_TTL_HOURS, OAUTH_PRESETS, OAUTH_PROVIDERS, OAuthPreset, OAuthProvider,
+    INVITE_LINK_TTL_DAYS, MAX_SESSION_TTL_HOURS, PasswordLinkLifetimes, RESET_LINK_TTL_MINUTES,
+    password_link_lifetimes, password_link_lifetimes_from, OAUTH_PRESETS, OAUTH_PROVIDERS, OAuthPreset, OAuthProvider,
     PERSISTENT_SESSION_COOKIE, SECOND_FACTOR_FOR_IDENTITY_PROVIDERS, SECOND_FACTOR_ISSUER,
     SESSION_TTL_HOURS, SHARED_SESSION_COOKIE, SHARED_VISITOR_COOKIE, authentication_section, first_user_tokens,
     first_user_tokens_with, impersonation_links, oauth_preset, oauth_provider,
@@ -102,10 +103,13 @@ pub use development::{
     install_scripts_on_save_from, mcp_settings, mcp_settings_from,
 };
 pub use email::{
-    CERTIFICATE_ACCEPT_ANY, CERTIFICATE_VERIFY, DEFAULT_SMTP_PORT, EMAIL_FROM, EmailSettings,
-    Mailbox, SECURITY_NONE, SECURITY_STARTTLS, SECURITY_TLS, SMTP_CERTIFICATE_CHECK,
-    SMTP_CERTIFICATE_NAME, SMTP_HOST, SMTP_PASSWORD, SMTP_PORT, SMTP_SECURITY, SMTP_USERNAME,
-    SmtpSecurity, email_section, parse_mailbox,
+    AUTH_MICROSOFT_GRAPH, AUTH_OAUTH2, AUTH_PASSWORD, CERTIFICATE_ACCEPT_ANY, CERTIFICATE_VERIFY,
+    DEFAULT_SMTP_PORT, EMAIL_FROM, EmailSettings, Mailbox, OAuthClient, OAuthTokens,
+    SECURITY_NONE, SECURITY_STARTTLS, SECURITY_TLS, SMTP_AUTH_METHOD, SMTP_CERTIFICATE_CHECK,
+    SMTP_CERTIFICATE_NAME, SMTP_HOST, SMTP_OAUTH_AUTHORIZATION_URL, SMTP_OAUTH_CLIENT_ID,
+    SMTP_OAUTH_CLIENT_SECRET, SMTP_OAUTH_SCOPES, SMTP_OAUTH_TOKEN_URL, SMTP_OAUTH_TOKENS,
+    SMTP_PASSWORD, SMTP_PORT, SMTP_SECURITY, SMTP_USERNAME, SmtpAuth, SmtpSecurity,
+    email_section, oauth_tokens, parse_mailbox, store_oauth_tokens,
 };
 pub use localisation::{
     DEFAULT_LOCALE, ENABLED_LOCALES, apply_localisation_settings, localisation_section,
@@ -124,7 +128,7 @@ pub use ssl::{
 };
 pub use store::{
     CONFIG_TABLE, all_config, bootstrap_config, config_value, delete_config, host_config_keys,
-    set_config, set_config_many, set_host_config, stored_config, stray_config_keys,
+    set_config, set_config_many, set_host_config, stored_config, stored_configs, stray_config_keys,
 };
 pub use visitors::{
     LocationSource, VISITOR_COUNTRY_HEADER, VISITOR_GEOIP_FILE, VISITOR_LOCATION,
