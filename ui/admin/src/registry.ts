@@ -315,3 +315,28 @@ export function changeLine(change: RegistryReceipt["changes"][number]): string {
   const show = (v: unknown) => (v === undefined || v === null ? "—" : JSON.stringify(v));
   return `${change.path}: ${show(change.before)} → ${show(change.after)}`;
 }
+
+/** What the editor shows after a save, from the save's receipt alone: the
+ * open entry with what is stored now, and the list with its new version.
+ *
+ * `null` when the server must be asked again instead: a new or deleted entry
+ * (the list changes), one the save moved to another path, a receipt with
+ * nothing stored, or an installation with a sync link (the entry's
+ * comparison with the base and the tip changes with the save). Asking costs
+ * the server a whole export of the installation, so the common case — an
+ * existing entry saved in place — does without. */
+export function afterSave(
+  open: RegistryEntity | null,
+  entries: readonly RegistryEntry[] | null,
+  receipt: RegistryReceipt,
+): { open: RegistryEntity; entries: RegistryEntry[] } | null {
+  if (!open || !entries || open.sync) return null;
+  if (!receipt.path || receipt.path !== open.path) return null;
+  if (!receipt.stored_version || receipt.stored === undefined || receipt.stored === null) return null;
+  if (!entries.some((e) => e.path === open.path)) return null;
+  const version = receipt.stored_version;
+  return {
+    open: { ...open, value: receipt.stored, version },
+    entries: entries.map((e) => (e.path === open.path ? { ...e, version } : e)),
+  };
+}

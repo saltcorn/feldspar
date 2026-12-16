@@ -18,7 +18,7 @@ use sc_config::{
     ACME_CONTACT_EMAIL, FIRST_USER_TOKEN, MODE_CUSTOM, MODE_LETSENCRYPT, REDIRECT_HTTP_TO_HTTPS,
     SMTP_PORT, SSL_CERTIFICATE, SSL_MODE, SSL_PRIVATE_KEY, SslMode, all_config, bootstrap,
     config_value, delete_config, first_user_tokens_with, set_config, set_config_many, ssl_settings,
-    stored_config, stray_config_keys,
+    stored_config, stored_configs, stray_config_keys,
 };
 use sc_db::DatabaseDriver;
 use sc_db_postgres::PgDriver;
@@ -174,6 +174,40 @@ async fn a_stray_row_is_reported_rather_than_read() -> Result<()> {
 
     assert!(delete_config(&catalog, "legacy_setting").await?);
     assert!(stray_config_keys(&catalog).await?.is_empty());
+    Ok(())
+}
+
+/// Many keys read in one query answer what `stored_config` answers for each:
+/// only the keys asked for that have a stored value, a stray row ignored, an
+/// unknown key refused.
+#[tokio::test]
+async fn many_keys_read_at_once_match_one_at_a_time() -> Result<()> {
+    let (catalog, _db) = fixture().await?;
+    set_config(&catalog, SMTP_PORT, json!(2525)).await?;
+    set_config(&catalog, SSL_MODE, json!(MODE_LETSENCRYPT)).await?;
+    let insert = Insert::row(
+        sc_config::CONFIG_TABLE,
+        vec!["key".to_owned(), "value".to_owned()],
+        vec![Expr::lit("legacy_setting"), Expr::lit(json!("x"))],
+    );
+    catalog
+        .primary(sc_catalog::Unchecked::system("test"))
+        .query(&Statement::from(insert))
+        .await?
+        .try_collect()
+        .await?;
+
+    let keys = [SMTP_PORT, REDIRECT_HTTP_TO_HTTPS];
+    let read = stored_configs(&catalog, &keys).await?;
+    assert_eq!(read.len(), 1, "{read:?}");
+    for key in keys {
+        assert_eq!(read.get(key).cloned(), stored_config(&catalog, key).await?);
+    }
+    assert!(stored_configs(&catalog, &[]).await?.is_empty());
+    let err = stored_configs(&catalog, &["no_such_key"])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no_such_key"), "{err}");
     Ok(())
 }
 

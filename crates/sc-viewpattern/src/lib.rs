@@ -82,8 +82,8 @@ pub use layout::{
 };
 pub use library::{
     LibraryItem, LibraryItemId, LibraryReferences, LibraryUpdate, apply_library_updates,
-    apply_library_updates_in, delete_library_item, list_library, load_library_item,
-    placed_library_ids, save_library_item,
+    apply_library_updates_in, delete_library_item, list_library, list_library_of,
+    load_library_item, placed_library_ids, save_library_item,
 };
 pub use patterns::{
     BUILTIN_PATTERNS, PatternInfo, builtin_patterns, find_pattern, install_patterns,
@@ -99,8 +99,9 @@ pub use runtime::{
 };
 pub use snapshot::{MENU_CONFIG_KEY, ViewSnapshot};
 pub use store::{
-    delete_application_views_pages_and_library, delete_page, delete_view, list_pages, list_views,
-    load_page, load_view, save_page, save_view, validate_view,
+    delete_application_views_pages_and_library, delete_page, delete_view, list_pages,
+    list_pages_of, list_views, list_views_of, load_page, load_view, save_page, save_view,
+    validate_view,
 };
 pub use tables::{
     COL_APPLICATION, COL_ATTRIBUTES, COL_CONFIGURATION, COL_DESCRIPTION, COL_ICON, COL_ID,

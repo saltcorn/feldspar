@@ -13,9 +13,11 @@
 //! with — is each create path's: `schema_edit`'s `GivenIds` for tables and
 //! fields, and the `*_from_body(id, …)` codecs for everything else.
 
+use std::collections::BTreeMap;
+
 use sc_catalog::{
     Catalog, DataFieldKind, FIELD_META_TABLE, FieldMeta, TABLE_META_TABLE, Table, TableMeta,
-    list_field_meta_for_table, save_field_meta_row, save_table_meta_row,
+    list_field_meta, save_field_meta_row, save_table_meta_row,
 };
 use sc_error::Result;
 
@@ -46,6 +48,11 @@ pub async fn ensure_overlays(catalog: &Catalog) -> Result<usize> {
     if catalog.get(TABLE_META_TABLE)?.is_none() || catalog.get(FIELD_META_TABLE)?.is_none() {
         return Ok(0);
     }
+    // Every table's overlays in one query, not one per table.
+    let mut metas: BTreeMap<String, Vec<FieldMeta>> = BTreeMap::new();
+    for meta in list_field_meta(catalog).await? {
+        metas.entry(meta.table_name.clone()).or_default().push(meta);
+    }
     let mut created = 0;
     for table in catalog.tables()? {
         let is_users = table.name == sc_auth::USERS_TABLE;
@@ -59,7 +66,7 @@ pub async fn ensure_overlays(catalog: &Catalog) -> Result<usize> {
         if table.provider().is_some() {
             continue;
         }
-        let metas = list_field_meta_for_table(catalog, &table.name).await?;
+        let metas = metas.get(&table.name).map_or(&[][..], Vec::as_slice);
         for field in &table.fields {
             let name = &field.base.name;
             if is_users && sc_auth::is_system_user_column(name) {

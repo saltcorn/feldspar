@@ -128,7 +128,7 @@ pub use ssl::{
 };
 pub use store::{
     CONFIG_TABLE, all_config, bootstrap_config, config_value, delete_config, host_config_keys,
-    set_config, set_config_many, set_host_config, stored_config, stray_config_keys,
+    set_config, set_config_many, set_host_config, stored_config, stored_configs, stray_config_keys,
 };
 pub use visitors::{
     LocationSource, VISITOR_COUNTRY_HEADER, VISITOR_GEOIP_FILE, VISITOR_LOCATION,

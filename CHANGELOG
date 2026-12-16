@@ -2,6 +2,42 @@
 
 Changes in reverse chronological order.
 
+## Source control: the registry editor opens and saves an entry several times faster
+
+- Every registry read and source-control status built the built-in actions and agent traits again
+  to recognise secrets by, and building them constructs each action's HTTP clients: about a quarter
+  of a second per request in a debug build, more than the export of the whole installation it was
+  for. A save asked for it some seven times. `Registries::builtin()` is now built once per process
+  and shared (nothing in it changes once built). Measured on the analytics demo (debug build):
+  opening an entry 0.55 s → 0.04 s unlinked (0.085 s linked); a linked save with the reads after
+  it 2.1 s → 0.6 s. Test: `secrets::tests::the_builtin_registries_are_built_once` in `sc-sync`.
+- After a save the editor shows the entry from the save's receipt (what is stored and its version)
+  instead of reading the entry and the whole list again, each of which exports the installation.
+  It still asks the server when the save added, deleted or moved an entry, or when the installation
+  has a sync link (the entry's comparison with the base and the tip changes with the save).
+  Test: `afterSave` in `ui/admin/src/registry.test.ts`.
+- A registry save no longer re-projects the applications a second time: the deploy host's
+  `reload_all`, which every save runs once it has applied something, already does.
+- Opening an entry exports the installation once, not twice: the base's and the tip's sides of a
+  linked installation are compared against the portable tree taken out of the instance export
+  (`Export::portable`: the files marked as this instance's alone left out, and the marked values
+  taken out of the files that hold them), not against a second, portable export
+  (`SourceControl::sides_in`). Test: `an_instance_exports_portable_tree_is_the_portable_export` in
+  `sc-sync`'s registry tests checks that the two are byte for byte the same, with a git store, a
+  local store, the instance-only settings and a build host.
+- The tip's tree is read out of git once per commit: `Mirror::tree_at` keeps the last two trees it
+  read, by mirror, subdirectory and commit (a commit never changes), so Status, an entry's sides
+  and a diff do not each read it again. Test: `mirror::tests::the_trees_read_last_are_kept_by_commit`.
+- An export reads in one query what it read in one query per item: every stored setting
+  (`sc_config::stored_configs`, checked against each key's declaration as `stored_config` checks
+  it; test `many_keys_read_at_once_match_one_at_a_time`), every table's field overlays (in the
+  export and in `ensure_overlays`), and every application's views, pages and library items
+  (`sc_viewpattern::list_views_of`, `list_pages_of`, `list_library_of`). The number of queries
+  no longer grows with the number of settings, tables and applications.
+- Measured on the analytics demo after these (debug build): opening an entry 0.02–0.03 s unlinked,
+  0.03–0.05 s linked; a linked save with the reads after it 0.6 s → 0.25–0.36 s; an unlinked save
+  (plan, save, status) 0.3 s → 0.2 s.
+
 ## Modules: installing from npm over a bundled copy installs the registry's package (TODO-google-ads GA18.2)
 
 - A module that moves out of Feldspar into an npm package keeps its name, so the admin installs that

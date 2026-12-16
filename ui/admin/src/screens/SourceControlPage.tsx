@@ -38,6 +38,7 @@ import { IconPlus, IconTrash } from "../icons";
 import { PageBody, PageHeader, StatusBadge } from "../layout";
 import {
   NEW_KINDS,
+  afterSave,
   canConfirm,
   changeLine,
   classLabel,
@@ -407,7 +408,17 @@ function RegistryTab({
   const onConfirmed = async (done: RegistryReceipt) => {
     setReview(null);
     setReceipt(done);
+    // An entry saved in place is shown from the receipt; each refetch below
+    // costs the server a whole export of the installation.
+    const shown = fresh ? null : afterSave(editing, entries, done);
     setFresh(null);
+    if (shown) {
+      setEntries(shown.entries);
+      setOpen(shown.open);
+      setText(draftText(shown.open.value));
+      await onSaved?.();
+      return;
+    }
     await load();
     await onSaved?.();
     if (done.path) {

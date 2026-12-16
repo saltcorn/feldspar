@@ -28,7 +28,7 @@
 //! from ([`placed_library_ids`], with the set-level answers on
 //! [`ViewSet`](crate::ViewSet)).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use sc_app::{AppId, Application, load_application};
 use sc_catalog::{Catalog, SharedTx};
@@ -281,6 +281,26 @@ pub async fn list_library(catalog: &Catalog, application: AppId) -> Result<Vec<L
         .collect::<Result<_>>()?;
     items.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(items)
+}
+
+/// [`list_library`] for each of `applications`, read in one query.
+pub async fn list_library_of(
+    catalog: &Catalog,
+    applications: &[AppId],
+) -> Result<HashMap<AppId, Vec<LibraryItem>>> {
+    let Some(filter) = crate::store::of_applications(applications) else {
+        return Ok(HashMap::new());
+    };
+    let items = rows(catalog, LIBRARY_TABLE, filter)
+        .await?
+        .iter()
+        .map(item_from_row)
+        .collect::<Result<Vec<LibraryItem>>>()?;
+    Ok(crate::store::by_application(
+        items,
+        |i| i.application,
+        |i| &i.name,
+    ))
 }
 
 /// Delete the item `id` of `application`, returning whether one was there to
