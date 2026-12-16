@@ -74,6 +74,19 @@ const tables = [
         label: "Plan note",
         description: "What that planning run is told besides the phase",
       },
+      {
+        name: "build_when",
+        type: "text",
+        label: "Build when",
+        description:
+          "When the chosen targets are built: never, at_end (once everything is done) or after_each_phase",
+      },
+      {
+        name: "targets_to_build",
+        type: "json",
+        label: "Targets to build",
+        description: "The targets to build, by name (android, ios)",
+      },
       { name: "updated_at", type: "timestamp", label: "Updated" },
     ],
     min_role_read: 1,
@@ -345,6 +358,14 @@ const tables = [
         type: "int",
         label: "Feedback",
         description: "The feedback a feedback run plans",
+      },
+      // No key: the build outlives a phase planned again.
+      {
+        name: "built_after_phase",
+        type: "int",
+        label: "Built after phase",
+        description:
+          "For a runner session: the phase it last built the targets after, so it builds each phase once",
       },
       {
         name: "started_at",

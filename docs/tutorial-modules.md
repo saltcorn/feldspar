@@ -863,6 +863,18 @@ const build = await apps.waitBuild("crm", { timeout_ms: 60000 });
 // build.state is "running", "succeeded" or "failed"; build.error says why a build failed
 ```
 
+A framework with build targets (React Native's Android APK and iOS app) builds them the way the
+application's target buttons do, here or on a build host:
+
+```js
+const targets = await apps.targets("crm"); // [{ name, label, ready, missing, build_host }]
+await apps.buildTarget("crm", "android");
+const job = await apps.targetBuild("crm", "android");
+// job.status is "queued", "running", "succeeded" or "failed"; job.artifact is the file in job.store
+```
+
+A target build takes minutes, so poll `targetBuild` rather than wait on it.
+
 `app` carries `id`, `name`, `subdomain`, `description`, `framework`, `settings` and `coding`,
 the `coding` trait set up to edit its project (`{ trait, config }`, or `null`). A module can give
 it to an agent with `agents.addTraits`, so that agent can build the application. A path is relative to the project's

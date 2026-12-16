@@ -80,6 +80,13 @@ module.exports = {
       apps.waitBuild(req.params.app, { timeout_ms: req.body.timeout_ms }),
     ),
     route("get", "/apps/:app/last", (apps, req) => apps.lastBuild(req.params.app)),
+    route("get", "/apps/:app/targets", (apps, req) => apps.targets(req.params.app)),
+    route("post", "/apps/:app/targets/:target/build", (apps, req) =>
+      apps.buildTarget(req.params.app, req.params.target),
+    ),
+    route("get", "/apps/:app/targets/:target", (apps, req) =>
+      apps.targetBuild(req.params.app, req.params.target),
+    ),
     route("post", "/apps/:app/setting", (apps, req) =>
       apps.setSetting(req.params.app, req.body.name, req.body.value),
     ),

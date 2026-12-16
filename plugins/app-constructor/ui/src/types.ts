@@ -92,6 +92,35 @@ export type ConstructionErrorEntry = {
   current: boolean;
 };
 
+/** When a construction builds its chosen targets. */
+export type BuildWhen = "never" | "at_end" | "after_each_phase";
+
+/** One of the application's build targets (`apps.targets`). */
+export type BuildTarget = {
+  name: string;
+  label: string;
+  /** Whether it can be built now, here or on `build_host`. */
+  ready: boolean;
+  /** What it lacks, one sentence each, when it is not ready. */
+  missing: string[];
+  build_host?: string | null;
+};
+
+/** A target's latest build, the server's: started by the construction or
+ * from the sidebar. */
+export type ConstructionBuild = {
+  target: string;
+  label: string;
+  status: "queued" | "running" | "succeeded" | "failed" | string;
+  store?: string | null;
+  artifact?: string | null;
+  log_path?: string | null;
+  build_host?: string | null;
+  error?: string | null;
+  started_at: string;
+  finished_at?: string | null;
+};
+
 export type Construction = {
   id: Id;
   application: string;
@@ -109,6 +138,13 @@ export type Construction = {
   mockups: Array<ConstructionMockup>;
   feedback: Array<ConstructionFeedback>;
   errors: Array<ConstructionErrorEntry>;
+  /** Which targets it builds, and when; off when left out. */
+  build_when?: BuildWhen;
+  targets_to_build?: string[];
+  /** The application's build targets, to choose from. */
+  targets?: BuildTarget[];
+  /** The latest build of each target that has one. */
+  builds?: ConstructionBuild[];
   updated_at?: string | null;
   phases: Array<ConstructionPhase>;
 };

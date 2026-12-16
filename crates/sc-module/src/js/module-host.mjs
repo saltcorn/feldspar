@@ -3949,6 +3949,24 @@ function moduleApps(send) {
     waitBuild(app, { timeout_ms } = {}) {
       return send({ op: "wait_build", app, timeout_ms });
     },
+    /** The application's build targets (an Android APK, an iOS app):
+     * `[{ name, label, ready, missing, build_host }]`. `ready` says it can be
+     * built now, here or on `build_host`; `missing` says what it lacks. */
+    targets(app) {
+      return send({ op: "targets", app });
+    },
+    /** Start building `target`, as its button does; answers the build at
+     * once: `{ target, label, status, store, artifact, log_path, log, error,
+     * build_host, started_at, finished_at }`, `status` being `queued`,
+     * `running`, `succeeded` or `failed`. One already under way is answered
+     * instead. Minutes long, so poll `targetBuild` for its end. */
+    buildTarget(app, target) {
+      return send({ op: "build_target", app, target });
+    },
+    /** The latest build of `target`, in `buildTarget`'s shape, or `null`. */
+    targetBuild(app, target) {
+      return send({ op: "target_build", app, target });
+    },
     /** The file's text, or `null` when there is none. */
     read(app, path) {
       return send({ op: "read", app, path });

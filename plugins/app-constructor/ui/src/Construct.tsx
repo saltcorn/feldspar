@@ -164,6 +164,7 @@ import {
   type Tone,
 } from "./bits";
 import { T, useT, type Translate } from "./i18n";
+import { BuildsCard } from "./Builds";
 
 /** The admin's page body holds the screen already: its cards go straight in. */
 function PageBody({ children }: { children: ReactNode }) {
@@ -932,6 +933,18 @@ export function Construct({
                   void act(
                     () => calls.skip(task.id),
                     t("Could not skip the task.")
+                  )
+                }
+              />
+            )}
+            {construction && (tab === "phases" || tab === "activity") && (
+              <BuildsCard
+                construction={construction}
+                busy={busy}
+                onSave={(settings) =>
+                  void act(
+                    () => calls.saveBuilds(settings),
+                    t("Could not save the build settings.")
                   )
                 }
               />

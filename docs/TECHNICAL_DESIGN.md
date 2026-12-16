@@ -6744,6 +6744,20 @@ that user is no longer an administrator. Every error is logged with the step and
 in; the current error is the newest of the latest run, derived rather than stored. One worker
 per module holds what is busy and what is being stopped, so one server process is assumed.
 
+**Target builds, chosen per construction.** For a framework with build targets (React Native's
+Android APK and iOS app) the admin chooses on the construction which targets it builds and when:
+off, once everything is done, or after each phase that gets done (`build_when`,
+`targets_to_build` on `ac_constructions`). The runner starts them with `apps.buildTarget`, here or on
+a build host as the target buttons do, and polls each chosen target's latest build
+(`apps.targetBuild`) until none is under way before it takes the next step, so a phase never edits
+the project under a build, whoever started it. **What was built is the server's record**, not the
+module's: the screen shows each target's latest build, and the runner session's own row in
+`ac_runs` keeps only `built_after_phase`, the phase it last built after. It is written before the builds
+start, so a restart waits for them instead of starting them again, the last phase's build is the
+end's (never built twice), and each Run, a new session, builds again. A target that isn't set up
+is skipped (the screen says what it lacks), and a failed build is shown: neither fails the
+construction, whose code is finished either way.
+
 ### 11.7 Agents in an application's pages
 
 An application's React pages talk to agents in two ways. A **chat** is a multi-turn conversation
@@ -15737,6 +15751,12 @@ bundle built and mounted, and the checklists that follow a build. A module start
 it, a minute at a time, or reads how it ended: succeeded with its log, or failed with the
 bundler's words. The last build of each application is kept in memory: after a restart there is
 none until the next. Starting one while one is running answers the running one.
+
+**Target builds are the target buttons'** (`handlers::applications::start_target_build`, which the
+admin's endpoint calls too): an application's targets with whether each can be built now
+(`targets`, read), one started here or queued for a build host (`build_target`, build), and the
+latest build of a target (`target_build`, read). They take minutes, so a module polls rather than
+waits.
 
 **Settings a module adds to an application** (AC12.9). A module declares `application_settings`:
 fields stored as the application's attributes, each a text, a switch, a choice of LLM provider or

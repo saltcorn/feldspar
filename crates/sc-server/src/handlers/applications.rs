@@ -160,72 +160,9 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 let app = load_application(&catalog, id)
                     .await?
                     .ok_or_else(|| Error::not_found(format!("no application with id {id}")))?;
-                let spec = sc_app::app_target_spec(&app, &target)?;
-                let store = app_source_from_config(&app.framework)?.store.0;
-                let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-                let log_path = sc_app::target_log_path(&spec, &stamp);
-                // What this server cannot build goes to a build host that can,
-                // as a job it asks for (`TODO-build-hosts.md` B2.2).
-                if !sc_app::app_target_readiness(&app, &target)?.is_ready() {
-                    let hosts = sc_app::list_build_hosts(&catalog).await?;
-                    if sc_app::host_for_target(&hosts, &spec.name, chrono::Utc::now()).is_some() {
-                        let _queueing = sc_app::lock_build_queue().await;
-                        if let Some(open) = sc_app::latest_build_job(&catalog, id.0, &spec.name)
-                            .await?
-                            .filter(|j| j.state.is_open())
-                        {
-                            return Ok(HandlerResponse::ok(remote_job_json(&open)));
-                        }
-                        // A build host never generates code: the client and
-                        // runtime are written here before the job is queued.
-                        sc_app::prepare_remote_target(&catalog, &app, apps.triggers()).await?;
-                        let job = sc_app::queue_build_job(
-                            &catalog,
-                            sc_app::QueuedJob {
-                                application: id.0,
-                                target: &spec.name,
-                                label: &spec.label,
-                                store: &store,
-                                log_path: &log_path,
-                            },
-                        )
-                        .await?;
-                        return Ok(HandlerResponse::ok(remote_job_json(&job)));
-                    }
-                }
-                // A machine without the toolchain is told so now, as a refusal,
-                // rather than by a job that fails minutes into an install.
-                sc_app::require_target_ready(&spec)?;
-                // Owned, because `spec` moves into the build below.
-                let (name, label) = (spec.name.clone(), spec.label.clone());
-                let job = crate::target_builds::NewJob {
-                    target: &name,
-                    label: &label,
-                    store: &store,
-                    log_path: &log_path,
-                };
-                let triggers = apps.triggers().cloned();
-                let build = {
-                    let catalog = catalog.clone();
-                    let log_path = log_path.clone();
-                    async move {
-                        let report = sc_app::build_application_target(
-                            &catalog,
-                            &app,
-                            &spec,
-                            &log_path,
-                            triggers.as_ref(),
-                        )
-                        .await?;
-                        Ok(crate::target_builds::TargetArtifact {
-                            path: report.artifact,
-                            size: report.size,
-                            log: report.log,
-                        })
-                    }
-                };
-                let job = apps.target_builds().start(&id.to_string(), job, build);
-                Ok(HandlerResponse::ok(target_job_json(&job)))
+                Ok(HandlerResponse::ok(
+                    start_target_build(&catalog, &apps, app, &target).await?,
+                ))
             }
         }
     });
@@ -289,23 +226,14 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
             async move {
                 let id = parse_app_id(ctx.path_param("id")?)?;
                 let target = ctx.path_param("target")?;
-                // Report whichever build started last: the one on this server or
-                // the one on a build host.
-                let local = apps.target_builds().get(&id.to_string(), target);
-                let remote = sc_app::latest_build_job(&catalog, id.0, target).await?;
-                let body = match (local, remote) {
-                    (Some(local), Some(remote)) if remote.created_at > local.started_at => {
-                        remote_job_json(&remote)
-                    }
-                    (Some(local), _) => target_job_json(&local),
-                    (None, Some(remote)) => remote_job_json(&remote),
-                    (None, None) => {
-                        return Err(Error::not_found(format!(
+                let body = latest_target_build(&catalog, &apps, id, target)
+                    .await?
+                    .ok_or_else(|| {
+                        Error::not_found(format!(
                             "`{target}` has not been built for this application since the \
                              server started"
-                        )));
-                    }
-                };
+                        ))
+                    })?;
                 Ok(HandlerResponse::ok(body))
             }
         }
@@ -1254,6 +1182,129 @@ fn build_log(report: &sc_app::BuildReport) -> String {
         log.push_str(&report.stderr);
     }
     log
+}
+
+/// Start building `target` of `app`, as its button does, answering the build
+/// as [`target_job_json`] shapes it. What this server cannot build goes to a
+/// build host that can, as a queued job; a build already under way is
+/// answered rather than started twice. The admin's endpoint and a module's
+/// `apps.buildTarget` (`crate::module_apps`) both start builds here.
+pub(crate) async fn start_target_build(
+    catalog: &Arc<Catalog>,
+    apps: &AppMounts,
+    app: Application,
+    target: &str,
+) -> Result<Json> {
+    let id = app.id;
+    let spec = sc_app::app_target_spec(&app, target)?;
+    let store = app_source_from_config(&app.framework)?.store.0;
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let log_path = sc_app::target_log_path(&spec, &stamp);
+    // What this server cannot build goes to a build host that can,
+    // as a job it asks for (`TODO-build-hosts.md` B2.2).
+    if !sc_app::app_target_readiness(&app, target)?.is_ready() {
+        let hosts = sc_app::list_build_hosts(catalog).await?;
+        if sc_app::host_for_target(&hosts, &spec.name, chrono::Utc::now()).is_some() {
+            let _queueing = sc_app::lock_build_queue().await;
+            if let Some(open) = sc_app::latest_build_job(catalog, id.0, &spec.name)
+                .await?
+                .filter(|j| j.state.is_open())
+            {
+                return Ok(remote_job_json(&open));
+            }
+            // A build host never generates code: the client and
+            // runtime are written here before the job is queued.
+            sc_app::prepare_remote_target(catalog, &app, apps.triggers()).await?;
+            let job = sc_app::queue_build_job(
+                catalog,
+                sc_app::QueuedJob {
+                    application: id.0,
+                    target: &spec.name,
+                    label: &spec.label,
+                    store: &store,
+                    log_path: &log_path,
+                },
+            )
+            .await?;
+            return Ok(remote_job_json(&job));
+        }
+    }
+    // A machine without the toolchain is told so now, as a refusal,
+    // rather than by a job that fails minutes into an install.
+    sc_app::require_target_ready(&spec)?;
+    // Owned, because `spec` moves into the build below.
+    let (name, label) = (spec.name.clone(), spec.label.clone());
+    let job = crate::target_builds::NewJob {
+        target: &name,
+        label: &label,
+        store: &store,
+        log_path: &log_path,
+    };
+    let triggers = apps.triggers().cloned();
+    let build = {
+        let catalog = catalog.clone();
+        let log_path = log_path.clone();
+        async move {
+            let report = sc_app::build_application_target(
+                &catalog,
+                &app,
+                &spec,
+                &log_path,
+                triggers.as_ref(),
+            )
+            .await?;
+            Ok(crate::target_builds::TargetArtifact {
+                path: report.artifact,
+                size: report.size,
+                log: report.log,
+            })
+        }
+    };
+    let job = apps.target_builds().start(&id.to_string(), job, build);
+    Ok(target_job_json(&job))
+}
+
+/// The latest build of `target` of application `id`, here or on a build
+/// host, whichever started last; `None` when neither has one.
+pub(crate) async fn latest_target_build(
+    catalog: &Catalog,
+    apps: &AppMounts,
+    id: AppId,
+    target: &str,
+) -> Result<Option<Json>> {
+    let local = apps.target_builds().get(&id.to_string(), target);
+    let remote = sc_app::latest_build_job(catalog, id.0, target).await?;
+    Ok(match (local, remote) {
+        (Some(local), Some(remote)) if remote.created_at > local.started_at => {
+            Some(remote_job_json(&remote))
+        }
+        (Some(local), _) => Some(target_job_json(&local)),
+        (None, Some(remote)) => Some(remote_job_json(&remote)),
+        (None, None) => None,
+    })
+}
+
+/// `app`'s build targets with whether each can be built now: `{ name, label,
+/// ready, missing, build_host }`, `build_host` naming the host that builds a
+/// target this server cannot.
+pub(crate) async fn targets_of(catalog: &Catalog, app: &Application) -> Result<Json> {
+    let mut body = json!({ "targets": application_api_json(app)["targets"].clone() });
+    builds_on_hosts(&mut body, &sc_app::list_build_hosts(catalog).await?);
+    let targets = body["targets"].as_array().cloned().unwrap_or_default();
+    Ok(Json::Array(
+        targets
+            .iter()
+            .map(|t| {
+                json!({
+                    "name": t["name"],
+                    "label": t["label"],
+                    "ready": t["readiness"]["ready"] == json!(true),
+                    "missing": t["readiness"]["missing"].clone(),
+                    "build_host": t["readiness"].get("build_host").cloned().unwrap_or(Json::Null),
+                })
+            })
+            .collect(),
+    ))
 }
 
 /// One target build as the API answers it (`target_build_schema`).

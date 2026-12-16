@@ -515,6 +515,15 @@ async function chooseMockup(env, req) {
   return ok(await constructionJson(env, construction));
 }
 
+/** Choose which targets the construction builds (`targets_to_build`) and when (`build_when`:
+ * `never`, `at_end` or `after_each_phase`). A key left out keeps its choice; allowed while it runs. */
+async function saveBuilds(env, req) {
+  const app = await requireApp(env, req.params.app);
+  const settings = model.parseBuildSettings(bodyOf(req), await env.apps.targets(app.id));
+  const construction = await store.saveBuildSettings(env.db, app.id, settings);
+  return ok(await constructionJson(env, construction));
+}
+
 const BASE = "/applications/:app/construction";
 
 /** Every route, as `[method, url, handler]`. */
@@ -528,6 +537,7 @@ const HANDLERS = [
   ["post", `${BASE}/run`, run],
   ["post", `${BASE}/phases/:phase/plan`, planPhaseTasks],
   ["post", `${BASE}/stop`, stop],
+  ["post", `${BASE}/builds`, saveBuilds],
   [
     "post",
     `${BASE}/tasks/:task/retry`,

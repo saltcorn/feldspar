@@ -334,6 +334,28 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
     );
     let refused = call(&modules, &as_admin, "POST", "/apps/crm/build", json!({})).await;
     assert!(error_of(&refused).contains("not build them"), "{refused:?}");
+    // Target builds: read with `read`, started only with `build`. A React
+    // application has no targets, so it has never built one.
+    let (status, targets) = call(&modules, &as_admin, "GET", "/apps/crm/targets", json!({})).await;
+    assert_eq!((status, targets), (200, json!([])));
+    let (status, latest) = call(
+        &modules,
+        &as_admin,
+        "GET",
+        "/apps/crm/targets/android",
+        json!({}),
+    )
+    .await;
+    assert_eq!((status, latest), (200, Json::Null));
+    let refused = call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/apps/crm/targets/android/build",
+        json!({}),
+    )
+    .await;
+    assert!(error_of(&refused).contains("not build them"), "{refused:?}");
     // Only an administrator's call.
     let refused = call(&modules, &as_user, "GET", "/apps/crm", json!({})).await;
     assert!(
@@ -381,6 +403,17 @@ async fn a_module_reads_an_application_writes_its_project_and_builds_it() -> Res
     // `build`: the project's files, inside it only.
     module.permissions.apps = Some(AppsGrant::Build);
     modules.update_module(&module).await?;
+    // With `build`, a target build goes through the admin's: a target the
+    // framework doesn't declare is refused by it.
+    let refused = call(
+        &modules,
+        &as_admin,
+        "POST",
+        "/apps/crm/targets/android/build",
+        json!({}),
+    )
+    .await;
+    assert!(error_of(&refused).contains("android"), "{refused:?}");
     let (status, written) = call(
         &modules,
         &as_admin,

@@ -34,6 +34,30 @@ function taskJson(task) {
   };
 }
 
+/** The application's build targets, `[]` when they can't be read: the screen then offers none. */
+async function targetsOf(env, application) {
+  try {
+    return await env.apps.targets(application);
+  } catch (_) {
+    return [];
+  }
+}
+
+/** The latest build of each of `targets`, the server's (`apps.targetBuild`), whoever started it.
+ * A target never built, or whose build can't be read, has none. */
+async function latestBuilds(env, application, targets) {
+  const builds = [];
+  for (const target of targets) {
+    try {
+      const job = await env.apps.targetBuild(application, target.name);
+      if (job) builds.push({ ...job, target: target.name, label: job.label || target.label });
+    } catch (_) {
+      // Shown as never built.
+    }
+  }
+  return builds;
+}
+
 /** A construction with its phases, each with its status and tasks, and what it gathered.
  *
  * What the agent is busy with is read first, and the construction after it: a run records its
@@ -51,6 +75,7 @@ async function constructionJson(env, construction) {
   const questions = await store.questionsOf(db, c.id);
   const mockups = await store.mockupsOf(db, c.id);
   const errors = await store.errorsOf(db, c.id);
+  const targets = await targetsOf(env, c.application);
   return {
     ...statusJson(c),
     specification: c.specification,
@@ -105,6 +130,10 @@ async function constructionJson(env, construction) {
       ...e,
       current: c.error_entry !== null && sameId(c.error_entry, e.id),
     })),
+    build_when: c.build_when,
+    targets_to_build: c.targets_to_build,
+    targets,
+    builds: await latestBuilds(env, c.application, targets),
     updated_at: c.updated_at,
     phases: phases.map(({ phase, tasks }) => ({
       id: phase.id,

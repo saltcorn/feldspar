@@ -13,6 +13,15 @@
 // A failed task fails the construction. When all is done it's `done`, or `planned` if it was
 // only asked to go up to a phase.
 //
+// **Target builds.** A construction can build the targets the admin chose (an Android APK, an
+// iOS app) once everything is done, or after each phase that gets done. The runner starts them
+// (`apps.buildTarget`), here or on a build host, and waits for them before it goes on, so the
+// next phase never edits the project under a build. A target that isn't set up is skipped with
+// what it lacks, and a build that fails is shown on the screen: neither fails the construction.
+// What was built is the server's record (each target's latest build). The runner session's row
+// (`ac_runs`) keeps only the phase it last built after. A restart waits for the builds still
+// under way.
+//
 // **As the admin.** A service has no user, so its runs act for the admin whose request started
 // the construction (via `authority_run`). If that person is no longer an admin, the construction
 // stops.
@@ -40,6 +49,25 @@ const { failure, sameId, invalid } = model;
 const WAIT_MS = 60000;
 /** How often the service looks for running constructions nothing drives, besides being woken. */
 const SCAN_MS = 30000;
+/** How often a target build under way is read again: it takes minutes. */
+const BUILD_POLL_MS = 10000;
+
+/** Wait `ms`, or until `signal` aborts. */
+function pause(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    if (signal)
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true }
+      );
+  });
+}
 
 /** A run started for the construction came back without the console's authority: the admin it
  * acts for is no longer an administrator, or the module was not granted `agents: console`. */
@@ -285,6 +313,8 @@ class Runner {
     /** The owner of the entries this runner's drivers add to `state.drivers`. */
     this.owner = { signal: ctx.signal };
     this.log = ctx.log || { error: () => {}, warn: () => {} };
+    /** How often an open target build is read again; short in tests. */
+    this.buildPollMs = ctx.buildPollMs ?? BUILD_POLL_MS;
     /** The launches this runner follows, so a scan does not follow one twice. */
     this.following = new Set();
     /** The drivers this runner has going, for a test to await. */
@@ -391,6 +421,9 @@ class Runner {
         const app = await this.env.apps.get(application);
         if (!app)
           throw new Error("the application of this construction is gone");
+        // Builds a restart or a stop left open end before the project is changed again.
+        if ((await this.followBuilds(slot, c, app)) === "stopped")
+          return await finish("stopped");
         const phases = await store.phasesWithTasks(this.env.db, c.id);
         const next = model.nextStep(phases, c.until_phase);   
         // Planning only: plan that one phase, and stop before anything runs.
@@ -401,11 +434,14 @@ class Runner {
           return await finish("planned");
         let outcome;
         if (next.kind === "finished") {
-          return await finish(
-            phases.every((p) => model.phaseStatus(p.tasks) === "done")
-              ? "done"
-              : "planned"
-          );
+          const done = phases.every((p) => model.phaseStatus(p.tasks) === "done");
+          // At the end, unless the last phase was built just now, after it was done.
+          if (done && phases.length) {
+            const last = phases[phases.length - 1].phase.id;
+            if ((await this.buildAfter(slot, c, app, session, last)) === "stopped")
+              return await finish("stopped");
+          }
+          return await finish(done ? "done" : "planned");
         } else if (next.kind === "failed") {
           const t = next.task;
           const reason = `task \`${t.title}\` failed: ${
@@ -434,6 +470,15 @@ class Runner {
             task: next.task.id,
           });
           outcome = await this.runTask(slot, c, app, next, phases, step, stopping);
+          // The task finished its phase: built after it, when asked to after each phase.
+          if (
+            outcome === "continue" &&
+            c.build_when === "after_each_phase" &&
+            model.phaseStatus(await store.tasksOfPhase(this.env.db, next.task.phase)) === "done"
+          ) {
+            step = null;
+            outcome = await this.buildAfter(slot, c, app, session, next.task.phase);
+          }
         }
         if (this.aborted()) return null;
         if (outcome === "stopped") return await finish("stopped");
@@ -592,6 +637,65 @@ class Runner {
     task.status = "done";
     await store.updateTask(this.env.db, task);
     return "continue";
+  }
+
+  /** Build the targets `c` chose after phase `phase`, once per runner session `session`, and wait
+   * for them. Nothing when `build_when` is `never` or no target is chosen. A target the
+   * application doesn't have or can't build yet is skipped: the screen says what it lacks.
+   * Answers `"stopped"` when the construction was stopped meanwhile, else `"continue"`. */
+  async buildAfter(slot, c, app, session, phase) {
+    // The settings as they are now: they may be changed while the construction runs.
+    const current = (await store.loadConstruction(this.env.db, c.application)) || c;
+    if (current.build_when === "never" || !current.targets_to_build.length || !session) return "continue";
+    // Once per session and phase: a new Run's session starts with none.
+    if (sameId(await store.builtAfterPhase(this.env.db, session), phase)) return "continue";
+    let targets = [];
+    try {
+      targets = await this.env.apps.targets(app.id);
+    } catch (e) {
+      if (this.aborted()) throw e;
+      this.log.warn(`app-constructor: reading the application's targets failed: ${e.message}`);
+    }
+    // Before the builds start: a restart then waits for them rather than starting them again.
+    await store.setBuiltAfterPhase(this.env.db, session, phase);
+    for (const target of targets) {
+      if (!current.targets_to_build.includes(target.name) || !target.ready) continue;
+      try {
+        await this.env.apps.buildTarget(app.id, target.name);
+      } catch (e) {
+        if (this.aborted()) throw e;
+        // Shown on the screen as the target's latest build stands; the reason goes to the log.
+        this.log.warn(`app-constructor: the ${target.label} build did not start: ${e.message}`);
+      }
+    }
+    return this.followBuilds(slot, current, app);
+  }
+
+  /** Wait until no build of a target `c` chose is under way (the server's latest of each,
+   * whoever started it), so the project is not changed under it. Answers `"stopped"` when the
+   * construction is stopped meanwhile: the builds go on. */
+  async followBuilds(slot, c, app) {
+    if (c.build_when === "never") return "continue";
+    while (await this.buildUnderWay(c, app)) {
+      if (slot.stop) return "stopped";
+      await pause(this.buildPollMs, this.signal);
+      if (this.aborted()) throw new Error("the service is stopping");
+    }
+    return "continue";
+  }
+
+  /** Whether the server's latest build of a target `c` chose is queued or running. */
+  async buildUnderWay(c, app) {
+    for (const target of c.targets_to_build) {
+      try {
+        const job = await this.env.apps.targetBuild(app.id, target);
+        if (job && model.buildOpen(job)) return true;
+      } catch (e) {
+        if (this.aborted()) throw e;
+        // Unreadable is not under way: waiting on it could be for ever.
+      }
+    }
+    return false;
   }
 
   /** Start a driver for every running construction nothing drives, and follow every launch
