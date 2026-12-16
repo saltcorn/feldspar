@@ -2,6 +2,12 @@
 
 Changes in reverse chronological order.
 
+## Checklists: the "not a check user" error says where to make one
+
+- When an agent saves a checklist whose `run_as` user is not a check user, the error used to tell
+  the admin to look under `Users, "Check user"`. There is no option with that name. The error now
+  gives the real place: Users, the "⋯" menu on the user's row, "Make check user".
+
 ## Code: `mail.send` and the `html` tag; `send_email`'s template rules documented where agents read them
 
 - A code body (a `run_js_code` trigger, a workflow step, a JavaScript custom query or a code

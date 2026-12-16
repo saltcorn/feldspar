@@ -630,6 +630,8 @@ async fn an_agent_may_only_run_a_checklist_as_a_check_user() -> Result<()> {
         .unwrap_err()
         .to_string();
     assert!(err.contains("check user"), "{err}");
+    // It names the menu item that exists in the admin Users screen.
+    assert!(err.contains("\"Make check user\""), "{err}");
 
     // Once an admin makes the member a check user, the agent may use it.
     assert!(!env.member.is_check_user());
