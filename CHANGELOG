@@ -2,6 +2,35 @@
 
 Changes in reverse chronological order.
 
+## Modules: installing from npm over a bundled copy installs the registry's package (TODO-google-ads GA18.2)
+
+Core, for its own commit on `google-ads-core`.
+
+- A module that moves out of Feldspar into an npm package keeps its name, so the admin installs that
+  name from npm over the bundled copy. `npm install <name>` with no version keeps the specifier the
+  modules root already saved for the name, here `file:…/plugins/<id>`, so the row said npm while
+  the files stayed the bundled copy. The installer now asks for `<name>@latest` when a bare name's
+  saved specifier is not a registry range (a `file:` path, a git or URL specifier); npm then saves
+  `^<version>`. A name with a version, a path or a URL is passed as typed, and a name already from
+  the registry is unchanged. Test: `install::tests::a_bare_name_saved_from_a_directory_is_asked_for_at_latest`
+  in `sc-module`; checked by hand with `@saltcorn/feldspar-google-ads` 0.1.0 from the registry.
+
+## Google ads, moving out (TODO-google-ads GA18.1–GA18.3; GA18.4 in progress)
+
+- The module's history split out (`git subtree split --prefix=plugins/google-ads`, 18 commits) into
+  `~/feldspar-google-ads`, the clone of `github.com/saltcorn/feldspar-google-ads`, with the changes
+  that make it a package of its own, not yet committed there: `package.json` no longer private, with
+  its repository and the files npm ships; `LICENSE` (MIT); `.gitignore`; a test workflow (Node 22
+  and 24); the README and tutorial installing it from npm. Its manifest test now checks the published
+  package instead of `private: true`. 167 tests pass from a copy outside both repositories.
+- The upgrade from the bundled copy to the npm package rehearsed with the packed tarball on a scratch
+  instance: the module's row, settings and secret, permissions, screen, content-security key,
+  services, tables, rows and file store kept, and no secret in the log.
+- The repository committed and pushed by hand; its workflow passes on Node 22 and 24. Version 0.1.0
+  published to npm by hand, then installed from the registry over the bundled copy on a scratch
+  instance, which kept everything once the installer fix above was in.
+- `plugins/google-ads` and its row in `plugins/README.md` removed; `bundled_catalog` passes.
+
 ## Visits tutorial: the Google ads module for spend (TODO-google-ads GA17.3)
 
 Core documentation only, for its own commit on `google-ads-core`.

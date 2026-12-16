@@ -472,7 +472,10 @@ impl Installer {
                 if spec.is_empty() {
                     return Err(Error::invalid("a module needs an npm package name"));
                 }
-                spec.to_owned()
+                // An upgrade from a bundled (or local) copy to the same package
+                // on the registry: see [`registry_spec`].
+                let deps = self.dependencies().await?;
+                registry_spec(spec, deps.get(spec).and_then(Json::as_str))
             }
             ModuleSource::Local => {
                 let path = PathBuf::from(location.trim());
@@ -785,6 +788,37 @@ fn npm_spec_name(spec: &str) -> Result<String> {
     Ok(name)
 }
 
+/// What to ask npm for when the admin installs `spec` from the registry and the
+/// project already depends on that name as `saved`.
+///
+/// `npm install <name>` with no version keeps the specifier the project already
+/// saved for that name. That is harmless when the saved one is a registry range,
+/// but a module that moved out of Feldspar into its own package keeps its name, so
+/// installing it from npm over the bundled copy finds `file:…/plugins/<id>`
+/// saved, and npm leaves the bundled copy in place while the row now says npm.
+/// A bare name whose saved specifier is not a registry range (a `file:` path, a
+/// git or URL specifier) is therefore asked for as `<name>@latest`, which npm
+/// saves as `^<version>`. A name with a version, a path or a URL is left as typed.
+fn registry_spec(spec: &str, saved: Option<&str>) -> String {
+    let bare = !spec.contains([':', '\\'])
+        && !spec.starts_with(['.', '/', '~'])
+        && npm_spec_name(spec).is_ok_and(|name| name == spec)
+        && match spec.split('/').collect::<Vec<_>>().as_slice() {
+            [name] => !name.is_empty(),
+            [scope, name] => scope.len() > 1 && scope.starts_with('@') && !name.is_empty(),
+            _ => false,
+        };
+    // A registry range or dist-tag (`^0.1.0`, `1.x`, `latest`) has no `:` and no
+    // `/`; every other kind of specifier npm saves has one of them.
+    let from_elsewhere =
+        saved.is_some_and(|s| s.contains([':', '/', '\\']) || s.starts_with(['.', '~']));
+    if bare && from_elsewhere {
+        format!("{spec}@latest")
+    } else {
+        spec.to_owned()
+    }
+}
+
 /// The tail of a command's output: stderr if it said anything, else stdout,
 /// capped so an error message stays readable.
 fn tail(first: &str, second: &str) -> String {
@@ -818,6 +852,43 @@ mod tests {
         );
         assert_eq!(npm_spec_name("mqtt").unwrap(), "mqtt");
         assert_eq!(npm_spec_name("mqtt@^4").unwrap(), "mqtt");
+    }
+
+    #[test]
+    fn a_bare_name_saved_from_a_directory_is_asked_for_at_latest() {
+        let bundled = Some("file:../../../../v2/plugins/google-ads");
+        // The upgrade from the bundled copy to the registry package of the same name.
+        assert_eq!(
+            registry_spec("@saltcorn/feldspar-google-ads", bundled),
+            "@saltcorn/feldspar-google-ads@latest"
+        );
+        assert_eq!(
+            registry_spec("mqtt", Some("github:someone/mqtt")),
+            "mqtt@latest"
+        );
+        assert_eq!(
+            registry_spec("mqtt", Some("https://x.example/mqtt.tgz")),
+            "mqtt@latest"
+        );
+        // Already from the registry, or not installed: as typed.
+        assert_eq!(registry_spec("mqtt", Some("^4.3.0")), "mqtt");
+        assert_eq!(registry_spec("mqtt", Some("latest")), "mqtt");
+        assert_eq!(registry_spec("mqtt", None), "mqtt");
+        // A version, a tarball path or a URL the admin typed is theirs to choose.
+        assert_eq!(registry_spec("mqtt@0.2.0", bundled), "mqtt@0.2.0");
+        assert_eq!(
+            registry_spec("@saltcorn/feldspar-google-ads@0.1.0", bundled),
+            "@saltcorn/feldspar-google-ads@0.1.0"
+        );
+        assert_eq!(
+            registry_spec("/tmp/x-0.1.0.tgz", bundled),
+            "/tmp/x-0.1.0.tgz"
+        );
+        assert_eq!(
+            registry_spec("github:someone/mqtt", bundled),
+            "github:someone/mqtt"
+        );
+        assert_eq!(registry_spec("someone/mqtt", bundled), "someone/mqtt");
     }
 
     #[test]

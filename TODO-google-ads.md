@@ -9,7 +9,9 @@ on and changed with actions (GA11), results next to spend (GA12), and guidance: 
 emails (GA13), help for planning: keyword ideas, forecasts and reach (GA14), and agent skills:
 read, draft and an admin's manage (GA15), the agency's screen and the client portal (GA16), and the
 documentation: the README as the reference, a tutorial, and Visits' tutorial naming the module (GA17).
-GA18 next.**
+GA18 in progress: the repository pushed with its workflow passing, `@saltcorn/feldspar-google-ads`
+0.1.0 on npm and installed from the registry over the bundled copy (which needed a core fix), the
+bundled copy removed; the core branch's two patches are ready and left to commit.**
 
 A module for a **marketing instance** (TODO-web-analytics WA10), of the same shape as Meta ads
 (`@saltcorn/feldspar-meta-ads`, developed from `TODO-meta-ads.md` on the `meta-ads` branch): it
@@ -1576,17 +1578,54 @@ Google Identity `oauth2#expiration`; and the v26 REST discovery document
 
 # GA18 — Moving it out
 
-- [ ] GA18.1 A repository, `github.com/saltcorn/feldspar-google-ads`, by `git subtree split
+- [x] GA18.1 A repository, `github.com/saltcorn/feldspar-google-ads`, by `git subtree split
   --prefix=plugins/google-ads`; its tests run there from a fresh clone with no file from this
   repository. `package.json` no longer private, with the repository and the files npm ships;
   `LICENSE`; `.gitignore`; a test workflow.
-- [ ] GA18.2 Published to npm. Installed from npm on a scratch instance **over** the bundled copy, as an
+  *So far:* the split (18 commits, all the branch's, its tree identical to `plugins/google-ads`) is
+  `main` of the clone `~/feldspar-google-ads`, with the standalone changes made there and **not
+  committed or pushed yet**: `package.json` not private, with `repository`, `homepage`, `bugs`,
+  `keywords` and `files` (`*.js`, the manifest, README, TUTORIAL, LICENSE: 42 files, no tests or
+  scripts); MIT `LICENSE` and `.gitignore` as Meta ads'; `.github/workflows/test.yml` (`npm test` on
+  Node 22 and 24); README and tutorial install it as an npm package, `index.js` no longer speaks of
+  the plan. The manifest test checked `private: true`; it now checks what is published (not private,
+  the repository, `files`, `LICENSE`). 167 of 167 tests pass from a copy of the files in an empty
+  folder (Node 26). Committed and pushed by hand (`a89d4c8`); the workflow passes on Node 22 and 24.
+- [x] GA18.2 Published to npm. Installed from npm on a scratch instance **over** the bundled copy, as an
   upgrade (decision 2): tables, files and settings kept; the screen and the content-security key at
   the same names. The secrets in no log line.
-- [ ] GA18.3 `plugins/google-ads` and its line in `plugins/README.md` removed from the branch;
+  *Rehearsed with the packed tarball as the npm specifier* (an npm install of the same package name
+  is an upgrade: `ModuleServices::install_module` keeps the row), on a scratch instance of this
+  branch: bundled install, settings (an OAuth client secret among them), a client, a connection
+  with a throwaway service account key (Google refused it: account not found, on the row) and a
+  picture in `google-ads-media` (checked: PNG 1200×628, landscape). After the npm install: the same
+  module id, settings (secret kept), permissions (no permission request), issues (none), screen
+  (`feldspar-google-ads`, `agency`), csp key `@saltcorn/feldspar-google-ads:pictures`, services (all
+  seven running), tables and rows, and the store's file. The secret setting, the key and the admin's
+  password are in no line of the server's log nor any file of its data folder; the setting is
+  stored only on the module's `_fd_modules` row.
+  *From the registry* (0.1.0, published by hand, 42 files, shasum as the dry run's), the same
+  rehearsal with the name `@saltcorn/feldspar-google-ads` as the specifier found a **core bug**: the
+  row said npm but the files were still the bundled copy, because `npm install <name>` with no
+  version keeps the specifier the project already saved for that name, here
+  `file:…/plugins/google-ads`. The tarball had hidden it, being a specifier of its own. Fixed in
+  `sc-module`'s installer (`registry_spec`): a bare name whose saved specifier is not a registry
+  range (a `file:` path, git or URL) is asked for as `<name>@latest`, which npm saves as `^0.1.0`;
+  a name with a version, a path or a URL is passed as typed. With the fix, on a scratch instance with
+  its own `--modules-dir`: the package resolved from registry.npmjs.org (no `test/`, no `scripts/`),
+  and the same id, settings, permissions, screen, csp key, seven services running, tables, rows and
+  file as before, and no secret in the log or the data folder. Uninstalled, the database dropped.
+  The fix is core, so it goes on `google-ads-core` with GA18.4.
+- [x] GA18.3 `plugins/google-ads` and its line in `plugins/README.md` removed from the branch;
   `bundled_catalog.rs` passes.
-- [ ] GA18.4 What is left for core is only the separate commits named above, each with its CHANGELOG
-  entry, on `google-ads-core`; that is what is merged. This file is not merged.
+  *Done:* both removed (not committed); `bundled_catalog` 18 of 18. Nothing else in the repository
+  named the folder: Visits' tutorial names the npm package and links the new repository.
+- [~] GA18.4 What is left for core is only the separate commits named above, each with its CHANGELOG
+  entry, on `google-ads-core`; that is what is merged. Two: Visits' tutorial paragraph (GA17.3) and
+  the installer's `@latest` for an upgrade from a bundled copy (GA18.2).
+  *So far:* one patch for each, made against `origin/main` (`c7842d7c`), which has neither file
+  changed since this branch left it; both apply in order with `git apply --check`. Left: the branch
+  and its two commits, by hand. This file is not merged.
 
 # Later (not part of this plan)
 
