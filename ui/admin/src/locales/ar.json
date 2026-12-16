@@ -2382,5 +2382,13 @@
   "{app} is created and selected in the sidebar, and its first build has started. Its project opens in the IDE from Edit code under the application in the sidebar.": "تم إنشاء {app} وتحديده في الشريط الجانبي، وبدأ أول بناء له. يُفتح مشروعه في بيئة التطوير من «تحرير التعليمات البرمجية» تحت التطبيق في الشريط الجانبي.",
   "What Coding agent, under this application in the sidebar, opens: Claude Code in the IDE's terminal, in this application's directory, or a new chat with the application's built-in coding agent.": "ما يفتحه «Coding agent»، تحت هذا التطبيق في الشريط الجانبي: Claude Code في طرفية بيئة التطوير، في مجلد هذا التطبيق، أو محادثة جديدة مع وكيل البرمجة المدمج في التطبيق.",
   "Builds beside the web bundle, started from an application's links in the sidebar; the file lands in its file store.": "عمليات بناء بجانب حزمة الويب، تبدأ من روابط التطبيق في الشريط الجانبي؛ ويصل الملف إلى مخزن ملفاته.",
-  "Checklists with no application check data only: rows, triggers and the API. An application's checklists are under that application in the sidebar.": "قوائم التحقق التي لا تخص تطبيقًا تتحقق من البيانات فقط: الصفوف والمشغلات والواجهة البرمجية. أما قوائم تحقق التطبيق فهي تحت ذلك التطبيق في الشريط الجانبي."
+  "Checklists with no application check data only: rows, triggers and the API. An application's checklists are under that application in the sidebar.": "قوائم التحقق التي لا تخص تطبيقًا تتحقق من البيانات فقط: الصفوف والمشغلات والواجهة البرمجية. أما قوائم تحقق التطبيق فهي تحت ذلك التطبيق في الشريط الجانبي.",
+  "Sending…": "جارٍ الإرسال…",
+  "Sending test email…": "جارٍ إرسال رسالة الاختبار…",
+  "Test email sent": "أُرسلت رسالة الاختبار",
+  "Test email failed": "فشلت رسالة الاختبار",
+  "Starting…": "جارٍ البدء…",
+  "Could not send the test message.": "تعذّر إرسال رسالة الاختبار.",
+  "Live progress is not available here; waiting for the server's answer…": "التقدّم المباشر غير متاح هنا؛ بانتظار ردّ الخادم…",
+  "The connection to the server was lost before it answered. The message may still be sent.": "انقطع الاتصال بالخادم قبل أن يردّ. قد تُرسل الرسالة رغم ذلك."
 }

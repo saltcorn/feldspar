@@ -2252,5 +2252,13 @@
   "{app} is created and selected in the sidebar, and its first build has started. Its project opens in the IDE from Edit code under the application in the sidebar.": "{app} 已创建并在侧边栏中选中，其首次构建已开始。可通过侧边栏中该应用下的“编辑代码”在 IDE 中打开其项目。",
   "What Coding agent, under this application in the sidebar, opens: Claude Code in the IDE's terminal, in this application's directory, or a new chat with the application's built-in coding agent.": "侧边栏中此应用下的“Coding agent”打开的内容：IDE 终端中的 Claude Code（位于此应用的目录），或与应用内置编码代理的新对话。",
   "Builds beside the web bundle, started from an application's links in the sidebar; the file lands in its file store.": "在 Web 包之外的构建，从侧边栏中应用的链接启动；文件会放入其文件存储。",
-  "Checklists with no application check data only: rows, triggers and the API. An application's checklists are under that application in the sidebar.": "不属于应用的检查清单只检查数据：行、触发器和 API。应用的检查清单位于侧边栏中该应用下。"
+  "Checklists with no application check data only: rows, triggers and the API. An application's checklists are under that application in the sidebar.": "不属于应用的检查清单只检查数据：行、触发器和 API。应用的检查清单位于侧边栏中该应用下。",
+  "Sending…": "正在发送…",
+  "Sending test email…": "正在发送测试邮件…",
+  "Test email sent": "测试邮件已发送",
+  "Test email failed": "测试邮件发送失败",
+  "Starting…": "正在启动…",
+  "Could not send the test message.": "无法发送测试邮件。",
+  "Live progress is not available here; waiting for the server's answer…": "此处无法显示实时进度；正在等待服务器的答复…",
+  "The connection to the server was lost before it answered. The message may still be sent.": "在服务器答复之前与其的连接已断开。邮件可能仍会发出。"
 }

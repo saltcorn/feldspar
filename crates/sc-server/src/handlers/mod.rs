@@ -112,7 +112,7 @@ mod marketing;
 mod models;
 mod modules;
 mod registry;
-mod settings;
+pub(crate) mod settings;
 mod simulation;
 mod source_control;
 pub(crate) mod streams;

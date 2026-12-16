@@ -767,12 +767,24 @@ async fn an_applications_mails_use_the_admins_templates() -> sc_error::Result<()
     token_in(&sent[0], "http://patients.example.com");
 
     let mut ther = Client::new(&fx.router, THERAPISTS).await;
-    assert_eq!(ther.login("ther@example.com", "ther-pw").await, StatusCode::OK);
+    assert_eq!(
+        ther.login("ther@example.com", "ther-pw").await,
+        StatusCode::OK
+    );
     let invitation = json!({ "email": "new@example.com", "role": ROLE_PATIENT, "app": "patients" });
     let (status, body) = ther.send("POST", "/api/invite", Some(invitation)).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let sent = sent_after(&fx.mailer, 2).await;
-    assert_eq!(sent[1].subject, "Join Patients", "the application the link opens");
-    assert!(sent[1].text.as_deref().unwrap().starts_with("new@example.com: http://patients"));
+    assert_eq!(
+        sent[1].subject, "Join Patients",
+        "the application the link opens"
+    );
+    assert!(
+        sent[1]
+            .text
+            .as_deref()
+            .unwrap()
+            .starts_with("new@example.com: http://patients")
+    );
     Ok(())
 }

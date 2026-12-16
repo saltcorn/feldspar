@@ -2,6 +2,34 @@
 
 Changes in reverse chronological order.
 
+## Email: Send test email shows each step of the SMTP conversation as it happens
+
+- **Send test email** (Settings → Email) used to send one request and wait. A mail server that
+  accepted the connection and then said nothing, as happens when STARTTLS is used on an
+  implicit-TLS port, left the button on "Sending…" with no feedback. lettre time-limits only the
+  TCP connect, not the TLS handshake or any reply. The button now opens a socket
+  (`/api/settings/email/test/live`, `test_email_live.rs` in `sc-server`) and a toast shows each
+  step as it happens: the DNS lookup, the TCP connection, the TLS handshake (implicit or STARTTLS,
+  and the name the certificate is checked against), every line the mail server sends and every
+  command sent to it, the sign-in, `MAIL FROM`/`RCPT TO`/`DATA`, and the server's answer. Errors
+  and 4xx/5xx replies are in red. The toast stays until it is closed. A socket that cannot be
+  opened falls back to the `POST`, which now does the same step-by-step send with nobody watching.
+- The send is `sc_email::send_traced` (`trace.rs`). It is built from lettre's own TLS parameters,
+  commands, `AUTH` and envelope, so it checks certificates and signs in as real sends do. Each step
+  has a 30-second limit, and a failure names the step and what to change: the other kind of TLS when
+  the handshake or greeting fails, the host and port when nothing answers, app passwords when sign-in
+  is refused, and STARTTLS or TLS when the server offers AUTH only over an encrypted connection.
+  Credentials are never shown: an `AUTH` line's arguments and the reply to a `334` challenge
+  appear as `********`, and the message appears only as its size. OAuth 2.0 (`XOAUTH2`) and
+  Microsoft Graph go through the same path.
+- Every SMTP send (triggers, password emails) is now limited to 120 seconds, so a silent server
+  fails the send with a message instead of holding it forever.
+- Tests: `smtp_trace.rs` in `sc-email` (each step in order, no password, the TLS/plain mix-up, no
+  STARTTLS, a server that hangs up, nothing listening), a traced send over real implicit TLS in
+  `smtp_certificates.rs`, `test_email_live.rs` in `sc-server` (the socket's frames against
+  `TestSmtp`, and refusal of a plain fetch or another origin), and `testEmailLive.test.ts` in
+  `ui/admin`.
+
 ## Backup: a directory removed from a file store while it is backed up no longer fails the backup
 
 - A file deleted between the store's listing and its read was already left out and named in the

@@ -1131,6 +1131,47 @@ fn run_live(
     )
 }
 
+/// `GET /api/settings/email/test/live?to=`: send a test message through the
+/// stored email settings, each step pushed as it happens
+/// ([`crate::test_email_live`]). Admin only, decided before the upgrade as
+/// the checklist sockets' is; a plain `GET` sends nothing.
+pub(crate) async fn test_email_live(
+    State(state): State<AppState>,
+    admin: AdminSession,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+    MaybeUpgrade(ws): MaybeUpgrade,
+) -> Response {
+    if !upgrade_origin_allowed(&headers) {
+        return upgrade_origin_refused();
+    }
+    let Some(catalog) = state.apps.catalog().cloned() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this server has no catalog, so it has no email settings",
+        );
+    };
+    let Some(ws) = ws else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "this path is a WebSocket: connect to it with `ws:`/`wss:` rather than fetching it",
+        );
+    };
+    let own = admin
+        .user()
+        .user()
+        .get(sc_auth::COL_EMAIL)
+        .and_then(sc_query::Value::as_text)
+        .map(str::to_owned);
+    crate::test_email_live::test_email_upgrade(
+        ws,
+        catalog,
+        query.get("to").cloned(),
+        own,
+        admin.watch(state.sessions.clone()),
+    )
+}
+
 /// The supervisor inside a server's stream services — a named function rather
 /// than a closure so the `Option::map` above reads as what it is.
 fn sc_server_stream_supervisor(

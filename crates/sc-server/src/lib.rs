@@ -80,6 +80,7 @@ mod llm_usage_cleanup;
 mod marketing;
 mod module_agents;
 mod module_apps;
+mod test_email_live;
 // An application's own strings: the Translations screen's server half
 // (§16.1, 4.4).
 mod agent_memory;
@@ -273,6 +274,7 @@ pub use streams::{StreamServices, TriggerBridge, install_streams, install_stream
 pub use system::version_line;
 pub use systemd::ServiceManager;
 pub use terminal::{MAX_TERMINALS, TERMINAL_ROUTE};
+pub use test_email_live::TEST_EMAIL_LIVE_ROUTE;
 pub use tls::{
     AcmeCertificate, Certificate, CertificateStatus, PastedCertificate, TlsHandle, TlsNames,
     TlsSettings, check_certificate, https_addr, install_crypto_provider, redirect_router,

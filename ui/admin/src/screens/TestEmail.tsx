@@ -17,15 +17,23 @@
 //   different fixes, and a friendlier summary would throw away the only thing
 //   that makes this button worth pressing.
 
-import { useState, type FormEvent } from "react";
-import Alert from "react-bootstrap/Alert";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Button from "react-bootstrap/Button";
 import Form from "react-bootstrap/Form";
+import Spinner from "react-bootstrap/Spinner";
 
-import { api } from "../api";
-import { AlertBody } from "../layout";
+import { api, errorMessage } from "../api";
 import { T, useT } from "../i18n";
 import type { PanelHeading } from "../panelHeading";
+import {
+  isFailureStep,
+  sendTestEmailLive,
+  stepPrefix,
+  TestEmailError,
+  testEmailSocketUrl,
+  type SocketLike,
+  type TestEmailStep,
+} from "../testEmailLive";
 
 /** What the test-email form sends: an address, or nothing at all.
  *
@@ -43,25 +51,46 @@ export const TEST_EMAIL_HEADING: PanelHeading = {
   title: (t) => t("Send test email"),
 };
 
+/** Where a send has got: running, or over with the address or the error. */
+type Outcome = { state: "running" } | { state: "sent"; to: string } | { state: "failed"; error: string };
+
 export function TestEmail() {
   const { t } = useT();
   const [to, setTo] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [sentTo, setSentTo] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [steps, setSteps] = useState<TestEmailStep[]>([]);
+  const busy = outcome?.state === "running";
 
   const send = async (e: FormEvent) => {
     e.preventDefault();
-    setBusy(true);
-    setSentTo(null);
-    setError(null);
+    setSteps([]);
+    setOutcome({ state: "running" });
+    const onStep = (step: TestEmailStep) => setSteps((s) => [...s, step]);
     try {
-      const result = await api.sendTestEmail(testEmailBody(to));
-      setSentTo(result.sent_to);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not send the test message.");
-    } finally {
-      setBusy(false);
+      const sentTo = await sendTestEmailLive(
+        () => new WebSocket(testEmailSocketUrl(window.location, to)) as unknown as SocketLike,
+        async () => {
+          // No socket: the message still goes, without the steps.
+          onStep({
+            kind: "info",
+            text: t("Live progress is not available here; waiting for the server's answer…"),
+          });
+          return (await api.sendTestEmail(testEmailBody(to))).sent_to;
+        },
+        onStep,
+        t("The connection to the server was lost before it answered. The message may still be sent."),
+      );
+      setOutcome({ state: "sent", to: sentTo });
+    } catch (err) {
+      const error =
+        err instanceof TestEmailError && err.message
+          ? err.message
+          : errorMessage(err, t("Could not send the test message."));
+      // The socket's failure is already its last step; a fallback's is not.
+      setSteps((s) =>
+        s.length > 0 && s[s.length - 1].kind === "error" ? s : [...s, { kind: "error", text: error }],
+      );
+      setOutcome({ state: "failed", error });
     }
   };
 
@@ -76,21 +105,6 @@ export function TestEmail() {
         </div>
       </div>
       <div className="card-body">
-        {error && (
-          <Alert variant="danger" dismissible onClose={() => setError(null)}>
-            <AlertBody>{error}</AlertBody>
-          </Alert>
-        )}
-        {sentTo && (
-          <Alert variant="success" dismissible onClose={() => setSentTo(null)}>
-            <AlertBody>
-              {t(
-                "Sent to {address}. The mail server accepted it — whether it is delivered is now between that server and the recipient’s.",
-                { address: sentTo },
-              )}
-            </AlertBody>
-          </Alert>
-        )}
         <form onSubmit={(e) => void send(e)}>
           <Form.Group className="mb-3" controlId="test-email-to">
             <Form.Label><T text="Send to" /></Form.Label>
@@ -103,9 +117,88 @@ export function TestEmail() {
             <Form.Text muted><T text="Leave empty to send it to your own account's address." /></Form.Text>
           </Form.Group>
           <Button type="submit" variant="outline-primary" disabled={busy}>
-            {busy ? "Sending…" : "Send test email"}
+            {busy ? t("Sending…") : t("Send test email")}
           </Button>
         </form>
+      </div>
+      {outcome && (
+        <TestEmailToast outcome={outcome} steps={steps} onClose={() => setOutcome(null)} />
+      )}
+    </div>
+  );
+}
+
+/** The toast: the steps as they arrive, failures in red, then the outcome.
+ * It stays until closed — the transcript is what says what to fix. Closing it
+ * while the send runs hides it; the send goes on. */
+function TestEmailToast({
+  outcome,
+  steps,
+  onClose,
+}: {
+  outcome: Outcome;
+  steps: TestEmailStep[];
+  onClose: () => void;
+}) {
+  const { t } = useT();
+  const log = useRef<HTMLDivElement>(null);
+  // Follow the newest step, as a terminal does.
+  useEffect(() => {
+    const el = log.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [steps.length]);
+  const tone = outcome.state === "running" ? "primary" : outcome.state === "sent" ? "success" : "danger";
+  return (
+    <div className="toast-container position-fixed top-0 end-0 p-3">
+      <div
+        className={`toast show app-outcome-toast test-email-toast border-${tone}`}
+        role={outcome.state === "failed" ? "alert" : "status"}
+        aria-live={outcome.state === "failed" ? "assertive" : "polite"}
+        data-testid="test-email-progress"
+      >
+        <div className="toast-header">
+          {outcome.state === "running" && (
+            <Spinner animation="border" size="sm" className="me-2 text-primary" />
+          )}
+          <strong className={`me-auto text-${tone}`}>
+            {outcome.state === "running"
+              ? t("Sending test email…")
+              : outcome.state === "sent"
+                ? t("Test email sent")
+                : t("Test email failed")}
+          </strong>
+          <button type="button" className="btn-close" aria-label={t("Close")} onClick={onClose} />
+        </div>
+        <div className="toast-body">
+          <div ref={log} className="app-outcome-log test-email-log small">
+            {steps.length === 0 && <div className="text-secondary">{t("Starting…")}</div>}
+            {steps.map((step, i) => (
+              <div
+                key={i}
+                className={
+                  isFailureStep(step)
+                    ? "text-danger fw-semibold"
+                    : step.kind === "ok"
+                      ? "text-success"
+                      : step.kind === "client" || step.kind === "server"
+                        ? "font-monospace text-secondary"
+                        : undefined
+                }
+              >
+                {stepPrefix(step.kind)}
+                {step.text}
+              </div>
+            ))}
+          </div>
+          {outcome.state === "sent" && (
+            <div className="mt-2 text-success">
+              {t(
+                "Sent to {address}. The mail server accepted it — whether it is delivered is now between that server and the recipient’s.",
+                { address: outcome.to },
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

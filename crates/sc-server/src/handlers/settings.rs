@@ -362,40 +362,20 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
         move |ctx| {
             let catalog = catalog.clone();
             async move {
-                let settings = sc_config::EmailSettings::load(&catalog).await?.ok_or_else(|| {
-                    Error::invalid(
-                        "no mail transport is configured: set an SMTP host (or choose Microsoft \
-                         365) in Settings → Email and save before sending a test message",
-                    )
-                })?;
-
-                // The signed-in admin's own address, unless they named one.
-                let to = match ctx.body.get("to") {
-                    Some(Json::String(s)) if !s.trim().is_empty() => s.trim().to_owned(),
-                    _ => ctx
-                        .user()
-                        .and_then(|user| user.get(COL_EMAIL))
-                        .and_then(Value::as_text)
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            Error::invalid(
-                                "there is nobody to send the test message to: give an address, \
-                                 or set one on your own account",
-                            )
-                        })?,
+                let explicit = match ctx.body.get("to") {
+                    Some(Json::String(s)) => Some(s.as_str()),
+                    _ => None,
                 };
-                let recipients = sc_email::parse_recipients(&to)?;
-
-                let mailer = sc_email::configured_mailer(&catalog, &settings).await?;
-                let mut email = sc_email::Email::new(settings.from.clone());
-                email.to = recipients;
-                email.subject = "Saltcorn test message".to_owned();
-                // Both bodies, because both are what a real message will carry
-                // and a transport that mangles `multipart/alternative` should
-                // fail here rather than on the first receipt.
-                email.text = Some(TEST_EMAIL_TEXT.to_owned());
-                email.html = Some(TEST_EMAIL_HTML.to_owned());
-                mailer.send(&email).await?;
+                let own = ctx
+                    .user()
+                    .and_then(|user| user.get(COL_EMAIL))
+                    .and_then(Value::as_text);
+                let (settings, email, to) = test_email(&catalog, explicit, own).await?;
+                // The same step-by-step conversation the live socket reports
+                // (`test_email_live.rs`), with nobody watching: one way to send
+                // a test message, so the two cannot disagree.
+                sc_email::send_traced(&catalog, &settings, &email, std::sync::Arc::new(|_| {}))
+                    .await?;
 
                 Ok(HandlerResponse::ok(json!({ "sent_to": to })))
             }
@@ -412,7 +392,10 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
             async move {
                 // A stored setting that no longer reads is "not configured"
                 // here; saving the form names what is wrong with it.
-                let settings = sc_config::EmailSettings::load(&catalog).await.ok().flatten();
+                let settings = sc_config::EmailSettings::load(&catalog)
+                    .await
+                    .ok()
+                    .flatten();
                 let method = settings
                     .as_ref()
                     .map_or(sc_config::AUTH_PASSWORD, |s| s.auth.as_str());
@@ -460,12 +443,13 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     .user()
                     .ok_or_else(|| Error::invalid("sign in to authorize sending email"))?;
                 let return_to = match ctx.body.get("return_to") {
-                    Some(Json::String(path)) => sc_http::RedirectTarget::parse(path)
-                        .ok_or_else(|| {
+                    Some(Json::String(path)) => {
+                        sc_http::RedirectTarget::parse(path).ok_or_else(|| {
                             Error::invalid(format!(
                                 "`return_to` is a path on this host, such as \"/\", not {path:?}"
                             ))
-                        })?,
+                        })?
+                    }
                     _ => sc_http::RedirectTarget::root(),
                 };
                 let flow = sc_auth::consent::ConsentFlow::for_email(
@@ -619,6 +603,44 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
             Ok(HandlerResponse::ok(json!({ "restarting": true })))
         },
     );
+}
+
+/// What a test message is: the **stored** email settings, the message, and the
+/// address it goes to — `explicit`, or else the signed-in admin's `own`.
+///
+/// Shared by `sendTestEmail` and its live socket (`test_email_live.rs`).
+pub(crate) async fn test_email(
+    catalog: &Catalog,
+    explicit: Option<&str>,
+    own: Option<&str>,
+) -> Result<(sc_config::EmailSettings, sc_email::Email, String)> {
+    let settings = sc_config::EmailSettings::load(catalog)
+        .await?
+        .ok_or_else(|| {
+            Error::invalid(
+                "no mail transport is configured: set an SMTP host (or choose Microsoft \
+             365) in Settings → Email and save before sending a test message",
+            )
+        })?;
+    // The signed-in admin's own address, unless they named one.
+    let to = match explicit.map(str::trim) {
+        Some(s) if !s.is_empty() => s.to_owned(),
+        _ => own.map(str::to_owned).ok_or_else(|| {
+            Error::invalid(
+                "there is nobody to send the test message to: give an address, or set one on \
+                 your own account",
+            )
+        })?,
+    };
+    let mut email = sc_email::Email::new(settings.from.clone());
+    email.to = sc_email::parse_recipients(&to)?;
+    email.subject = "Saltcorn test message".to_owned();
+    // Both bodies, because both are what a real message will carry and a
+    // transport that mangles `multipart/alternative` should fail here rather
+    // than on the first receipt.
+    email.text = Some(TEST_EMAIL_TEXT.to_owned());
+    email.html = Some(TEST_EMAIL_HTML.to_owned());
+    Ok((settings, email, to))
 }
 
 /// The `text/plain` half of the Email tab's test message.

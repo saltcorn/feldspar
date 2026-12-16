@@ -2304,5 +2304,13 @@
   "{app} is created and selected in the sidebar, and its first build has started. Its project opens in the IDE from Edit code under the application in the sidebar.": "{app} est créée et sélectionnée dans la barre latérale, et son premier build a commencé. Son projet s'ouvre dans l'IDE depuis Modifier le code, sous l'application dans la barre latérale.",
   "What Coding agent, under this application in the sidebar, opens: Claude Code in the IDE's terminal, in this application's directory, or a new chat with the application's built-in coding agent.": "Ce qu'ouvre Coding agent, sous cette application dans la barre latérale : Claude Code dans le terminal de l'IDE, dans le dossier de cette application, ou une nouvelle discussion avec l'agent de code intégré de l'application.",
   "Builds beside the web bundle, started from an application's links in the sidebar; the file lands in its file store.": "Des builds à côté du bundle web, lancés depuis les liens d'une application dans la barre latérale ; le fichier arrive dans son stockage de fichiers.",
-  "Checklists with no application check data only: rows, triggers and the API. An application's checklists are under that application in the sidebar.": "Les checklists sans application ne vérifient que des données : lignes, déclencheurs et l'API. Les checklists d'une application sont sous cette application dans la barre latérale."
+  "Checklists with no application check data only: rows, triggers and the API. An application's checklists are under that application in the sidebar.": "Les checklists sans application ne vérifient que des données : lignes, déclencheurs et l'API. Les checklists d'une application sont sous cette application dans la barre latérale.",
+  "Sending…": "Envoi…",
+  "Sending test email…": "Envoi de l’e-mail de test…",
+  "Test email sent": "E-mail de test envoyé",
+  "Test email failed": "Échec de l’e-mail de test",
+  "Starting…": "Démarrage…",
+  "Could not send the test message.": "Impossible d’envoyer le message de test.",
+  "Live progress is not available here; waiting for the server's answer…": "La progression en direct n’est pas disponible ici ; en attente de la réponse du serveur…",
+  "The connection to the server was lost before it answered. The message may still be sent.": "La connexion au serveur a été perdue avant sa réponse. Le message peut tout de même être envoyé."
 }

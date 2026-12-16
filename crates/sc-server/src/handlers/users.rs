@@ -612,7 +612,8 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     &catalog,
                     sc_config::AccountEmailKind::InitialPassword,
                     app_id.as_deref(),
-                    user.get(sc_auth::COL_LANGUAGE).and_then(sc_query::Value::as_text),
+                    user.get(sc_auth::COL_LANGUAGE)
+                        .and_then(sc_query::Value::as_text),
                     &sc_config::Placeholders {
                         email: to.clone(),
                         app_name,

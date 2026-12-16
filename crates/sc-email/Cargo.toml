@@ -43,7 +43,12 @@ mrml = { workspace = true }
 # `lookup_host`, for an SMTP override: the host is resolved here, once, and
 # checked, and the transport is pointed at the address that was checked
 # (TODO-imap M3.3) rather than left to resolve the name a second time.
-tokio = { workspace = true, features = ["net", "sync"] }
+# `time` bounds each step of a send; `io-util` is the line reader of the traced
+# test message (`send_traced`).
+tokio = { workspace = true, features = ["net", "sync", "time", "io-util"] }
+# The `AsyncRead`/`AsyncWrite` lettre's TLS stream speaks, adapted to tokio's
+# for the traced test message. Already in the tree under lettre.
+futures.workspace = true
 # The OAuth 2.0 transports: renewing an access token at the provider's token
 # endpoint, and Microsoft Graph's `sendMail` (`smtp_auth_method`). The tree's
 # one HTTP client, built through `sc_net::client_builder`.

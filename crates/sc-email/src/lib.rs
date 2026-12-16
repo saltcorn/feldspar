@@ -35,6 +35,7 @@ mod graph;
 mod mjml;
 pub mod oauth;
 mod relay;
+mod trace;
 
 use std::sync::{Arc, Mutex};
 
@@ -59,6 +60,7 @@ pub use relay::{
     SUBMISSION_STARTTLS_PORT, SUBMISSION_TLS_PORT, check_relay, relay_mailer, resolve_public,
     security_for_port,
 };
+pub use trace::{Reporter, STEP_TIMEOUT, Step, StepKind, send_smtp_traced, send_traced};
 // The address vocabulary and the settings a server is described by are
 // `sc-config`'s: the from-address is a setting, and a setting is parsed and
 // checked where it is declared.
@@ -271,6 +273,10 @@ fn split_on_unquoted_commas(raw: &str) -> Vec<&str> {
     parts
 }
 
+/// The longest one message may take over SMTP, from connecting to the server's
+/// answer to the message.
+const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// SMTP, over [`lettre`].
 ///
 /// Built from the stored settings, so what it sends through is what the admin
@@ -342,27 +348,32 @@ impl Mailer for SmtpMailer {
 
     async fn send(&self, email: &Email) -> Result<()> {
         let message = build_message(email)?;
-        self.transport
-            .send(message)
+        // lettre bounds the TCP connect and nothing after it: a server that
+        // accepts the connection and then says nothing — the usual sign of
+        // STARTTLS spoken to an implicit-TLS port — would hold this send, and
+        // whatever is waiting on it, for ever.
+        let sent = tokio::time::timeout(SEND_TIMEOUT, self.transport.send(message))
             .await
+            .map_err(|_| {
+                Error::msg(format!(
+                    "the mail server `{}` did not finish the conversation within {} seconds. \
+                     If its port expects implicit TLS (usually 465) or STARTTLS (usually 587), \
+                     check that the security setting matches; Send test email on Settings → \
+                     Email shows the step it stops at",
+                    self.host,
+                    SEND_TIMEOUT.as_secs()
+                ))
+            })?;
+        sent
             // The transport's own words, verbatim: "connection refused",
             // "relay denied" and "authentication failed" are three different
             // problems with three different fixes, and no summary this crate
             // could write beats naming which one happened.
             .map_err(|e| {
-                let mut message =
-                    format!("the mail server `{}` rejected the message: {e}", self.host);
-                // The two certificate problems have settings that fix them, and
-                // "invalid peer certificate" names neither.
-                if message.contains("invalid peer certificate") {
-                    message.push_str(&format!(
-                        ". If the server's certificate is issued for another name — as it is \
-                         when the SMTP host is an IP address — set `{SMTP_CERTIFICATE_NAME}` to \
-                         that name. If it is self-signed, `{SMTP_CERTIFICATE_CHECK}` \
-                         `{CERTIFICATE_ACCEPT_ANY}` accepts it"
-                    ));
-                }
-                Error::msg(message)
+                Error::msg(with_certificate_hint(format!(
+                    "the mail server `{}` rejected the message: {e}",
+                    self.host
+                )))
             })?;
         Ok(())
     }
@@ -406,6 +417,18 @@ fn tls_for(settings: &EmailSettings) -> Result<Tls> {
     if settings.security == SmtpSecurity::None {
         return Ok(Tls::None);
     }
+    let (parameters, _) = tls_parameters(settings)?;
+    Ok(match settings.security {
+        SmtpSecurity::Tls => Tls::Wrapper(parameters),
+        _ => Tls::Required(parameters),
+    })
+}
+
+/// The TLS parameters for `settings`, whatever its security mode, and the name
+/// the certificate is checked against: the one place that decides how a mail
+/// server's certificate is checked, for the transport and for the traced test
+/// message ([`send_traced`]) alike.
+fn tls_parameters(settings: &EmailSettings) -> Result<(TlsParameters, String)> {
     let name = settings.certificate_name.clone().unwrap_or_else(|| {
         settings
             .host
@@ -427,10 +450,22 @@ fn tls_for(settings: &EmailSettings) -> Result<Tls> {
                 settings.host
             ))
         })?;
-    Ok(match settings.security {
-        SmtpSecurity::Tls => Tls::Wrapper(parameters),
-        _ => Tls::Required(parameters),
-    })
+    Ok((parameters, name))
+}
+
+/// `message`, with what to change when it is a certificate refusal: the two
+/// certificate problems have settings that fix them, and "invalid peer
+/// certificate" names neither.
+fn with_certificate_hint(mut message: String) -> String {
+    if message.contains("invalid peer certificate") {
+        message.push_str(&format!(
+            ". If the server's certificate is issued for another name — as it is \
+             when the SMTP host is an IP address — set `{SMTP_CERTIFICATE_NAME}` to \
+             that name. If it is self-signed, `{SMTP_CERTIFICATE_CHECK}` \
+             `{CERTIFICATE_ACCEPT_ANY}` accepts it"
+        ));
+    }
+    message
 }
 
 /// An [`Email`] as the MIME message that goes on the wire.

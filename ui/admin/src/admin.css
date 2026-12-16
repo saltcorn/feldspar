@@ -3101,3 +3101,10 @@ button.story-tool:hover,
 .empty-subtitle {
   max-width: 36rem;
 }
+
+/* Send test email's transcript: one step a line, the conversation's long
+ * lines (a server's capability list, a refusal) wrapped rather than clipped. */
+.test-email-log > div {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

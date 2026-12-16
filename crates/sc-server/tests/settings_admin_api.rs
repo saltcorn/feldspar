@@ -470,7 +470,10 @@ async fn the_email_section_round_trips_with_its_password_redacted() -> sc_error:
         .expect("the password field");
     assert_eq!(password["secret"], json!(true));
     // A password, as every installation from before the setting sends with.
-    assert_eq!(body["values"][sc_config::SMTP_AUTH_METHOD], json!("password"));
+    assert_eq!(
+        body["values"][sc_config::SMTP_AUTH_METHOD],
+        json!("password")
+    );
     // Submission over STARTTLS, until an admin says otherwise.
     assert_eq!(body["values"][SMTP_PORT], json!(587));
     assert_eq!(body["values"][SMTP_SECURITY], json!(SECURITY_STARTTLS));
