@@ -152,10 +152,14 @@ export function fakeAgents({ script = () => ({ answer: "Done." }), providers, au
   };
 }
 
-/** Applications and their projects. `build` decides each build: `"succeeded"` or `"failed"`. */
-export function fakeApps(list = [], { build = () => "succeeded" } = {}) {
+/** Applications and their projects. `build` decides each build: `"succeeded"` or `"failed"`.
+ * `targets(app)` lists an application's build targets (`apps.targets`' shape), and
+ * `targetBuild(target)` decides how a target build ends: `"succeeded"` or `"failed"`. A target
+ * build is `running` when started and has ended the first time it is read. */
+export function fakeApps(list = [], { build = () => "succeeded", targets = () => [], targetBuild = () => "succeeded" } = {}) {
   const files = new Map();
   const builds = [];
+  const targetJobs = [];
   const find = (ref) => list.find((a) => a.id === ref || a.subdomain === ref) || null;
   const api = {
     get: async (ref) => (find(ref) ? copy(find(ref)) : null),
@@ -170,6 +174,40 @@ export function fakeApps(list = [], { build = () => "succeeded" } = {}) {
       return last.outcome === "succeeded" ? { state: "succeeded", log: "", error: null } : { state: "failed", log: "", error: "src/App.tsx(3,7): error TS2322" };
     },
     lastBuild: async () => null,
+    targets: async (ref) => copy(targets(find(ref))),
+    buildTarget: async (ref, target) => {
+      const app = find(ref);
+      const known = targets(app).find((t) => t.name === target);
+      if (!known) throw new Error(`no target ${target}`);
+      const job = {
+        app: app.id,
+        target,
+        label: known.label,
+        status: "running",
+        store: "apps",
+        log_path: `${app.subdomain}/build-logs/${target}.log`,
+        artifact: null,
+        error: null,
+        build_host: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+      };
+      targetJobs.push(job);
+      return copy(job);
+    },
+    targetBuild: async (ref, target) => {
+      const app = find(ref);
+      const job = targetJobs.filter((j) => j.app === app.id && j.target === target).pop();
+      if (!job) return null;
+      if (job.status === "running") {
+        const outcome = targetBuild(target);
+        job.status = outcome;
+        job.finished_at = new Date().toISOString();
+        if (outcome === "succeeded") job.artifact = `${app.subdomain}/${target}-output/app.${target === "ios" ? "ipa" : "aab"}`;
+        else job.error = "Gradle failed";
+      }
+      return copy(job);
+    },
     read: async (ref, p) => files.get(`${find(ref).id}:${p}`) ?? null,
     write: async (ref, p, content) => {
       files.set(`${find(ref).id}:${p}`, String(content));
@@ -192,7 +230,7 @@ export function fakeApps(list = [], { build = () => "succeeded" } = {}) {
       return copy(app);
     },
   };
-  return { api, files, builds };
+  return { api, files, builds, targetJobs };
 }
 
 /** A React application, with the `coding` trait that edits it. */
@@ -280,17 +318,21 @@ export const CODER = "coder";
 /** A world to construct in: a fake db, agents, one React application `crm` with its builder
  * agent and the agent its settings choose for Plan & build (`PLANNER`, unless `app.settings`
  * says otherwise), and a runner over them, as the service would have it. */
-export async function world({ script, build, authority, app: extra } = {}) {
+export async function world({ script, build, authority, app: extra, targets, targetBuild } = {}) {
   state.reset();
   const { db, tables } = fakeDb();
   const agents = fakeAgents({ script: (opts, run) => (env.script ? env.script(opts, run) : { answer: "Done." }), authority });
   const app = reactApp("crm", { settings: { constructor_agent: PLANNER, constructor_task_agent: CODER }, ...extra });
-  const apps = fakeApps([app], { build: (a) => (env.build ? env.build(a) : "succeeded") });
+  const apps = fakeApps([app], {
+    build: (a) => (env.build ? env.build(a) : "succeeded"),
+    targets: () => env.targets || [],
+    targetBuild: (t) => (env.targetBuild ? env.targetBuild(t) : "succeeded"),
+  });
   await agents.api.save({ name: PLANNER, provider: "house", traits: copy(PLAN_TOOLS) });
   await agents.api.save({ name: CODER, provider: "house", traits: [codingFor("crm")] });
   const controller = new AbortController();
-  const env = { db, tables, agents, apps, app, controller, script, build };
-  env.runner = new Runner({ db, agents: agents.api, apps: apps.api, signal: controller.signal, log: { error: () => {}, warn: () => {} } });
+  const env = { db, tables, agents, apps, app, controller, script, build, targets, targetBuild };
+  env.runner = new Runner({ db, agents: agents.api, apps: apps.api, signal: controller.signal, log: { error: () => {}, warn: () => {} }, buildPollMs: 1 });
   env.base = `/applications/${app.id}/construction`;
   /** Let the runner do what there is to do, to the end. */
   env.work = async () => {

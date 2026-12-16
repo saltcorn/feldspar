@@ -57,7 +57,12 @@ export interface OnboardingFx {
   /** A React application and its construction, planned and built by `agent`
    * (`null`: chosen later in Plan & build's Settings) — the App Constructor's
    * "Application from a description"; answers its id and name. */
-  constructApplication(app: { name: string; agent: string | null }): Promise<{ id: string; name: string }>;
+  /** `framework` is React when not given. */
+  constructApplication(app: {
+    name: string;
+    agent: string | null;
+    framework?: string;
+  }): Promise<{ id: string; name: string }>;
   /** Create an application of `framework`, with `codingAgent` as the one its
    * Coding agent tool opens when given; answers its id, name and, for one with a
    * source tree, where its code opens in the IDE and where Claude Code opens
@@ -261,7 +266,7 @@ export const ONBOARDING = flow<OnboardingFx>({
     "ai-app-install": say({
       title: t("Install the App Constructor"),
       note: t("Outside this guide, it is installed under Settings → Modules → Available."),
-      text: t("Plan & build comes with Saltcorn as the App Constructor module, which is not installed yet. Installing it adds its tables, the Plan & build screen on each React application, and the agents that plan and build."),
+      text: t("Plan & build comes with Saltcorn as the App Constructor module, which is not installed yet. Installing it adds its tables, the Plan & build screen on each React, Vue and React Native application, and the agents that plan and build."),
       buttons: [{ label: t("Install the App Constructor"), go: "ai-app-installing" }],
     }),
     "ai-app-installing": run({

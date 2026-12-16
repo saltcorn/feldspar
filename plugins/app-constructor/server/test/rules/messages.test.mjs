@@ -24,6 +24,16 @@ test("a feature task is told where the chosen mockup's screens are", () => {
   assert.match(messages.taskMessage(app, feature, [], mockup), /mockups\/orders-list\.html/);
 });
 
+test("a React Native application is planned and drawn as a phone app; a web one is not told", () => {
+  const phone = { ...app, framework: "react-native" };
+  assert.match(messages.planMessage(phone, "Orders", null, false), /phone app .*phone navigation/);
+  assert.match(messages.mockupMessage(phone, "Orders", 3, [], null).text, /about 390 px wide/);
+  for (const web of [app, { ...app, framework: "vue" }]) {
+    assert.doesNotMatch(messages.planMessage(web, "Orders", null, false), /phone/);
+    assert.doesNotMatch(messages.mockupMessage(web, "Orders", 3, [], null).text, /phone/);
+  }
+});
+
 /** A run's messages holding these tool results, as `[tool, result]`. */
 const runOf = (results) =>
   results.map(([tool, result], i) => ({ role: "tool_result", tool_call_id: `c${i}`, name: tool, content: typeof result === "string" ? result : JSON.stringify(result) }));

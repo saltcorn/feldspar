@@ -160,13 +160,13 @@ fn describe(catalog: &Catalog, args: &Json, roles: &[RoleName]) -> Result<Json> 
 }
 
 /// Every table an admin would call a table: not `_fd_*`, which are invisible to
-/// this tool and refused by the other.
+/// this tool and refused by the other, and not a module's internal table.
 fn user_tables(catalog: &Catalog) -> Vec<Table> {
     catalog
         .tables()
         .unwrap_or_default()
         .into_iter()
-        .filter(|t| !t.is_hidden())
+        .filter(|t| catalog.is_listed(t))
         .collect()
 }
 

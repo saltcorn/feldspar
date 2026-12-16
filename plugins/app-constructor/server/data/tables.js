@@ -16,6 +16,7 @@
 const tables = [
   {
     name: "ac_constructions",
+    internal: true,
     label: "Constructions",
     description:
       "The App Constructor's construction of one application each: its specification and where the run is.",
@@ -73,6 +74,19 @@ const tables = [
         label: "Plan note",
         description: "What that planning run is told besides the phase",
       },
+      {
+        name: "build_when",
+        type: "text",
+        label: "Build when",
+        description:
+          "When the chosen targets are built: never, at_end (once everything is done) or after_each_phase",
+      },
+      {
+        name: "targets_to_build",
+        type: "json",
+        label: "Targets to build",
+        description: "The targets to build, by name (android, ios)",
+      },
       { name: "updated_at", type: "timestamp", label: "Updated" },
     ],
     min_role_read: 1,
@@ -80,6 +94,7 @@ const tables = [
   },
   {
     name: "ac_phases",
+    internal: true,
     label: "Construction phases",
     description:
       "A construction's phases, in position order. A phase's status follows from its tasks.",
@@ -113,6 +128,7 @@ const tables = [
   },
   {
     name: "ac_feedback",
+    internal: true,
     label: "Construction feedback",
     description:
       "The admin's feedback on what a phase built, planned as requirements and follow-up tasks once approved.",
@@ -153,6 +169,7 @@ const tables = [
   },
   {
     name: "ac_tasks",
+    internal: true,
     label: "Construction tasks",
     description: "A phase's tasks, in position order, each run by an agent.",
     fields: [
@@ -236,6 +253,7 @@ const tables = [
   },
   {
     name: "ac_mockups",
+    internal: true,
     label: "Construction mockups",
     description:
       "Screens of the application as self-contained HTML, proposed in rounds before the phases are planned; one at most is chosen.",
@@ -283,6 +301,7 @@ const tables = [
   },
   {
     name: "ac_questions",
+    internal: true,
     label: "Construction questions",
     description:
       "What the construction agent asked about the specification, and the admin's answers.",
@@ -308,6 +327,7 @@ const tables = [
   },
   {
     name: "ac_runs",
+    internal: true,
     label: "Construction runs",
     description:
       "The runs a construction started: one per run of the construction agent and per session of the runner.",
@@ -339,6 +359,14 @@ const tables = [
         label: "Feedback",
         description: "The feedback a feedback run plans",
       },
+      // No key: the build outlives a phase planned again.
+      {
+        name: "built_after_phase",
+        type: "int",
+        label: "Built after phase",
+        description:
+          "For a runner session: the phase it last built the targets after, so it builds each phase once",
+      },
       {
         name: "started_at",
         type: "timestamp",
@@ -352,6 +380,7 @@ const tables = [
   },
   {
     name: "ac_errors",
+    internal: true,
     label: "Construction errors",
     description:
       "Every error a construction met, with what failed and the run it happened in.",

@@ -12,6 +12,8 @@
 
 import {
   sameId,
+  type ConstructionBuild,
+  type BuildWhen,
   type Construction,
   type ConstructionFeedback,
   type ConstructionMockup,
@@ -24,6 +26,9 @@ import {
 } from "./types";
 
 export type {
+  BuildTarget,
+  ConstructionBuild,
+  BuildWhen,
   Construction,
   ConstructionErrorEntry,
   ConstructionFeedback,
@@ -98,10 +103,13 @@ export function constructRoute(path: string): {
   };
 }
 
-/** Whether the App Constructor can build `app`: React applications only, as
- * the server's `createConstruction` checks. */
+/** The frameworks the App Constructor builds, as the server's
+ * `createConstruction` checks (`FRAMEWORKS` in `server/http/agents.js`). */
+const FRAMEWORKS = ["react", "vue", "react-native"];
+
+/** Whether the App Constructor can build `app`. */
 export function constructible(app: { framework: { name: string } }): boolean {
-  return app.framework.name === "react";
+  return FRAMEWORKS.includes(app.framework.name);
 }
 
 /** The step the screen opens on. */
@@ -148,6 +156,40 @@ export function blankConstruction(appId: string): Construction {
     feedback: [],
     errors: [],
     phases: [],
+  };
+}
+
+// --- target builds ------------------------------------------------------------
+
+/** When the targets are built, in the order the screen offers it. */
+export const BUILD_WHEN_CHOICES: BuildWhen[] = ["never", "at_end", "after_each_phase"];
+
+/** Whether a target build has still to end. */
+export function buildOpen(build: Pick<ConstructionBuild, "status">): boolean {
+  return build.status === "queued" || build.status === "running";
+}
+
+/** The file-manager route for a directory in a store, as the admin's. */
+export function filesHref(store: string, path: string): string {
+  const dir = path
+    ? `/${path.split("/").map(encodeURIComponent).join("/")}`
+    : "";
+  return `#/files/${encodeURIComponent(store)}${dir}`;
+}
+
+/** Links into Files for a build:
+ * - `artifact`: the folder that holds the built app (APK, AAB or IPA);
+ * - `log`: the folder that holds the build log.
+ * A link is null when the build has no such file, or no store to open. */
+export function buildLinks(build: ConstructionBuild): {
+  artifact: string | null;
+  log: string | null;
+} {
+  const dirOf = (path: string) => path.split("/").slice(0, -1).join("/");
+  if (!build.store) return { artifact: null, log: null };
+  return {
+    artifact: build.artifact ? filesHref(build.store, dirOf(build.artifact)) : null,
+    log: build.log_path ? filesHref(build.store, dirOf(build.log_path)) : null,
   };
 }
 
@@ -792,6 +834,12 @@ export function constructionCalls(request: RouteRequest, appId: string) {
     /** Plan one phase's tasks (again, told `note`) and stop before they run. */
     planTasks: (phase: Id, note: string | null) =>
       post(`/phases/${id(phase)}/plan`, { note }),
+    /** Choose which targets the construction builds and when; a key left out
+     * keeps its choice. */
+    saveBuilds: (settings: {
+      build_when?: BuildWhen;
+      targets_to_build?: string[];
+    }) => post("/builds", settings),
     /** Settings: the agents chosen, and every agent. Needs no construction. */
     agentSettings: () => get<AgentSettings>("/agent"),
     /** Choose the Plan & build agent (`agent`) or the Task agent

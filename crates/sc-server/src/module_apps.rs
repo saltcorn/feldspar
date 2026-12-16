@@ -21,6 +21,12 @@
 //! a build and then either waits for it or later reads how it ended. Only the
 //! last build of each application is remembered, and only in memory, so after
 //! a restart there is no last build until the next one runs.
+//!
+//! **Target builds** (an Android APK, an iOS app) are the ones the admin's
+//! target buttons start (`handlers::applications::start_target_build`): here
+//! or on a build host, with the same record. A module lists an application's
+//! targets with whether each can be built now, starts one, and reads how the
+//! latest one stands; they take minutes, so it polls rather than waits.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -198,6 +204,37 @@ impl Ask for AppsAsk {
                     .map_or(Json::Null, Build::json))
             }
             "wait_build" => self.wait_build(&plan).await,
+            // The application's build targets, each with whether it can be
+            // built now.
+            "targets" => {
+                let app = self.require(&plan).await?;
+                crate::handlers::applications::targets_of(&self.shared.catalog, &app).await
+            }
+            "build_target" => {
+                builds("build them")?;
+                let app = self.require(&plan).await?;
+                let target = target_of(&plan)?;
+                crate::handlers::applications::start_target_build(
+                    &self.shared.catalog,
+                    &*self.mounts()?,
+                    app,
+                    target,
+                )
+                .await
+            }
+            // The latest build of the target, or `null`.
+            "target_build" => {
+                let app = self.require(&plan).await?;
+                let target = target_of(&plan)?;
+                Ok(crate::handlers::applications::latest_target_build(
+                    &self.shared.catalog,
+                    &*self.mounts()?,
+                    app.id,
+                    target,
+                )
+                .await?
+                .unwrap_or(Json::Null))
+            }
             "read" => self.read(&plan).await,
             "files" => self.files(&plan).await,
             "build" => {
@@ -215,7 +252,8 @@ impl Ask for AppsAsk {
             "set_setting" => self.set_setting(&plan).await,
             other => Err(Error::invalid(format!(
                 "`{other}` is not something `apps` does; it does get, list, build, last_build, \
-                 wait_build, read, write, files, remove and set_setting"
+                 wait_build, targets, build_target, target_build, read, write, files, remove and \
+                 set_setting"
             ))),
         }
     }
@@ -303,17 +341,24 @@ impl AppsAsk {
             .is_some_and(|manifest| manifest.application_settings.iter().any(|s| s.name == name))
     }
 
-    /// Starts a build of the application (or returns the one already running).
-    async fn build(&self, plan: &Json) -> Result<Json> {
-        let app = self.require(plan).await?;
-        let mounts = self
-            .shared
+    /// The application mounts a build goes through.
+    fn mounts(&self) -> Result<Arc<AppMounts>> {
+        self.shared
             .mounts
             .read()
             .ok()
             .and_then(|m| m.upgrade())
-            .ok_or_else(|| Error::config("this server cannot build applications"))?;
-        Ok(SharedAppState::start_build(&self.shared, mounts, app))
+            .ok_or_else(|| Error::config("this server cannot build applications"))
+    }
+
+    /// Starts a build of the application (or returns the one already running).
+    async fn build(&self, plan: &Json) -> Result<Json> {
+        let app = self.require(plan).await?;
+        Ok(SharedAppState::start_build(
+            &self.shared,
+            self.mounts()?,
+            app,
+        ))
     }
 
     /// Waits until the application's build is done, at most `timeout_ms`,
@@ -439,6 +484,15 @@ impl AppsAsk {
         };
         Ok((store, sc_files::StorePath::parse(&joined)?))
     }
+}
+
+/// The `target` a target build names: `android`, `ios`, …
+fn target_of(plan: &Json) -> Result<&str> {
+    plan.get("target")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| Error::invalid("which target? `target` is one the framework declares"))
 }
 
 /// A project's source directory as a store path prefix: `""` for the root.

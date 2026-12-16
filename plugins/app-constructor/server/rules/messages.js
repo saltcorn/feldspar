@@ -32,6 +32,15 @@ function specificationWith(specification, answers) {
 const requirementLines = (requirements) =>
   (requirements || []).map((r) => `- (${r.priority}) ${r.text}\n`).join("");
 
+/** What a run is told about the kind of application, when it is not a web application: a React
+ * Native one is a phone app, so its mockups are phone screens and its features phone flows. */
+function frameworkNote(app, what) {
+  if (app.framework !== "react-native") return "";
+  return what === "mockups"
+    ? "\n\nIt is a phone app (React Native with Expo). Draw each screen as a phone screen, about 390 px wide, with phone navigation: a tab bar at the bottom, a header with a back button, no sidebar."
+    : "\n\nIt is a phone app (React Native with Expo): plan its features as phone screens and flows, with phone navigation (tabs, stacked screens), not as web pages.";
+}
+
 /** What the phase planning run is asked: the specification; the chosen mockup if there is one,
  * whose screens are the features and whose fields are the data model; and, when phases were
  * planned before (`replan`), to plan them anew, as the specification or the chosen mockup may
@@ -53,7 +62,7 @@ function planMessage(app, specification, mockup, replan) {
       app.name
     }\` application (subdomain \`${trim(
       app.subdomain
-    )}\`) in phases.${description}\n\n` +
+    )}\`) in phases.${description}${frameworkNote(app, "plan")}\n\n` +
     `The specification:\n${trim(specification)}${chosen}${again}\n\n` +
     `First look at the data model there is with \`${TOOL_DESCRIBE}\`, so the phases build on it rather than repeat it. Then save the phases with \`save_phases\`. Only plan in this conversation: nothing is built until the phases run.`
   );
@@ -70,8 +79,10 @@ function mockupMessage(app, specification, count, mockups, note) {
   const intro =
     `Propose mockups of the \`${app.name}\` application (subdomain \`${trim(
       app.subdomain
-    )}\`) for the admin to choose from, before its construction is planned.\n\n` +
-    `The specification:\n${trim(specification)}`;
+    )}\`) for the admin to choose from, before its construction is planned.${frameworkNote(
+      app,
+      "mockups"
+    )}\n\n` + `The specification:\n${trim(specification)}`;
   let ask;
   if (revision) {
     ask =
@@ -315,6 +326,7 @@ function createdBy(transcripts) {
 module.exports = {
   TOOL_DESCRIBE,
   specificationWith,
+  frameworkNote,
   planMessage,
   mockupMessage,
   questionsMessage,

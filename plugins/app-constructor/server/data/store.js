@@ -49,6 +49,9 @@ function constructionFromRow(row) {
     until_phase: opt(row.until_phase),
     plan_only: row.plan_only === true,
     plan_note: optText(row.plan_note),
+    // Never built until chosen: a construction made before target builds existed has neither.
+    build_when: model.BUILD_WHEN.includes(row.build_when) ? row.build_when : "never",
+    targets_to_build: Array.isArray(row.targets_to_build) ? row.targets_to_build : [],
     updated_at: opt(row.updated_at),
   };
 }
@@ -378,6 +381,31 @@ async function setConstructionStatus(db, application, status, failure = null) {
   const construction = await requireConstruction(db, application);
   await updateLogging(db, construction.id, { status }, failure);
   return requireConstruction(db, application);
+}
+
+/** Choose which targets `application`'s construction builds and when (`model.parseBuildSettings`'s
+ * `{ build_when, targets_to_build }`; a key left out keeps its choice). Allowed while it runs: the
+ * runner reads them each time a build is due. */
+async function saveBuildSettings(db, application, settings) {
+  const construction = await requireConstruction(db, application);
+  const set = { updated_at: now() };
+  if (settings.build_when !== undefined) set.build_when = settings.build_when;
+  if (settings.targets_to_build !== undefined) set.targets_to_build = settings.targets_to_build;
+  await db.ac_constructions.where({ id: construction.id }).update(set);
+  return requireConstruction(db, application);
+}
+
+/** Record on runner session `session` (its `build` run) that it built the targets after phase
+ * `phase`: set before the builds start, so a restart that finds them under way waits for them and
+ * starts none again. */
+async function setBuiltAfterPhase(db, session, phase) {
+  await db.ac_runs.where({ id: session }).update({ built_after_phase: phase });
+}
+
+/** The phase runner session `session` last built the targets after, or `null`. */
+async function builtAfterPhase(db, session) {
+  const row = await db.ac_runs.get(session);
+  return row ? opt(row.built_after_phase) : null;
 }
 
 /** Delete `application`'s construction with its phases, tasks, mockups, questions, feedback,
@@ -991,6 +1019,9 @@ async function currentBuild(db, construction) {
 }
 
 module.exports = {
+  saveBuildSettings,
+  setBuiltAfterPhase,
+  builtAfterPhase,
   createConstruction,
   loadConstruction,
   requireConstruction,

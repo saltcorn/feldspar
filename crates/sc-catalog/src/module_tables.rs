@@ -13,6 +13,11 @@
 //! functions and the table providers are. That gives "while the module is
 //! installed" for free: an uninstalled module is not in the next set, so its
 //! tables become ordinary tables an admin may change, and nothing was dropped.
+//!
+//! A table the module declared **internal** is its own bookkeeping, not data an
+//! application is built on: it is left out of the tables list, Home's list and
+//! the agents' schema ([`Catalog::is_listed`](crate::Catalog::is_listed)), and
+//! comes back once the module is uninstalled.
 
 use std::collections::BTreeMap;
 
@@ -26,6 +31,8 @@ pub struct ModuleTableClaim {
     /// The fields the module declared, the primary key among them. A field an
     /// admin added is not here, and stays theirs.
     pub fields: Vec<String>,
+    /// Whether the module keeps the table to itself (`internal: true`).
+    pub internal: bool,
 }
 
 /// Every installed module's claim, by table name.
@@ -60,9 +67,22 @@ impl ModuleTables {
             ModuleTableClaim {
                 module: module.into(),
                 fields,
+                internal: false,
             },
         );
         true
+    }
+
+    /// Mark `table`, already claimed, as the module's own bookkeeping.
+    pub fn mark_internal(&mut self, table: &str) {
+        if let Some(claim) = self.claims.get_mut(table) {
+            claim.internal = true;
+        }
+    }
+
+    /// Whether an installed module declared `table` internal.
+    pub fn is_internal(&self, table: &str) -> bool {
+        self.claims.get(table).is_some_and(|c| c.internal)
     }
 
     /// The claim on `table`, if a module made one.
@@ -182,5 +202,18 @@ mod tests {
         assert!(tables.claim("t", "a", vec![]));
         assert!(!tables.claim("t", "b", vec![]));
         assert_eq!(tables.module_of("t"), Some("a"));
+    }
+
+    #[test]
+    fn only_a_table_marked_internal_is_internal() {
+        let mut tables = ModuleTables::new();
+        tables.claim("ac_tasks", "@feldspar/app-constructor", vec![]);
+        tables.claim("mail_messages", "@feldspar/imap", vec![]);
+        tables.mark_internal("ac_tasks");
+        // A table no module claims cannot be marked.
+        tables.mark_internal("orders");
+        assert!(tables.is_internal("ac_tasks"));
+        assert!(!tables.is_internal("mail_messages"));
+        assert!(!tables.is_internal("orders"));
     }
 }

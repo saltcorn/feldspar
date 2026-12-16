@@ -1,11 +1,12 @@
 // Plan & build is the bundled App Constructor module (`plugins/app-constructor`):
-// its screen is a module screen on each React application, and its routes are
+// its screen is a module screen on each application of a framework it builds
+// (`constructorFrameworks`), and its routes are
 // the module's. What the rest of the admin needs of it — whether it is
 // installed, installing it from the bundled catalog, its constructions for
 // Home, and creating one for "Application from a description" — is here.
 
 import { api } from "./api";
-import type { ListModulesResponse } from "./client";
+import type { ListFrameworksResponse, ListModulesResponse } from "./client";
 import { moduleRoutes, moduleScreenPath, routeJson } from "./moduleScreens";
 
 /** The module's package name. */
@@ -14,6 +15,22 @@ export const CONSTRUCTOR_MODULE = "@feldspar/app-constructor";
 export const CONSTRUCTOR_SEGMENT = "app-constructor";
 /** Its application screen. */
 export const CONSTRUCTOR_SCREEN = "construct";
+
+/** The available frameworks for Plan & build, with their labels. A framework is
+ * available when the module supports it and this server has it installed.
+ * Before the module is installed, only React is available. */
+export function constructorFrameworks(
+  modules: ListModulesResponse,
+  frameworks: ListFrameworksResponse,
+): { name: string; label: string }[] {
+  const screen = modules.modules
+    .find((m) => m.name === CONSTRUCTOR_MODULE && m.loaded)
+    ?.admin_screens?.find((s) => s.name === CONSTRUCTOR_SCREEN);
+  return (screen?.frameworks ?? ["react"]).flatMap((name) => {
+    const found = frameworks.find((f) => f.name === name);
+    return found ? [{ name, label: found.label }] : [];
+  });
+}
 
 /** An application's Plan & build screen. */
 export function constructPath(appId: string): string {

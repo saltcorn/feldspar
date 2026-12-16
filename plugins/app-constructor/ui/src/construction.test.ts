@@ -353,8 +353,11 @@ describe("links and progress", () => {
     expect(runHref("r1")).toBe("#/runs/r1");
   });
 
-  it("builds React applications only", () => {
-    expect(constructible({ framework: { name: "react" } })).toBe(true);
+  it("builds React, Vue and React Native applications only", () => {
+    for (const name of ["react", "vue", "react-native"]) {
+      expect(constructible({ framework: { name } })).toBe(true);
+    }
+    expect(constructible({ framework: { name: "astro" } })).toBe(false);
     expect(constructible({ framework: { name: "saltcorn" } })).toBe(false);
   });
 

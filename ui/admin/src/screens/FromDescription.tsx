@@ -1,5 +1,6 @@
 // "Application from a description" (TODO-app-constructor AC5.1): a name and the
-// agent that plans and builds it, then a React application and its
+// agent that plans and builds it, and its framework (React, Vue or React
+// Native, those installed), then the application and its
 // construction are made and Plan & build opens on them, where the description
 // is written. The same effect the onboarding's Generative AI path ends on,
 // which leaves the agent to Plan & build's Settings. Plan & build is the
@@ -15,7 +16,7 @@ import Modal from "react-bootstrap/Modal";
 import { navigate } from "../App";
 import { api } from "../api";
 import type { ListAgentsResponse } from "../client";
-import { constructPath } from "../appConstructor";
+import { constructPath, constructorFrameworks } from "../appConstructor";
 import { T, useT } from "../i18n";
 import { onboardingEffects } from "../onboarding/effects";
 
@@ -28,6 +29,12 @@ export function initialAgent(agents: ListAgentsResponse): string {
 /** The server's agents; one function, so the dialog loads them once. */
 const listAgents = () => api.listAgents();
 
+/** The frameworks Plan & build builds that this server has. */
+const listFrameworks = async () => {
+  const [modules, frameworks] = await Promise.all([api.listModules(), api.listFrameworks()]);
+  return constructorFrameworks(modules, frameworks);
+};
+
 /** Whether the App Constructor module is there: still asking, installed,
  * missing, or not known (the modules could not be listed). */
 export type ConstructorPresence = "checking" | "installed" | "missing" | "unknown";
@@ -35,12 +42,14 @@ export type ConstructorPresence = "checking" | "installed" | "missing" | "unknow
 export function FromDescriptionModal({
   onClose,
   loadAgents = listAgents,
+  loadFrameworks = listFrameworks,
   create = onboardingEffects.constructApplication,
   installed = onboardingEffects.constructorInstalled,
   install = onboardingEffects.installConstructor,
 }: {
   onClose: () => void;
   loadAgents?: () => Promise<ListAgentsResponse>;
+  loadFrameworks?: () => Promise<{ name: string; label: string }[]>;
   create?: typeof onboardingEffects.constructApplication;
   installed?: typeof onboardingEffects.constructorInstalled;
   install?: typeof onboardingEffects.installConstructor;
@@ -72,6 +81,26 @@ export function FromDescriptionModal({
       live = false;
     };
   }, [loadAgents]);
+  // React until the list is loaded, and when loading it fails.
+  const [frameworks, setFrameworks] = useState([{ name: "react", label: "React" }]);
+  const [framework, setFramework] = useState("react");
+  // Bumped after installing the module, which changes what it builds.
+  const [frameworksLoad, setFrameworksLoad] = useState(0);
+  useEffect(() => {
+    let live = true;
+    loadFrameworks()
+      .then((list) => {
+        if (!live || list.length === 0) return;
+        setFrameworks(list);
+        setFramework((current) => (list.some((f) => f.name === current) ? current : list[0].name));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+    // React's rule (react-hooks/exhaustive-deps): an effect lists every prop it uses.
+    // The prop never changes, so this runs on opening and after an install.
+  }, [loadFrameworks, frameworksLoad]);
   const [name, setName] = useState("My application");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +111,7 @@ export function FromDescriptionModal({
     try {
       await install();
       setPresence("installed");
+      setFrameworksLoad((n) => n + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -93,7 +123,7 @@ export function FromDescriptionModal({
     setBusy(true);
     setError(null);
     try {
-      const app = await create({ name: name.trim(), agent: agent || null });
+      const app = await create({ name: name.trim(), agent: agent || null, framework });
       onClose();
       navigate(constructPath(app.id));
     } catch (err) {
@@ -117,13 +147,13 @@ export function FromDescriptionModal({
         </Modal.Header>
         <Modal.Body>
           <p className="text-secondary">
-            <T text="Saltcorn creates a React application and opens Plan & build, where you describe it in a few paragraphs. From that description it plans phases and builds them, one task at a time." />
+            <T text="Saltcorn creates the application and opens Plan & build, where you describe it in a few paragraphs. From that description it plans phases and builds them, one task at a time." />
           </p>
           {error && <Alert variant="danger">{error}</Alert>}
           {presence === "missing" && (
             <Alert variant="warning">
               <p>
-                <T text="Plan & build comes with Saltcorn as the App Constructor module, which is not installed yet. Installing it adds its tables, the Plan & build screen on each React application, and the agents that plan and build." />
+                <T text="Plan & build comes with Saltcorn as the App Constructor module, which is not installed yet. Installing it adds its tables, the Plan & build screen on each React, Vue and React Native application, and the agents that plan and build." />
               </p>
               <Button variant="primary" onClick={() => void installModule()} disabled={busy}>
                 {busy ? t("Installing the App Constructor…") : t("Install the App Constructor")}
@@ -140,6 +170,21 @@ export function FromDescriptionModal({
               <T text="Application name" />
             </Form.Label>
             <Form.Control value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          </Form.Group>
+          <Form.Group className="mb-3" controlId="from-description-framework">
+            <Form.Label>
+              <T text="Framework" />
+            </Form.Label>
+            <Form.Select value={framework} onChange={(e) => setFramework(e.target.value)}>
+              {frameworks.map((f) => (
+                <option key={f.name} value={f.name}>
+                  {f.label}
+                </option>
+              ))}
+            </Form.Select>
+            <Form.Text muted>
+              <T text="React and Vue make web applications. React Native makes a phone app for Android and iOS, which also runs on the web." />
+            </Form.Text>
           </Form.Group>
           {agents && (
             <Form.Group controlId="from-description-agent">

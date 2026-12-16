@@ -6719,7 +6719,10 @@ starts each run with `skill_context` (§15.1i), the application's id and nothing
 reads it as `run.context` to load the construction by its unique `application` column. A run Plan & build did not start, such as a
 chat with the agent, has no context: its planning tools refuse and it gets no session header.
 
-**One construction per application,** a React application only. It belongs to the application:
+**One construction per application,** of a React, Vue or React Native application (`FRAMEWORKS`
+in `server/http/agents.js`): app projects whose Task agent is the framework's builder agent. A React
+Native application's plan and mockups are told it is a phone app. Astro is left out: a website of
+pages and content needs other planning. It belongs to the application:
 its screen is a link in the application's sidebar section, and it is deleted with the
 application, through the module's deletion hook. The agent stays: it is the admin's.
 
@@ -6755,6 +6758,20 @@ a failed task. Its runs act for the administrator who started the construction, 
 that user is no longer an administrator. Every error is logged with the step and run it happened
 in; the current error is the newest of the latest run, derived rather than stored. One worker
 per module holds what is busy and what is being stopped, so one server process is assumed.
+
+**Target builds, chosen per construction.** For a framework with build targets (React Native's
+Android APK and iOS app) the admin chooses on the construction which targets it builds and when:
+off, once everything is done, or after each phase that gets done (`build_when`,
+`targets_to_build` on `ac_constructions`). The runner starts them with `apps.buildTarget`, here or on
+a build host as the target buttons do, and polls each chosen target's latest build
+(`apps.targetBuild`) until none is under way before it takes the next step, so a phase never edits
+the project under a build, whoever started it. **What was built is the server's record**, not the
+module's: the screen shows each target's latest build, and the runner session's own row in
+`ac_runs` keeps only `built_after_phase`, the phase it last built after. It is written before the builds
+start, so a restart waits for them instead of starting them again, the last phase's build is the
+end's (never built twice), and each Run, a new session, builds again. A target that isn't set up
+is skipped (the screen says what it lacks), and a failed build is shown: neither fails the
+construction, whose code is finished either way.
 
 ### 11.7 Agents in an application's pages
 
@@ -15139,6 +15156,7 @@ tables: [{                                   // or (configuration) => [...]
   indexes: [["thread_key"]],                 // indexes, each a field list (TODO-imap M9.4)
   ownership: "<formula>",                    // §7.3
   min_role_read, min_role_write,
+  internal,                                  // true: the module's bookkeeping, not listed
 }]
 ```
 
@@ -15175,6 +15193,12 @@ The rules, each chosen so that "on every load" is safe:
   inserted from then on; the rows already there stay null.
 - **Table settings belong to the creation.** `label`, `ownership` and the minimum roles go into
   the `CreateTable`; after that they are the admin's, and a reload does not reassert them.
+- **`internal: true` is not a setting but part of the claim** (`ModuleTables`, read on every
+  load, never stored). The table is the module's own bookkeeping (the App Constructor's `ac_*`),
+  so `Catalog::is_listed` keeps it out of `listTables`, Home's entities and the agents' MCP
+  schema, and an application cannot be built on it from those lists. It is still an ordinary
+  table: REST, triggers and backups see it, and its page opens by name. Once the module is
+  uninstalled the claim is gone and the table is listed again, for the admin to keep or drop.
 - **Running it twice is a no-op.** That is what lets it run on every load — install, a reinstall
   of a newer package (which is how a module is upgraded), a configuration change, a restart — so
   "install" and "upgrade" are one code path rather than two that drift.
@@ -15748,6 +15772,12 @@ bundle built and mounted, and the checklists that follow a build. A module start
 it, a minute at a time, or reads how it ended: succeeded with its log, or failed with the
 bundler's words. The last build of each application is kept in memory: after a restart there is
 none until the next. Starting one while one is running answers the running one.
+
+**Target builds are the target buttons'** (`handlers::applications::start_target_build`, which the
+admin's endpoint calls too): an application's targets with whether each can be built now
+(`targets`, read), one started here or queued for a build host (`build_target`, build), and the
+latest build of a target (`target_build`, read). They take minutes, so a module polls rather than
+waits.
 
 **Settings a module adds to an application** (AC12.9). A module declares `application_settings`:
 fields stored as the application's attributes, each a text, a switch, a choice of LLM provider or

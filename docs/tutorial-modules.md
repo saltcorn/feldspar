@@ -387,7 +387,9 @@ module.exports = {
 
 The table itself may give a `label`, a `description`, jointly-`unique` field lists, `indexes`
 (field lists to index, `[["thread_key"]]`, for what a client searches or groups by), an
-`ownership` formula and the two minimum roles.
+`ownership` formula and the two minimum roles. `internal: true` marks a table as the module's own
+bookkeeping: while the module is installed it is left out of the Tables list, Home and the
+agents' schema, so nobody builds an application on it.
 
 **What the server does with it.** The tables are created through the same schema editor the
 admin's **Tables** screen uses, so they are ordinary tables: triggers, live streams, REST,
@@ -860,6 +862,18 @@ await apps.build("crm");
 const build = await apps.waitBuild("crm", { timeout_ms: 60000 });
 // build.state is "running", "succeeded" or "failed"; build.error says why a build failed
 ```
+
+A framework with build targets (React Native's Android APK and iOS app) builds them the way the
+application's target buttons do, here or on a build host:
+
+```js
+const targets = await apps.targets("crm"); // [{ name, label, ready, missing, build_host }]
+await apps.buildTarget("crm", "android");
+const job = await apps.targetBuild("crm", "android");
+// job.status is "queued", "running", "succeeded" or "failed"; job.artifact is the file in job.store
+```
+
+A target build takes minutes, so poll `targetBuild` rather than wait on it.
 
 `app` carries `id`, `name`, `subdomain`, `description`, `framework`, `settings` and `coding`,
 the `coding` trait set up to edit its project (`{ trait, config }`, or `null`). A module can give

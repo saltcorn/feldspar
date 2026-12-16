@@ -2,6 +2,52 @@
 
 Changes in reverse chronological order.
 
+## Plan & build can build the Android and iOS apps
+
+- For a React Native application, Plan & build has a **Builds** card (on the Phases and Activity tabs). It lists
+  the application's targets (Android APK, iOS app) to check, and when to build them: **Off**, **When everything is
+  done** or **After each phase**. The choices can be changed while the construction runs.
+- The builds run like the target buttons in the sidebar, on this server or on a build host. The next phase waits
+  for them, so the project isn't changed under a build. Each Run builds again; after each phase, the last phase
+  isn't built twice.
+- The card shows each target's latest build, from the server's own record, with its status, the build host and
+  links to the file and its log in Files. A target that isn't set up is skipped, and the card says what it lacks. A
+  build that fails doesn't fail the construction. After a restart, builds still under way are waited for before the
+  next step.
+- Modules can start target builds: `apps.targets`, `apps.buildTarget` and `apps.targetBuild`. The admin's target
+  endpoints and these share `start_target_build` and `latest_target_build` (`crates/sc-server`).
+- Code: the runner's `buildAfter` and `followBuilds` (`plugins/app-constructor/server/agent/runner.js`),
+  `build_when` and `targets_to_build` on `ac_constructions`, `built_after_phase` on the Run's `ac_runs` row (no new
+  table), the route
+  `POST …/construction/builds`, and `Builds.tsx`. Tests: `server/test/agent/target-builds.test.mjs`,
+  `ui/src/Builds.test.tsx`, and the target ops in `crates/sc-server/tests/module_apps.rs`.
+
+## The App Constructor's tables are no longer listed
+
+- The App Constructor's `ac_*` tables are no longer in the Tables list, on Home or in the agents' schema, so
+  an application can no longer be built on them. They are still ordinary tables: the module reads and writes them,
+  backups include them, and a table's page still opens by its name.
+- A module can mark a declared table `internal: true` for this. It is part of what the module claims on every load,
+  not a stored setting, so it applies as soon as the module loads. Once the module is uninstalled its tables are
+  listed again, for the admin to keep or drop.
+- Code: `ModuleTables::is_internal` and `Catalog::is_listed` (`crates/sc-catalog`), used by `listTables`, Home's
+  entities and the MCP schema. Test: `module_tables::an_internal_table_is_listed_only_once_the_module_is_gone`.
+
+## Plan & build builds Vue and React Native applications
+
+- Plan & build (the App Constructor module) builds Vue and React Native applications as well as React ones:
+  their Plan & build screen, its agent settings and new constructions are no longer React only. The feature
+  tasks are coded by the framework's own builder agent, as for React. Astro and the other frameworks are still
+  refused, with a message naming the three it builds.
+- A React Native application is planned and drawn as a phone app: the plan and mockup runs are told so, and
+  the mockups are phone screens with phone navigation.
+- "Application from a description" asks which framework to use when Vue or React Native is installed;
+  React stays the default.
+- Code: `FRAMEWORKS` in `plugins/app-constructor/server/http/agents.js`, `frameworkNote` in
+  `server/rules/messages.js`, `constructible` in `ui/src/construction.ts`; `constructorFrameworks` in
+  `ui/admin/src/appConstructor.ts` and the choice in `screens/FromDescription.tsx`. Tests in the module's
+  `routes.test.mjs`, `messages.test.mjs` and `construction.test.ts`, and in `appConstructor.test.ts`.
+
 ## Email: Send test email shows each step of the SMTP conversation as it happens
 
 - **Send test email** (Settings → Email) used to send one request and wait. A mail server that

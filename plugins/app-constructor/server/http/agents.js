@@ -31,7 +31,9 @@ const CODING_TRAIT = "coding";
 const REQUIRED_TRAITS = [CONSTRUCTOR_SKILL, DATA_MODEL_TRAIT];
 /** The tools the Task agent needs. */
 const TASK_TRAITS = [CODING_TRAIT];
-const REACT = "react";
+/** The frameworks the constructor builds: app projects a Task agent codes, with a typed client
+ * for the tables. Not Astro (a website of pages and content), nor frameworks without a project. */
+const FRAMEWORKS = ["react", "vue", "react-native"];
 
 const NEEDS_CONSOLE =
   'the App Constructor runs its agents as an administrator at the console, and this module was not granted that; an admin allows it on the Modules tab ("Agents": console)';
@@ -42,12 +44,11 @@ async function requireApp(env, raw) {
   return app;
 }
 
-/** Refuse an application the constructor cannot build: anything but React. The prompts are
- * written for a React project, not for the other frameworks'. */
+/** Refuse an application the constructor cannot build: one not in {@link FRAMEWORKS}. */
 function requireConstructible(app) {
-  if (app.framework !== REACT) {
+  if (!FRAMEWORKS.includes(app.framework)) {
     throw invalid(
-      `the App Constructor builds React applications; \`${app.name}\` uses the \`${app.framework}\` framework`
+      `the App Constructor builds React, Vue and React Native applications; \`${app.name}\` uses the \`${app.framework}\` framework`
     );
   }
 }
@@ -226,6 +227,7 @@ module.exports = {
   CODING_TRAIT,
   REQUIRED_TRAITS,
   TASK_TRAITS,
+  FRAMEWORKS,
   NEEDS_CONSOLE,
   requireApp,
   requireConstructible,

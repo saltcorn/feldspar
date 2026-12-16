@@ -55,6 +55,47 @@ const ERROR_SOURCES = [
  * own runs. */
 const RUN_PURPOSES = ["phases", "mockups", "questions", "feedback", "build"];
 
+// --- target builds ------------------------------------------------------------------------
+
+/** When a construction builds its chosen targets (an Android APK, an iOS app): never, once
+ * everything is done, or after each phase that gets done (the last one being the end). */
+const BUILD_WHEN = ["never", "at_end", "after_each_phase"];
+
+/** Whether a target build (the server's, `apps.targetBuild`) has still to end. */
+const buildOpen = (build) => build.status === "queued" || build.status === "running";
+
+/** The build settings `body` asks for, checked against `targets` (the application's, from
+ * `apps.targets`): `{ build_when, targets_to_build }`, each left out when not given. A target
+ * the framework does not have is refused; one not ready yet may be chosen, and is skipped when its
+ * build is due. */
+function parseBuildSettings(body, targets) {
+  const out = {};
+  if (body.build_when !== undefined) {
+    if (!BUILD_WHEN.includes(body.build_when))
+      throw invalid(
+        `\`build_when\` must be one of ${BUILD_WHEN.join(", ")}, got ${JSON.stringify(
+          body.build_when
+        )}`
+      );
+    out.build_when = body.build_when;
+  }
+  if (body.targets_to_build !== undefined) {
+    const chosen = body.targets_to_build;
+    if (!Array.isArray(chosen) || chosen.some((t) => typeof t !== "string"))
+      throw invalid("`targets_to_build` must be a list of target names");
+    const names = targets.map((t) => t.name);
+    const unknown = chosen.find((t) => !names.includes(t));
+    if (unknown !== undefined)
+      throw invalid(
+        names.length
+          ? `\`${unknown}\` is not a target of this application; it has ${names.join(", ")}`
+          : "this application's framework has no build targets"
+      );
+    out.targets_to_build = names.filter((n) => chosen.includes(n));
+  }
+  return out;
+}
+
 // --- limits -------------------------------------------------------------------------------
 
 /** v1's plans had three to six phases; a longer list is a sign the phases are tasks. */
@@ -748,6 +789,9 @@ module.exports = {
   MOCKUP_STATUSES,
   ERROR_SOURCES,
   RUN_PURPOSES,
+  BUILD_WHEN,
+  buildOpen,
+  parseBuildSettings,
   MAX_PHASES,
   MAX_TITLE,
   MAX_TASKS,
