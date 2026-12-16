@@ -2,6 +2,20 @@
 
 Changes in reverse chronological order.
 
+## Backup: a directory removed from a file store while it is backed up no longer fails the backup
+
+- A file deleted between the store's listing and its read was already left out and named in the
+  manifest's `skipped` (#47). A **directory** removed between the listing of its parent and its own
+  (a nightly import tidying up its temporary folder while a scheduled or hosted backup runs) still
+  failed the whole backup, the zip streamed to a customer's bucket included, with the store's
+  not-found error. The walk now passes over it and names it in `skipped` like a file. Any other
+  listing error, and the store's root missing, still fail the backup. A module's source directory
+  is unchanged: anything left out of it still fails the backup, since a module missing a file does
+  not run.
+- The file-store section of a backup is now its own function (`write_store_files`), so both races
+  are tested without timing: `write::tests::a_file_or_directory_removed_during_the_backup_is_left_out`
+  in `sc-backup` uses a store that deletes a file and a directory just after its root is listed.
+
 ## Source control: the registry editor opens and saves an entry several times faster
 
 - Every registry read and source-control status built the built-in actions and agent traits again
