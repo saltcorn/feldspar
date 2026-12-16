@@ -174,4 +174,19 @@ mod tests {
             assert!(JS_CODE_API.contains(taught), "missing `{taught}`");
         }
     }
+
+    #[test]
+    fn the_reference_teaches_mail_send_over_the_html_tag_not_a_raw_template() {
+        for taught in [
+            "await mail.send({",
+            "html`<p>Dear ${person.name}</p>",
+            "**escapes every value it inserts**",
+            "`html.raw(markup)`",
+            "mail.preview(",
+            "Do **not** run a `send_email` trigger with\n`{{! payload.html }}`",
+            "is **not** undone",
+        ] {
+            assert!(JS_CODE_API.contains(taught), "missing `{taught}`");
+        }
+    }
 }

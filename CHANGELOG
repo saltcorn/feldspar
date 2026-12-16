@@ -2,6 +2,44 @@
 
 Changes in reverse chronological order.
 
+## Code: `mail.send` and the `html` tag; `send_email`'s template rules documented where agents read them
+
+- A code body (a `run_js_code` trigger, a workflow step, a JavaScript custom query or a code
+  library) can now send email: `await mail.send({ to, cc, bcc, from, subject, text, html,
+  attachments })`. It sends through the same transport a `send_email` action in that context gets
+  (Settings → Email, and a checklist run's outbox). Before this, code could only send by running a
+  `send_email` trigger with `{{! payload.html }}`. That sent any string as markup, so one value a
+  caller forgot to escape was HTML injection into a message sent under the site's name (reported
+  from a governance app). Values are data: there is no template step, so a subject or text body
+  is sent exactly as given.
+- `` html`…` `` is a tag bound in every body and library. It escapes every value it inserts and
+  returns an Html value. Html nested in Html goes in as it is, an array is its items, and
+  `null`/`undefined`/`false` insert nothing, so lists and conditions need no template language. It
+  refuses an unquoted attribute value, a `javascript:`/`vbscript:`/non-image `data:` URL in
+  `href`/`src`, and a plain object. `mail.send` takes `html` only as an Html value: a plain string
+  is refused, naming `` html`…` `` and `html.raw(markup)`, the explicit way to send trusted markup.
+  `html.escape(text)` is the escaping alone.
+- `mail.preview({ … })` makes the same checks, sends nothing, needs no transport and answers the
+  whole message, bodies included. It is the dry run the report asked for.
+- Attachments are `{ filename, content, contentType }` (a string, `Uint8Array` or `ArrayBuffer`)
+  or a file handle (`fs(store).open(path)`), read at the handle's authority. The limit is 20 MB
+  each, as for `send_email`. `llm.transcribe`'s file-handle read is now this shared helper
+  (`code_host::files::read_handle`), with its messages unchanged. `mail` is refused where code
+  runs at its viewer's authority, as `llm` is. Python bodies do not have `mail` yet.
+- `send_email` was not changed. The same report said `{{ }}` escapes the subject and text body.
+  It does not: only `html` is escaped, and that has been tested since the action was written. But
+  nothing an agent reads said so. Actions can now carry a **guide** (`Action::guide`), which
+  `describe_action` returns. `send_email`'s guide covers the three sigils, which settings escape,
+  the risk of `{{! }}` in `html`, what a `null` `smtp_host` in the result means (sent through
+  Settings → Email), and to use `mail.send` from code. The `describe_code_api` reference has a
+  `mail`/`html` section, `tutorial-triggers.md` covers both, and the admin code editor has types
+  for `mail` and `html`.
+- Tests: `code_mail.rs` in `sc-action-builtins` (a message arriving as built with each value
+  escaped once, lists and conditions, a refused plain string and a forged Html value, `html.raw`,
+  refused attributes and URLs, attachments from bytes and from a store, preview, no transport),
+  the guide in `admin_copilot_triggers.rs`, the reference in `code_api.rs`, and the types in
+  `codeTypes.test.ts`.
+
 ## Email: Send test email shows each step of the SMTP conversation as it happens
 
 - **Send test email** (Settings → Email) used to send one request and wait. A mail server that

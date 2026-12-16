@@ -68,7 +68,7 @@ from `payload`, never `row`. `user` is in scope for every event.
   from the query string; its client method takes a `Blob`, `ArrayBuffer` or `Uint8Array`.
   A query's body has 5 s unless the query is saved with `timeout_ms` (at most 60000), as a
   `run_js_code` trigger's is; past it the caller gets a 503 `{ "error": "timeout" }`.
-- `db`, `models`, `llm`, `oauth`, `fetch`, `fs`, `trigger`, `modfn`, `console`, `lib` — below.
+- `db`, `models`, `llm`, `oauth`, `mail`, `html`, `fetch`, `fs`, `trigger`, `modfn`, `console`, `lib` — below.
 - `btoa`, `atob`, `TextEncoder`, `TextDecoder`, `crypto`, `httpError`, `response`,
   `ratelimit` — below.
 
@@ -580,6 +580,52 @@ The browser comes back to `return_to`, with `?oauth_error=…` when something fa
 - Both are database calls of this run. `oauth` is not available where code runs at its viewer's
   authority.
 
+## `mail` and `html`: sending an email
+
+Send an email from code with `mail.send`. Do **not** run a `send_email` trigger with
+`{{! payload.html }}` for this: that sends whatever string it is handed as markup, so one value a
+caller forgot to escape is HTML injection into a message sent under this site's name.
+`mail.send` takes the values as data, with no template step, through Settings → Email.
+
+```js
+const url = "https://example.org/meetings/" + meeting.id + "/papers";
+const papers = await db.papers.where({ meeting: meeting.id }).rows();
+await mail.send({
+  to: person.email,                         // an address, "a@x, b@y", or an array of them
+  // cc, bcc: the same; from: leave it out to send as Settings → Email's address
+  subject: "Papers for " + meeting.title,  // sent as it is: no escaping, & stays &
+  text: "Dear " + person.name + ",\nThe papers are at " + url,   // plain text, as it is
+  html: html`<p>Dear ${person.name}</p>
+    <ul>${papers.map((p) => html`<li>${p.title}</li>`)}</ul>
+    ${meeting.late && html`<p>These are late.</p>`}
+    <p><a href="${url}">Read the papers</a></p>`,
+  attachments: [
+    fs("papers").open(papers[0].path),                          // a file of a store
+    { filename: "agenda.txt", content: agendaText },            // a string or a Uint8Array
+    { filename: "data.csv", content: csv, contentType: "text/csv" },
+  ],
+});
+```
+
+- `` html`…` `` is a tag that **escapes every value it inserts** (`<`, `>`, `&`, `"`, `'`), and
+  returns an Html value, not a string. Html put inside another `` html`…` `` goes in as it is,
+  so a list is `${items.map((i) => html`<li>${i.name}</li>`)}`, and a condition is
+  `${cond && html`…`}` (`null`, `undefined` and `false` insert nothing). Write every value
+  into the template: never build markup with `+` and pass it in, which would escape the markup.
+- `mail.send` refuses a plain string as `html`. For markup you trust that `html` did not build
+  (a stored, admin-written footer), say so with `html.raw(markup)`. `html.escape(text)` gives
+  the escaped text as a string.
+- Quote attribute values (`href="${url}"`): an unquoted one is refused, and so is a
+  `javascript:`, `vbscript:` or non-image `data:` URL in `href`/`src`.
+- `mail.preview({ … })` makes the same checks and sends nothing. It answers the whole message,
+  `text` and `html` included. Use it to check a message before it goes out.
+- `mail.send` answers `{ sent: true, from, to, cc, bcc, subject, attachments }`, and throws if the
+  message could not be sent. A message needs a subject, a recipient and `text` or `html` (send
+  both). An attachment is at most 20 MB, and a file is read at the handle's authority.
+- Each call is a database call of this run. Mail is **not** undone when a workflow step or
+  `db.atomically` is rolled back. A checklist run holds the messages in its outbox, as it holds
+  `send_email`'s. `mail` is not available where code runs at its viewer's authority.
+
 ## The other handles
 
 ```js
@@ -607,7 +653,7 @@ await f.write(bytes, { owner: user.id, minRole: 80, filename: "Report.pdf" }); /
 
 await trigger("send_invoice").run({ id: row.id });    // run another trigger by name
 
-const html = await modfn.md_to_html(row.notes);       // a function an installed module supplies
+const notes = await modfn.md_to_html(row.notes);      // a function an installed module supplies
 console.log("checked", row.id);
 ```
 

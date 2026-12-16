@@ -87,7 +87,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use rust_decimal::Decimal;
 use sc_catalog::Authority;
 use sc_error::{Error, Result};
-use sc_expr::FileHost;
 use sc_llm::{
     LlmMessage, LlmRequest, MAX_TRANSCRIPTION_BYTES, Meter, ModelKind, Prices, SourceKind,
     SpeechRequest, TranscriptionRequest, Usage, UsageEntry,
@@ -95,7 +94,7 @@ use sc_llm::{
 use serde_json::{Value as Json, json};
 use uuid::Uuid;
 
-use super::{FileStoreHost, TableHost};
+use super::TableHost;
 
 /// The most texts one `llm.embed` call takes.
 pub const CODE_MAX_EMBED_INPUTS: usize = 2048;
@@ -721,72 +720,18 @@ async fn transcribe(host: &TableHost<'_>, plan: LlmPlan) -> Result<Json> {
 /// handle's authority. Refused past [`MAX_TRANSCRIPTION_BYTES`], asked before
 /// the bytes are read.
 async fn read_audio_file(host: &TableHost<'_>, file: Json) -> Result<(Vec<u8>, String)> {
-    let Json::Object(handle) = file else {
-        return Err(Error::invalid(
-            "llm.transcribe()'s `file` is a file handle, as in fs(store).open(path)",
-        ));
-    };
-    if let Some(key) = handle
-        .keys()
-        .find(|k| !["store", "path", "authority"].contains(&k.as_str()))
-    {
-        return Err(Error::invalid(format!(
-            "`{key}` is not part of a file handle; it is {{ store, path, authority }}"
-        )));
-    }
-    let path = handle
-        .get("path")
-        .and_then(Json::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let files = FileStoreHost::new(host.catalog)
-        .for_caller(&host.caller)
-        .defaulting_to(host.default_authority.clone())
-        .with_limits(
-            MAX_TRANSCRIPTION_BYTES as u64,
-            MAX_TRANSCRIPTION_BYTES as u64,
-        );
-    let files = match &host.admin {
-        Some(admin) => files.acting_as(admin.clone()),
-        None => files,
-    };
-    let op = |op: &str, extra: Json| {
-        let mut request = Json::Object(handle.clone());
-        request["op"] = op.into();
-        if let (Json::Object(request), Json::Object(extra)) = (&mut request, extra) {
-            request.extend(extra);
-        }
-        request
-    };
-    let stat = files.files(op("stat", json!({}))).await?;
-    let size = stat.get("size").and_then(Json::as_u64);
-    match size {
-        None if stat.is_null() => {
-            return Err(Error::not_found(format!(
-                "llm.transcribe(): there is no file {path:?} to transcribe"
-            )));
-        }
-        Some(size) if size > MAX_TRANSCRIPTION_BYTES as u64 => {
-            return Err(Error::invalid(format!(
-                "{path:?} is {} MB, and a transcription takes at most {} MB",
-                size / (1024 * 1024),
-                MAX_TRANSCRIPTION_BYTES / (1024 * 1024)
-            )));
-        }
-        _ => {}
-    }
-    let read = files
-        .files(op("read", json!({ "encoding": "base64" })))
-        .await?;
-    let bytes = read
-        .get("base64")
-        .and_then(Json::as_str)
-        .map(|b| BASE64.decode(b.as_bytes()))
-        .transpose()
-        .map_err(|e| Error::msg(format!("reading {path:?} to transcribe: {e}")))?
-        .unwrap_or_default();
-    let name = path.rsplit('/').next().unwrap_or_default().to_owned();
-    Ok((bytes, name))
+    super::files::read_handle(
+        host,
+        file,
+        MAX_TRANSCRIPTION_BYTES,
+        super::files::HandleRead {
+            setting: "llm.transcribe()'s `file`",
+            call: "llm.transcribe()",
+            verb: "transcribe",
+            bounded: "a transcription takes",
+        },
+    )
+    .await
 }
 
 async fn speak(host: &TableHost<'_>, plan: LlmPlan) -> Result<Json> {

@@ -303,7 +303,10 @@ impl<'a> Hosts<'a> {
                 // it, and what it reads sees what the step has already written
                 // (§10.3, decision 6).
                 .in_transaction(ctx.transaction())
-                .with_evaluator(evaluator.map(Arc::clone)),
+                .with_evaluator(evaluator.map(Arc::clone))
+                // `mail.send`'s transport: the one a `send_email` action in
+                // this context is handed, so a checklist's outbox holds both.
+                .with_mailer(ctx.mailer().ok().cloned()),
             // The network, on the same terms: borrowed for this run, bounded by
             // the run's own clock, and counted on a budget of its own.
             fetch: CodeFetchHost::new(client, ctx.trigger),

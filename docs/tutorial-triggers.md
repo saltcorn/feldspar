@@ -903,6 +903,42 @@ question of what you do with the answer: the action is one configured request wh
 for when the answer has to be branched on, looped over, combined with a query or written to a
 table.
 
+### `send_email`'s templates, and sending from code
+
+Every `send_email` setting is a template, and a token is a formula over the event:
+
+- `{{ x }}` inserts the value. **Only the `html` setting escapes it** (`<` becomes `&lt;`).
+  `to`, `cc`, `bcc`, `from`, `subject` and `text` are plain text, so a subject of
+  `{{ title }}` sends `Tea & Coffee` as it is.
+- `{{! x }}` inserts the value without escaping, in any setting. In `html` that is only for a
+  value that is already safe markup. A value a user typed, put in with `{{! }}`, is HTML injection
+  into a message that arrives under your name.
+- `{{= x }}` renders the value again as a template.
+
+Write the markup in the `html` setting and let the tokens carry the data:
+`<p>Dear {{ customerⱵname }}</p>`. There are no loops or conditionals, so a message with a list
+in it is better built in code. A `run_js_code` body, workflow step or custom query sends one with
+`mail.send`: the values go in as data, and the `html` tag escapes each value it inserts.
+
+```js
+await mail.send({
+  to: person.email,
+  subject: "Papers for " + meeting.title,
+  text: "Dear " + person.name + ", the papers are at " + url,
+  html: html`<p>Dear ${person.name}</p>
+    <ul>${papers.map((p) => html`<li>${p.title}</li>`)}</ul>
+    <a href="${url}">Read the papers</a>`,
+  attachments: [fs("papers").open(papers[0].path)],
+});
+```
+
+`mail.send` refuses a plain string as `html`; markup you trust is `html.raw(markup)`.
+`mail.preview({ … })` sends nothing and answers the whole message, `html` included. Do not build
+the HTML in code and pass it to a `send_email` trigger as `{{! payload.html }}`.
+
+`send_email`'s result is `{ smtp_host, to, cc, bcc, subject, attachments }`. `smtp_host` is `null`
+when the message went through Settings → Email, and the override's server when it did not.
+
 ### `send_email`, and sending from an account's own server
 
 `send_email` sends through the server configured in **Settings → Email** unless its five

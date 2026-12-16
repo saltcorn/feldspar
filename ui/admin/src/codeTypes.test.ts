@@ -600,6 +600,23 @@ describe("the types the code editor loads", () => {
     expect(check(`return await oauth.refresh({});`).join(" ")).toMatch(/refresh/);
   });
 
+  it("type `mail.send` over `html`-built markup, and refuse a plain string as `html`", () => {
+    expect(
+      check(
+        `const items = ["a", "b"];\n` +
+          `const body = html\`<ul>\${items.map((i) => html\`<li>\${i}</li>\`)}</ul>\${false}\${html.raw("<hr>")}\`;\n` +
+          `const out = await mail.send({ to: ["ada@example.com"], subject: "s", text: "t", html: body,\n` +
+          `  attachments: [{ filename: "a.txt", content: "x" }, fs("docs").open("p.pdf")] });\n` +
+          `const seen = await mail.preview({ to: "ada@example.com", subject: "s", html: body });\n` +
+          `return { sent: out.sent, first: out.to[0], html: seen.html, escaped: html.escape("<") };`,
+      ),
+    ).toEqual([]);
+    expect(
+      check(`return await mail.send({ to: "a@b.c", subject: "s", html: "<p>x</p>" });`).join(" "),
+    ).toMatch(/ScHtml/);
+    expect(check(`return await mail.send({ to: "a@b.c", text: "t" });`).join(" ")).toMatch(/subject/);
+  });
+
   it("type a model handle from `models.get`, its posterior methods as optional members", () => {
     expect(
       check(
