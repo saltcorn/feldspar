@@ -807,7 +807,8 @@ Outside the analytics milestones. See CHANGELOG for what each item covers.
       the application's file store.
 - [x] RN.4 Login from a native app: the CSRF token as a response header, a session cookie that
       outlives the app, and recovery of the token after the app is reopened.
-- [x] RN.5 Extra base domains (`extra_base_domains`), so a phone or emulator reaches the server.
+- [x] RN.5 A phone or emulator reaches a development server: a `localhost` server answers on
+      `<ip>.nip.io` names, and the Mobile URL setting chooses the emulator.
 - [ ] RN.6 A build of the same project while an APK build runs. Only main's process-wide
       `BUILD_LOCK` exists, and an APK build holds it only for its install: a web build, a deep
       clean or a rewrite of `src/feldspar/` during an APK build can corrupt the APK. Needs a
@@ -843,6 +844,13 @@ Outside the analytics milestones. See CHANGELOG for what each item covers.
       the framework does not have yet), and ad hoc profiles with device registration.
 - [x] RN.21 A loopback-only server with no `base_domain` serves its applications under
       `localhost`, so a fresh development setup serves apps and a native app's URL is real.
+- [x] RN.22 Build the native apps on an external build service, behind one interface in the
+      module (`services/run.cjs`: prepare, start, poll, download), each service its own file.
+      Expo EAS first: "Android app (EAS)" and "iOS app (EAS)" targets, shown once EAS is on in
+      the module's settings; iOS without a Mac. A build the server stopped waiting for (a
+      restart, the target timeout) is picked up by the next press.
+- [ ] RN.23 Codemagic as a second build service (a git file store with a remote it can reach,
+      pushed before each build).
 
 # Not in a milestone yet
 

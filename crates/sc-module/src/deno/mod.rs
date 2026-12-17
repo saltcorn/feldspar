@@ -1058,6 +1058,29 @@ impl DenoModuleHost {
         .map_err(|e| denial(module, e))
     }
 
+    /// One of a module's frameworks' warnings about an application's settings,
+    /// routed to the module's worker as its generators are.
+    pub async fn check_framework_settings(
+        &self,
+        module: &str,
+        framework: &str,
+        context: &Json,
+    ) -> Result<Json> {
+        let index = self.worker_for(module).await;
+        self.send(
+            index,
+            json!({
+                "op": "check_framework_settings",
+                "module": module,
+                "framework": framework,
+                "context": context,
+            }),
+            None,
+        )
+        .await
+        .map_err(|e| denial(module, e))
+    }
+
     /// Run an operation of one of a module's frameworks' build targets, routed
     /// to the module's worker as its generators are.
     pub async fn call_target_operation(

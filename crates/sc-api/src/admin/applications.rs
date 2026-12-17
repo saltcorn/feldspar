@@ -151,6 +151,24 @@ pub(super) fn register(set: &mut EndpointSet) {
         )])),
     );
 
+    // What the application's framework warns about its saved settings, one
+    // sentence each: a choice that saves but will not do what the admin expects.
+    // The settings form asks after it loads and after each save.
+    set.register(
+        Endpoint::new(
+            ids::APPLICATION_SETTINGS_WARNINGS,
+            Method::Get,
+            api()
+                .lit("applications")
+                .param("id", ValueType::Uuid)
+                .lit("settings-warnings"),
+        )
+        .output(TypeSchema::struct_of([StructField::new(
+            "warnings",
+            TypeSchema::array(TypeSchema::text()),
+        )])),
+    );
+
     // Build one of the targets an application's framework offers beside its web
     // bundle — an Android APK. A native build is minutes long, so this **starts**
     // it and answers at once with the job, `running`; the UI then asks

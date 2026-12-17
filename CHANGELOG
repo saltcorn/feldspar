@@ -2,6 +2,51 @@
 
 Changes in reverse chronological order.
 
+## React Native apps reach a local server from the Android emulator or a phone
+
+- A React Native application's Mobile settings have a "Mobile URL" choice of the server the native apps
+  connect to: the application's URL, the Android emulator, or another URL. Only
+  "Another URL" shows a URL input; until one is entered, the app keeps the application's URL.
+- The emulator choice needs no URL: the app is built against the application's name under
+  `10.0.2.2.nip.io` (the emulator's address for this computer). For a phone, enter this computer's
+  address as another URL (`http://todo.192.168.1.20.nip.io:3032`); the server must listen on the
+  network (`bind = "0.0.0.0:3032"`, `base_domain = "localhost"`).
+- A server whose base domain is `localhost` answers on any `<IPv4>.nip.io` name, so nothing has to be
+  listed. A server with a real domain answers on that domain only.
+- Removed: `extra_base_domains` in `feldspar.toml` and `serve --extra-base-domain`. A file that still
+  has the key is refused at startup; delete the line.
+- If "Android emulator" is chosen on a server that is not on `localhost`, the settings form warns
+  that the app will be built against the application's own URL. Any framework module can warn
+  about its settings this way, with `check_settings(ctx)`; a warning never blocks a save.
+- Module settings show the labels of their choices (`[{ name, label }]` options) instead of the stored
+  values.
+- Code: `mobile_server`, `emulatorUrl` and `mobileUrl` in `plugins/react-native/index.js`;
+  `local_network_domain` in `crates/sc-server/src/apps.rs`, used by the router; option labels in
+  `crates/sc-module/src/spec.rs`; settings warnings in `crates/sc-app/src/settings_check.rs`, the
+  `applicationSettingsWarnings` endpoint and `ApplicationForm.tsx`. Tests in `apps.rs`, `spec.rs`,
+  `frameworks.rs`, `app_calling_app.rs`, `build_updates_client.rs` and `bundled_react_native.rs`.
+
+## React Native: build the apps on Expo EAS
+
+- With **Build on Expo EAS** switched on under Settings → Modules → React Native (an Expo access
+  token, optionally the account and the Apple team ID), every React Native application gets two
+  more builds: **Android app (EAS)** and **iOS app (EAS)**. They build the same apps in Expo's
+  cloud, so a Linux server builds an iOS app with no Mac. The result lands in the file store like
+  any target's (`android-output/app-eas-*`, `ios-output/app-eas.ipa`), with the build's progress
+  and its page on expo.dev in the log.
+- Android builds with the Android app's settings: debug or release, APK or AAB, and the app's own
+  keystore when it has one (otherwise EAS makes one and keeps it). iOS is signed by EAS with the
+  module's App Store Connect key.
+- The first build links the app to an EAS project in the account, made if needed, and keeps it in
+  `eas-project.json`. A build the server stopped waiting for (a restart, the two-hour limit) is
+  picked up by the next press instead of started again.
+- Projects created before this need two lines in `app.config.js` to read `eas-project.json`; the
+  first EAS build says which.
+- Code: `plugins/react-native/services/run.cjs` (what every build service shares: prepare, start,
+  poll, download) and `services/eas.cjs`, copied into each project's `src/feldspar/services/`;
+  the targets in `plugins/react-native/index.js`. Design §13.3, "External build services". Tests
+  in `crates/sc-module/tests/bundled_react_native.rs`.
+
 ## Checklists: the "not a check user" error says where to make one
 
 - When an agent saves a checklist whose `run_as` user is not a check user, the error used to tell

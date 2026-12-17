@@ -668,6 +668,10 @@ pub struct FrameworkManifest {
     /// has a project Saltcorn writes, or one the admin brought.
     #[serde(default)]
     pub scaffolds: bool,
+    /// Whether it exported a `check_settings` function — warnings about an
+    /// application's settings, shown above its settings form.
+    #[serde(default)]
+    pub checks_settings: bool,
     /// The extra builds it offers beside the web bundle, such as an Android APK:
     /// `{ android: { label, command, artifact, env, requires } }`. Each becomes a
     /// button on the application, and the file it produces lands in the app's
@@ -1650,6 +1654,27 @@ impl ModuleHost {
         #[cfg(not(feature = "deno-host"))]
         {
             let _ = (module, framework, target, operation, context);
+            Err(no_runtime())
+        }
+    }
+
+    /// One of a module's frameworks' warnings about an application's settings:
+    /// its `check_settings` called with `context`, the answer as raw JSON.
+    pub async fn check_framework_settings(
+        &self,
+        module: &str,
+        framework: &str,
+        context: &Json,
+    ) -> Result<Json> {
+        #[cfg(feature = "deno-host")]
+        {
+            self.pool
+                .check_framework_settings(module, framework, context)
+                .await
+        }
+        #[cfg(not(feature = "deno-host"))]
+        {
+            let _ = (module, framework, context);
             Err(no_runtime())
         }
     }

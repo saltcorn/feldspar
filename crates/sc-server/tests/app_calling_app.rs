@@ -110,9 +110,9 @@ async fn setup() -> sc_error::Result<(Router, Arc<Catalog>, sc_app::AppId, TestD
         apps.triggers(),
     )?)?;
     let config = ServerConfig {
-        base_domain: Some("example.com".to_owned()),
-        // The same applications answer under a second domain too.
-        extra_base_domains: vec!["example.org".to_owned()],
+        // A development server: its applications also answer on nip.io names,
+        // as the Android emulator reaches them.
+        base_domain: Some("localhost".to_owned()),
         ..ServerConfig::default()
     };
     let router = build_router_with_apps(
@@ -130,7 +130,7 @@ async fn an_exposed_trigger_sees_its_application_at_the_host_it_was_called_on()
 -> sc_error::Result<()> {
     let (router, _catalog, id, _db) = setup().await?;
 
-    for host in ["shop.example.com", "shop.example.org"] {
+    for host in ["shop.localhost", "shop.10.0.2.2.nip.io"] {
         let (status, body) = post(&router, host, "/api/actions/whereami", json!({})).await;
         assert_eq!(status, StatusCode::OK, "{host}: {body}");
         assert_eq!(body["app"]["id"], json!(id.0), "{host}: {body}");
@@ -151,7 +151,7 @@ async fn the_application_travels_to_the_events_its_trigger_raises() -> sc_error:
     let (router, _catalog, _id, db) = setup().await?;
     let (status, body) = post(
         &router,
-        "shop.example.org",
+        "shop.10.0.2.2.nip.io",
         "/api/actions/visit",
         json!({ "note": "hello" }),
     )
@@ -167,6 +167,6 @@ async fn the_application_travels_to_the_events_its_trigger_raises() -> sc_error:
     let note: String = rows[0].get(0);
     let url: Option<String> = rows[0].get(1);
     assert_eq!(note, "hello");
-    assert_eq!(url.as_deref(), Some("http://shop.example.org"));
+    assert_eq!(url.as_deref(), Some("http://shop.10.0.2.2.nip.io"));
     Ok(())
 }

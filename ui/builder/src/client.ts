@@ -296,6 +296,7 @@ export type BuildApplicationQuery = { quick?: boolean };
 export type BuildApplicationResponse = { built: boolean; git_repo: boolean; log: string; checks?: Array<{ id: string; checklist: string; checklist_name: string; status: string }> | null };
 export type DeepCleanApplicationResponse = { built: boolean; git_repo: boolean; log: string; checks?: Array<{ id: string; checklist: string; checklist_name: string; status: string }> | null };
 export type CreateApplicationAgentResponse = { name: string };
+export type ApplicationSettingsWarningsResponse = { warnings: Array<string> };
 export type VisitsDashboardsResponse = { dashboards: Array<{ kind: string; name: string; workspace: string; filter: unknown }> };
 export type BuildApplicationTargetResponse = { target: string; label: string; status: string; build_host?: string | null; store: string; log_path: string; started_at: string; finished_at?: string | null; artifact?: string | null; size?: number | null; log?: string | null; error?: string | null };
 export type RunApplicationTargetOperationRequest = { config: unknown };
@@ -859,6 +860,7 @@ export interface ApiClient {
   buildApplication(id: string, query?: BuildApplicationQuery): Promise<BuildApplicationResponse>;
   deepCleanApplication(id: string): Promise<DeepCleanApplicationResponse>;
   createApplicationAgent(id: string): Promise<CreateApplicationAgentResponse>;
+  applicationSettingsWarnings(id: string): Promise<ApplicationSettingsWarningsResponse>;
   visitsDashboards(id: string): Promise<VisitsDashboardsResponse>;
   buildApplicationTarget(id: string, target: string): Promise<BuildApplicationTargetResponse>;
   runApplicationTargetOperation(id: string, target: string, operation: string, body: RunApplicationTargetOperationRequest): Promise<RunApplicationTargetOperationResponse>;
@@ -2837,6 +2839,14 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("createApplicationAgent", res);
       return (await res.json()) as CreateApplicationAgentResponse;
+    },
+    async applicationSettingsWarnings(id) {
+      const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/settings-warnings`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("applicationSettingsWarnings", res);
+      return (await res.json()) as ApplicationSettingsWarningsResponse;
     },
     async visitsDashboards(id) {
       const res = await doFetch(`${baseUrl}/api/applications/${encodeURIComponent(id)}/visits-dashboards`, {
