@@ -617,8 +617,13 @@ pub enum RunStatus {
     /// production, a `run_as` user that is gone).
     Error,
     /// Nothing failed, but a step the host cannot run was skipped: **never**
-    /// reported as passed.
+    /// reported as passed. Also a run that was abandoned part way — its
+    /// server stopped, or its task ended — with the steps it finished.
     Incomplete,
+    /// Not finished yet: queued behind another checklist of the same request,
+    /// or on a step now. Its row is written as each step finishes
+    /// ([`ChecklistRun::progress`] says where it is).
+    Running,
 }
 
 impl RunStatus {
@@ -629,6 +634,7 @@ impl RunStatus {
             RunStatus::Failed => "failed",
             RunStatus::Error => "error",
             RunStatus::Incomplete => "incomplete",
+            RunStatus::Running => "running",
         }
     }
 
@@ -639,6 +645,7 @@ impl RunStatus {
             "failed" => RunStatus::Failed,
             "error" => RunStatus::Error,
             "incomplete" => RunStatus::Incomplete,
+            "running" => RunStatus::Running,
             other => return Err(Error::invalid(format!("`{other}` is not a run status"))),
         })
     }
@@ -679,7 +686,9 @@ pub struct ChecklistRun {
     pub run_as: Option<Uuid>,
     /// When it started.
     pub started_at: DateTime<Utc>,
-    /// When it finished.
+    /// When it finished; while it is [running](RunStatus::Running), when its
+    /// row was last written — a heartbeat, which is how a run whose server
+    /// stopped is told from one that is still going.
     pub finished_at: DateTime<Utc>,
     /// Each step, in order — including the ones not reached.
     pub steps: Vec<StepResult>,
@@ -690,15 +699,72 @@ pub struct ChecklistRun {
     /// What the run would have sent — e-mail, webhooks, payment calls — and
     /// kept instead (C4.1), in order.
     pub outbox: Vec<Sent>,
+    /// Where a [running](RunStatus::Running) run is: `{state: "queued"}`, or
+    /// `{state: "running", step, total, label, type, step_started_at,
+    /// waiting_for}` — the step on now (1-based) and what it is waiting on.
+    /// `None` once it has finished.
+    pub progress: Option<Json>,
 }
 
 impl ChecklistRun {
+    /// The run as it should be read at `now`: a [running](RunStatus::Running)
+    /// one whose row has not been written for
+    /// [`ABANDONED_AFTER`](crate::store::ABANDONED_AFTER) was abandoned — its
+    /// server stopped, or its task ended — so it is
+    /// [incomplete](RunStatus::Incomplete), with the steps it finished.
+    pub fn abandoned_if_stale(mut self, now: DateTime<Utc>) -> ChecklistRun {
+        if self.status != RunStatus::Running
+            || now - self.finished_at < crate::store::ABANDONED_AFTER
+        {
+            return self;
+        }
+        let at = match &self.progress {
+            Some(p) if p.get("state").and_then(Json::as_str) == Some("queued") => {
+                "before it started".to_owned()
+            }
+            Some(p) => {
+                let step = p.get("step").and_then(Json::as_u64).unwrap_or(0);
+                let what = p
+                    .get("label")
+                    .and_then(Json::as_str)
+                    .filter(|l| !l.is_empty())
+                    .or_else(|| p.get("type").and_then(Json::as_str))
+                    .unwrap_or("");
+                let waiting = p
+                    .get("waiting_for")
+                    .and_then(Json::as_str)
+                    .map(|w| format!(", waiting for {w}"))
+                    .unwrap_or_default();
+                format!("on step {step} ({what}){waiting}")
+            }
+            None => "part way".to_owned(),
+        };
+        self.message = Some(format!(
+            "abandoned {at}: nothing was heard from the run after {}; the server running it \
+             stopped, or the run's task ended. The steps it finished are listed.",
+            self.finished_at.to_rfc3339()
+        ));
+        self.status = RunStatus::Incomplete;
+        self
+    }
+
+    /// When it finished, as served: `null` while it runs.
+    pub fn finished_at(&self) -> Json {
+        if self.status == RunStatus::Running {
+            Json::Null
+        } else {
+            json!(self.finished_at.to_rfc3339())
+        }
+    }
+
     /// The step versions it ran.
     pub fn step_versions(&self) -> Vec<Uuid> {
         self.steps.iter().map(|s| s.step).collect()
     }
 
-    /// The run as the admin API and the agent tools show it.
+    /// The run as the admin API and the agent tools show it. `finished_at` is
+    /// always a time here — while it runs, the last time its row was written —
+    /// as the admin API's schema has it; the agent tools add `progress`.
     pub fn to_json(&self) -> Json {
         json!({
             "id": self.id.to_string(),
@@ -798,5 +864,65 @@ mod tests {
         };
         let back = ProposalChange::from_parts("reorder", None, &reorder.to_json()).unwrap();
         assert_eq!(back, reorder);
+    }
+
+    fn running(progress: Json, written_secs_ago: i64) -> ChecklistRun {
+        let now = Utc::now();
+        ChecklistRun {
+            id: Uuid::new_v4(),
+            checklist: Uuid::new_v4(),
+            checklist_name: "people".into(),
+            trigger: "agent:mcp:x".into(),
+            target: "live".into(),
+            status: RunStatus::Running,
+            run_as: None,
+            started_at: now - chrono::Duration::seconds(written_secs_ago + 60),
+            finished_at: now - chrono::Duration::seconds(written_secs_ago),
+            steps: vec![result(Outcome::Pass, None)],
+            cleanup_errors: vec![],
+            message: None,
+            outbox: vec![],
+            progress: Some(progress),
+        }
+    }
+
+    #[test]
+    fn a_running_run_whose_heartbeat_stopped_reads_as_abandoned() {
+        let progress = json!({
+            "state": "running", "step": 2, "total": 3, "label": "People",
+            "type": "react.open_route", "waiting_for": "/people to render",
+        });
+        // Written recently: still running, finished_at served as null.
+        let alive = running(progress.clone(), 10).abandoned_if_stale(Utc::now());
+        assert_eq!(alive.status, RunStatus::Running);
+        assert_eq!(alive.finished_at(), Json::Null);
+
+        // Silent for longer than ABANDONED_AFTER: incomplete, saying where it
+        // was, with the step it finished kept.
+        let gone = running(progress, 600).abandoned_if_stale(Utc::now());
+        assert_eq!(gone.status, RunStatus::Incomplete);
+        let message = gone.message.clone().unwrap();
+        assert!(
+            message.contains("abandoned on step 2 (People)"),
+            "{message}"
+        );
+        assert!(
+            message.contains("waiting for /people to render"),
+            "{message}"
+        );
+        assert_eq!(gone.steps.len(), 1);
+        assert!(gone.finished_at().is_string());
+
+        let queued = running(json!({ "state": "queued" }), 600).abandoned_if_stale(Utc::now());
+        assert!(queued.message.unwrap().contains("before it started"));
+
+        // A finished run is never touched, however old.
+        let mut done = running(json!({}), 6000);
+        done.status = RunStatus::Passed;
+        assert_eq!(
+            done.abandoned_if_stale(Utc::now()).status,
+            RunStatus::Passed
+        );
+        assert_eq!(RunStatus::parse("running").unwrap(), RunStatus::Running);
     }
 }

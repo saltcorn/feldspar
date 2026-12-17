@@ -924,6 +924,7 @@ async fn the_tools_name_a_check_user_by_email_or_by_id() -> Result<()> {
         env: env.env(),
         editor: agent("run-1", ChecklistGrant::Full),
         role: Role::ADMIN,
+        background: None,
     };
     for (name, run_as) in [
         ("By email", "check-member@example.com"),
@@ -949,5 +950,315 @@ async fn the_tools_name_a_check_user_by_email_or_by_id() -> Result<()> {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("check user"), "{err}");
+    Ok(())
+}
+
+// --- runs recorded as they go; agents' feedback (2026-12) ---------------------
+
+/// A step that reads its own run's row, as a reader would see it mid-run.
+struct Peek;
+
+#[async_trait::async_trait]
+impl sc_check::StepType for Peek {
+    fn name(&self) -> &str {
+        "test.peek"
+    }
+    fn description(&self) -> &str {
+        "Read this run's row (test only)"
+    }
+    fn config_spec(&self) -> Vec<FormField> {
+        Vec::new()
+    }
+    fn needs(&self) -> sc_check::Needs {
+        sc_check::Needs::NONE
+    }
+    fn mutates(&self) -> bool {
+        false
+    }
+    async fn run(
+        &self,
+        cx: &mut sc_check::StepContext<'_>,
+        _params: &Json,
+    ) -> sc_check::StepOutcome {
+        match store::load_run(cx.catalog, cx.run_id).await {
+            Ok(Some(run)) => sc_check::StepOutcome::pass("read").with_value(json!({
+                "status": run.status.as_str(),
+                "step": run.progress.as_ref().and_then(|p| p.get("step").cloned()),
+                "total": run.progress.as_ref().and_then(|p| p.get("total").cloned()),
+                "steps_recorded": run.steps.len(),
+            })),
+            Ok(None) => sc_check::StepOutcome::fail("the run has no row yet"),
+            Err(e) => e.into(),
+        }
+    }
+}
+
+/// A step that says what it waits for, and then waits too long.
+struct Hang;
+
+#[async_trait::async_trait]
+impl sc_check::StepType for Hang {
+    fn name(&self) -> &str {
+        "test.hang"
+    }
+    fn description(&self) -> &str {
+        "Wait for something that never comes (test only)"
+    }
+    fn config_spec(&self) -> Vec<FormField> {
+        Vec::new()
+    }
+    fn needs(&self) -> sc_check::Needs {
+        sc_check::Needs::NONE
+    }
+    fn mutates(&self) -> bool {
+        false
+    }
+    async fn run(
+        &self,
+        cx: &mut sc_check::StepContext<'_>,
+        _params: &Json,
+    ) -> sc_check::StepOutcome {
+        cx.waiting_for("the moon to rise");
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        sc_check::StepOutcome::pass("it rose")
+    }
+}
+
+fn with_test_steps(env: &mut Env) {
+    env.registry.register(Arc::new(Peek)).unwrap();
+    env.registry.register(Arc::new(Hang)).unwrap();
+}
+
+#[tokio::test]
+async fn a_run_is_recorded_as_it_goes_and_a_timeout_says_what_it_waited_for() -> Result<()> {
+    let mut env = setup("as-it-goes").await?;
+    with_test_steps(&mut env);
+    let mut input = ChecklistInput::new("Recorded as it goes");
+    input
+        .attributes
+        .insert(sc_check::model::ATTR_TIMEOUT.to_owned(), json!(1));
+    let checklist = edit::create_checklist(
+        &env.catalog,
+        &env.registry,
+        &env.human(),
+        input,
+        vec![
+            StepDraft::new("core.manual").param("instruction", "Look"),
+            StepDraft::new("test.peek").capture("seen"),
+            StepDraft::new("test.hang").label("Waits"),
+        ],
+    )
+    .await?;
+
+    let run = run_checklist(&env.env(), &checklist, "manual").await?;
+    // Mid-run the row was there, running, on step 2 of 3, with step 1's
+    // result already recorded.
+    assert_eq!(
+        run.steps[1].captured,
+        Some(json!({ "status": "running", "step": 2, "total": 3, "steps_recorded": 1 })),
+        "{:#?}",
+        run.steps
+    );
+    // The step that ran out of time says what it was waiting for.
+    assert_eq!(run.steps[2].outcome, Outcome::Fail);
+    assert!(
+        run.steps[2]
+            .message
+            .contains("took longer than 1 seconds; it was waiting for the moon to rise"),
+        "{}",
+        run.steps[2].message
+    );
+    let stored = store::load_run(&env.catalog, run.id)
+        .await?
+        .expect("stored");
+    assert_eq!(stored.status, RunStatus::Failed);
+    assert_eq!(stored.progress, None);
+    assert_eq!(stored.steps.len(), 3);
+    Ok(())
+}
+
+/// Runs checklists on a task of its own, as the MCP server does.
+struct Spawned {
+    catalog: Arc<Catalog>,
+    registry: StepRegistry,
+}
+
+impl sc_check::tools::Background for Spawned {
+    fn spawn(
+        &self,
+        planned: Vec<sc_check::PlannedRun>,
+        trigger: String,
+    ) -> sc_check::tools::BackgroundRuns {
+        let (catalog, registry) = (Arc::clone(&self.catalog), self.registry.clone());
+        let task = sc_catalog::spawn_scoped(async move {
+            let env = CheckEnv::new(&catalog, &registry);
+            sc_check::run_planned(&env, &planned, &trigger).await
+        });
+        Box::pin(async move { task.await.expect("the task") })
+    }
+}
+
+/// A host whose runs never get going: what a caller sees while they are queued.
+struct Stuck;
+
+impl sc_check::tools::Background for Stuck {
+    fn spawn(
+        &self,
+        _planned: Vec<sc_check::PlannedRun>,
+        _trigger: String,
+    ) -> sc_check::tools::BackgroundRuns {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn run_checklists_answers_with_run_ids_before_the_runs_end() -> Result<()> {
+    let env = setup("run-ids").await?;
+    edit::create_checklist(
+        &env.catalog,
+        &env.registry,
+        &env.human(),
+        ChecklistInput::new("Quick"),
+        vec![StepDraft::new("core.manual").param("instruction", "Look")],
+    )
+    .await?;
+    let call = |background: &'static dyn sc_check::tools::Background| sc_check::tools::ToolCall {
+        env: env.env(),
+        editor: agent("mcp:t", ChecklistGrant::Append),
+        role: Role::ADMIN,
+        background: Some(background),
+    };
+
+    // Runs that have not ended by the wait: the call answers `running`, with
+    // ids describe_run can follow.
+    let stuck: &'static Stuck = Box::leak(Box::new(Stuck));
+    let answer = sc_check::tools::call_tool(
+        "run_checklists",
+        &json!({ "checklist": "Quick", "wait_seconds": 0 }),
+        &call(stuck),
+    )
+    .await?;
+    assert_eq!(answer["status"], json!("running"), "{answer}");
+    let id = answer["runs"][0]["run"]
+        .as_str()
+        .expect("a run id")
+        .to_owned();
+    assert_eq!(answer["runs"][0]["progress"]["state"], json!("queued"));
+    let described =
+        sc_check::tools::call_tool("describe_run", &json!({ "run": id }), &call(stuck)).await?;
+    assert_eq!(described["status"], json!("running"), "{described}");
+    assert_eq!(described["finished_at"], Json::Null);
+
+    // Runs that end within the wait: their results, each with its id.
+    let spawned: &'static Spawned = Box::leak(Box::new(Spawned {
+        catalog: Arc::clone(&env.catalog),
+        registry: env.registry.clone(),
+    }));
+    let answer = sc_check::tools::call_tool(
+        "run_checklists",
+        &json!({ "checklist": "Quick", "wait_seconds": 20 }),
+        &call(spawned),
+    )
+    .await?;
+    assert_eq!(answer["runs"][0]["status"], json!("passed"), "{answer}");
+    let id = answer["runs"][0]["run"].as_str().expect("a run id");
+    let described =
+        sc_check::tools::call_tool("describe_run", &json!({ "run": id }), &call(spawned)).await?;
+    assert_eq!(described["status"], json!("passed"), "{described}");
+    assert!(described["finished_at"].is_string());
+
+    // The listing shows the last run and where it got to.
+    let listed =
+        sc_check::tools::call_tool("describe_checklists", &json!({}), &call(spawned)).await?;
+    assert_eq!(listed["checklists"][0]["last_run"]["run"], json!(id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_replaces_and_reorders_its_own_draft_but_not_anyone_elses() -> Result<()> {
+    let env = setup("own-draft").await?;
+    let me = agent("mcp:admin:1", ChecklistGrant::Append);
+    let step = |n: u64| {
+        StepDraft::new("core.wait")
+            .param("ms", n)
+            .label(format!("wait {n}"))
+    };
+    let checklist = edit::create_checklist(
+        &env.catalog,
+        &env.registry,
+        &me,
+        ChecklistInput::new("Draft"),
+        vec![step(1), step(2), step(3)],
+    )
+    .await?;
+
+    // Reordering its own unaccepted steps applies at once.
+    let ids: Vec<_> = store::current_steps(&env.catalog, checklist.id)
+        .await?
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    let change = edit::request_change(
+        &env.catalog,
+        &env.registry,
+        &me,
+        checklist.id,
+        ProposalChange::Reorder {
+            order: vec![ids[2], ids[0], ids[1]],
+        },
+        "",
+    )
+    .await?;
+    assert_eq!(change, Change::Applied);
+    let labels = |steps: Vec<sc_check::Step>| -> Vec<String> {
+        steps.into_iter().map(|s| s.draft.label).collect()
+    };
+    assert_eq!(
+        labels(store::current_steps(&env.catalog, checklist.id).await?),
+        ["wait 3", "wait 1", "wait 2"]
+    );
+
+    // Saving under the same name replaces its own draft wholesale.
+    let tools = |editor: Editor| sc_check::tools::ToolCall {
+        env: env.env(),
+        editor,
+        role: Role::ADMIN,
+        background: None,
+    };
+    let saved = sc_check::tools::call_tool(
+        "save_checklist",
+        &json!({ "name": "Draft", "steps": [
+            { "type": "core.wait", "params": { "ms": 9 }, "label": "wait 9" },
+        ]}),
+        &tools(me.clone()),
+    )
+    .await?;
+    assert_eq!(saved["replaced"], json!(true), "{saved}");
+    assert_eq!(saved["id"], json!(checklist.id.to_string()));
+    assert_eq!(
+        labels(store::current_steps(&env.catalog, checklist.id).await?),
+        ["wait 9"]
+    );
+
+    // Another agent may not replace it…
+    let other = sc_check::tools::call_tool(
+        "save_checklist",
+        &json!({ "name": "Draft", "steps": [] }),
+        &tools(agent("mcp:someone-else", ChecklistGrant::Append)),
+    )
+    .await;
+    assert!(other.is_err(), "{other:?}");
+
+    // …and once a person has accepted a step of it, neither may its author.
+    let current = store::current_steps(&env.catalog, checklist.id).await?;
+    edit::accept_step(&env.catalog, &env.human(), current[0].id).await?;
+    let after_accept = sc_check::tools::call_tool(
+        "save_checklist",
+        &json!({ "name": "Draft", "steps": [] }),
+        &tools(me),
+    )
+    .await;
+    let message = after_accept.unwrap_err().to_string();
+    assert!(message.contains("not wholly your own"), "{message}");
     Ok(())
 }

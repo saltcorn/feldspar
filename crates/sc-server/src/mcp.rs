@@ -209,7 +209,9 @@ pub(crate) async fn mcp(State(state): State<AppState>, request: Request) -> Resp
             );
         }
         return match terminal_caller(&state.sessions, &grant).await {
-            Ok(caller) => dispatch_rpc(&state, &catalog, &caller, Some(&grant), &body).await,
+            Ok(caller) => {
+                dispatch_rpc(&state, &catalog, &caller, Some(&grant), &headers, &body).await
+            }
             Err(e) => json_rpc_error(
                 StatusCode::UNAUTHORIZED,
                 Json::Null,
@@ -282,7 +284,7 @@ pub(crate) async fn mcp(State(state): State<AppState>, request: Request) -> Resp
         }
     };
 
-    dispatch_rpc(&state, &catalog, &caller, None, &body).await
+    dispatch_rpc(&state, &catalog, &caller, None, &headers, &body).await
 }
 
 /// The caller an open terminal's session token stands for: the admin who opened
@@ -310,6 +312,7 @@ pub(crate) async fn terminal_caller(
     };
     let mut grants = sc_types::Attrs::new();
     grants.insert(sc_api::mcp::ALLOW_ALL.to_owned(), Json::Bool(true));
+    grants.insert(TERMINAL_MARK.to_owned(), Json::Bool(true));
     Ok(ApiCaller {
         token: sc_auth::ApiToken {
             id: grant.session,
@@ -333,6 +336,7 @@ async fn dispatch_rpc(
     catalog: &Arc<Catalog>,
     caller: &ApiCaller,
     terminal: Option<&SessionGrant>,
+    headers: &axum::http::HeaderMap,
     body: &Bytes,
 ) -> Response {
     let Ok(message) = serde_json::from_slice::<Json>(body) else {
@@ -385,8 +389,9 @@ async fn dispatch_rpc(
                 .specs(catalog)
                 .into_iter()
                 // The checklist tools (TODO-checklists C1.15): `sc-check`'s,
-                // the same six the copilot offers.
+                // the same seven the copilot offers.
                 .chain(sc_check::tools::tool_specs())
+                .chain([session_tool_spec()])
                 .chain(terminal.map(|_| terminal_view::spec()))
                 .map(|spec| {
                     json!({
@@ -404,7 +409,7 @@ async fn dispatch_rpc(
                 .session(Some(sc_auth::changeset_token_key(caller.token.id)));
             sc_catalog::changeset::scope(
                 Arc::new(changeset),
-                call_tool(state, catalog, caller, terminal, &id, &params),
+                call_tool(state, catalog, caller, terminal, headers, &id, &params),
             )
             .await
         }
@@ -542,6 +547,7 @@ async fn call_tool(
     catalog: &Arc<Catalog>,
     caller: &ApiCaller,
     terminal: Option<&SessionGrant>,
+    headers: &axum::http::HeaderMap,
     id: &Json,
     params: &Json,
 ) -> Response {
@@ -559,6 +565,12 @@ async fn call_tool(
         return json_rpc_result(
             id,
             tool_result(checklist_tool(state, catalog, caller, name, &arguments).await),
+        );
+    }
+    if name == TOOL_SESSION_FOR_CHECK_USER {
+        return json_rpc_result(
+            id,
+            tool_result(session_for_check_user(state, catalog, caller, headers, &arguments).await),
         );
     }
 
@@ -698,9 +710,161 @@ fn tool_result(outcome: Result<Json>) -> Json {
     }
 }
 
-/// One of the checklist tools, as this token: the token is the "run" whose
-/// unaccepted steps it may still edit (an MCP session has no run of its own),
-/// and its `checklists` grant decides the rest (docs/CHECKLISTS.md §4).
+/// Mint a session as a check user, for an agent to look at signed-in pages.
+const TOOL_SESSION_FOR_CHECK_USER: &str = "session_for_check_user";
+
+/// How long a [`TOOL_SESSION_FOR_CHECK_USER`] session lasts when the call does
+/// not say, and at most.
+const CHECK_SESSION_MINUTES: (u64, u64) = (30, 120);
+
+fn session_tool_spec() -> sc_llm::ToolSpec {
+    sc_llm::ToolSpec::new(
+        TOOL_SESSION_FOR_CHECK_USER,
+        format!(
+            "Start a short-lived session on an application as a check user — an account the \
+             admin flagged as safe to automate (Users, the \"⋯\" menu, \"Make check user\") — \
+             to open, click through and screenshot its signed-in pages with your own headless \
+             browser. Answers the application's `url`, the cookies, and a Playwright \
+             `storage_state` (save it as JSON and pass it as `storageState`). Only for check \
+             users; every session is logged. `ttl_minutes` defaults to {} (at most {}).",
+            CHECK_SESSION_MINUTES.0, CHECK_SESSION_MINUTES.1
+        ),
+        json!({
+            "type": "object",
+            "properties": {
+                "application": { "type": "string", "description": "A subdomain." },
+                "email": { "type": "string", "description": "The check user's email." },
+                "ttl_minutes": { "type": "integer" },
+            },
+            "required": ["application", "email"],
+        }),
+    )
+}
+
+/// [`TOOL_SESSION_FOR_CHECK_USER`]: a session on one application (scoped to
+/// it, as the checklist browser's are) for a user flagged as a check user, and
+/// nobody else — an agent's credential stands for an admin, but what it may
+/// sign in as is only what the admin set aside for automation.
+async fn session_for_check_user(
+    state: &AppState,
+    catalog: &Arc<Catalog>,
+    caller: &ApiCaller,
+    headers: &axum::http::HeaderMap,
+    arguments: &Json,
+) -> Result<Json> {
+    use sc_types::ArgsExt;
+    sc_api::mcp::require_admin(caller.user.role(), TOOL_SESSION_FOR_CHECK_USER)?;
+    let flags = sc_api::mcp::token_flags(&caller.token.grants);
+    if sc_check::ChecklistGrant::from_attrs(&flags) == sc_check::ChecklistGrant::None {
+        return Err(Error::auth(
+            "not permitted to start a check user's session: that needs the `checklists` grant \
+             (`append` or `full`) on this token",
+        ));
+    }
+    let args = sc_api::mcp::arguments(arguments, &["application", "email", "ttl_minutes"])?;
+    let subdomain = args.required_string("application")?;
+    let email = args.required_string("email")?;
+    let ttl = match args.get("ttl_minutes") {
+        None | Some(Json::Null) => CHECK_SESSION_MINUTES.0,
+        Some(v) => v.as_u64().filter(|m| *m > 0).ok_or_else(|| {
+            Error::invalid(format!(
+                "`ttl_minutes` should be a whole number above 0, got {v}"
+            ))
+        })?,
+    }
+    .min(CHECK_SESSION_MINUTES.1);
+    let app = sc_app::load_application_by_subdomain(catalog, subdomain.trim())
+        .await?
+        .ok_or_else(|| {
+            Error::not_found(format!(
+                "no application with subdomain `{subdomain}` (describe_applications lists them)"
+            ))
+        })?;
+    let user = sc_auth::load_user_by_email(catalog, email.trim())
+        .await?
+        .ok_or_else(|| Error::not_found(format!("no user with email `{email}`")))?;
+    if !user.is_check_user() {
+        return Err(Error::auth(format!(
+            "`{email}` is not a check user, and a session is started only for one. Ask the admin \
+             to make it one (Users, the \"⋯\" menu on the user's row, \"Make check user\"), or \
+             to create a check user for the role you need."
+        )));
+    }
+    if user.is_disabled() {
+        return Err(Error::auth(format!("`{email}` is disabled")));
+    }
+    let url = crate::router::app_origin(state, headers, &app.subdomain).ok_or_else(|| {
+        Error::config(format!(
+            "`{}` is not being served here (no base domain, or the application is not mounted)",
+            app.subdomain
+        ))
+    })?;
+    let secure = url.starts_with("https://");
+    let host = url
+        .split_once("://")
+        .map_or(url.as_str(), |(_, rest)| rest)
+        .split([':', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let who = sc_auth::FullyAuthenticated::waived(
+        user.clone(),
+        sc_auth::SecondFactorWaiver::CheckUserForAgent {
+            admin: caller.user.id(),
+        },
+    );
+    let ttl_minutes = i64::try_from(ttl).unwrap_or(i64::MAX);
+    let token = state
+        .sessions
+        .start(
+            who,
+            chrono::Duration::minutes(ttl_minutes),
+            sc_auth::SessionScope::App(app.id.0),
+        )
+        .await?;
+    sc_log::log_info!(
+        "MCP [{}] session_for_check_user: {email} on `{}` for {ttl} minutes",
+        caller.token.label,
+        app.subdomain
+    );
+    let cookie = |name: &str, value: String, http_only: bool| {
+        json!({
+            "name": name,
+            "value": value,
+            "domain": host,
+            "path": "/",
+            "expires": -1,
+            "httpOnly": http_only,
+            "secure": secure,
+            "sameSite": "Strict",
+        })
+    };
+    let cookies = vec![
+        cookie(crate::security::SESSION_COOKIE, token, true),
+        // The double-submit cookie a signed-in page's writes echo.
+        cookie(
+            sc_api::auth::csrf_cookie(secure),
+            crate::security::new_csrf_token(),
+            false,
+        ),
+    ];
+    Ok(json!({
+        "url": url,
+        "user": email.trim(),
+        "application": app.subdomain,
+        "expires_at": (chrono::Utc::now() + chrono::Duration::minutes(ttl_minutes)).to_rfc3339(),
+        "cookies": cookies,
+        "storage_state": { "cookies": cookies, "origins": [] },
+        "note": "Host-only cookies for the application's host. The session ends at expires_at; \
+                 ask again for another.",
+    }))
+}
+
+/// One of the checklist tools, as this caller: the caller is the "run" whose
+/// unaccepted steps it may still edit ([`checklist_author`]), and its
+/// `checklists` grant decides the rest (docs/CHECKLISTS.md §4). Runs are
+/// started on a task of their own ([`McpBackground`]), so `run_checklists`
+/// answers within an MCP client's timeout and the runs go on.
 async fn checklist_tool(
     state: &AppState,
     catalog: &Arc<Catalog>,
@@ -710,6 +874,58 @@ async fn checklist_tool(
 ) -> Result<Json> {
     let flags = sc_api::mcp::token_flags(&caller.token.grants);
     let registry = sc_check::StepRegistry::installed();
+    let evaluator = state.apps.evaluator();
+    let env = check_env(state, catalog, &registry, evaluator.as_ref());
+    let background = McpBackground {
+        state: state.clone(),
+        catalog: Arc::clone(catalog),
+    };
+    let call = sc_check::tools::ToolCall {
+        env,
+        editor: sc_check::Editor::Agent {
+            run: checklist_author(caller),
+            grant: sc_check::ChecklistGrant::from_attrs(&flags),
+        },
+        role: caller.user.role(),
+        background: Some(&background),
+    };
+    sc_log::log_info!("MCP [{}] {name}", caller.token.label);
+    sc_check::tools::call_tool(name, arguments, &call).await
+}
+
+/// Who an MCP caller's checklist steps are written by — what decides which
+/// unaccepted steps it may still change (docs/CHECKLISTS.md §4 rule 2) — and
+/// it must outlive a reconnect: an API token is `mcp:<token id>`, the same
+/// across all its sessions; an IDE terminal is the admin who opened it,
+/// `mcp:admin:<user id>`, the same across terminals, since a terminal's own id
+/// is new each time one opens and a resumed conversation would otherwise lose
+/// its drafts.
+fn checklist_author(caller: &ApiCaller) -> String {
+    author_of(&caller.token.grants, caller.token.id, caller.user.id())
+}
+
+fn author_of(grants: &sc_types::Attrs, token: uuid::Uuid, user: uuid::Uuid) -> String {
+    if grants.get(TERMINAL_MARK).and_then(Json::as_bool) == Some(true) {
+        format!("mcp:admin:{user}")
+    } else {
+        format!("mcp:{token}")
+    }
+}
+
+/// The grant [`terminal_caller`] marks its in-memory token with, so the tools
+/// know the caller is a terminal. A stored token cannot carry it: a mint
+/// writes only the known flags.
+const TERMINAL_MARK: &str = "_terminal_session";
+
+/// This server's checklist capabilities: its trigger dispatcher and
+/// evaluator, and the application router and the headless browser where it
+/// has them.
+fn check_env<'a>(
+    state: &'a AppState,
+    catalog: &'a Catalog,
+    registry: &'a sc_check::StepRegistry,
+    evaluator: Option<&'a Arc<dyn sc_expr::JsEvaluator>>,
+) -> sc_check::CheckEnv<'a> {
     let services = state.apps.agents().map(|a| a.view_services());
     let requests = services
         .and_then(|s| s.requests())
@@ -717,22 +933,42 @@ async fn checklist_tool(
     let browser = services
         .and_then(|s| s.browser())
         .map(|b| b.as_ref() as &dyn sc_agent::BrowserDriver);
-    let evaluator = state.apps.evaluator();
-    let env = sc_check::CheckEnv::new(catalog, &registry)
+    sc_check::CheckEnv::new(catalog, registry)
         .with_triggers(state.apps.triggers())
-        .with_evaluator(evaluator.as_ref())
+        .with_evaluator(evaluator)
         .with_requests(requests)
-        .with_browser(browser);
-    let call = sc_check::tools::ToolCall {
-        env,
-        editor: sc_check::Editor::Agent {
-            run: format!("mcp:{}", caller.token.id),
-            grant: sc_check::ChecklistGrant::from_attrs(&flags),
-        },
-        role: caller.user.role(),
-    };
-    sc_log::log_info!("MCP [{}] {name}", caller.token.label);
-    sc_check::tools::call_tool(name, arguments, &call).await
+        .with_browser(browser)
+}
+
+/// Runs an MCP call's checklists on a task of its own: the call answers when
+/// they end or its wait is up, whichever is first, and they go on either way.
+struct McpBackground {
+    state: AppState,
+    catalog: Arc<Catalog>,
+}
+
+impl sc_check::tools::Background for McpBackground {
+    fn spawn(
+        &self,
+        planned: Vec<sc_check::PlannedRun>,
+        trigger: String,
+    ) -> sc_check::tools::BackgroundRuns {
+        let (state, catalog) = (self.state.clone(), Arc::clone(&self.catalog));
+        let task = sc_catalog::spawn_scoped(async move {
+            let registry = sc_check::StepRegistry::installed();
+            let evaluator = state.apps.evaluator();
+            let env = check_env(&state, &catalog, &registry, evaluator.as_ref());
+            let runs = sc_check::run_planned(&env, &planned, &trigger).await;
+            if let Err(e) = &runs {
+                sc_log::log_warn!("MCP checklist runs ({trigger}) could not be recorded: {e}");
+            }
+            runs
+        });
+        Box::pin(async move {
+            task.await
+                .map_err(|e| Error::msg(format!("the checklist runs' task ended: {e}")))?
+        })
+    }
 }
 
 /// The tools this token was granted: the fifteen composite ones and the tagged
@@ -1146,6 +1382,30 @@ fn json_rpc_error(status: StatusCode, id: Json, code: i64, message: impl Into<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terminal's steps are the admin's, whichever terminal wrote them, so a
+    /// resumed conversation in a new terminal still owns its drafts; a token's
+    /// are the token's, across its sessions.
+    #[test]
+    fn a_checklist_author_outlives_the_session_that_wrote_it() {
+        let admin = uuid::Uuid::new_v4();
+        let mut terminal = sc_types::Attrs::new();
+        terminal.insert(TERMINAL_MARK.to_owned(), Json::Bool(true));
+        let first = author_of(&terminal, uuid::Uuid::new_v4(), admin);
+        let second = author_of(&terminal, uuid::Uuid::new_v4(), admin);
+        assert_eq!(first, second);
+        assert_eq!(first, format!("mcp:admin:{admin}"));
+
+        let token = uuid::Uuid::new_v4();
+        assert_eq!(
+            author_of(&sc_types::Attrs::new(), token, admin),
+            format!("mcp:{token}")
+        );
+        // A stored token's grants are only the known flags: it cannot claim
+        // to be a terminal.
+        let minted = sc_api::mcp::token_flags_from_submitted(&terminal);
+        assert!(!minted.contains_key(TERMINAL_MARK));
+    }
 
     #[test]
     fn the_audit_line_masks_a_credential_in_a_tool_calls_arguments() {

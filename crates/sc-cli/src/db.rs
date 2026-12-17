@@ -376,6 +376,76 @@ impl DbConfig {
         self.selected.as_ref().map(SelectedEnvironment::describe)
     }
 
+    /// Where this connection's settings came from, for an error message: the
+    /// flags, the variables and the file section that said anything — or, when
+    /// nothing did, that the defaults are in use and where a file was looked
+    /// for, which is the usual reason a command run from a fresh shell (an
+    /// agent's) reaches no database.
+    pub fn configured_by(&self) -> String {
+        let mut from = Vec::new();
+        let flagged = self.url.is_some()
+            || self.host.is_some()
+            || self.port.is_some()
+            || self.user.is_some()
+            || self.password.is_some()
+            || self.dbname.is_some()
+            || self.sqlite.is_some();
+        if flagged {
+            from.push("command-line flags".to_owned());
+        }
+        let vars: Vec<&str> = [
+            "DATABASE_URL",
+            SQLITE_VAR,
+            "PGHOST",
+            "PGPORT",
+            "PGUSER",
+            "PGPASSWORD",
+            "PGDATABASE",
+        ]
+        .into_iter()
+        .filter(|v| env_var(v).is_some())
+        .collect();
+        if !vars.is_empty() && !self.file_wins() {
+            from.push(format!("the environment ({})", vars.join(", ")));
+        }
+        if let Some(selected) = &self.selected {
+            let section = &selected.section;
+            let says_database = section.url.is_some()
+                || section.sqlite.is_some()
+                || section.host.is_some()
+                || section.database.is_some()
+                || section.port.is_some()
+                || section.user.is_some();
+            if !says_database {
+                from.push(format!(
+                    "{}, which says nothing about the database",
+                    selected.describe()
+                ));
+            } else {
+                from.push(selected.describe());
+            }
+        }
+        if from.is_empty() {
+            let looked: Vec<String> = sc_config_file::search_paths()
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            return format!(
+                "nothing: no --database-url, --sqlite or --db-* flag, no DATABASE_URL, {SQLITE_VAR} \
+                 or PG* variable, and no {} (looked for {}; {} names another), so the defaults \
+                 were tried",
+                sc_config_file::FILE_NAME,
+                if looked.is_empty() {
+                    "none".to_owned()
+                } else {
+                    looked.join(" and ")
+                },
+                sc_config_file::CONFIG_PATH_VAR,
+            );
+        }
+        from.join(", then ")
+    }
+
     /// The name of the selected environment, if a configuration file was used.
     pub fn environment(&self) -> Option<&str> {
         self.selected.as_ref().map(|s| s.name.as_str())
@@ -498,14 +568,19 @@ impl DbConfig {
     /// or, when nobody named one, how to.
     pub fn open_failure(&self) -> String {
         if self.is_configured() {
-            return format!("opening database {}", self.target());
+            return format!(
+                "opening database {} (configured by {})",
+                self.target(),
+                self.configured_by()
+            );
         }
         format!(
             "no database is configured, and the default ({}) cannot be used. Name the database \
              with the DATABASE_URL environment variable, with --database-url URL (or --db-host, \
              --db-name …, or --sqlite PATH), or with --environment NAME, a section of a \
-             feldspar.toml",
-            self.target()
+             feldspar.toml (configured by {})",
+            self.target(),
+            self.configured_by()
         )
     }
 

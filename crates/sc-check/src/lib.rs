@@ -57,12 +57,12 @@ pub use model::{
     Step, StepDraft, StepResult,
 };
 pub use registry::{
-    Capabilities, FrameworkScope, Needs, StepContext, StepOutcome, StepRegistry, StepType,
+    Capabilities, FrameworkScope, Needs, StepContext, StepOutcome, StepRegistry, StepType, Waiting,
     install_step_types,
 };
 pub use runner::{
-    CHECK_AFTER_BUILD, CheckEnv, TARGET_LIVE, TRIGGER_BUILD, checks_after_build, run_checklist,
-    run_checklists,
+    CHECK_AFTER_BUILD, CheckEnv, PlannedRun, TARGET_LIVE, TRIGGER_BUILD, checks_after_build,
+    run_checklist, run_checklists, run_planned,
 };
 pub use schedule::{RUN_CHECKLISTS_ACTION, RunChecklists, TRIGGER_SCHEDULE};
 pub use starter::{Starter, create_starter, starters};

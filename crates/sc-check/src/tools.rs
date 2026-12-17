@@ -1,6 +1,14 @@
 //! The checklist tools an agent is offered: `describe_step_types`,
 //! `describe_checklists`, `save_checklist`, `append_steps`,
-//! `propose_step_change` and `run_checklists`.
+//! `propose_step_change`, `run_checklists` and `describe_run`.
+//!
+//! **A run outlives the call that started it** where the host can spawn it
+//! ([`Background`], the MCP server): `run_checklists` waits a bounded time
+//! and, if the runs have not ended, answers with their ids; the runs record
+//! each step as it starts, so `describe_run` shows one in progress, and one
+//! whose server stopped is read as abandoned with what it finished. A caller
+//! whose own timeout is shorter than a browser checklist therefore never
+//! loses the run.
 //!
 //! **One implementation, two callers**, as for the schema tools: the internal
 //! `admin_copilot` agent and the administration MCP server both list
@@ -19,9 +27,9 @@ use serde_json::{Map, Value as Json, json};
 use uuid::Uuid;
 
 use crate::edit::{self, Change, ChecklistInput, Editor};
-use crate::model::{ChecklistRun, Outcome, ProposalChange, StepDraft};
+use crate::model::{ChecklistRun, Outcome, ProposalChange, RunStatus, StepDraft};
 use crate::registry::StepRegistry;
-use crate::runner::{CheckEnv, run_checklist, run_checklists};
+use crate::runner::{self, CheckEnv, PlannedRun};
 use crate::store::{self, ChecklistScope};
 
 /// List the step types.
@@ -36,16 +44,40 @@ pub const TOOL_APPEND_STEPS: &str = "append_steps";
 pub const TOOL_PROPOSE_STEP_CHANGE: &str = "propose_step_change";
 /// Run checklists.
 pub const TOOL_RUN_CHECKLISTS: &str = "run_checklists";
+/// Show one run, finished or in progress.
+pub const TOOL_DESCRIBE_RUN: &str = "describe_run";
 
 /// Every tool's name.
-pub const TOOL_NAMES: [&str; 6] = [
+pub const TOOL_NAMES: [&str; 7] = [
     TOOL_DESCRIBE_STEP_TYPES,
     TOOL_DESCRIBE_CHECKLISTS,
     TOOL_SAVE_CHECKLIST,
     TOOL_APPEND_STEPS,
     TOOL_PROPOSE_STEP_CHANGE,
     TOOL_RUN_CHECKLISTS,
+    TOOL_DESCRIBE_RUN,
 ];
+
+/// How long `run_checklists` waits for its runs before answering with their
+/// ids, when the call does not say.
+pub const DEFAULT_RUN_WAIT_SECS: u64 = 25;
+
+/// The longest `run_checklists` waits: under the minute an MCP client
+/// commonly gives a call.
+pub const MAX_RUN_WAIT_SECS: u64 = 50;
+
+/// The runs a [`Background`] carries on with: a future that yields them, while
+/// the work goes on whether or not it is awaited.
+pub type BackgroundRuns =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<ChecklistRun>>> + Send>>;
+
+/// A host that can run checklists on a task of its own — so that
+/// `run_checklists` can answer before they end, and the runs go on.
+pub trait Background: Send + Sync {
+    /// Start `planned` ([`run_planned`](crate::runner::run_planned)) on its
+    /// own task. Dropping the returned future must not stop the runs.
+    fn spawn(&self, planned: Vec<PlannedRun>, trigger: String) -> BackgroundRuns;
+}
 
 /// Whether `name` is one of these tools.
 pub fn is_tool(name: &str) -> bool {
@@ -60,6 +92,9 @@ pub struct ToolCall<'a> {
     pub editor: Editor,
     /// The role the call is authorized at. Every tool here wants an admin.
     pub role: Role,
+    /// Where `run_checklists` starts its runs so it can answer before they
+    /// end; `None` runs them inside the call.
+    pub background: Option<&'a dyn Background>,
 }
 
 const STEP_SCHEMA_NOTE: &str = "A step is {type, params, label, as}: `type` from \
@@ -118,7 +153,10 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "Create a checklist: an ordered list of steps run as one user, each doing \
                  something and asserting something. Write one for what the user asked to work, \
                  so later changes can be checked against it. `run_as` is the email or id of a \
-                 check user (leave it out to run as an anonymous visitor). {STEP_SCHEMA_NOTE}"
+                 check user (leave it out to run as an anonymous visitor). Saving under a name \
+                 you already used replaces that checklist when it is wholly your own unaccepted \
+                 draft (see propose_step_change for what counts as your own). \
+                 {STEP_SCHEMA_NOTE}"
             ),
             json!({
                 "type": "object",
@@ -151,9 +189,12 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             TOOL_PROPOSE_STEP_CHANGE,
             "Change an existing step: `edit` it (give `step` and `new_step`), `insert_before` \
              it, `remove` it, `reorder` the steps (`order`: every step id), or change the \
-             checklist's `run_as`. A step your own run wrote and nobody accepted yet changes at \
-             once; anything else becomes a proposal a person accepts or rejects, and until then \
-             the old step keeps running — so never weaken a check to make it pass: fix the \
+             checklist's `run_as`. A step you wrote and nobody accepted yet changes at once — \
+             and so does a reorder that moves only such steps, after every step a person has \
+             seen. \"You\" is this credential: an API token across all its sessions, or, from \
+             the IDE's terminal, the admin who opened it, across terminals; a step's `author` \
+             says who wrote it. Anything else becomes a proposal a person accepts or rejects, \
+             and until then the old step keeps running — so never weaken a check to make it pass: fix the \
              application, or propose the change with an honest `reason` (a button renamed on \
              purpose). An accepted step cannot be removed.",
             json!({
@@ -175,15 +216,40 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             TOOL_RUN_CHECKLISTS,
-            "Run checklists against the live application and report each one's result and the \
-             steps that failed: one `checklist` by name, every checklist of an `application` \
-             (a subdomain), or every checklist. Run them after a change, and fix what fails.",
+            format!(
+                "Run checklists against the live application and report each one's result and \
+                 the steps that failed: one `checklist` by name, every checklist of an \
+                 `application` (a subdomain), or every checklist. Run them after a change, and \
+                 fix what fails. Waits up to `wait_seconds` (default {DEFAULT_RUN_WAIT_SECS}, at \
+                 most {MAX_RUN_WAIT_SECS}); runs not finished by then go on, and the answer has \
+                 `status: \"running\"` with each run's id and how far it got — follow it with \
+                 describe_run. A browser checklist takes a minute or more."
+            ),
             json!({
                 "type": "object",
                 "properties": {
                     "application": { "type": "string" },
                     "checklist": { "type": "string" },
+                    "wait_seconds": {
+                        "type": "integer",
+                        "description": "How long to wait for the result before answering with the runs' ids.",
+                    },
                 },
+            }),
+        ),
+        ToolSpec::new(
+            TOOL_DESCRIBE_RUN,
+            "Show one checklist run by its id (run_checklists and describe_checklists give \
+             them): its status — `running` while it goes, with the step it is on, how long that \
+             step has taken and what it is waiting for — and every step's result so far, with \
+             the messages, failed requests and console errors of those that did not pass. A run \
+             whose server stopped reads `incomplete`, saying so, with the steps it finished.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "run": { "type": "string", "description": "The run's id." },
+                },
+                "required": ["run"],
             }),
         ),
     ]
@@ -199,6 +265,7 @@ pub async fn call_tool(name: &str, args: &Json, cx: &ToolCall<'_>) -> Result<Jso
         TOOL_APPEND_STEPS => append_steps(args, cx).await,
         TOOL_PROPOSE_STEP_CHANGE => propose_step_change(args, cx).await,
         TOOL_RUN_CHECKLISTS => run(args, cx).await,
+        TOOL_DESCRIBE_RUN => describe_run(args, cx).await,
         other => Err(Error::invalid(format!(
             "`{other}` is not a checklist tool; they are {}",
             TOOL_NAMES.join(", ")
@@ -295,7 +362,12 @@ async fn describe_checklists(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
         let mut out = checklist.to_json();
         out["steps"] = json!(steps.iter().map(|s| s.to_json()).collect::<Vec<_>>());
         out["proposals"] = json!(proposals.iter().map(|p| p.to_json()).collect::<Vec<_>>());
-        out["last_run"] = last.as_ref().map_or(Json::Null, ChecklistRun::to_json);
+        out["last_run"] = last.as_ref().map_or(Json::Null, |run| {
+            let mut shown = run.to_json();
+            shown["finished_at"] = run.finished_at();
+            shown["progress"] = run.progress.clone().unwrap_or(Json::Null);
+            shown
+        });
         return Ok(out);
     }
     let scope = match application_id(cx, obj.optional_string("application")?).await? {
@@ -311,6 +383,15 @@ async fn describe_checklists(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
         item["last_status"] = last
             .as_ref()
             .map_or(Json::Null, |r| json!(r.status.as_str()));
+        item["last_run"] = last.as_ref().map_or(Json::Null, |r| {
+            json!({
+                "run": r.id.to_string(),
+                "status": r.status.as_str(),
+                "started_at": r.started_at.to_rfc3339(),
+                "finished_at": r.finished_at(),
+                "progress": r.progress,
+            })
+        });
         listed.push(item);
     }
     Ok(json!({ "checklists": listed }))
@@ -326,11 +407,31 @@ async fn save_checklist(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
     input.application = application_id(cx, obj.optional_string("application")?).await?;
     input.run_as = user_id(cx, obj.optional_string("run_as")?.as_deref()).await?;
     let steps = drafts(obj.get("steps"))?;
-    let checklist =
-        edit::create_checklist(cx.env.catalog, cx.env.registry, &cx.editor, input, steps).await?;
+    let existing = store::load_checklist_by_name(cx.env.catalog, input.name.trim()).await?;
+    let replaced = existing.is_some() && !cx.editor.is_human();
+    let checklist = match existing {
+        Some(existing) if replaced => {
+            edit::replace_own_checklist(
+                cx.env.catalog,
+                cx.env.registry,
+                &cx.editor,
+                &existing,
+                input,
+                steps,
+            )
+            .await?
+        }
+        _ => {
+            edit::create_checklist(cx.env.catalog, cx.env.registry, &cx.editor, input, steps)
+                .await?
+        }
+    };
     let steps = store::current_steps(cx.env.catalog, checklist.id).await?;
     let mut out = checklist.to_json();
     out["steps"] = json!(steps.iter().map(|s| s.to_json()).collect::<Vec<_>>());
+    if replaced {
+        out["replaced"] = json!(true);
+    }
     Ok(out)
 }
 
@@ -455,27 +556,94 @@ async fn propose_step_change(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
 }
 
 async fn run(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
-    let obj = args_of(args, &["application", "checklist"])?;
+    let obj = args_of(args, &["application", "checklist", "wait_seconds"])?;
     let trigger = cx.editor.author().to_text();
-    let runs = match obj.optional_string("checklist")? {
-        Some(name) => {
-            let checklist = store::find_checklist(cx.env.catalog, &name).await?;
-            vec![run_checklist(&cx.env, &checklist, &trigger).await?]
-        }
+    let planned = match obj.optional_string("checklist")? {
+        Some(name) => vec![PlannedRun::new(
+            store::find_checklist(cx.env.catalog, &name).await?,
+        )],
         None => {
             let scope = match application_id(cx, obj.optional_string("application")?).await? {
                 Some(app) => ChecklistScope::Application(app),
                 None => ChecklistScope::All,
             };
-            run_checklists(&cx.env, scope, &trigger).await?
+            runner::plan(&cx.env, scope).await?
         }
     };
-    Ok(json!({ "runs": runs.iter().map(summary).collect::<Vec<_>>() }))
+    let wait = match obj.get("wait_seconds") {
+        None | Some(Json::Null) => DEFAULT_RUN_WAIT_SECS,
+        Some(value) => value.as_u64().ok_or_else(|| {
+            Error::invalid(format!(
+                "`wait_seconds` should be a whole number of seconds, got {value}"
+            ))
+        })?,
+    }
+    .min(MAX_RUN_WAIT_SECS);
+    let Some(background) = cx.background else {
+        let runs = runner::run_planned(&cx.env, &planned, &trigger).await?;
+        return Ok(json!({ "runs": runs.iter().map(summary).collect::<Vec<_>>() }));
+    };
+    // Recorded before the call can answer, so every id it hands out can be
+    // looked up at once.
+    runner::queue(&cx.env, &planned, &trigger).await?;
+    let ids: Vec<Uuid> = planned.iter().map(|p| p.id).collect();
+    let runs = background.spawn(planned, trigger);
+    match tokio::time::timeout(std::time::Duration::from_secs(wait), runs).await {
+        Ok(runs) => Ok(json!({ "runs": runs?.iter().map(summary).collect::<Vec<_>>() })),
+        Err(_) => {
+            let mut listed = Vec::new();
+            for id in ids {
+                listed.push(match store::load_run(cx.env.catalog, id).await? {
+                    Some(run) => summary(&run),
+                    None => json!({ "run": id.to_string(), "status": "running" }),
+                });
+            }
+            Ok(json!({
+                "status": "running",
+                "runs": listed,
+                "note": format!(
+                    "Not finished after {wait} seconds; the runs go on. Call describe_run with a \
+                     run's id to follow it: each step's result is recorded as the run goes."
+                ),
+            }))
+        }
+    }
 }
 
-/// A run as a model reads it: the status, and what did not pass.
+async fn describe_run(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
+    let obj = args_of(args, &["run"])?;
+    let raw = obj.required_string("run")?;
+    let id: Uuid = raw
+        .trim()
+        .parse()
+        .map_err(|_| Error::invalid(format!("`run` should be a run's id, got `{raw}`")))?;
+    let run = store::load_run(cx.env.catalog, id)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("no checklist run with id {id}")))?;
+    let mut out = summary(&run);
+    out["trigger"] = json!(run.trigger);
+    out["target"] = json!(run.target);
+    out["started_at"] = json!(run.started_at.to_rfc3339());
+    out["finished_at"] = run.finished_at();
+    out["outbox"] = json!(run.outbox.len());
+    if let Some(steps) = out["steps"].as_array_mut() {
+        for (shown, result) in steps.iter_mut().zip(&run.steps) {
+            shown["duration_ms"] = json!(result.duration_ms);
+            if result.outcome != Outcome::Pass {
+                shown["failed_requests"] = json!(result.failed_requests);
+                shown["console_errors"] = json!(result.console_errors);
+                shown["screenshot"] = json!(result.screenshot);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A run as a model reads it: its id, the status, and what did not pass —
+/// and, while it runs, where it is.
 pub fn summary(run: &ChecklistRun) -> Json {
-    json!({
+    let mut out = json!({
+        "run": run.id.to_string(),
         "checklist": run.checklist_name,
         "status": run.status.as_str(),
         "message": run.message,
@@ -487,7 +655,11 @@ pub fn summary(run: &ChecklistRun) -> Json {
             "message": if s.outcome == Outcome::Pass { Json::Null } else { json!(s.message) },
         })).collect::<Vec<_>>(),
         "cleanup_errors": run.cleanup_errors,
-    })
+    });
+    if run.status == RunStatus::Running {
+        out["progress"] = run.progress.clone().unwrap_or(Json::Null);
+    }
+    out
 }
 
 #[cfg(test)]

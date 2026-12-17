@@ -297,6 +297,58 @@ async fn create_checklist_with_id(
     store::require_checklist(catalog, checklist.id).await
 }
 
+/// An agent saves a checklist under a name it already used: replace it, when
+/// every step it has ever had is this agent's own and none was accepted — its
+/// own draft, which it could edit step by step anyway (rule 2). Its settings
+/// a person may have changed (`enabled`, `attributes`) are kept; its
+/// description, application, `run_as` and steps are the new ones, the old
+/// steps removed (tombstones, so the history keeps them).
+///
+/// Refused, naming why, for a checklist a person or another agent has a hand
+/// in: then the agent appends, or proposes the changes.
+pub async fn replace_own_checklist(
+    catalog: &Catalog,
+    registry: &StepRegistry,
+    editor: &Editor,
+    existing: &Checklist,
+    input: ChecklistInput,
+    steps: Vec<StepDraft>,
+) -> Result<Checklist> {
+    editor.require_append("replace a checklist")?;
+    let history = store::step_history(catalog, existing.id).await?;
+    let own = !history.is_empty()
+        && history
+            .iter()
+            .all(|s| !s.accepted && s.author == editor.author());
+    if editor.is_human() || !own {
+        return Err(Error::invalid(format!(
+            "there is already a checklist called `{}`, and it is not wholly your own unaccepted \
+             draft (a person accepted a step of it, or someone else wrote one), so it cannot be \
+             replaced: give the new one another name, add to this one with append_steps, or \
+             change its steps with propose_step_change",
+            existing.name
+        )));
+    }
+    check_run_as(catalog, editor, input.run_as).await?;
+    check_application(catalog, input.application).await?;
+    let checklist = Checklist {
+        description: input.description,
+        application: input.application,
+        run_as: input.run_as,
+        ..existing.clone()
+    };
+    let application = application_of(catalog, &checklist).await?;
+    for draft in &steps {
+        validate_draft(registry, &checklist, application.as_ref(), draft)?;
+    }
+    store::write_checklist(catalog, &checklist).await?;
+    for step in store::current_steps(catalog, checklist.id).await? {
+        remove_step(catalog, registry, editor, step.id).await?;
+    }
+    append_steps(catalog, registry, editor, checklist.id, steps).await?;
+    store::require_checklist(catalog, checklist.id).await
+}
+
 /// Change a checklist's settings. A person's alone: an agent proposes a
 /// `run_as` change instead ([`request_change`]).
 pub async fn update_checklist(
@@ -475,13 +527,13 @@ pub async fn reorder_steps(
     checklist: Uuid,
     order: &[Uuid],
 ) -> Result<()> {
-    if !editor.direct() {
+    let steps = store::current_steps(catalog, checklist).await?;
+    if !editor.direct() && !reorders_only_own(editor, &steps, order) {
         return Err(Error::auth(
             "reordering changes what each step sees, so it is a proposal: use \
              propose_step_change with your reason",
         ));
     }
-    let steps = store::current_steps(catalog, checklist).await?;
     let mut given: Vec<Uuid> = order.to_vec();
     given.sort();
     let mut have: Vec<Uuid> = steps.iter().map(|s| s.id).collect();
@@ -509,6 +561,21 @@ pub async fn reorder_steps(
         store::supersede(catalog, old.id, moved.id).await?;
     }
     Ok(())
+}
+
+/// Whether `order` moves only steps this agent's run wrote and nobody
+/// accepted, with no other step after the first one it moves — as safe as
+/// editing its own steps, since nothing a person has seen changes place or
+/// sees a different page.
+fn reorders_only_own(editor: &Editor, steps: &[Step], order: &[Uuid]) -> bool {
+    let first_moved = order
+        .iter()
+        .zip(steps)
+        .position(|(wanted, current)| *wanted != current.id);
+    match first_moved {
+        None => true,
+        Some(at) => steps[at..].iter().all(|s| editor.owns(s)),
+    }
 }
 
 /// Mark a step seen. A person's alone.
@@ -574,7 +641,12 @@ pub async fn request_change(
             ProposalChange::InsertBefore { before, .. } => {
                 only_own_from(catalog, editor, &current(catalog, *before).await?).await?
             }
-            _ => false,
+            ProposalChange::Reorder { order } => reorders_only_own(
+                editor,
+                &store::current_steps(catalog, list.id).await?,
+                order,
+            ),
+            ProposalChange::RunAs { .. } => false,
         };
     if direct {
         apply(catalog, registry, editor, &list, change).await?;

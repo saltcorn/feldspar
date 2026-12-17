@@ -81,6 +81,7 @@ fn status_mark(status: RunStatus) -> &'static str {
         RunStatus::Failed => "FAIL",
         RunStatus::Error => "ERROR",
         RunStatus::Incomplete => "INCOMPLETE",
+        RunStatus::Running => "RUNNING",
     }
 }
 

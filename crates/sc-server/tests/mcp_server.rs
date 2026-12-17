@@ -187,12 +187,18 @@ struct Harness {
     router: Router,
     catalog: Arc<Catalog>,
     apps: Arc<AppMounts>,
+    sessions: Arc<SessionStore>,
     _db: TestDb,
 }
 
 /// A router over a real database with the platform tables bootstrapped, an admin
 /// signed in and the MCP server switched **on**.
 async fn setup() -> sc_error::Result<Harness> {
+    setup_with(ServerConfig::default()).await
+}
+
+/// [`setup`], with this server configuration (a base domain, for one).
+async fn setup_with(config: ServerConfig) -> sc_error::Result<Harness> {
     let TestServer { db, catalog, .. } = TestServer::builder().build().await?;
     sc_auth::bootstrap(&catalog).await?;
     sc_app::bootstrap(&catalog).await?;
@@ -245,8 +251,8 @@ async fn setup() -> sc_error::Result<Harness> {
     let router = build_router_with_apps(
         &sc_api::admin_endpoints(),
         admin_handlers(catalog.clone(), apps.clone()),
-        sessions,
-        &ServerConfig::default(),
+        sessions.clone(),
+        &config,
         apps.clone(),
     )?;
 
@@ -269,6 +275,7 @@ async fn setup() -> sc_error::Result<Harness> {
         router,
         catalog,
         apps,
+        sessions,
         _db: db,
     })
 }
@@ -1037,6 +1044,7 @@ async fn an_edit_schema_batch_reprojects_the_mounted_app_and_names_it() -> sc_er
         catalog,
         apps,
         _db,
+        ..
     } = setup().await?;
     enable_mcp(&catalog, true).await?;
     let dir = TempDir::new("reload");
@@ -1233,6 +1241,7 @@ async fn a_failed_build_comes_back_as_a_result_with_its_diagnostics() -> sc_erro
         catalog,
         apps,
         _db,
+        ..
     } = setup().await?;
     enable_mcp(&catalog, true).await?;
     let dir = TempDir::new("build");
@@ -1444,6 +1453,7 @@ async fn a_document_stream_is_created_exposed_and_deleted_over_mcp() -> sc_error
         catalog,
         apps,
         _db,
+        ..
     } = setup().await?;
     enable_mcp(&catalog, true).await?;
     let dir = TempDir::new("streams");
@@ -1811,6 +1821,7 @@ async fn a_trigger_is_exposed_on_an_app_and_removed_over_mcp() -> sc_error::Resu
         catalog,
         apps,
         _db,
+        ..
     } = setup().await?;
     enable_mcp(&catalog, true).await?;
     let dir = TempDir::new("triggers");
@@ -2037,6 +2048,7 @@ async fn a_unique_field_is_described_as_unique_after_a_reload() -> sc_error::Res
         catalog,
         apps: _apps,
         _db,
+        ..
     } = setup().await?;
     enable_mcp(&catalog, true).await?;
     let token = mint(&mut client, "unique round trip", json!({})).await;
@@ -2131,6 +2143,7 @@ async fn on_an_rls_table_only_a_person_changes_who_may_access_it() -> sc_error::
         catalog,
         apps,
         _db,
+        ..
     } = setup().await?;
     enable_mcp(&catalog, true).await?;
     let token = mint(
@@ -2380,6 +2393,7 @@ async fn the_upgrade_report_lists_what_elevated_over_an_rls_table_once() -> sc_e
         catalog,
         apps,
         _db,
+        ..
     } = setup().await?;
     enable_mcp(&catalog, true).await?;
     let token = mint(&mut client, "agent", json!({})).await;
@@ -2879,6 +2893,7 @@ async fn a_dropped_table_leaves_the_applications_that_named_it() -> sc_error::Re
         catalog,
         apps,
         _db,
+        ..
     } = setup().await?;
     enable_mcp(&catalog, true).await?;
     let dir = TempDir::new("drop");
@@ -2907,5 +2922,85 @@ async fn a_dropped_table_leaves_the_applications_that_named_it() -> sc_error::Re
                          "field": { "name": "title", "type": "text" } }]);
     let edited = edit_schema(&router, &token, field).await;
     assert!(!edited.to_string().contains("re-projecting"), "{edited}");
+    Ok(())
+}
+
+/// `session_for_check_user` (checklist feedback 2026-12): an agent can look at
+/// an application's signed-in pages as a check user — and as nobody else, and
+/// not with a token whose checklists grant is `none`. The session works, is
+/// scoped to the one application, and lasts no longer than the cap.
+#[tokio::test]
+async fn a_session_is_started_for_a_check_user_and_for_nobody_else() -> sc_error::Result<()> {
+    let Harness {
+        mut client,
+        router,
+        catalog,
+        apps,
+        sessions,
+        _db,
+    } = setup_with(ServerConfig {
+        base_domain: Some("example.test".to_owned()),
+        ..ServerConfig::default()
+    })
+    .await?;
+    enable_mcp(&catalog, false).await?;
+    let app = mount_shop(&catalog, &apps, &[]).await?;
+    let token = mint(&mut client, "agent", json!({})).await;
+    sc_auth::save_role(&catalog, &sc_auth::RoleDef::new(Role::of(80), "Staff")).await?;
+    let user = sc_auth::create_user(
+        &catalog,
+        "check-staff@example.com",
+        "pw-staff-1",
+        Role::of(80),
+    )
+    .await?;
+
+    // Listed beside the checklist tools.
+    let (_, listed) = McpRequest::new(
+        &token,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .send(&router)
+    .await;
+    assert!(tool_names(&listed).contains(&"session_for_check_user".to_owned()));
+    assert!(tool_names(&listed).contains(&"describe_run".to_owned()));
+
+    let ask =
+        json!({ "application": "shop", "email": "check-staff@example.com", "ttl_minutes": 999 });
+    let (refused, message) =
+        call_tool(&router, &token, "session_for_check_user", ask.clone()).await;
+    assert!(refused, "{message}");
+    assert!(
+        message
+            .as_str()
+            .unwrap_or_default()
+            .contains("not a check user"),
+        "{message}"
+    );
+
+    sc_auth::set_check_user(&catalog, user.id(), true).await?;
+    let (failed, session) = call_tool(&router, &token, "session_for_check_user", ask.clone()).await;
+    assert!(!failed, "{session}");
+    assert_eq!(
+        session["url"],
+        json!("http://shop.example.test"),
+        "{session}"
+    );
+    let cookie = &session["storage_state"]["cookies"][0];
+    assert_eq!(cookie["name"], json!("sc_session"));
+    assert_eq!(cookie["domain"], json!("shop.example.test"));
+    let secret = cookie["value"].as_str().expect("the session");
+    let live = sessions.session(secret).await?.expect("a live session");
+    assert_eq!(live.user.id(), user.id());
+    assert_eq!(live.scope, sc_auth::SessionScope::App(app.id.0));
+    // Capped at two hours, whatever was asked.
+    let expires: chrono::DateTime<chrono::Utc> =
+        session["expires_at"].as_str().unwrap().parse().unwrap();
+    assert!(expires <= chrono::Utc::now() + chrono::Duration::minutes(121));
+
+    // A token barred from checklists may not.
+    let barred = mint(&mut client, "barred", json!({ "checklists": "none" })).await;
+    let (refused, message) = call_tool(&router, &barred, "session_for_check_user", ask).await;
+    assert!(refused, "{message}");
     Ok(())
 }

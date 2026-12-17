@@ -23,7 +23,10 @@ use sc_types::{BasicType, FormField};
 use serde_json::{Value as Json, json};
 
 use crate::registry::{FrameworkScope, Needs, StepContext, StepOutcome, StepType};
-use crate::steps::browser::{MIN_OPEN_TIMEOUT, POLL, clean, path_of, poll, quoted, text};
+use crate::steps::browser::{
+    MIN_OPEN_TIMEOUT, POLL, allow_requests_field, allowed_requests, check_allowed_requests,
+    clean_allowing, path_of, poll, quoted, text,
+};
 
 /// The framework these steps belong to.
 const FRAMEWORK: &str = sc_app::REACT_FRAMEWORK;
@@ -145,8 +148,9 @@ impl StepType for OpenRoute {
     fn description(&self) -> &str {
         "Open a client-side route and wait until the app has rendered it: no request in \
          flight and no suspense fallback (data-feldspar-pending) showing for half a second. \
-         Unless the checklist sets implicit_clean to false, the page must also be clean. Its \
-         value is {url, status}."
+         Unless the checklist sets implicit_clean to false, the page must also be clean, except \
+         for the failed requests allow_requests lists (\"410 /api/t/peek*\"). Its value is \
+         {url, status}."
     }
 
     fn config_spec(&self) -> Vec<FormField> {
@@ -156,7 +160,12 @@ impl StepType for OpenRoute {
                 .required()
                 .default_value("/")
                 .sublabel("Within the application, e.g. /orders/{{ order.id }}"),
+            allow_requests_field(),
         ]
+    }
+
+    fn check(&self, params: &Json) -> sc_error::Result<()> {
+        check_allowed_requests(params)
     }
 
     fn needs(&self) -> Needs {
@@ -180,7 +189,11 @@ impl StepType for OpenRoute {
             Ok(path) => path.trim().to_owned(),
             Err(e) => return e.into(),
         };
-        let report = match cx.browser(BrowserAction::Goto { path }).await {
+        let allowed = match allowed_requests(params) {
+            Ok(allowed) => allowed,
+            Err(e) => return e.into(),
+        };
+        let report = match cx.browser(BrowserAction::Goto { path: path.clone() }).await {
             Ok(report) => report,
             Err(e) => return e.into(),
         };
@@ -195,11 +208,14 @@ impl StepType for OpenRoute {
 
         let pending = Locator::Css(format!("[{PENDING_ATTR}]"));
         let mut quiet_since: Option<tokio::time::Instant> = None;
+        let waiting = cx.waiting.clone();
+        waiting.set(format!("{path} to render"));
         let settled = poll(cx, Some(&pending), |page| {
             let idle = page.pending_requests.unwrap_or(0) == 0
                 && page.elements.as_ref().is_none_or(Vec::is_empty);
             if !idle {
                 quiet_since = None;
+                waiting.set(format!("{path} to render: {}", busy(page).join(", ")));
                 return false;
             }
             let since = *quiet_since.get_or_insert_with(tokio::time::Instant::now);
@@ -212,20 +228,10 @@ impl StepType for OpenRoute {
             Err(e) => return e.into(),
         };
         if !rendered {
-            let mut busy = Vec::new();
-            if let Some(n) = last.pending_requests.filter(|n| *n > 0) {
-                busy.push(format!(
-                    "{n} request{} still in flight",
-                    if n == 1 { "" } else { "s" }
-                ));
-            }
-            if last.elements.as_ref().is_some_and(|e| !e.is_empty()) {
-                busy.push("a suspense fallback still showing".to_owned());
-            }
             return StepOutcome::fail(format!(
                 "{opened}, but it had not finished rendering when the step's time was up ({}). \
                  The page: {}",
-                busy.join(", "),
+                busy(&last).join(", "),
                 quoted(&last)
             ))
             .with_value(value);
@@ -234,8 +240,31 @@ impl StepType for OpenRoute {
         if !cx.implicit_clean() {
             return StepOutcome::pass(opened).with_value(value);
         }
-        clean(cx, opened).with_value(value)
+        clean_allowing(cx, opened, &allowed).with_value(value)
     }
+}
+
+/// What keeps a page from counting as rendered: the requests in flight, by
+/// name when the driver keeps them, and a suspense fallback showing.
+fn busy(page: &sc_agent::browser::BrowserReport) -> Vec<String> {
+    let mut busy = Vec::new();
+    if let Some(n) = page.pending_requests.filter(|n| *n > 0) {
+        let named = if page.in_flight.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", page.in_flight.join(", "))
+        };
+        busy.push(format!(
+            "{n} request{} still in flight{named}",
+            if n == 1 { "" } else { "s" }
+        ));
+    }
+    if page.elements.as_ref().is_some_and(|e| !e.is_empty()) {
+        busy.push(format!(
+            "a suspense fallback ({PENDING_ATTR}) still showing"
+        ));
+    }
+    busy
 }
 
 /// `react.no_error_boundary`.

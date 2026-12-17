@@ -229,6 +229,14 @@ pub enum SecondFactorWaiver {
     BrowserDriver,
     /// `feldspar auth token`, run by whoever holds the database credentials.
     Cli,
+    /// An administrator's agent asked over MCP for a session as a **check
+    /// user** (`session_for_check_user`) — an account flagged as safe to
+    /// automate, which has no second factor of its own to pass — to look at
+    /// an application's signed-in pages.
+    CheckUserForAgent {
+        /// The administrator whose credential the agent called with.
+        admin: Uuid,
+    },
     /// A test's session. Only with sc-auth's `testing` feature, which no
     /// ordinary dependency enables.
     #[cfg(any(test, feature = "testing"))]

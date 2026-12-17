@@ -38,13 +38,13 @@ use sc_auth::User;
 use sc_catalog::Catalog;
 use sc_error::{Error, Repr, Result};
 use sc_expr::JsEvaluator;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 use uuid::Uuid;
 
 use crate::model::{Checklist, ChecklistRun, Outcome, RunStatus, SkipReason, Step, StepResult};
 use crate::progress::{self, Event};
 use crate::registry::{
-    Capabilities, InsertedRow, Observed, StepContext, StepOutcome, StepRegistry, serves_ui,
+    Capabilities, InsertedRow, Observed, StepContext, StepOutcome, StepRegistry, Waiting, serves_ui,
 };
 use crate::store::{self, ChecklistScope};
 use crate::vars;
@@ -178,25 +178,52 @@ impl<'a> CheckEnv<'a> {
     }
 }
 
+/// How often a run's row is written while a step runs, so that a reader can
+/// tell a run that is going from one whose server stopped
+/// ([`ABANDONED_AFTER`](crate::store::ABANDONED_AFTER)).
+pub const HEARTBEAT: Duration = Duration::from_secs(20);
+
+/// A run decided on and given its id, not yet started — what a caller that
+/// returns before the run ends ([`crate::tools`]' `run_checklists`) names it by.
+#[derive(Debug, Clone)]
+pub struct PlannedRun {
+    /// The run's id: its row, and `{{ run.id }}`.
+    pub id: Uuid,
+    /// The checklist it runs.
+    pub checklist: Checklist,
+}
+
+impl PlannedRun {
+    /// A run of `checklist` with a fresh id.
+    pub fn new(checklist: Checklist) -> PlannedRun {
+        PlannedRun {
+            id: Uuid::new_v4(),
+            checklist,
+        }
+    }
+}
+
+/// A run of every **enabled** checklist in `scope`, in order.
+pub async fn plan(env: &CheckEnv<'_>, scope: ChecklistScope) -> Result<Vec<PlannedRun>> {
+    Ok(store::list_checklists(env.catalog, scope)
+        .await?
+        .into_iter()
+        .filter(|c| c.enabled)
+        .map(PlannedRun::new)
+        .collect())
+}
+
 /// Run every **enabled** checklist in `scope`, one after the other.
 pub async fn run_checklists(
     env: &CheckEnv<'_>,
     scope: ChecklistScope,
     trigger: &str,
 ) -> Result<Vec<ChecklistRun>> {
-    let enabled: Vec<Checklist> = store::list_checklists(env.catalog, scope)
-        .await?
-        .into_iter()
-        .filter(|c| c.enabled)
-        .collect();
+    let planned = plan(env, scope).await?;
     env.report(Event::ChecklistsKnown {
-        total: enabled.len(),
+        total: planned.len(),
     });
-    let mut runs = Vec::new();
-    for checklist in &enabled {
-        runs.push(run_checklist(env, checklist, trigger).await?);
-    }
-    Ok(runs)
+    run_planned(env, &planned, trigger).await
 }
 
 /// Run one checklist and record the run. `trigger` says what started it
@@ -210,26 +237,130 @@ pub async fn run_checklist(
     checklist: &Checklist,
     trigger: &str,
 ) -> Result<ChecklistRun> {
-    let mut run = ChecklistRun {
-        id: Uuid::new_v4(),
-        checklist: checklist.id,
-        checklist_name: checklist.name.clone(),
+    let planned = [PlannedRun::new(checklist.clone())];
+    run_planned(env, &planned, trigger)
+        .await?
+        .pop()
+        .ok_or_else(|| Error::msg("the run was not recorded"))
+}
+
+/// Record each planned run that has no row yet as queued — status
+/// [`Running`](RunStatus::Running), `progress` `{state: "queued"}` — so it can
+/// be looked up by its id before it starts.
+pub async fn queue(env: &CheckEnv<'_>, planned: &[PlannedRun], trigger: &str) -> Result<()> {
+    for p in planned {
+        if store::load_run(env.catalog, p.id).await?.is_none() {
+            let mut run = new_run(env, p, trigger);
+            run.progress = Some(json!({ "state": "queued" }));
+            store::insert_run(env.catalog, &run).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Run the planned runs one after the other, recording each as it goes: its
+/// row is written when it starts and again as each step begins, and a
+/// heartbeat keeps it — and the runs queued behind it — marked alive while a
+/// step takes its time. A reader therefore sees a run in progress, and one
+/// whose server stopped is read as abandoned rather than lost.
+pub async fn run_planned(
+    env: &CheckEnv<'_>,
+    planned: &[PlannedRun],
+    trigger: &str,
+) -> Result<Vec<ChecklistRun>> {
+    queue(env, planned, trigger).await?;
+    let live = LiveRun::default();
+    let ids: Vec<Uuid> = planned.iter().map(|p| p.id).collect();
+    let work = async {
+        let mut runs = Vec::new();
+        for p in planned {
+            runs.push(run_one(env, p, trigger, &live).await?);
+        }
+        Ok(runs)
+    };
+    let heartbeat = async {
+        loop {
+            tokio::time::sleep(HEARTBEAT).await;
+            let current = live.snapshot();
+            if let Err(e) = store::touch_runs(
+                env.catalog,
+                &ids,
+                current.as_ref().map(|(id, progress)| (*id, progress)),
+            )
+            .await
+            {
+                sc_log::log_warn!("checklists: a run's heartbeat could not be written: {e}");
+            }
+        }
+    };
+    tokio::select! {
+        runs = work => runs,
+        never = heartbeat => never,
+    }
+}
+
+/// The run on now and where it is, which the heartbeat writes.
+#[derive(Default)]
+struct LiveRun {
+    current: std::sync::Mutex<Option<(Uuid, Json)>>,
+    waiting: Waiting,
+}
+
+impl LiveRun {
+    fn set(&self, run: Uuid, progress: Option<Json>) {
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) =
+            progress.map(|progress| (run, progress));
+    }
+
+    /// The run on now and its progress, with what its step is waiting on.
+    fn snapshot(&self) -> Option<(Uuid, Json)> {
+        let (id, mut progress) = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        progress["waiting_for"] = self.waiting.get().map_or(Json::Null, Json::String);
+        Some((id, progress))
+    }
+}
+
+fn new_run(env: &CheckEnv<'_>, planned: &PlannedRun, trigger: &str) -> ChecklistRun {
+    ChecklistRun {
+        id: planned.id,
+        checklist: planned.checklist.id,
+        checklist_name: planned.checklist.name.clone(),
         trigger: trigger.to_owned(),
         target: env.target(),
-        status: RunStatus::Error,
-        run_as: checklist.run_as,
+        status: RunStatus::Running,
+        run_as: planned.checklist.run_as,
         started_at: Utc::now(),
         finished_at: Utc::now(),
         steps: Vec::new(),
         cleanup_errors: Vec::new(),
         message: None,
         outbox: Vec::new(),
-    };
+        progress: Some(json!({ "state": "running" })),
+    }
+}
+
+async fn run_one(
+    env: &CheckEnv<'_>,
+    planned: &PlannedRun,
+    trigger: &str,
+    live: &LiveRun,
+) -> Result<ChecklistRun> {
+    let checklist = &planned.checklist;
+    let mut run = new_run(env, planned, trigger);
+    store::update_run(env.catalog, &run).await?;
+    live.set(run.id, run.progress.clone());
     env.report(Event::ChecklistStarted {
         name: checklist.name.clone(),
     });
     match prepare(env, checklist).await {
-        Err(e) => run.message = Some(sc_error::format_chain(&e)),
+        Err(e) => {
+            run.message = Some(sc_error::format_chain(&e));
+            run.status = RunStatus::Error;
+        }
         Ok(prepared) => {
             env.report(Event::StepsKnown {
                 total: prepared.steps.len(),
@@ -240,14 +371,16 @@ pub async fn run_checklist(
             let opened = sc_catalog::outbox::open(run.id);
             sc_catalog::outbox::scope(
                 Arc::clone(opened.outbox()),
-                execute(env, checklist, &prepared, &mut run),
+                execute(env, checklist, &prepared, &mut run, live),
             )
             .await;
             run.outbox = opened.outbox().sent();
         }
     }
+    live.set(run.id, None);
+    run.progress = None;
     run.finished_at = Utc::now();
-    store::insert_run(env.catalog, &run).await?;
+    store::update_run(env.catalog, &run).await?;
     env.report(Event::ChecklistFinished { run: run.id });
     Ok(run)
 }
@@ -312,6 +445,7 @@ async fn execute(
     checklist: &Checklist,
     prepared: &Prepared,
     run: &mut ChecklistRun,
+    live: &LiveRun,
 ) {
     let caps = env.capabilities();
     let mut vars = vars::initial(run.id);
@@ -339,6 +473,22 @@ async fn execute(
             label: step.draft.label.clone(),
             type_: step.draft.type_.clone(),
         });
+        // Written as the step begins, with every step before it: a reader sees
+        // how far the run got, whatever happens to it next.
+        live.waiting.clear();
+        run.progress = Some(json!({
+            "state": "running",
+            "step": index + 1,
+            "total": prepared.steps.len(),
+            "label": step.draft.label,
+            "type": step.draft.type_,
+            "step_started_at": Utc::now().to_rfc3339(),
+        }));
+        run.finished_at = Utc::now();
+        live.set(run.id, run.progress.clone());
+        if let Err(e) = store::update_run(env.catalog, run).await {
+            sc_log::log_warn!("checklists: run {} could not be written: {e}", run.id);
+        }
         let started = Instant::now();
         let (outcome, mut observed) = run_step(
             env,
@@ -350,6 +500,7 @@ async fn execute(
             &vars,
             &mut inserted,
             &mut last_response,
+            &live.waiting,
         )
         .await;
         if outcome.outcome == Outcome::Pass
@@ -443,6 +594,7 @@ async fn run_step(
     vars: &Json,
     inserted: &mut Vec<InsertedRow>,
     last_response: &mut Option<Json>,
+    waiting: &Waiting,
 ) -> (StepOutcome, Observed) {
     let unobserved = |outcome: StepOutcome| (outcome, Observed::default());
     let Some(step_type) = env.registry.get(&step.draft.type_) else {
@@ -504,12 +656,33 @@ async fn run_step(
         started: Instant::now(),
         observed: Observed::default(),
         implicit_clean: checklist.implicit_clean(),
+        waiting: waiting.clone(),
     };
     let outcome = match tokio::time::timeout(timeout, step_type.run(&mut cx, &params)).await {
         Ok(outcome) => outcome,
-        Err(_) => StepOutcome::fail(format!("took longer than {} seconds", timeout.as_secs())),
+        Err(_) => StepOutcome::fail(timed_out(timeout, waiting.get(), &cx.observed)),
     };
     (outcome, cx.observed)
+}
+
+/// A step's time ran out: say what it was waiting on, so the message tells a
+/// slow application from a stuck runner.
+fn timed_out(timeout: Duration, waiting: Option<String>, observed: &Observed) -> String {
+    let mut message = format!("took longer than {} seconds", timeout.as_secs());
+    match waiting {
+        Some(what) => message.push_str(&format!("; it was waiting for {what}")),
+        None => message.push_str("; it had not said what it was waiting for"),
+    }
+    if let Some(failed) = observed.failed_requests.first() {
+        message.push_str(&format!(
+            ". The page's failed requests so far: {failed}{}",
+            match observed.failed_requests.len() {
+                1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            }
+        ));
+    }
+    message
 }
 
 fn result(step: &Step, outcome: StepOutcome, elapsed: Duration, observed: Observed) -> StepResult {

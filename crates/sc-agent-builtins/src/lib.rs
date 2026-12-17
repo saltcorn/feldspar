@@ -726,7 +726,7 @@ mod tests {
         // its tables, static directories and CSP — and its custom SQL
         // queries), one over its streams, two over its translations, three over the code
         // libraries, its own two: delegating code to a coding agent and
-        // publishing, and the six checklist tools `sc-check` shares with MCP.
+        // publishing, and the seven checklist tools `sc-check` shares with MCP.
         assert_eq!(
             tool_names::admin_copilot(),
             [
@@ -759,6 +759,7 @@ mod tests {
                 "append_steps",
                 "propose_step_change",
                 "run_checklists",
+                "describe_run",
             ]
         );
         for name in tool_names::admin_copilot() {

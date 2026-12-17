@@ -230,6 +230,7 @@ mod tests {
             cleanup_errors: Vec::new(),
             message: None,
             outbox: Vec::new(),
+            progress: None,
         }
     }
 

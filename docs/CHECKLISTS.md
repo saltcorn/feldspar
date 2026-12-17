@@ -1,6 +1,17 @@
 # Checklists — proposal
 
-Status: **approved 2026-10-28**. Implementation plan: [TODO-checklists.md](../TODO-checklists.md).
+Status: **approved 2026-10-28, and built** (phases 1–4 of §6, all of
+[TODO-checklists.md](../TODO-checklists.md)). This document is the design as it
+was proposed; where what was built differs, a **Built:** note says so. Read it
+as the reference for checklists with that in mind — in particular:
+
+- **Check users** are made in the admin UI's **Users** screen: the "⋯" menu on a
+  user's row, **Make check user** (and **Not a check user** to undo it). The UI
+  does not create one for you; make an ordinary user per role you want to check
+  (`check-staff@…`), then mark it.
+- **Agent tools** are seven: the six of §4 and `describe_run`. Over MCP there is
+  also `session_for_check_user`, for an agent to look at signed-in pages with its
+  own browser.
 
 ## Problem
 
@@ -124,7 +135,7 @@ for one snapshot.
 - `browser.expect_text` / `browser.expect_no_text` — visible to the user (in the accessibility tree, so hidden text does not count).
 - `browser.expect_element` — exists / count / is enabled / has value.
 - `browser.expect_url` — after a navigation or redirect.
-- `browser.expect_clean` — no console errors, no uncaught exceptions, no failed requests since the last step. Also on by default as an implicit check after every `browser.open` (switchable per checklist), because a white screen from a JS exception is the commonest UI regression.
+- `browser.expect_clean` — no console errors, no uncaught exceptions, no failed requests since the last step. Also on by default as an implicit check after every `browser.open` (switchable per checklist), because a white screen from a JS exception is the commonest UI regression. **Built:** `browser.open` and `react.open_route` take `allow_requests`, a list of `"STATUS /path*"` patterns (`410`, `4xx`, `failed` or `*`; `*` in the path matches anything; without `?` the query is ignored) that the implicit check excuses, for a page whose right answer is an error — a used link's 410. Any other failed request still fails the step.
 - `browser.screenshot` — kept with the run for a human to look at; **no pixel comparison** in this version (it is flaky and expensive to maintain).
 
 **`http.*`** — via the existing `AppRequester`, as `run_as`, with a valid
@@ -253,10 +264,25 @@ We do not attempt a database snapshot/rollback per run: the browser and
 server talk over HTTP in separate transactions, and branching the database
 is a much bigger feature.
 
-**Which user.** `run_as` is a real user row. We recommend (and the admin UI
-offers to create) one **check user per role** — e.g. `check-staff@…` — rather
-than running checks as real people. A check user has a flag in its attributes;
-the runner mints a session for it directly, so it needs no password.
+**Which user.** `run_as` is a real user row. We recommend one **check user per
+role** — e.g. `check-staff@…` — rather than running checks as real people. A
+check user has a flag in its attributes; the runner mints a session for it
+directly, so it needs no password.
+
+**Built:** the admin UI does not create check users. Make an ordinary user, then
+mark it in **Users**: the "⋯" menu on its row, **Make check user**. The flag
+shows as `check_user` on the user in the admin API.
+
+**Built: runs are recorded as they go.** A run's row is written when it starts
+(status `running`), again as each step begins (`progress`: the step, its type,
+when it started and what it is waiting for), and every 20 s by a heartbeat
+while a step takes its time. A `running` row the heartbeat has not touched for
+two minutes is read as `incomplete`, "abandoned", with the steps it finished.
+The MCP server starts runs on a task of their own: `run_checklists` waits up to
+`wait_seconds` and then answers with the runs' ids, and `describe_run` follows
+one. A step that runs out of time says what it was waiting for (the browser
+action and where it had got to, the requests still in flight, the suspense
+fallback still showing, the session it could not start).
 
 ## 4. Policy for coding agents
 
@@ -272,6 +298,14 @@ Proposed rules (internal agent and MCP alike):
 2. **Agents may freely edit or remove steps they wrote in the current run**,
    until a human accepts them. An agent iterating on its own new check is not
    a risk; it is how the check gets written.
+
+   **Built:** "the current run" is the internal agent's run; over MCP it is the
+   credential — an API token across all its sessions, or, from the IDE's
+   terminal, the admin who opened it, across terminals — so a resumed
+   conversation keeps its drafts. A reorder that moves only such steps (after
+   every step a person has seen) applies at once too, and `save_checklist`
+   under a name already used replaces that checklist when every step it ever
+   had is the agent's own and unaccepted.
 3. **Every other change is a proposal**: editing an existing step, inserting
    one before it, reordering, changing `run_as`. The agent submits the new
    version with a reason; it is stored, shown to an admin as a diff next to the
@@ -293,7 +327,11 @@ accidental deletion is recoverable from the history.
 Agent tools: `describe_checklists`, `save_checklist` (create),
 `append_steps`, `propose_step_change`, `run_checklists`, and
 `describe_step_types` (so a model can learn the vocabulary of the application
-it is working on, including module and framework step types).
+it is working on, including module and framework step types). **Built:** also
+`describe_run`, and, over MCP only, `session_for_check_user`: a short-lived
+session on one application (cookies and a Playwright `storage_state`) for a
+user flagged as a check user and nobody else, logged, for an agent to open
+signed-in pages in its own browser.
 
 ## 5. Admin UI
 

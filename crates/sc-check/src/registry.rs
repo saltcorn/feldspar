@@ -288,6 +288,34 @@ pub(crate) struct Observed {
     pub used_browser: bool,
 }
 
+/// What a running step is waiting on, in a few words — `the page to settle: 1
+/// request in flight (GET /api/people)` — kept where the runner can read it
+/// when the step's time runs out, and where its heartbeat reports it, so a
+/// timeout says whether the application or the runner was slow.
+#[derive(Clone, Default)]
+pub struct Waiting(Arc<std::sync::Mutex<Option<String>>>);
+
+impl Waiting {
+    /// Now waiting on `what`.
+    pub fn set(&self, what: impl Into<String>) {
+        *self.lock() = Some(what.into());
+    }
+
+    /// Waiting on nothing in particular.
+    pub fn clear(&self) {
+        *self.lock() = None;
+    }
+
+    /// What it is waiting on, if it said.
+    pub fn get(&self) -> Option<String> {
+        self.lock().clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// What a step runs with (TODO C1.2): who it runs as, the run's variables, and
 /// the capabilities its type declared — nothing else.
 pub struct StepContext<'a> {
@@ -311,6 +339,7 @@ pub struct StepContext<'a> {
     pub(crate) started: Instant,
     pub(crate) observed: Observed,
     pub(crate) implicit_clean: bool,
+    pub(crate) waiting: Waiting,
 }
 
 impl<'a> StepContext<'a> {
@@ -353,6 +382,12 @@ impl<'a> StepContext<'a> {
         self.implicit_clean
     }
 
+    /// Say what the step is waiting on now (see [`Waiting`]): what a timeout
+    /// reports, and what a run in progress shows.
+    pub fn waiting_for(&self, what: impl Into<String>) {
+        self.waiting.set(what);
+    }
+
     /// How much of the step's time is left.
     pub fn remaining(&self) -> Duration {
         self.timeout.saturating_sub(self.started.elapsed())
@@ -374,6 +409,16 @@ impl<'a> StepContext<'a> {
             preview: self.caps.preview.cloned(),
         };
         self.observed.used_browser = true;
+        self.waiting.set(match (&action, self.run_as) {
+            (BrowserAction::Goto { path }, Some(user)) => {
+                format!(
+                    "the browser to open {path} signed in as {}",
+                    user_label(user)
+                )
+            }
+            (BrowserAction::Goto { path }, None) => format!("the browser to open {path}"),
+            (action, _) => format!("the browser's `{}`", action.name()),
+        });
         let report = driver
             .act(BrowserRequest {
                 context: self.run_id,
@@ -694,6 +739,14 @@ pub fn spec_json(field: &FormField) -> Json {
         "multiline": field.multiline,
         "sublabel": field.sublabel,
     })
+}
+
+/// A user as a message names them: their email, or their id.
+pub(crate) fn user_label(user: &User) -> String {
+    match user.get("email") {
+        Some(sc_query::Value::Text(email)) => email.clone(),
+        _ => user.id().to_string(),
+    }
 }
 
 #[cfg(test)]

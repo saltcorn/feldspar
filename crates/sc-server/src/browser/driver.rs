@@ -49,7 +49,7 @@
 //! page and handed back with the next report, so a white screen caused by a
 //! thrown error is a line of text.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -158,9 +158,10 @@ struct Seen {
     document: Option<(String, u16)>,
     /// Request URLs by id, for a failure that names only the id.
     requests: HashMap<String, String>,
-    /// The requests sent and not yet finished or failed, by id — not those
-    /// that stay open by design (an event source, a socket).
-    in_flight: HashSet<String>,
+    /// The requests sent and not yet finished or failed, by id, each as
+    /// `METHOD /path` — not those that stay open by design (an event source,
+    /// a socket).
+    in_flight: HashMap<String, String>,
     /// The dialogs the page opened, and how each was answered.
     dialogs: Vec<String>,
 }
@@ -172,6 +173,46 @@ impl Seen {
         } else if list.len() == MAX_EVENTS {
             list.push("[more not shown]".to_owned());
         }
+    }
+}
+
+/// The requests in flight, in a stable order, at most a few.
+fn in_flight(seen: &Seen) -> Vec<String> {
+    const MAX: usize = 5;
+    let mut requests: Vec<String> = seen.in_flight.values().cloned().collect();
+    requests.sort();
+    if requests.len() > MAX {
+        let more = requests.len() - MAX;
+        requests.truncate(MAX);
+        requests.push(format!("and {more} more"));
+    }
+    requests
+}
+
+/// Where a browser call is, so that one that runs out of time can say.
+#[derive(Default)]
+struct Stage(Mutex<String>);
+
+impl Stage {
+    fn set(&self, what: impl Into<String>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = what.into();
+    }
+
+    fn get(&self) -> String {
+        let at = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if at.is_empty() {
+            "starting".to_owned()
+        } else {
+            at
+        }
+    }
+}
+
+/// A user as a message names them: their email, or their id.
+fn user_label(user: &sc_auth::User) -> String {
+    match user.get("email") {
+        Some(sc_query::Value::Text(email)) => email.clone(),
+        _ => user.id().to_string(),
     }
 }
 
@@ -381,6 +422,16 @@ impl ChromiumDriver {
         Ok(guard)
     }
 
+    /// The requests the run's page has in flight, for a call that ran out of
+    /// time; `None` when there are none, or the page is busy.
+    fn still_in_flight(&self, context: uuid::Uuid) -> Option<String> {
+        let page = self.runs_lock().get(&context)?.clone();
+        let page = page.try_lock().ok()?;
+        let seen = page.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let requests = in_flight(&seen);
+        (!requests.is_empty()).then(|| requests.join(", "))
+    }
+
     fn runs_lock(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<uuid::Uuid, Arc<tokio::sync::Mutex<RunPage>>>> {
@@ -457,8 +508,11 @@ impl ChromiumDriver {
         &self,
         request: &BrowserRequest<'_>,
         deadline: Instant,
+        stage: &Stage,
     ) -> Result<BrowserReport> {
+        stage.set("getting the run's browser page (starting the browser, if it is not running)");
         let page = self.run_page(request, deadline).await?;
+        stage.set("waiting for the run's page, which another call is still using");
         let mut page = page.lock().await;
         let host = self.host(request.target);
         let origin = self.origin(&host);
@@ -488,9 +542,21 @@ impl ChromiumDriver {
                 sc_auth::SecondFactorWaiver::BrowserDriver,
             );
             let scope = sc_auth::SessionScope::App(self.app_id(request.target)?);
-            let token = self.sessions.start(who, self.sessions.ttl(), scope).await?;
+            let whom = user_label(user);
+            stage.set(format!("starting a session for {whom}"));
+            let token = self
+                .sessions
+                .start(who, self.sessions.ttl(), scope)
+                .await
+                .map_err(|e| {
+                    Error::msg(format!(
+                        "could not start a session for {whom}: {}",
+                        sc_error::format_chain(&e)
+                    ))
+                })?;
             page.session = Some((user.id(), token));
         }
+        stage.set("setting the session's cookies");
         if !page.origins.contains(&origin) {
             let mut cookies = vec![(PREVIEW_COOKIE, page.pass.clone())];
             if let (Some(_), Some((_, session))) = (viewer, &page.session) {
@@ -521,11 +587,13 @@ impl ChromiumDriver {
         }
 
         let mut note = None;
+        stage.set(format!("`{}`", request.action.name()));
         let current = page.page.url().await.map_err(cdp)?.unwrap_or_default();
         let on_preview = host_of(&current) == Some(host.as_str());
         match &request.action {
             BrowserAction::Goto { path } => {
                 let path = preview_path(path)?;
+                stage.set(format!("loading {path}"));
                 navigate(&page.page, &format!("{origin}{path}")).await?;
                 quiet(&page.seen, deadline).await;
             }
@@ -534,12 +602,15 @@ impl ChromiumDriver {
                 // has not been opened on this preview yet is opened at `/`, and
                 // one opened in the other mode is loaded again in this one.
                 if !on_preview {
+                    stage.set("loading / (no page of this application was open yet)");
                     navigate(&page.page, &format!("{origin}/")).await?;
                     quiet(&page.seen, deadline).await;
                 } else if switched {
+                    stage.set("loading the page again for the other user");
                     navigate(&page.page, &current).await?;
                     quiet(&page.seen, deadline).await;
                 }
+                stage.set(format!("`{}` on the page", action.name()));
                 match action {
                     BrowserAction::Click { element } => {
                         let node = element_node(&page, element, deadline).await?;
@@ -625,6 +696,7 @@ impl ChromiumDriver {
         }
 
         // A page that left the preview is taken back.
+        stage.set("reading the page");
         let now = page.page.url().await.map_err(cdp)?.unwrap_or_default();
         if host_of(&now) != Some(host.as_str()) {
             navigate(&page.page, &format!("{origin}/")).await?;
@@ -692,6 +764,7 @@ impl ChromiumDriver {
         report.failed_requests = std::mem::take(&mut seen.failed_requests);
         report.status = seen.document.as_ref().map(|(_, status)| *status);
         report.pending_requests = Some(seen.in_flight.len());
+        report.in_flight = in_flight(&seen);
         Ok(report)
     }
 }
@@ -700,12 +773,19 @@ impl ChromiumDriver {
 impl BrowserDriver for ChromiumDriver {
     async fn act(&self, request: BrowserRequest<'_>) -> Result<BrowserReport> {
         let deadline = Instant::now() + request.timeout;
-        match tokio::time::timeout(request.timeout, self.act_in(&request, deadline)).await {
+        let stage = Stage::default();
+        match tokio::time::timeout(request.timeout, self.act_in(&request, deadline, &stage)).await {
             Ok(result) => result,
+            // Where it was, and what the page was still loading: a slow
+            // application and a stuck browser read differently.
             Err(_) => Err(Error::invalid(format!(
-                "`{}` did not finish within {} seconds",
+                "`{}` did not finish within {} seconds; it was {}{}",
                 request.action.name(),
-                request.timeout.as_secs()
+                request.timeout.as_secs(),
+                stage.get(),
+                self.still_in_flight(request.context)
+                    .map(|requests| format!(". Requests still in flight: {requests}"))
+                    .unwrap_or_default(),
             ))),
         }
     }
@@ -1587,6 +1667,7 @@ async fn listen(
     tasks.push(tokio::spawn(async move {
         while let Some(event) = sent.next().await {
             let (id, url) = (event.request_id.inner().clone(), event.request.url.clone());
+            let described = format!("{} {}", event.request.method, strip_origin(&url));
             // A stream that stays open by design never finishes, so counting
             // it would keep the network from ever being idle.
             let endless = matches!(
@@ -1604,7 +1685,7 @@ async fn listen(
                 }
                 s.requests.insert(id.clone(), url.clone());
                 if !endless {
-                    s.in_flight.insert(id.clone());
+                    s.in_flight.insert(id.clone(), described.clone());
                 }
             });
         }

@@ -235,14 +235,14 @@ pub struct AdminCopilot;
 /// triggers' four, the code API's reference, the documentation's two, the
 /// applications' six, the
 /// streams' one, the translations' two, the code libraries' three, its own two
-/// and the checklists' six.
+/// and the checklists' seven.
 ///
 /// *Can*, not *does*: the two area checkboxes decide whether the trigger and
 /// application halves are offered at all, so a configured instance offers a
 /// subset of these. This is the whole set, which is what the admin UI's "what
 /// will this be called?" and §11.2's collision check want — a name that any
 /// configuration could produce is a name that could collide.
-pub fn tool_names() -> [&'static str; 29] {
+pub fn tool_names() -> [&'static str; 30] {
     [
         TOOL_DESCRIBE,
         TOOL_EDIT,
@@ -273,6 +273,7 @@ pub fn tool_names() -> [&'static str; 29] {
         sc_check::tools::TOOL_APPEND_STEPS,
         sc_check::tools::TOOL_PROPOSE_STEP_CHANGE,
         sc_check::tools::TOOL_RUN_CHECKLISTS,
+        sc_check::tools::TOOL_DESCRIBE_RUN,
     ]
 }
 
@@ -480,6 +481,9 @@ async fn checklist_tool(
             grant: sc_check::ChecklistGrant::from_attrs(config),
         },
         role: ctx.caller.role(),
+        // The copilot's own turn has no client timeout to beat: its runs
+        // finish inside the call.
+        background: None,
     };
     sc_check::tools::call_tool(tool, args, &call).await
 }

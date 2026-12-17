@@ -121,7 +121,8 @@ fn run_json(
         "status": run.status.as_str(),
         "ok": run.status == sc_check::RunStatus::Passed,
         "started_at": run.started_at.to_rfc3339(),
-        "finished_at": run.finished_at.to_rfc3339(),
+        // `null` while it runs, as a running build's is.
+        "finished_at": run.finished_at(),
         "build_host": Json::Null,
         "store": Json::Null,
         "log_path": Json::Null,

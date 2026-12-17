@@ -109,6 +109,18 @@ const BROKEN_HTML: &str = r#"<!doctype html>
 
 const BROKEN_JS: &str = "throw new Error('kaboom');\n";
 
+/// A page whose right answer includes a failed request, as a used email
+/// link's page does. A static bundle answers any GET (the SPA fallback), so
+/// the failure is a method it refuses.
+const USED_HTML: &str = r#"<!doctype html>
+<html><head><title>Used link</title><link rel="icon" href="data:,"></head><body>
+<h1>This link has already been used</h1>
+<script src="/used.js"></script>
+</body></html>
+"#;
+
+const USED_JS: &str = "fetch('/gone.json?token=abc', { method: 'DELETE' });\n";
+
 /// The application's files as a build leaves them, with the Save button
 /// labelled `save`.
 fn write_site(dir: &Path, save: &str) {
@@ -117,6 +129,8 @@ fn write_site(dir: &Path, save: &str) {
     std::fs::write(dir.join("app.js"), APP_JS).unwrap();
     std::fs::write(dir.join("broken.html"), BROKEN_HTML).unwrap();
     std::fs::write(dir.join("broken.js"), BROKEN_JS).unwrap();
+    std::fs::write(dir.join("used.html"), USED_HTML).unwrap();
+    std::fs::write(dir.join("used.js"), USED_JS).unwrap();
 }
 
 fn shop_app() -> Application {
@@ -156,7 +170,7 @@ async fn setup(tag: &str, executable: PathBuf) -> Result<Env> {
     write_site(&web, "Save");
     std::fs::write(
         web.join("build.sh"),
-        "#!/bin/sh\nset -e\nmkdir -p dist\ncp index.html app.js broken.html broken.js dist/\n",
+        "#!/bin/sh\nset -e\nmkdir -p dist\ncp index.html app.js broken.html broken.js used.html used.js dist/\n",
     )
     .unwrap();
     catalog.connect_file_store(Arc::new(LocalFileStore::new("apps", tmp.0.join("site"))?))?;
@@ -448,6 +462,72 @@ async fn a_page_that_throws_fails_the_implicit_clean_check() -> Result<()> {
         run.steps[0].console_errors
     );
     assert_eq!(run.steps[0].screenshot, None);
+    env.driver.shutdown();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expected_failed_request_is_allowed_and_no_other() -> Result<()> {
+    let Some(executable) = browser("an_expected_failed_request_is_allowed_and_no_other") else {
+        return Ok(());
+    };
+    let env = setup("allow", executable).await?;
+    let shots = env.shots();
+    let live = CheckEnv::new(&env.catalog, &env.registry)
+        .with_browser(Some(env.driver.as_ref()))
+        .with_screenshots(&shots);
+    let open_used = |allow: Option<serde_json::Value>| {
+        let mut open = StepDraft::new("browser.open").param("path", "/used.html");
+        if let Some(allow) = allow {
+            open = open.param("allow_requests", allow);
+        }
+        vec![
+            open,
+            StepDraft::new("browser.expect_text").param("text", "already been used"),
+        ]
+    };
+
+    // Nothing allowed: the 4xx the page gets fails it, and the message says
+    // how to allow it.
+    let strict = env
+        .checklist("Used link, strictly", json!({}), open_used(None))
+        .await?;
+    let run = run_checklist(&live, &strict, "manual").await?;
+    assert_eq!(run.status, RunStatus::Failed, "{:#?}", run.steps);
+    let message = &run.steps[0].message;
+    assert!(
+        message.contains(" /gone.json?token=abc"),
+        "{message}\n{:#?}",
+        run.steps
+    );
+    assert!(message.contains("allow_requests"), "{message}");
+
+    // Allowed by status and path: it passes, saying what it let through.
+    let allowed = env
+        .checklist(
+            "Used link, expected",
+            json!({}),
+            open_used(Some(json!(["4xx /gone.json*"]))),
+        )
+        .await?;
+    let run = run_checklist(&live, &allowed, "manual").await?;
+    assert_eq!(run.status, RunStatus::Passed, "{:#?}", run.steps);
+    assert!(
+        run.steps[0].message.contains("was allowed"),
+        "{}",
+        run.steps[0].message
+    );
+
+    // Another pattern excuses nothing.
+    let other = env
+        .checklist(
+            "Used link, wrong pattern",
+            json!({}),
+            open_used(Some(json!(["5xx /gone.json*", "4xx /other*"]))),
+        )
+        .await?;
+    let run = run_checklist(&live, &other, "manual").await?;
+    assert_eq!(run.status, RunStatus::Failed, "{:#?}", run.steps);
     env.driver.shutdown();
     Ok(())
 }

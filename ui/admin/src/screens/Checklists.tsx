@@ -47,7 +47,9 @@ export function RunStatus({ status, title }: { status: string; title?: string })
           ? t("Error")
           : status === "incomplete"
             ? t("Incomplete")
-            : status;
+            : status === "running"
+              ? t("Running")
+              : status;
   return (
     <StatusBadge tone={runTone(status)} title={title}>
       {label}

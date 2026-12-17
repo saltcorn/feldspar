@@ -25,7 +25,8 @@ export type CheckUser = ListChecklistUsersResponse[number];
 
 /** The tone of a run's status badge. `incomplete` is yellow, not green: steps
  * the host could not run were skipped, and a checklist never goes green by not
- * running (CHECKLISTS.md §1). */
+ * running (CHECKLISTS.md §1). `running` is a run still going, which is
+ * recorded as it goes (an agent's runs outlive the call that started them). */
 export function runTone(status: string | null | undefined): Tone {
   switch (status) {
     case "passed":
@@ -35,6 +36,8 @@ export function runTone(status: string | null | undefined): Tone {
       return "red";
     case "incomplete":
       return "yellow";
+    case "running":
+      return "blue";
     default:
       return "secondary";
   }

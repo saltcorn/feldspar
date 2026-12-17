@@ -518,6 +518,7 @@ async fn the_trait_offers_twenty_nine_tools_and_the_trigger_ones_point_at_each_o
             "append_steps",
             "propose_step_change",
             "run_checklists",
+            "describe_run",
         ]
     );
     let by_name = |name: &str| {

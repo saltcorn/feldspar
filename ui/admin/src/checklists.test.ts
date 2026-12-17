@@ -71,6 +71,7 @@ describe("status tones", () => {
     expect(runTone("failed")).toBe("red");
     expect(runTone("error")).toBe("red");
     expect(runTone("incomplete")).toBe("yellow");
+    expect(runTone("running")).toBe("blue");
     expect(runTone(null)).toBe("secondary");
     expect(outcomeTone("pass")).toBe("green");
     expect(outcomeTone("fail")).toBe("red");

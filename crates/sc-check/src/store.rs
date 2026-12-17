@@ -105,6 +105,10 @@ fn run_fields() -> Vec<DataField> {
         DataField::plain("message", text()),
         // What the run kept instead of sending (C4.1). NULL reads as nothing.
         DataField::plain("outbox", json()),
+        // Where a running run is (`ChecklistRun::progress`); NULL once it has
+        // finished, and on every run recorded before runs were written as they
+        // went.
+        DataField::plain("progress", json()),
     ]
 }
 
@@ -502,52 +506,122 @@ fn proposal_from_row(row: &Row) -> Result<Proposal> {
 
 // --- runs ---------------------------------------------------------------------
 
-/// Record a finished run.
-pub(crate) async fn insert_run(catalog: &Catalog, run: &ChecklistRun) -> Result<()> {
-    insert(
-        catalog,
-        RUNS_TABLE,
-        &[
-            "id",
-            "checklist",
-            "checklist_name",
-            "trigger",
-            "target",
-            "status",
-            "run_as",
-            "started_at",
-            "finished_at",
+/// How long a [running](RunStatus::Running) run's row may go unwritten before
+/// it is read as abandoned. The runner writes it at least every
+/// [`HEARTBEAT`](crate::runner::HEARTBEAT), so only a run whose server stopped
+/// (or whose task ended without finishing it) goes this long.
+pub const ABANDONED_AFTER: chrono::Duration = chrono::Duration::minutes(2);
+
+/// The columns of a run row but its id, with their values for `run`.
+fn run_values(run: &ChecklistRun) -> Vec<(&'static str, Value)> {
+    vec![
+        ("checklist", Value::Uuid(run.checklist)),
+        ("checklist_name", Value::Text(run.checklist_name.clone())),
+        ("trigger", Value::Text(run.trigger.clone())),
+        ("target", Value::Text(run.target.clone())),
+        ("status", Value::Text(run.status.as_str().to_owned())),
+        ("run_as", opt_uuid(run.run_as)),
+        ("started_at", Value::Timestamp(run.started_at)),
+        ("finished_at", Value::Timestamp(run.finished_at)),
+        (
             "step_versions",
-            "steps",
-            "cleanup_errors",
-            "message",
-            "outbox",
-        ],
-        vec![
-            Value::Uuid(run.id),
-            Value::Uuid(run.checklist),
-            Value::Text(run.checklist_name.clone()),
-            Value::Text(run.trigger.clone()),
-            Value::Text(run.target.clone()),
-            Value::Text(run.status.as_str().to_owned()),
-            opt_uuid(run.run_as),
-            Value::Timestamp(run.started_at),
-            Value::Timestamp(run.finished_at),
             Value::Json(Json::Array(
                 run.step_versions()
                     .iter()
                     .map(|id| Json::String(id.to_string()))
                     .collect(),
             )),
+        ),
+        (
+            "steps",
             Value::Json(Json::Array(
                 run.steps.iter().map(StepResult::to_json).collect(),
             )),
+        ),
+        (
+            "cleanup_errors",
             Value::Json(Json::from(run.cleanup_errors.clone())),
+        ),
+        (
+            "message",
             run.message.clone().map_or(Value::Null, Value::Text),
+        ),
+        (
+            "outbox",
             Value::Json(Json::Array(run.outbox.iter().map(Sent::to_json).collect())),
-        ],
+        ),
+        (
+            "progress",
+            run.progress.clone().map_or(Value::Null, Value::Json),
+        ),
+    ]
+}
+
+/// Record a run: a finished one, or one starting (status
+/// [`Running`](RunStatus::Running)) that [`update_run`] writes again as it goes.
+pub(crate) async fn insert_run(catalog: &Catalog, run: &ChecklistRun) -> Result<()> {
+    let values = run_values(run);
+    let mut columns = vec!["id"];
+    columns.extend(values.iter().map(|(c, _)| *c));
+    let mut row = vec![Value::Uuid(run.id)];
+    row.extend(values.into_iter().map(|(_, v)| v));
+    insert(catalog, RUNS_TABLE, &columns, row).await
+}
+
+/// Write a run recorded by [`insert_run`] again: its steps so far, where it
+/// is, and, at the end, how it went.
+pub(crate) async fn update_run(catalog: &Catalog, written: &ChecklistRun) -> Result<()> {
+    let update = sc_query::Update::new(
+        RUNS_TABLE,
+        run_values(written)
+            .into_iter()
+            .map(|(column, value)| Assignment::new(column, Expr::lit(value)))
+            .collect(),
     )
-    .await
+    .filter(Expr::col("id").eq(Expr::lit(written.id)));
+    run(catalog, Statement::from(update)).await
+}
+
+/// The runner's heartbeat: mark the runs of `ids` that are still running as
+/// alive now, and the running one's progress as `progress` when given.
+pub(crate) async fn touch_runs(
+    catalog: &Catalog,
+    ids: &[Uuid],
+    running: Option<(Uuid, &Json)>,
+) -> Result<()> {
+    let still_running = Expr::col("status").eq(Expr::lit(RunStatus::Running.as_str()));
+    if let Some((id, progress)) = running {
+        let update = sc_query::Update::new(
+            RUNS_TABLE,
+            vec![
+                Assignment::new("finished_at", Expr::lit(Value::Timestamp(Utc::now()))),
+                Assignment::new("progress", Expr::lit(Value::Json(progress.clone()))),
+            ],
+        )
+        .filter(Expr::col("id").eq(Expr::lit(id)).and(still_running.clone()));
+        run(catalog, Statement::from(update)).await?;
+    }
+    let others: Vec<Uuid> = ids
+        .iter()
+        .copied()
+        .filter(|id| running.is_none_or(|(r, _)| r != *id))
+        .collect();
+    let Some(any) = others
+        .iter()
+        .map(|id| Expr::col("id").eq(Expr::lit(*id)))
+        .reduce(Expr::or)
+    else {
+        return Ok(());
+    };
+    let update = sc_query::Update::new(
+        RUNS_TABLE,
+        vec![Assignment::new(
+            "finished_at",
+            Expr::lit(Value::Timestamp(Utc::now())),
+        )],
+    )
+    .filter(any.and(still_running));
+    run(catalog, Statement::from(update)).await
 }
 
 /// One run.
@@ -626,7 +700,13 @@ fn run_from_row(row: &Row) -> Result<ChecklistRun> {
         cleanup_errors,
         message: opt_text(row, t, "message")?,
         outbox,
-    })
+        progress: match row.get("progress") {
+            Some(Value::Json(Json::Null)) | Some(Value::Null) | None => None,
+            Some(Value::Json(progress)) => Some(progress.clone()),
+            other => return Err(bad(t, "progress", "json", other)),
+        },
+    }
+    .abandoned_if_stale(Utc::now()))
 }
 
 // --- helpers ------------------------------------------------------------------

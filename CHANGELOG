@@ -2,6 +2,73 @@
 
 Changes in reverse chronological order.
 
+## Checklists: runs agents can follow, timeouts that say why, expected 4xx, signed-in sessions
+
+Feedback from an agent building a React app over MCP. Visitor checklists worked; checklists run as
+check users gave it no information at all. In the order the report gave:
+
+- **A run is recorded as it goes.** Its row is written when it starts (status `running`), again
+  as each step begins (`progress`: which step of how many, its type and label, when it started,
+  what it is waiting for), and every 20 s by a heartbeat while a step takes its time. A `running`
+  row not written for two minutes reads as `incomplete`, "abandoned on step N (…), waiting for …",
+  with the steps it finished: a run whose server stopped is no longer lost. New nullable column
+  `_fd_checklist_runs.progress` (bootstrap). The admin API's run shape is unchanged; the run list
+  badge shows "Running", and the activity feed gives a running run no `finished_at`, as it does a
+  running build.
+- **`run_checklists` over MCP no longer blocks until the client gives up.** The runs start on a
+  task of their own (`sc_check::tools::Background`, `McpBackground`). The call waits up to
+  `wait_seconds` (default 25, at most 50) and returns the results, or `status: "running"` with each
+  run's id and progress. Runs queued behind another one of the same call have rows from the start.
+  New tool **`describe_run { run }`** follows one: status, the current step and what it waits on,
+  and each step's result with failed requests and console errors. `describe_checklists` lists each
+  checklist's last run with its id and progress. The admin copilot still runs inside the call.
+- **A step that runs out of time says what it was waiting for.** Steps report it to a `Waiting`
+  slot on the step context (`cx.waiting_for(…)`). Browser calls set it to the action and the user
+  they run as. `react.open_route` names the requests still in flight (`GET /api/people?…`) or the
+  suspense fallback still showing. The runner's timeout message now reads "took longer than 30
+  seconds; it was waiting for …", plus the page's failed requests so far. The Chromium driver keeps
+  `METHOD /path` for each in-flight request (`BrowserReport::in_flight`) and records the stage a
+  call reached. A call that runs out of time now says where it was: getting a browser context,
+  starting a session for `<email>`, loading `/path`. It also lists the requests still in flight. A
+  session that cannot be started fails as "could not start a session for `<email>`: …".
+- **Expected failed requests can be allowed per step.** `browser.open` and `react.open_route` take
+  `allow_requests`, a list of `"STATUS /path"` patterns. The status is `410`, `4xx`, `failed` (no
+  answer) or `*`. In the path, `*` matches anything, and a path without `?` ignores the query
+  string. The implicit clean-page check excuses only those requests, and the pass message lists
+  them. Any other failed request still fails the step, and a failure now says how to allow an
+  expected one. Patterns are checked on save; templated ones are checked when the step runs.
+- **`session_for_check_user { application, email, ttl_minutes }` (MCP).** It starts a session on
+  one application for a user flagged as a check user, and for nobody else. The session is scoped
+  to that application, lasts 30 minutes by default (at most 120), and every use is logged. It
+  returns the app's URL, the cookies and a Playwright `storage_state`, so an agent can screenshot
+  signed-in pages with its own browser. It needs an admin credential whose `checklists` grant is
+  not `none`. New second-factor waiver `CheckUserForAgent { admin }`. Separately, when the CLI
+  cannot reach its database (`feldspar auth token` from an agent's shell), the error now says
+  where the settings came from. When nothing was configured, it lists the flags and variables it
+  read and the paths it searched for `feldspar.toml`.
+- **The check-user docs match the product.** The "Make check user" error message was fixed in the
+  previous entry. `docs/CHECKLISTS.md` now says it is built, says where check users are made
+  (Users, "⋯", "Make check user"; the UI does not create them), and marks with **Built:** notes
+  where what was built differs from the proposal.
+- **"Your own unaccepted step" survives a new MCP session.** Steps written from the IDE terminal
+  are now authored `agent:mcp:admin:<user id>`, the same in every terminal that admin opens.
+  Before, the author was each terminal's own id, so a resumed conversation could no longer edit
+  its drafts. An API token stays `agent:mcp:<token id>`, which was already the same across its
+  sessions. The tool description says what "your own" means. Steps written from a terminal before
+  this change keep their old author, and changes to them are proposals. A reorder that moves only
+  the agent's own unaccepted steps, after every step a person has seen, now applies at once
+  instead of becoming a proposal.
+- **An agent can replace its own draft.** `save_checklist` under a name the agent already used
+  replaces that checklist (`"replaced": true`) when every step it has ever had is the agent's own
+  and none was accepted. The checklist keeps its id, `enabled` and attributes; the old steps are
+  tombstoned. In every other case the call is refused with the reason and the alternatives.
+- Tests: the run row seen mid-run and a timeout's message (`test.peek` / `test.hang` step types);
+  `run_checklists` answering with ids under a stuck host and with results under a spawned one,
+  then `describe_run`; replacing and reordering an agent's own draft, and the refusals; the
+  terminal author staying the same across terminals; `session_for_check_user` end to end over MCP,
+  including the refusals and the TTL cap; `allow_requests` in Chromium (allowed, not allowed,
+  wrong pattern); pattern matching and abandoned-run reading as unit tests.
+
 ## `db.sql` arrays, empty `in` lists, and the line a database error came from
 
 - `db.sql(text, params, { arrays: true })` answers a Postgres array (`array_agg(…)`, a `text[]`

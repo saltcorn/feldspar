@@ -132,9 +132,166 @@ pub(crate) fn path_of(url: &str) -> &str {
     }
 }
 
+/// The `allow_requests` parameter of `browser.open` and `react.open_route`:
+/// the failed requests the page is expected to make, which the clean-page
+/// check excuses — a used link answering 410, another organisation's record
+/// 404.
+pub(crate) fn allow_requests_field() -> FormField {
+    FormField::new("allow_requests", BasicType::Json)
+        .label("Expected failed requests")
+        .sublabel(
+            "A list of patterns the clean-page check lets through, each a status and a path: \
+             \"410 /api/t/peek*\", \"404 /api/people/*\", \"4xx /api/x\". `*` matches \
+             anything; a pattern without `?` ignores the query string. Any other failed \
+             request still fails the step.",
+        )
+}
+
+/// One `allow_requests` pattern: a status (`410`, `4xx`, `*`, or `failed` for a
+/// request that got no answer) and a path glob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AllowedRequest {
+    status: String,
+    path: String,
+}
+
+impl AllowedRequest {
+    fn parse(raw: &str) -> Result<AllowedRequest> {
+        let raw = raw.trim();
+        let (status, path) = raw.split_once(char::is_whitespace).ok_or_else(|| {
+            Error::invalid(format!(
+                "`{raw}` in allow_requests should be a status and a path, e.g. \"410 /api/t/peek*\""
+            ))
+        })?;
+        let status = status.trim().to_ascii_lowercase();
+        let path = path.trim();
+        let status_ok = status == "*"
+            || status == "failed"
+            || (status.len() == 3
+                && (status.chars().all(|c| c.is_ascii_digit())
+                    || (status.as_bytes()[0].is_ascii_digit() && &status[1..] == "xx")));
+        if !status_ok {
+            return Err(Error::invalid(format!(
+                "`{status}` in allow_requests is not a status: give one like 410, a class like \
+                 4xx, `failed` (no answer) or `*`"
+            )));
+        }
+        if !path.starts_with('/') && !path.starts_with('*') {
+            return Err(Error::invalid(format!(
+                "`{path}` in allow_requests should be a path on the application, starting with /"
+            )));
+        }
+        Ok(AllowedRequest {
+            status,
+            path: path.to_owned(),
+        })
+    }
+
+    /// Whether `line` — a failed request as the browser reports it, `410
+    /// /api/x?y` or `failed /api/x (net::ERR_…)` — is this one.
+    fn matches(&self, line: &str) -> bool {
+        let Some((status, rest)) = line.split_once(' ') else {
+            return false;
+        };
+        let status_matches = match self.status.as_str() {
+            "*" => true,
+            class if class.ends_with("xx") => status.len() == 3 && status[..1] == class[..1],
+            exact => status == exact,
+        };
+        if !status_matches {
+            return false;
+        }
+        // `failed /x (net::ERR_…)`: the path is before the error.
+        let path = rest.split(" (").next().unwrap_or(rest);
+        let path = if self.path.contains('?') {
+            path
+        } else {
+            path.split(['?', '#']).next().unwrap_or(path)
+        };
+        glob(&self.path, path)
+    }
+}
+
+/// `*` matches any run of characters; everything else itself.
+fn glob(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == text;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !text.starts_with(first) || text.len() < first.len() + last.len() || !text.ends_with(last) {
+        return false;
+    }
+    let mut rest = &text[first.len()..text.len() - last.len()];
+    for middle in &parts[1..parts.len() - 1] {
+        match rest.find(middle) {
+            Some(i) => rest = &rest[i + middle.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The `allow_requests` parameter, parsed: absent is none.
+pub(crate) fn allowed_requests(params: &Json) -> Result<Vec<AllowedRequest>> {
+    match params.get("allow_requests") {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::String(one)) if one.trim().is_empty() => Ok(Vec::new()),
+        Some(Json::String(one)) => Ok(vec![AllowedRequest::parse(one)?]),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Json::String(raw) => AllowedRequest::parse(raw),
+                other => Err(Error::invalid(format!(
+                    "allow_requests should be a list of patterns like \"410 /api/x*\", not \
+                     {other}"
+                ))),
+            })
+            .collect(),
+        Some(other) => Err(Error::invalid(format!(
+            "allow_requests should be a list of patterns like \"410 /api/x*\", not {other}"
+        ))),
+    }
+}
+
+/// Check `allow_requests` as the step is saved, unless a pattern is a template.
+pub(crate) fn check_allowed_requests(params: &Json) -> Result<()> {
+    let templated = |v: &Json| v.as_str().is_some_and(|s| s.contains("{{"));
+    match params.get("allow_requests") {
+        Some(Json::Array(items)) if items.iter().any(templated) => Ok(()),
+        Some(one) if templated(one) => Ok(()),
+        _ => allowed_requests(params).map(|_| ()),
+    }
+}
+
 /// Fail when the step's browser calls saw console errors or failed requests.
 pub(crate) fn clean(cx: &StepContext<'_>, passed: String) -> StepOutcome {
+    clean_allowing(cx, passed, &[])
+}
+
+/// [`clean`], but excusing the failed requests `allowed` names — which the
+/// message lists, so a pass says what it let through.
+pub(crate) fn clean_allowing(
+    cx: &StepContext<'_>,
+    passed: String,
+    allowed: &[AllowedRequest],
+) -> StepOutcome {
     let (errors, failed) = cx.seen();
+    let (excused, failed): (Vec<&String>, Vec<&String>) = failed
+        .iter()
+        .partition(|line| allowed.iter().any(|a| a.matches(line)));
+    let passed = match excused.as_slice() {
+        [] => passed,
+        [one] => format!("{passed}; the expected failed request {one} was allowed"),
+        many => format!(
+            "{passed}; {} expected failed requests were allowed ({})",
+            many.len(),
+            many.iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
     if errors.is_empty() && failed.is_empty() {
         return StepOutcome::pass(passed);
     }
@@ -155,8 +312,14 @@ pub(crate) fn clean(cx: &StepContext<'_>, passed: String) -> StepOutcome {
             failed[0]
         ));
     }
+    let hint = if failed.is_empty() {
+        ""
+    } else {
+        ". If a failed request is what the page should do (a used link's 410), list it in \
+         the step's allow_requests, e.g. [\"410 /api/t/peek*\"]"
+    };
     StepOutcome::fail(format!(
-        "{passed}, but the page is not clean: {}",
+        "{passed}, but the page is not clean: {}{hint}",
         problems.join("; ")
     ))
 }
@@ -187,8 +350,9 @@ impl StepType for Open {
         "browser.open",
         "Open a path of the checklist's application in the headless browser, signed in as the \
          checklist's user. Unless the checklist sets implicit_clean to false, the page must also \
-         be clean: no console errors, no uncaught exceptions, no failed requests. Its value is \
-         {url, status}."
+         be clean: no console errors, no uncaught exceptions, no failed requests — except those \
+         listed in allow_requests (\"410 /api/t/peek*\"), for a page whose right answer is an \
+         error. Its value is {url, status}."
     );
 
     fn min_timeout(&self) -> Duration {
@@ -202,12 +366,21 @@ impl StepType for Open {
                 .required()
                 .default_value("/")
                 .sublabel("Within the application, e.g. /orders/{{ order.id }}"),
+            allow_requests_field(),
         ]
+    }
+
+    fn check(&self, params: &Json) -> Result<()> {
+        check_allowed_requests(params)
     }
 
     async fn run(&self, cx: &mut StepContext<'_>, params: &Json) -> StepOutcome {
         let path = match text(params, "path") {
             Ok(path) => path.trim().to_owned(),
+            Err(e) => return e.into(),
+        };
+        let allowed = match allowed_requests(params) {
+            Ok(allowed) => allowed,
             Err(e) => return e.into(),
         };
         let report = match cx.browser(BrowserAction::Goto { path: path.clone() }).await {
@@ -231,7 +404,7 @@ impl StepType for Open {
         if let Err(e) = cx.browser(BrowserAction::Inspect { locator: None }).await {
             return e.into();
         }
-        clean(cx, opened).with_value(value)
+        clean_allowing(cx, opened, &allowed).with_value(value)
     }
 }
 
@@ -992,5 +1165,54 @@ mod tests {
             "/orders/3?x=1"
         );
         assert_eq!(path_of("http://a.example.com"), "/");
+    }
+
+    #[test]
+    fn allow_requests_excuses_the_status_and_path_it_names_and_nothing_else() {
+        let allowed = allowed_requests(&json!({
+            "allow_requests": ["410 /api/t/peek*", "4xx /api/people/*", "failed /ws"]
+        }))
+        .unwrap();
+        let excused = |line: &str| allowed.iter().any(|a| a.matches(line));
+        assert!(excused("410 /api/t/peek?token=abc"));
+        assert!(excused("410 /api/t/peek"));
+        assert!(excused("404 /api/people/7?organisation=2"));
+        assert!(excused("403 /api/people/7"));
+        assert!(excused("failed /ws (net::ERR_CONNECTION_REFUSED)"));
+        // Another status, another path, another class: still failures.
+        assert!(!excused("500 /api/t/peek?token=abc"));
+        assert!(!excused("410 /api/t/other"));
+        assert!(!excused("500 /api/people/7"));
+        assert!(!excused("404 /api/people"));
+
+        // Without `?` the query is ignored; with one it is matched.
+        let exact = allowed_requests(&json!({ "allow_requests": "404 /api/x" })).unwrap();
+        assert!(exact[0].matches("404 /api/x?y=1"));
+        assert!(!exact[0].matches("404 /api/x/y"));
+        let with_query =
+            allowed_requests(&json!({ "allow_requests": ["404 /api/x?y=*"] })).unwrap();
+        assert!(with_query[0].matches("404 /api/x?y=1"));
+        assert!(!with_query[0].matches("404 /api/x?z=1"));
+
+        // Nothing given is nothing allowed.
+        assert!(allowed_requests(&json!({})).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_malformed_allow_requests_pattern_is_refused_on_save() {
+        for bad in [
+            json!({ "allow_requests": ["/api/x"] }),
+            json!({ "allow_requests": ["teapot /api/x"] }),
+            json!({ "allow_requests": ["404 api/x"] }),
+            json!({ "allow_requests": [404] }),
+            json!({ "allow_requests": { "404": "/x" } }),
+        ] {
+            assert!(check_allowed_requests(&bad).is_err(), "{bad}");
+        }
+        // A template is checked when it runs, not when it is saved.
+        assert!(check_allowed_requests(&json!({ "allow_requests": ["{{ pattern }}"] })).is_ok());
+        assert!(
+            check_allowed_requests(&json!({ "allow_requests": ["410 /t/{{ token }}"] })).is_ok()
+        );
     }
 }

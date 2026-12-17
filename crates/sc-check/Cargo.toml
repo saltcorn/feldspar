@@ -51,7 +51,7 @@ serde_json.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 regex-lite.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "macros"] }
 
 [dev-dependencies]
 sc-db-postgres.workspace = true

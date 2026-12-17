@@ -190,6 +190,10 @@ pub struct BrowserReport {
     /// never end (an event source, a socket) not counted — when the driver
     /// keeps count. What "the network is idle" is judged on.
     pub pending_requests: Option<usize>,
+    /// Those requests, as `METHOD /path?query`, when the driver keeps them —
+    /// what a step that waited for the network to go quiet names when it gives
+    /// up.
+    pub in_flight: Vec<String>,
     /// Something about the action the caller should know: a `wait_for` that
     /// timed out, a navigation that was refused.
     pub note: Option<String>,

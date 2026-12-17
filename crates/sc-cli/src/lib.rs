@@ -132,10 +132,13 @@ async fn report_extensions(catalog: &Catalog) -> Result<()> {
 /// silently does nothing on exactly the databases nobody has configured yet —
 /// which is all of them, until they are.
 pub async fn connect_catalog(db: &DbConfig) -> Result<Arc<Catalog>> {
-    let driver = db
-        .connect()
-        .await
-        .with_context(|| format!("connecting to database {}", db.target()))?;
+    let driver = db.connect().await.with_context(|| {
+        format!(
+            "connecting to database {} (configured by {})",
+            db.target(),
+            db.configured_by()
+        )
+    })?;
     migrate_database(driver.as_ref())
         .await
         .with_context(|| db.open_failure())?;
