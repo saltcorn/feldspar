@@ -184,6 +184,9 @@ async fn setup(tag: &str, executable: PathBuf) -> Result<Env> {
     let config = ServerConfig {
         base_domain: Some(BASE_DOMAIN.to_owned()),
         browser_contexts: 2,
+        // As the other browser tests: CI runners (Ubuntu 24.04) block the
+        // user namespaces Chromium's sandbox needs.
+        browser_sandbox: false,
         ..ServerConfig::default()
     };
     let endpoints = sc_api::admin_endpoints();

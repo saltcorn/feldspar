@@ -132,6 +132,8 @@ mod concurrent_code_bodies;
 mod constraint_api;
 #[path = "db_connection_admin_api.rs"]
 mod db_connection_admin_api;
+#[path = "email_oauth.rs"]
+mod email_oauth;
 #[path = "entities_api.rs"]
 mod entities_api;
 #[path = "field_api.rs"]
@@ -204,8 +206,6 @@ mod module_agent_skills;
 mod module_apps;
 #[path = "module_consent.rs"]
 mod module_consent;
-#[path = "email_oauth.rs"]
-mod email_oauth;
 #[path = "module_routes.rs"]
 mod module_routes;
 #[path = "module_seams.rs"]
@@ -320,6 +320,8 @@ mod table_csv_import;
 mod table_settings_api;
 #[path = "table_triggers.rs"]
 mod table_triggers;
+#[path = "test_email_live.rs"]
+mod test_email_live;
 #[path = "tls_live_domains.rs"]
 mod tls_live_domains;
 #[path = "tls_serving.rs"]

@@ -441,6 +441,29 @@ async fn a_build_host_takes_the_job_and_its_artifact_lands_in_the_store() -> sc_
         "{log}"
     );
     assert!(log.ends_with("step 1\n"), "{log}");
+    // Asking how it is going answers the log so far.
+    let (_, progress) = client.send("GET", &build, None).await;
+    assert_eq!(progress["status"], json!("running"), "{progress}");
+    assert!(
+        progress["log"]
+            .as_str()
+            .is_some_and(|l| l.ends_with("step 1\n")),
+        "{progress}"
+    );
+    // Home's Activity card lists it too, with its host and its log so far.
+    let (status, activity) = client.send("GET", "/api/activities", None).await;
+    assert_eq!(status, StatusCode::OK, "{activity}");
+    let listed = &activity["activities"][0];
+    assert_eq!(listed["kind"], json!("target"), "{activity}");
+    assert_eq!(listed["application"], json!("Site"), "{activity}");
+    assert_eq!(listed["status"], json!("running"), "{activity}");
+    assert_eq!(listed["build_host"], json!("Mac mini"), "{activity}");
+    assert!(
+        listed["log"]
+            .as_str()
+            .is_some_and(|l| l.ends_with("step 1\n")),
+        "{activity}"
+    );
 
     // The artifact lands at the target's path in the store.
     let (status, _) = client
@@ -467,6 +490,15 @@ async fn a_build_host_takes_the_job_and_its_artifact_lands_in_the_store() -> sc_
     assert!(
         done["log"].as_str().unwrap_or_default().contains("step 1"),
         "{done}"
+    );
+    let (_, activity) = client.send("GET", "/api/activities?limit=1", None).await;
+    let listed = &activity["activities"][0];
+    assert_eq!(listed["status"], json!("succeeded"), "{activity}");
+    assert_eq!(listed["ok"], json!(true), "{activity}");
+    assert_eq!(
+        listed["artifact"],
+        json!("site/remote-output/app.bin"),
+        "{activity}"
     );
 
     // A finished job takes nothing more.
@@ -605,5 +637,49 @@ async fn a_job_fails_with_the_hosts_reason_or_when_the_host_stops_answering() ->
             .contains("`Mac mini` dropped the build"),
         "{dropped}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancelled_job_ends_and_its_host_is_refused() -> sc_error::Result<()> {
+    let (mut client, app, token, _dir, _db) = serve("cancel").await?;
+    let build = format!("/api/applications/{}/targets/remote/build", app.id);
+    let cancel = format!("{build}/cancel");
+    client.heartbeat_ready(&token).await;
+
+    // Nothing running: nothing to cancel.
+    let (status, none) = client.send("POST", &cancel, None).await;
+    assert_eq!(status, StatusCode::OK, "{none}");
+    assert_eq!(none["cancelled"], json!(false), "{none}");
+
+    // A queued job is cancelled before any host takes it.
+    let (_, queued) = client.send("POST", &build, None).await;
+    assert_eq!(queued["status"], json!("queued"), "{queued}");
+    let (_, done) = client.send("POST", &cancel, None).await;
+    assert_eq!(done["cancelled"], json!(true), "{done}");
+    let (_, ended) = client.send("GET", &build, None).await;
+    assert_eq!(ended["status"], json!("failed"), "{ended}");
+    assert_eq!(ended["error"], json!("the build was cancelled"), "{ended}");
+
+    // A running one ends too, and its host's next log upload is refused,
+    // which stops the build there.
+    client.send("POST", &build, None).await;
+    let (_, claimed) = client
+        .agent(&token, "POST", "/build-agent/claim", Vec::new())
+        .await;
+    let job = json_of(&claimed)["job"].as_str().unwrap().to_owned();
+    let (_, done) = client.send("POST", &cancel, None).await;
+    assert_eq!(done["cancelled"], json!(true), "{done}");
+    let (status, _) = client
+        .agent(
+            &token,
+            "POST",
+            &format!("/build-agent/jobs/{job}/log"),
+            b"step 2\n".to_vec(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, ended) = client.send("GET", &build, None).await;
+    assert_eq!(ended["status"], json!("failed"), "{ended}");
     Ok(())
 }

@@ -262,16 +262,17 @@ async fn example(catalog: &Catalog, draft: &Draft, to: &str) -> Result<sc_config
         .as_ref()
         .and_then(|app| catalog.public_origin()?.base_url_for(&app.subdomain).ok())
         .map_or_else(|| "https://app.example.com".to_owned(), String::from);
+    let lifetimes = sc_config::password_link_lifetimes(catalog).await;
     let (link, valid_for, password) = match draft.kind {
         AccountEmailKind::InitialPassword => (base, None, Some(EXAMPLE_PASSWORD.to_owned())),
         AccountEmailKind::Invitation => (
             format!("{base}/set-password#token=EXAMPLE"),
-            Some(sc_config::Validity::Days(sc_auth::INVITE_TTL_DAYS)),
+            Some(lifetimes.invite),
             None,
         ),
         AccountEmailKind::PasswordReset => (
             format!("{base}/set-password#token=EXAMPLE"),
-            Some(sc_config::Validity::Minutes(sc_auth::RESET_TTL_MINUTES)),
+            Some(lifetimes.reset),
             None,
         ),
     };

@@ -52,8 +52,9 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     catalog: catalog.clone(),
                     apps: apps.clone(),
                 };
+                // Against the export above: one export serves both.
                 let sides = super::source_control::source(&state, None)?
-                    .sides(path)
+                    .sides_in(path, &export)
                     .await
                     .ok()
                     .flatten();
@@ -108,12 +109,12 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                         .map(str::to_owned),
                     source: sc_sync::Source::Ui,
                 };
+                // A save can change what an application's API is projected
+                // from; the deploy host's `reload_all`, run by every save that
+                // applied anything, re-projects the applications.
                 let receipt = deployer(&catalog, &apps, Some(ctx.who.editor()))?
                     .edit(&edit, &confirm, &by)
                     .await?;
-                // A save can change what an application's API is projected
-                // from, as any schema or trigger edit through this API can.
-                reproject_apps(&apps);
                 Ok(HandlerResponse::ok(
                     serde_json::to_value(receipt)
                         .map_err(|e| Error::msg(format!("the receipt: {e}")))?,

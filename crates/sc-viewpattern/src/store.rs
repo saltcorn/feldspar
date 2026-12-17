@@ -8,6 +8,8 @@
 //! **Reading is strict**, as every `_fd_*` read is: a missing or ill-typed column
 //! is an error naming the table and the column, never a silently defaulted field.
 
+use std::collections::HashMap;
+
 use sc_app::{AppId, Application, load_application};
 use sc_catalog::{Catalog, SharedTx};
 use sc_db::Row;
@@ -149,6 +151,23 @@ pub async fn list_views(catalog: &Catalog, application: AppId) -> Result<Vec<Vie
     Ok(views)
 }
 
+/// [`list_views`] for each of `applications`, read in one query: each one's
+/// views by name, and nothing for one that has none.
+pub async fn list_views_of(
+    catalog: &Catalog,
+    applications: &[AppId],
+) -> Result<HashMap<AppId, Vec<View>>> {
+    let Some(filter) = of_applications(applications) else {
+        return Ok(HashMap::new());
+    };
+    let views = rows(catalog, VIEWS_TABLE, filter)
+        .await?
+        .iter()
+        .map(view_from_row)
+        .collect::<Result<Vec<View>>>()?;
+    Ok(by_application(views, |v| v.application, |v| &v.name))
+}
+
 /// Delete the view named `name` in `application`, returning whether one was
 /// there to delete.
 pub async fn delete_view(catalog: &Catalog, application: AppId, name: &str) -> Result<bool> {
@@ -248,6 +267,22 @@ pub async fn list_pages(catalog: &Catalog, application: AppId) -> Result<Vec<Pag
     Ok(pages)
 }
 
+/// [`list_pages`] for each of `applications`, read in one query.
+pub async fn list_pages_of(
+    catalog: &Catalog,
+    applications: &[AppId],
+) -> Result<HashMap<AppId, Vec<Page>>> {
+    let Some(filter) = of_applications(applications) else {
+        return Ok(HashMap::new());
+    };
+    let pages = rows(catalog, PAGES_TABLE, filter)
+        .await?
+        .iter()
+        .map(page_from_row)
+        .collect::<Result<Vec<Page>>>()?;
+    Ok(by_application(pages, |p| p.application, |p| &p.name))
+}
+
 /// Delete the page named `name` in `application`, returning whether one was
 /// there to delete.
 pub async fn delete_page(catalog: &Catalog, application: AppId, name: &str) -> Result<bool> {
@@ -307,6 +342,29 @@ pub(crate) async fn check_role(
 
 fn of_application(application: AppId) -> Expr {
     Expr::col(COL_APPLICATION).eq(Expr::lit(application.0))
+}
+
+/// The rows of any of `applications`; `None` for none.
+pub(crate) fn of_applications(applications: &[AppId]) -> Option<Expr> {
+    applications
+        .iter()
+        .map(|app| of_application(*app))
+        .reduce(Expr::or)
+}
+
+/// `items` grouped by their application, each group sorted by name as the
+/// one-application lists are.
+pub(crate) fn by_application<T>(
+    mut items: Vec<T>,
+    application: impl Fn(&T) -> AppId,
+    name: impl Fn(&T) -> &String,
+) -> HashMap<AppId, Vec<T>> {
+    items.sort_by(|a, b| name(a).cmp(name(b)));
+    let mut out: HashMap<AppId, Vec<T>> = HashMap::new();
+    for item in items {
+        out.entry(application(&item)).or_default().push(item);
+    }
+    out
 }
 
 fn scoped(application: AppId, name: &str) -> Expr {

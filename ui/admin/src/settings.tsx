@@ -12,6 +12,7 @@
 // eventual home; until it exists this is the plain-form stand-in, and having a
 // single stand-in is what makes replacing it a one-file change.
 
+import type { ReactNode } from "react";
 import Form from "react-bootstrap/Form";
 
 import { CodeEditor } from "./CodeEditor";
@@ -225,6 +226,7 @@ export function SettingField({
   pickerHint,
   pinned,
   onCommit,
+  labelText,
 }: {
   field: FieldSpec;
   value: string;
@@ -256,7 +258,11 @@ export function SettingField({
    * trigger's body will run in. Passed in because the screen knows the event and
    * the field knows it is code, and neither knows both. */
   codeScope?: CodeScope;
+  /** The label as shown, in place of `field.label`: a search result's, with
+   * what the search found marked. */
+  labelText?: ReactNode;
 }) {
+  const label = labelText ?? field.label;
   const controlId = `${idPrefix}-${field.name}`;
   const fixed = pinned !== undefined || (locked && Boolean(field.create_only));
   // Why the control cannot be edited, said once, wherever it is rendered.
@@ -301,7 +307,7 @@ export function SettingField({
     return (
       <Form.Group className="mb-3" controlId={controlId}>
         <Form.Label>
-          {field.label}
+          {label}
           {field.required && <span className="text-danger"> *</span>}
           {labelHelp}
         </Form.Label>
@@ -336,7 +342,7 @@ export function SettingField({
       <Form.Group className="mb-3" controlId={controlId}>
         <Form.Check
           type="checkbox"
-          label={<>{field.label}{labelHelp}</>}
+          label={<>{label}{labelHelp}</>}
           checked={value === "true"}
           disabled={fixed}
           onChange={(e) => onChange(e.target.checked ? "true" : "false")}
@@ -354,7 +360,7 @@ export function SettingField({
     return (
       <Form.Group className="mb-3">
         <Form.Label htmlFor={controlId}>
-          {field.label}
+          {label}
           {field.required && <span className="text-danger"> *</span>}
           {labelHelp}
         </Form.Label>
@@ -377,7 +383,7 @@ export function SettingField({
     return (
       <Form.Group className="mb-3" controlId={controlId}>
         <Form.Label>
-          {field.label}
+          {label}
           {field.required && <span className="text-danger"> *</span>}
           {labelHelp}
         </Form.Label>
@@ -400,7 +406,7 @@ export function SettingField({
   return (
     <Form.Group className="mb-3" controlId={controlId}>
       <Form.Label>
-        {field.label}
+        {label}
         {field.required && <span className="text-danger"> *</span>}
         {labelHelp}
       </Form.Label>

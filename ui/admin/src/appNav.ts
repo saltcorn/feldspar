@@ -49,6 +49,8 @@ export type AppNavLink = {
   /** The build target a `target` link builds, and whether this server can
    * build it now (a state, not part of the target). */
   target?: TargetLink;
+  /** What a module's screen is for, as its module says. */
+  description?: string;
   /** Why the link cannot be followed now, shown as its tooltip; the link is
    * drawn disabled. */
   unavailable?: string;
@@ -157,7 +159,13 @@ export function appNavLinks(
   ];
   for (const screen of applicationScreens(screens, app.framework.name)) {
     const path = moduleScreenPath(app.id, screen.segment, screen.name);
-    links.push({ id: "module", label: screen.label, href: `#${path}`, matches: [path] });
+    links.push({
+      id: "module",
+      label: screen.label,
+      description: screen.description || undefined,
+      href: `#${path}`,
+      matches: [path],
+    });
   }
   // Any application with a directory of its own — built from it, or (with no
   // framework) serving it as it is — can have it opened in the IDE.

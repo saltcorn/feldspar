@@ -22,7 +22,7 @@
 //! in; [`Registries::builtin`] is the built-in set, for a caller with no server.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value as Json;
 
@@ -52,13 +52,24 @@ impl Registries {
     /// What a caller with no running server has. A module's contribution — an
     /// action, a provider, a trait, its own settings — is then unknown, and is
     /// redacted whole (see the module docs).
+    ///
+    /// Built once per process and shared: building it constructs every
+    /// built-in action's and trait's HTTP clients, which costs a quarter of a
+    /// second in a debug build, and every registry read and source-control
+    /// status asks for it. Nothing in it changes after it is built.
     pub fn builtin() -> Result<Registries> {
-        Ok(Registries {
+        static BUILTIN: OnceLock<Registries> = OnceLock::new();
+        if let Some(built) = BUILTIN.get() {
+            return Ok(built.clone());
+        }
+        let built = Registries {
             actions: Arc::new(sc_action_builtins::builtin_actions()?),
             streams: Arc::new(sc_stream::builtin_registry()?),
             agent_traits: Arc::new(sc_agent_builtins::builtin_traits()?),
             modules: BTreeMap::new(),
-        })
+        };
+        // Two first callers at once may both build it; the first stored wins.
+        Ok(BUILTIN.get_or_init(|| built).clone())
     }
 
     /// An action's configuration, redacted by its spec, or whole when the
@@ -140,6 +151,17 @@ fn redact_value(value: &Json) -> Json {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Every registry read asks for the built-in set, so it is built once.
+    #[test]
+    fn the_builtin_registries_are_built_once() {
+        let first = Registries::builtin().unwrap();
+        let second = Registries::builtin().unwrap();
+        assert!(Arc::ptr_eq(&first.actions, &second.actions));
+        assert!(Arc::ptr_eq(&first.streams, &second.streams));
+        assert!(Arc::ptr_eq(&first.agent_traits, &second.agent_traits));
+        assert!(first.actions.get("insert_row").is_some());
+    }
 
     #[test]
     fn an_unknown_spec_redacts_every_text_value() {

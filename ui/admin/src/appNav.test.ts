@@ -356,3 +356,37 @@ describe("the stored coding-agent choice", () => {
   });
 });
 
+describe("the sidebar", () => {
+  it("lists everything one does with the application, its targets and module screens included", () => {
+    const android = {
+      name: "android",
+      label: "Android APK",
+      readiness: { ready: true, missing: [], from_environment: [] },
+    };
+    const screens = [
+      {
+        module: "m",
+        name: "plan",
+        label: "Plan & build",
+        description: "Plans the application and builds it.",
+        scope: "application",
+        frameworks: [],
+        segment: "app-constructor",
+        script_url: "",
+      },
+    ];
+    const all = appNavLinks({ ...react, targets: [android] }, "build-todo", admin, screens);
+    expect(all.map((l) => l.label)).toEqual([
+      "Application link",
+      "Plan & build",
+      "Edit code",
+      "Build",
+      "Build Android APK",
+      "Coding agent",
+      "Checklists",
+      "Application settings",
+    ]);
+    // A module's screen says what it is for, as the link's tooltip.
+    expect(all.find((l) => l.id === "module")?.description).toBe("Plans the application and builds it.");
+  });
+});

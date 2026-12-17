@@ -567,6 +567,14 @@ pub enum Validity {
 }
 
 impl Validity {
+    /// As a duration: how long a token issued for it works.
+    pub fn duration(self) -> chrono::Duration {
+        match self {
+            Validity::Days(n) => chrono::Duration::days(n),
+            Validity::Minutes(n) => chrono::Duration::minutes(n),
+        }
+    }
+
     /// In words, in `locale`'s language (English unless it is German).
     pub fn words(self, locale: &str) -> String {
         let german = locale == "de" || locale.starts_with("de-");

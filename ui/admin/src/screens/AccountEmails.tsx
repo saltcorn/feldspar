@@ -27,6 +27,7 @@ import type {
 } from "../client";
 import { AlertBody } from "../layout";
 import { T, useT } from "../i18n";
+import type { PanelHeading } from "../panelHeading";
 import {
   INSTANCE_SCOPE,
   draftBody,
@@ -39,6 +40,13 @@ import {
 } from "../accountEmails";
 
 const EMPTY: AccountEmailDraft = { subject: "", text: "", html: "" };
+
+/** The panel's heading, which Search in Settings finds it by. */
+export const ACCOUNT_EMAILS_HEADING: PanelHeading = {
+  title: (t) => t("Account emails"),
+  subtitle: (t) =>
+    t("The wording of the mails sent about a user's account, per language, for every application or for one."),
+};
 
 export function AccountEmails() {
   const { t } = useT();
@@ -182,12 +190,8 @@ export function AccountEmails() {
     <div className="card mb-4">
       <div className="card-header">
         <div>
-          <h3 className="card-title">
-            <T text="Account emails" />
-          </h3>
-          <p className="card-subtitle text-secondary mb-0">
-            <T text="The wording of the mails sent about a user's account, per language, for every application or for one." />
-          </p>
+          <h3 className="card-title">{ACCOUNT_EMAILS_HEADING.title(t)}</h3>
+          <p className="card-subtitle text-secondary mb-0">{ACCOUNT_EMAILS_HEADING.subtitle?.(t)}</p>
         </div>
       </div>
       <div className="card-body">

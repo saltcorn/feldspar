@@ -293,6 +293,15 @@ pub const RAW_ROUTES: &[RawRoute] = &[
         auth: RouteAuth::AdminSession,
         route: || get(crate::router::checklists_run_live),
     },
+    // Send test email (Settings → Email), each step of the SMTP conversation
+    // pushed as it happens, so a send that stalls says where. An upgrade for
+    // the reason the Observe socket's is.
+    RawRoute {
+        path: crate::test_email_live::TEST_EMAIL_LIVE_ROUTE,
+        methods: GET,
+        auth: RouteAuth::AdminSession,
+        route: || get(crate::router::test_email_live),
+    },
     // The administration MCP server (§13.6). A real route rather than a
     // typed endpoint for the reason the upload and backup routes are:
     // JSON-RPC over a raw body is not a shape `TypeSchema` describes.

@@ -30,8 +30,18 @@
 
 import { describe, expect, it } from "vitest";
 
+import type { FieldSpec } from "./settings";
+
 import {
   ALL_TOOLCHAINS,
+  BUNDLED_LIST_ID,
+  INSTALL_BUTTON_ID,
+  bundledCardId,
+  bundledEntryOf,
+  moduleCardId,
+  moduleSettingsId,
+  settingGroups,
+  viewFor,
   CLOSED_PERMISSIONS,
   EMPTY_INSTALL,
   INSTALL_CHOICES,
@@ -94,6 +104,7 @@ function module_(overrides: Partial<Module> = {}): Module {
     functions: [],
     table_providers: [],
     tables: [],
+    table_details: [],
     reads: [],
     services: [],
     webhooks: [],
@@ -103,6 +114,8 @@ function module_(overrides: Partial<Module> = {}): Module {
     model_providers: [],
     stream_providers: [],
     agent_traits: [],
+    agent_trait_details: [],
+    frameworks: [],
     application_settings: [],
     admin_screens: [],
     view_patterns: [],
@@ -431,7 +444,7 @@ describe("how an installed module reads", () => {
         }),
       ),
     ).toBe("1 action, 1 function and 2 table providers");
-    expect(suppliedSummary(module_({ actions: [] }))).toMatch(/nothing this version/);
+    expect(suppliedSummary(module_({ actions: [] }))).toMatch(/nothing Saltcorn uses/);
   });
 
   it("knows whether there is anything to configure", () => {
@@ -785,5 +798,62 @@ describe("a module's own permission request", () => {
         pythonModule({ permission_request: { permissions: { net: ["*"] }, sentences: ["x"] } }),
       ),
     ).toBeNull();
+  });
+});
+
+describe("the tab's views", () => {
+  it("opens the view that shows what a search result scrolls to", () => {
+    expect(viewFor(moduleCardId("m1"))).toEqual({ kind: "installed" });
+    expect(viewFor(INSTALL_BUTTON_ID)).toEqual({ kind: "installed" });
+    expect(viewFor(bundledCardId("b1"))).toEqual({ kind: "bundled" });
+    expect(viewFor(BUNDLED_LIST_ID)).toEqual({ kind: "bundled" });
+    // Its settings, with every fold open: the match may be in any.
+    expect(viewFor(moduleSettingsId("m1"))).toEqual({
+      kind: "module",
+      id: "m1",
+      section: "settings",
+      expanded: true,
+    });
+  });
+
+  it("leaves the view alone for anything else", () => {
+    expect(viewFor(null)).toBeNull();
+    expect(viewFor("settings-field-base_url")).toBeNull();
+  });
+
+  it("finds the catalog entry an installed module came from, by package name", () => {
+    const catalog = [
+      { id: "b1", name: "@feldspar/rss", installed: true },
+      { id: "b2", name: "@feldspar/imap", installed: false },
+    ] as unknown as BundledModule[];
+    expect(bundledEntryOf({ name: "@feldspar/rss" } as Module, catalog)?.id).toBe("b1");
+    expect(bundledEntryOf({ name: "@feldspar/imap" } as Module, catalog)).toBeNull();
+    expect(bundledEntryOf({ name: "mqtt" } as Module, catalog)).toBeNull();
+  });
+});
+
+describe("settingGroups", () => {
+  /** A setting, with only what grouping reads filled in. */
+  const setting = (name: string, section?: string) => ({ name, section }) as FieldSpec;
+
+  it("splits a module's settings at its headings, the heading moving to the group", () => {
+    const groups = settingGroups([
+      setting("url"),
+      setting("android_home", "Android"),
+      setting("java_home"),
+      setting("xcode", "iOS"),
+    ]);
+    expect(groups.map((g) => [g.key, g.label, g.fields.map((f) => f.name)])).toEqual([
+      ["url", null, ["url"]],
+      ["android_home", "Android", ["android_home", "java_home"]],
+      ["xcode", "iOS", ["xcode"]],
+    ]);
+    // Drawn by the fold, not again by the fields inside it.
+    expect(groups[1].fields[0].section).toBeNull();
+  });
+
+  it("starts with the first heading when there are no settings above it", () => {
+    expect(settingGroups([setting("a", "A")]).map((g) => g.label)).toEqual(["A"]);
+    expect(settingGroups([])).toEqual([]);
   });
 });

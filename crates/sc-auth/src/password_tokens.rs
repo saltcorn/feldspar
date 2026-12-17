@@ -203,6 +203,18 @@ pub async fn issue_password_token(
     issue(catalog, user_id, purpose, None).await
 }
 
+/// [`issue_password_token`] with a lifetime of `ttl` in place of the purpose's
+/// default ([`PasswordTokenPurpose::ttl`]): what an emailed link uses, so it
+/// works for as long as the Authentication settings say and its message states.
+pub async fn issue_password_token_valid_for(
+    catalog: &Catalog,
+    user_id: Uuid,
+    purpose: PasswordTokenPurpose,
+    ttl: Duration,
+) -> Result<String> {
+    issue_with_ttl(catalog, user_id, purpose, None, None, ttl).await
+}
+
 /// Issue a second-factor challenge for `user_id`, recording the epoch its
 /// password was checked at and the identity provider's details, if any.
 pub(crate) async fn issue_challenge_token(
@@ -231,6 +243,17 @@ async fn issue_with(
     epoch: Option<AuthEpoch>,
     sign_in: Option<&serde_json::Value>,
 ) -> Result<String> {
+    issue_with_ttl(catalog, user_id, purpose, epoch, sign_in, purpose.ttl()).await
+}
+
+async fn issue_with_ttl(
+    catalog: &Catalog,
+    user_id: Uuid,
+    purpose: PasswordTokenPurpose,
+    epoch: Option<AuthEpoch>,
+    sign_in: Option<&serde_json::Value>,
+    ttl: Duration,
+) -> Result<String> {
     let mut bytes = [0u8; PASSWORD_TOKEN_BYTES];
     OsRng.fill_bytes(&mut bytes);
     let token = URL_SAFE_NO_PAD.encode(bytes);
@@ -247,7 +270,7 @@ async fn issue_with(
         Expr::lit(user_id),
         Expr::lit(purpose.as_str()),
         Expr::Lit(Value::Timestamp(now)),
-        Expr::Lit(Value::Timestamp(now + purpose.ttl())),
+        Expr::Lit(Value::Timestamp(now + ttl)),
     ];
     // Named only when there is one, so a table the bootstrap has not yet
     // given the column still takes every other token.
@@ -686,11 +709,13 @@ pub enum InviteOutcome {
 /// hand somebody that account.
 ///
 /// `new.password` is ignored; an invited account has none until its owner
-/// chooses one.
+/// chooses one. The link's token works for `ttl` (the Authentication settings'
+/// invitation link lifetime; [`PasswordTokenPurpose::ttl`] is the default).
 pub async fn invite_user(
     catalog: &Catalog,
     new: NewUser,
     inviter_role: Role,
+    ttl: Duration,
 ) -> Result<InviteOutcome> {
     check_invite_role(new.role, inviter_role)?;
     let email = new.email.trim().to_owned();
@@ -702,15 +727,22 @@ pub async fn invite_user(
             return Ok(InviteOutcome::AlreadyActive);
         }
         check_invite_role(existing.role(), inviter_role)?;
-        let token =
-            issue_password_token(catalog, existing.id(), PasswordTokenPurpose::Invite).await?;
+        let token = issue_password_token_valid_for(
+            catalog,
+            existing.id(),
+            PasswordTokenPurpose::Invite,
+            ttl,
+        )
+        .await?;
         return Ok(InviteOutcome::Resent {
             user: existing,
             token,
         });
     }
     let user = create_invited_user(catalog, NewUser { email, ..new }).await?;
-    let token = issue_password_token(catalog, user.id(), PasswordTokenPurpose::Invite).await?;
+    let token =
+        issue_password_token_valid_for(catalog, user.id(), PasswordTokenPurpose::Invite, ttl)
+            .await?;
     Ok(InviteOutcome::Created { user, token })
 }
 

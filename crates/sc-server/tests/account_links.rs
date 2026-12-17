@@ -577,6 +577,92 @@ async fn a_link_stops_working_when_it_should() -> sc_error::Result<()> {
     Ok(())
 }
 
+/// Settings → Authentication: how long an invitation and a reset link work is
+/// the admin's to set, and both the token's expiry and the `{{valid_for}}` its
+/// email states follow it. A value out of range is refused on save.
+#[tokio::test]
+async fn the_link_lifetimes_are_the_admins_to_set() -> sc_error::Result<()> {
+    let fx = setup().await?;
+    let mut admin = Browser::admin(&fx).await;
+    // Seconds from now to the newest token's expiry.
+    let newest_expiry = async || -> f64 {
+        fx.db
+            .client()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT extract(epoch FROM max(expires_at) - now())::float8 \
+                 FROM _fd_password_tokens",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+
+    // The defaults: a week, an hour.
+    assert_eq!(
+        email(&fx, &fx.ann, "notes", "forgot").await.status,
+        StatusCode::OK
+    );
+    let text = fx.mailer.sent().last().cloned().unwrap().text.unwrap();
+    assert!(text.contains("expires in 60 minutes"), "{text}");
+    let forget_tokens = async || {
+        fx.db
+            .client()
+            .await
+            .unwrap()
+            .batch_execute("DELETE FROM _fd_password_tokens")
+            .await
+            .unwrap();
+    };
+    forget_tokens().await;
+
+    let saved = admin
+        .post(
+            "/api/settings",
+            json!({ "values": {
+                sc_config::INVITE_LINK_TTL_DAYS: 14,
+                sc_config::RESET_LINK_TTL_MINUTES: 30,
+            }}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+
+    assert_eq!(
+        email(&fx, &fx.ann, "notes", "forgot").await.status,
+        StatusCode::OK
+    );
+    let text = fx.mailer.sent().last().cloned().unwrap().text.unwrap();
+    assert!(text.contains("expires in 30 minutes"), "{text}");
+    let left = newest_expiry().await;
+    assert!((29.0 * 60.0..=30.0 * 60.0).contains(&left), "{left}");
+    forget_tokens().await;
+
+    assert_eq!(
+        email(&fx, &fx.ann, "notes", "initial").await.status,
+        StatusCode::OK
+    );
+    let text = fx.mailer.sent().last().cloned().unwrap().text.unwrap();
+    assert!(text.contains("expires in 14 days"), "{text}");
+    let left = newest_expiry().await;
+    assert!(left > 13.9 * 86400.0 && left <= 14.0 * 86400.0, "{left}");
+
+    // Nonsense is refused where it was typed, and the stored value stays.
+    let refused = admin
+        .post(
+            "/api/settings",
+            json!({ "values": { sc_config::RESET_LINK_TTL_MINUTES: 0 } }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.text);
+    assert_eq!(
+        sc_config::password_link_lifetimes(&fx.catalog).await.reset,
+        sc_config::Validity::Minutes(30)
+    );
+    Ok(())
+}
+
 /// Settings → Email → Account emails: the admin's wording, per locale and per
 /// application, is what the password emails say; "reset to default" brings the
 /// built-in text back; a template without its link is refused.
@@ -634,22 +720,37 @@ async fn the_password_emails_use_the_admins_templates() -> sc_error::Result<()> 
     assert!(refused.text.contains("{{link}}"), "{}", refused.text);
 
     // Ann has no language: the instance's English invitation.
-    assert_eq!(email(&fx, &fx.ann, "notes", "initial").await.status, StatusCode::OK);
+    assert_eq!(
+        email(&fx, &fx.ann, "notes", "initial").await.status,
+        StatusCode::OK
+    );
     let sent = fx.mailer.sent().last().cloned().unwrap();
     assert_eq!(sent.subject, "Welcome to notes");
     let text = sent.text.unwrap();
-    assert!(text.starts_with("Hi ann@example.com, open http://notes.example.com/"), "{text}");
+    assert!(
+        text.starts_with("Hi ann@example.com, open http://notes.example.com/"),
+        "{text}"
+    );
     assert!(text.ends_with("within 7 days."), "{text}");
-    assert_eq!(sent.from.address, "help@example.com", "the application's sender");
+    assert_eq!(
+        sent.from.address, "help@example.com",
+        "the application's sender"
+    );
 
     // Bea reads German: notes' own reset, in HTML, the value escaped…
-    assert_eq!(email(&fx, &bea, "notes", "forgot").await.status, StatusCode::OK);
+    assert_eq!(
+        email(&fx, &bea, "notes", "forgot").await.status,
+        StatusCode::OK
+    );
     let sent = fx.mailer.sent().last().cloned().unwrap();
     assert_eq!(sent.subject, "Neues Passwort für notes");
     assert!(sent.text.is_none());
     assert!(sent.html.unwrap().contains("(60 Minuten)"));
     // …another application has no German reset of its own: the built-in one.
-    assert_eq!(email(&fx, &bea, "other", "forgot").await.status, StatusCode::OK);
+    assert_eq!(
+        email(&fx, &bea, "other", "forgot").await.status,
+        StatusCode::OK
+    );
     let sent = fx.mailer.sent().last().cloned().unwrap();
     assert_eq!(sent.subject, "Setzen Sie Ihr Passwort für other zurück");
     assert_eq!(sent.from.address, "noreply@example.com");
@@ -683,13 +784,19 @@ async fn the_password_emails_use_the_admins_templates() -> sc_error::Result<()> 
         )
         .await;
     assert_eq!(reset.json()["removed"], true, "{}", reset.text);
-    assert_eq!(email(&fx, &bea, "notes", "forgot").await.status, StatusCode::OK);
+    assert_eq!(
+        email(&fx, &bea, "notes", "forgot").await.status,
+        StatusCode::OK
+    );
     let sent = fx.mailer.sent().last().cloned().unwrap();
     assert_eq!(sent.subject, "Setzen Sie Ihr Passwort für notes zurück");
 
     let list = admin.get("/api/account-emails").await.json();
     assert_eq!(list["templates"].as_array().unwrap().len(), 1, "{list}");
-    assert_eq!(list["senders"][0]["from"], "Notes Support <help@example.com>");
+    assert_eq!(
+        list["senders"][0]["from"],
+        "Notes Support <help@example.com>"
+    );
     Ok(())
 }
 
