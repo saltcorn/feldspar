@@ -70,6 +70,45 @@ const CFG_ATTACH_PREFIX: &str = "attach_";
 /// out of proportion.
 const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 
+/// What `describe_action` tells an agent about writing `send_email`'s settings:
+/// the template language, how each setting escapes, what the result means, and
+/// that a message built in code goes out through `mail.send` instead.
+pub const SEND_EMAIL_GUIDE: &str = "\
+Every setting is a **template**: literal text with `{{ }}` tokens. Each token is a formula \
+over the event (`row`, `old`, `user`, `payload`; a bare field name is the row's), so \
+`Receipt for order {{ id }}` and `{{ customerⱵemail }}` both work.
+
+**The three tokens**
+
+- `{{ x }}`: the value. In `html` it is HTML-escaped (`<` becomes `&lt;`, `&` becomes \
+`&amp;`); in every other setting it is inserted as it stands.
+- `{{! x }}`: the value, never escaped, in any setting. Use it in `html` only for a value \
+that is already safe markup. A value from a user put in with `{{! }}` is HTML injection \
+into a message sent under this site's name.
+- `{{= x }}`: the value rendered again as a template (for a field that holds a template).
+
+**Which settings escape:** only `html`. `to`, `cc`, `bcc`, `from`, `subject` and `text` \
+are plain text, so `{{ payload.subject }}` sends `Tea & Coffee` as it is: they never need \
+`{{! }}`. In `html`, write the markup in the setting and let the tokens carry the data: \
+`<p>Dear {{ payload.name }}</p>` escapes the name and keeps the `<p>`. There are no loops \
+or conditionals: a message with a list in it (agenda items, documents) is better built in \
+code with `mail.send`.
+
+**Do not send pre-built HTML through `{{ payload.html }}`.** It is escaped (the recipient \
+sees the tags), and `{{! payload.html }}` makes every caller responsible for escaping \
+every value. Code that builds a message should call `mail.send` instead (see \
+`describe_code_api`): it takes the values as data, with no template step, and its \
+`html` tag escapes what it inserts.
+
+**The result** is `{ smtp_host, to, cc, bcc, subject, attachments }`: the addresses and \
+subject as sent and the attached file names. `smtp_host` is the server of this trigger's \
+own `smtp_*` settings when they were used, and `null` when the message went through the \
+installation's server (Settings → Email); it never means that nothing was sent. A message \
+that could not be sent is an error, not a result.
+
+`smtp_*`: leave them empty to send through Settings → Email. Set `smtp_host` (usually \
+from a row, `{{ accountⱵsmtp_host }}`) to send through another server, on port 465 or 587.";
+
 /// Send one email, built from the event by interpolation.
 ///
 /// **Every setting is a [`Template`]** — the recipients, the subject and both
@@ -119,6 +158,10 @@ impl Action for SendEmail {
 
     fn description(&self) -> &str {
         "Send an email, with the recipients, subject and body written as templates"
+    }
+
+    fn guide(&self) -> Option<&str> {
+        Some(SEND_EMAIL_GUIDE)
     }
 
     fn config_spec(&self) -> Vec<FormField> {

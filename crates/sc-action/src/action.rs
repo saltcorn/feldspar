@@ -110,6 +110,15 @@ pub trait Action: Send + Sync {
         None
     }
 
+    /// How to write this action's settings, beyond what each setting's label
+    /// says: the rules that hold across settings (which ones are templates and
+    /// how each escapes), what the result means, and what to use instead when
+    /// the action is the wrong tool. Markdown, read by an agent through
+    /// `describe_action`. `None`, the default, is "the labels say it all".
+    fn guide(&self) -> Option<&str> {
+        None
+    }
+
     /// Run against `ctx`, returning the action's result.
     ///
     /// The result is the response body of a directly-run trigger, and will be a

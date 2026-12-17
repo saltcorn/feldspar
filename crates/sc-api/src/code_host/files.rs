@@ -1168,6 +1168,98 @@ fn clean_path(path: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
+/// The words a [`read_handle`] refusal is written in, so each caller's errors
+/// name its own call: `llm.transcribe()`'s file, `mail.send()`'s attachment.
+pub(super) struct HandleRead<'s> {
+    /// What the handle was passed as: "llm.transcribe()'s `file`".
+    pub setting: &'s str,
+    /// The call, for "there is no file": "llm.transcribe()".
+    pub call: &'s str,
+    /// What was to be done with it: "transcribe", "attach".
+    pub verb: &'s str,
+    /// The bound, said of the call: "a transcription takes", "an attachment is".
+    pub bounded: &'s str,
+}
+
+/// The bytes of the file a guest's handle (`{ store, path, authority }`, what
+/// `__scFileSource` sends) names, and its file name: read through a file host
+/// on `host`'s caller, so the access check is a `read`'s at the handle's own
+/// authority — a handle from `fs(s).asUser()` cannot pass on a file its caller
+/// may not read. Refused past `max` bytes, asked before the bytes are read.
+pub(super) async fn read_handle(
+    host: &super::TableHost<'_>,
+    file: Json,
+    max: usize,
+    words: HandleRead<'_>,
+) -> Result<(Vec<u8>, String)> {
+    let Json::Object(handle) = file else {
+        return Err(Error::invalid(format!(
+            "{} is a file handle, as in fs(store).open(path)",
+            words.setting
+        )));
+    };
+    if let Some(key) = handle
+        .keys()
+        .find(|k| !["store", "path", "authority"].contains(&k.as_str()))
+    {
+        return Err(Error::invalid(format!(
+            "`{key}` is not part of a file handle; it is {{ store, path, authority }}"
+        )));
+    }
+    let path = handle
+        .get("path")
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let files = FileStoreHost::new(host.catalog)
+        .for_caller(&host.caller)
+        .defaulting_to(host.default_authority.clone())
+        .with_limits(max as u64, max as u64);
+    let files = match &host.admin {
+        Some(admin) => files.acting_as(admin.clone()),
+        None => files,
+    };
+    let op = |op: &str, extra: Json| {
+        let mut request = Json::Object(handle.clone());
+        request["op"] = op.into();
+        if let (Json::Object(request), Json::Object(extra)) = (&mut request, extra) {
+            request.extend(extra);
+        }
+        request
+    };
+    let stat = files.files(op("stat", serde_json::json!({}))).await?;
+    let size = stat.get("size").and_then(Json::as_u64);
+    match size {
+        None if stat.is_null() => {
+            return Err(Error::not_found(format!(
+                "{}: there is no file {path:?} to {}",
+                words.call, words.verb
+            )));
+        }
+        Some(size) if size > max as u64 => {
+            return Err(Error::invalid(format!(
+                "{path:?} is {} MB, and {} at most {} MB",
+                size / (1024 * 1024),
+                words.bounded,
+                max / (1024 * 1024)
+            )));
+        }
+        _ => {}
+    }
+    let read = files
+        .files(op("read", serde_json::json!({ "encoding": "base64" })))
+        .await?;
+    let bytes = read
+        .get("base64")
+        .and_then(Json::as_str)
+        .map(|b| BASE64.decode(b.as_bytes()))
+        .transpose()
+        .map_err(|e| Error::msg(format!("reading {path:?} to {}: {e}", words.verb)))?
+        .unwrap_or_default();
+    let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+    Ok((bytes, name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

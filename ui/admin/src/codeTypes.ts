@@ -970,6 +970,77 @@ interface ScOAuth {
 `;
 }
 
+/** The declarations for `html` and `mail`: email sent from code, over the
+ * run's own `db` — a transcription of `sc-expr`'s `__scHtml` and
+ * `__scMakeMail`, on the same terms as {@link llmDeclarations}. */
+export function mailDeclarations(): string {
+  return `
+/** Markup made by the \`html\` tag: every value it inserted was escaped. */
+declare class ScHtml {
+  private constructor();
+  readonly markup: string;
+  toString(): string;
+}
+
+/** What \`html\` inserts: text is escaped, Html as it stands, an array item by
+ * item; null, undefined and false are nothing. */
+type ScHtmlValue = ScHtml | string | number | bigint | boolean | Date | null | undefined | ScHtmlValue[];
+
+interface ScHtmlTag {
+  (strings: TemplateStringsArray, ...values: ScHtmlValue[]): ScHtml;
+  /** Markup this code vouches for, inserted unescaped. */
+  raw(markup: string | ScHtml): ScHtml;
+  /** The text, escaped, as a string. */
+  escape(text: unknown): string;
+  isHtml(value: unknown): value is ScHtml;
+}
+
+/** One attachment: its bytes, or a file of a store (read at the handle's
+ * authority). */
+type ScMailAttachment =
+  | ScFile
+  | { filename: string; content: string | Uint8Array | ArrayBuffer | ScFile; contentType?: string };
+
+/** One message. Values are data: nothing in it is a template. */
+interface ScMailMessage {
+  /** An address, a comma-separated list, or an array of either. */
+  to?: string | string[];
+  cc?: string | string[];
+  bcc?: string | string[];
+  /** Leave it out to send as Settings → Email's address. */
+  from?: string;
+  subject: string;
+  text?: string;
+  /** Built with \`html\`, never a plain string. */
+  html?: ScHtml;
+  attachments?: ScMailAttachment[];
+}
+
+/** What was sent (or, from \`preview\`, would be). */
+interface ScMailResult {
+  sent: boolean;
+  from: string | null;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  attachments: { filename: string; content_type: string; bytes: number }[];
+  /** \`preview\` only: the bodies as they would be sent. */
+  text?: string | null;
+  html?: string | null;
+}
+
+interface ScMail {
+  /** Send through Settings → Email. Not undone if the run is rolled back. */
+  send(message: ScMailMessage): Promise<ScMailResult>;
+  /** The same checks, nothing sent: the whole message as it would go. */
+  preview(message: ScMailMessage): Promise<ScMailResult>;
+  /** The \`html\` tag. */
+  readonly html: ScHtmlTag;
+}
+`;
+}
+
 /** The TypeScript type one of v1's declared argument types arrives as.
  *
  * v1's own type names, which is the vocabulary `sc_module::spec` already
@@ -1274,6 +1345,31 @@ export function scopeDeclarations(
       `declare const oauth: ScOAuth;`,
   );
   parts.push(
+    `/** Send an email through Settings → Email. Values are data, not templates:\n` +
+      ` * the subject and text are sent as they are, and \`html\` takes only markup\n` +
+      ` * built with the \`html\` tag, which escapes every value it inserts:\n` +
+      ` *\n` +
+      ` * \`\`\`js\n` +
+      ` * await mail.send({ to: person.email, subject: "Papers for " + meeting.title,\n` +
+      ` *   text: "Dear " + person.name + ", …",\n` +
+      ` *   html: html\`<p>Dear \${person.name}</p><a href="\${url}">Read the papers</a>\` });\n` +
+      ` * \`\`\`\n` +
+      ` *\n` +
+      ` * Each call is a database call of this run, on its budget. */\n` +
+      `declare const mail: ScMail;`,
+  );
+  parts.push(
+    `/** Markup with every inserted value escaped. Nest it for lists and\n` +
+      ` * conditions; \`html.raw(s)\` is markup this code vouches for:\n` +
+      ` *\n` +
+      ` * \`\`\`js\n` +
+      ` * html\`<ul>\${items.map((i) => html\`<li>\${i.title}</li>\`)}</ul>\`\n` +
+      ` * \`\`\`\n` +
+      ` *\n` +
+      ` * An unquoted attribute value, and a \`javascript:\` link, are refused. */\n` +
+      `declare const html: ScHtmlTag;`,
+  );
+  parts.push(
     `/** Call an HTTP endpoint. The web's \`fetch\`, with the web's rules: a\n` +
       ` * non-2xx status is an answer rather than a throw, and only a transport\n` +
       ` * failure rejects (with a \`TypeError\`).\n` +
@@ -1550,6 +1646,7 @@ export function codeLibrary(
     modelDeclarations(),
     llmDeclarations(),
     oauthDeclarations(),
+    mailDeclarations(),
     moduleFunctionDeclarations(functions),
     tableDeclarations(tables),
     scopeDeclarations(scope, tables, functions),

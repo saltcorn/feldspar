@@ -13,6 +13,8 @@
 
 #[path = "code_fetch.rs"]
 mod code_fetch;
+#[path = "code_mail.rs"]
+mod code_mail;
 #[path = "code_files.rs"]
 mod code_files;
 #[path = "code_run_triggers.rs"]

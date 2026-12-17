@@ -167,6 +167,27 @@ async fn an_action_hands_over_its_settings_when_it_is_asked_for_them() -> Result
     assert!(api.contains("db.t.update(id, values)"), "{api}");
     let alone = call(&env, &default_grants(), "describe_code_api", json!({})).await?;
     assert_eq!(alone["reference"].as_str(), Some(api));
+    // An action with rules no label can carry has a guide: `send_email`'s
+    // says which settings escape, what `{{! }}` costs, what a null `smtp_host`
+    // means, and to send from code with `mail.send`.
+    assert!(one["guide"].is_null(), "{one}");
+    let email = call(
+        &env,
+        &default_grants(),
+        "describe_action",
+        json!({ "action": "send_email" }),
+    )
+    .await?;
+    let guide = email["guide"].as_str().expect("send_email has a guide");
+    for needle in [
+        "`{{! x }}`",
+        "only `html`",
+        "never need `{{! }}`",
+        "`null` when the message went through the",
+        "`mail.send`",
+    ] {
+        assert!(guide.contains(needle), "{needle}: {guide}");
+    }
 
     // A guessed name is refused with the alternatives, which is the whole
     // recovery a model needs.

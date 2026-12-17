@@ -640,6 +640,17 @@ pub(crate) const LLM: &str = "llm";
 #[cfg(feature = "eval")]
 pub(crate) const OAUTH: &str = "oauth";
 
+/// The name a code body sends email by — `mail.send(…)`, `mail.preview(…)` —
+/// a `const` over the run's `db` handle, bound wherever `db` is, as [`LLM`] is.
+#[cfg(feature = "eval")]
+pub(crate) const MAIL: &str = "mail";
+
+/// The name of the tag that builds markup with every inserted value escaped —
+/// `` html`<p>${name}</p>` `` — bound in every body, as [`REQUIRE`] is: it
+/// reaches nothing and carries no authority, so it needs no host.
+#[cfg(feature = "eval")]
+pub(crate) const HTML: &str = "html";
+
 /// The name the HTTP surface binds under, reserved when a fetch host is present
 /// for the reason [`DB`] is. It is `fetch` because that is what the web calls
 /// it, and a body's author knows the name before they read anything of ours.
@@ -1636,6 +1647,225 @@ Object.defineProperty(globalThis, "__scMakeOauth", {
         const answer = await db.__scSend(Object.assign(plan, { op: "oauth", what: "access_token" }));
         return detail ? answer : answer.access_token;
       },
+    });
+  },
+});
+// `html`: markup built from values, every inserted value escaped.
+//
+//   html`<p>Dear ${name}</p><a href="${url}">Sign the minutes</a>`
+//   html`<ul>${items.map((i) => html`<li>${i.title}</li>`)}</ul>`   // a list
+//   html`${late && html`<p>This is overdue.</p>`}`                   // a condition
+//   html.raw(trustedMarkup)          // markup this code vouches for, inserted as it is
+//   html.escape(text)                // the escaped text, as a string
+//
+// What the tag returns is an **Html** value, not a string: interpolated into
+// another html`…` it is inserted as it stands, and `mail.send({ html })` takes
+// nothing else, so the one way to put unescaped text into a message is
+// html.raw(), which says so where it is written. An array is its items, each
+// treated the same way, joined with nothing; null, undefined and false are
+// nothing. A plain object is refused (it would be `[object Object]`). A value
+// in a quoted attribute is escaped for one; an unquoted attribute value is
+// refused, and so is a `javascript:`, `vbscript:` or non-image `data:` URL in
+// `href`/`src`/`action` — escaping cannot make either of those safe.
+Object.defineProperty(globalThis, "__scHtml", {
+  writable: false, configurable: false, enumerable: false,
+  value: (() => {
+    // Which values this tag made: a WeakSet in this closure, so an object that
+    // merely looks like one (`{ __html: "…" }`) is not one.
+    const made = new WeakSet();
+    class Html {
+      constructor(markup) {
+        Object.defineProperty(this, "markup", { value: markup, enumerable: true });
+        made.add(this);
+        Object.freeze(this);
+      }
+      toString() { return this.markup; }
+      toJSON() { return this.markup; }
+    }
+    const isHtml = (v) => v !== null && typeof v === "object" && made.has(v);
+    const escape = (s) => String(s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    const piece = (v) => {
+      if (v === null || v === undefined || v === false) return "";
+      if (isHtml(v)) return v.markup;
+      if (Array.isArray(v)) return v.map(piece).join("");
+      if (typeof v === "object" && !(v instanceof Date)) {
+        const proto = Object.getPrototypeOf(v);
+        if (proto === Object.prototype || proto === null) {
+          throw new TypeError(
+            "html`…` cannot insert an object (it would read [object Object]); " +
+            "insert one of its fields, as in ${person.name}"
+          );
+        }
+      }
+      return escape(v);
+    };
+    // The literal text just before a value says where the value lands.
+    const unquotedAttribute = /<[^>]*\s[^\s"'<>\/=]+\s*=\s*$/;
+    const urlAttribute = /\s(?:href|src|action|formaction|xlink:href|background)\s*=\s*["']$/i;
+    const badUrl = /^\s*(?:javascript|vbscript|data(?!:image\/(?:png|gif|jpe?g|webp)[;,])):/i;
+    const html = (strings, ...values) => {
+      if (!Array.isArray(strings) || !Array.isArray(strings.raw)) {
+        throw new TypeError(
+          "html is a tag, written html`<p>${name}</p>`; for markup you already trust, " +
+          "use html.raw(markup)"
+        );
+      }
+      let out = strings[0];
+      for (let i = 0; i < values.length; i++) {
+        // Everything written so far, not only this literal: a tag can open
+        // in an earlier one (`<a class="${c}" href=${u}>`). What was inserted
+        // is escaped, so it cannot open or close a tag or a quote.
+        const before = out;
+        const value = values[i];
+        if (unquotedAttribute.test(before)) {
+          throw new TypeError(
+            "html`…`: an attribute value must be quoted, as in href=\"${url}\", " +
+            "or escaping cannot keep it one value (after: " + JSON.stringify(before.slice(-40)) + ")"
+          );
+        }
+        // What a browser reads as the scheme: control characters and spaces
+        // are dropped from it, so `java\tscript:` is `javascript:`.
+        const url = String(value ?? "").replace(/[\x00-\x20]/g, "");
+        if (urlAttribute.test(before) && !isHtml(value) && badUrl.test(url)) {
+          throw new TypeError(
+            "html`…`: refusing a " + url.split(":")[0].toLowerCase() +
+            ": URL in a link or source; only http(s), mailto, tel and relative URLs belong there"
+          );
+        }
+        out += piece(value) + strings[i + 1];
+      }
+      return new Html(out);
+    };
+    html.raw = (markup) => {
+      if (isHtml(markup)) return markup;
+      if (typeof markup !== "string") {
+        throw new TypeError("html.raw() takes a string of markup");
+      }
+      return new Html(markup);
+    };
+    html.escape = (text) => escape(text ?? "");
+    html.isHtml = isHtml;
+    return Object.freeze(html);
+  })(),
+});
+// `mail`: send an email from code, through Settings → Email, over a run's own
+// `db` handle as `llm` is — so a body with no `db` has no `mail`.
+//
+//   await mail.send({ to, cc, bcc, from, subject, text, html, attachments })
+//   await mail.preview({ … })   // the same checks, nothing sent: the message as built
+//
+// Every value is data: nothing is a template, so nothing is interpolated or
+// escaped on the way except what html`…` escaped when the body was built.
+// `to`, `cc` and `bcc` are an address, a comma-separated list or an array;
+// `html` is an Html value (html`…` or html.raw(…)), never a plain string.
+// An attachment is `{ filename, content, contentType }` with `content` a
+// string, a Uint8Array or an ArrayBuffer, or a file handle (fs(store).open(path)),
+// read by the host at the handle's authority.
+Object.defineProperty(globalThis, "__scMakeMail", {
+  writable: false, configurable: false, enumerable: false,
+  value: (db) => {
+    const keys = ["to", "cc", "bcc", "from", "subject", "text", "html", "attachments"];
+    const addresses = (what, v) => {
+      if (v === undefined || v === null) return [];
+      const list = Array.isArray(v) ? v : [v];
+      return list.map((a) => {
+        if (typeof a !== "string") {
+          throw new TypeError("mail." + what + "'s addresses are strings, as in \"Ada <ada@example.com>\"");
+        }
+        return a;
+      });
+    };
+    const attachment = (what, a, i) => {
+      const where = "mail." + what + "()'s attachments[" + i + "]";
+      const file = typeof globalThis.__scFileSource === "function"
+        ? globalThis.__scFileSource(a) : undefined;
+      if (file !== undefined) return { file: file };
+      if (a === null || typeof a !== "object" || Array.isArray(a)) {
+        throw new TypeError(
+          where + " is { filename, content, contentType } or a file handle, as in fs(store).open(path)"
+        );
+      }
+      for (const key of Object.keys(a)) {
+        if (!["filename", "content", "contentType"].includes(key)) {
+          throw new TypeError(
+            "`" + key + "` is not part of an attachment; " + where + " is { filename, content, contentType }"
+          );
+        }
+      }
+      if (typeof a.filename !== "string" || a.filename === "") {
+        throw new TypeError(where + " needs a filename");
+      }
+      if (a.contentType !== undefined && typeof a.contentType !== "string") {
+        throw new TypeError(where + "'s contentType is a MIME type, as in \"application/pdf\"");
+      }
+      const fromFile = typeof globalThis.__scFileSource === "function"
+        ? globalThis.__scFileSource(a.content) : undefined;
+      if (fromFile !== undefined) {
+        return { file: fromFile, filename: a.filename, content_type: a.contentType };
+      }
+      const codec = globalThis.__scCodec;
+      const bytes = typeof a.content === "string"
+        ? new TextEncoder().encode(a.content)
+        : a.content !== null && typeof a.content === "object" ? codec.asBytes(a.content) : null;
+      if (bytes === null) {
+        throw new TypeError(
+          where + "'s content is a string, a Uint8Array, an ArrayBuffer or a file handle"
+        );
+      }
+      return { filename: a.filename, content_type: a.contentType, base64: codec.toBase64(bytes) };
+    };
+    const message = (what, m) => {
+      if (m === null || typeof m !== "object" || Array.isArray(m)) {
+        throw new TypeError("mail." + what + "() takes one message, as in mail." + what +
+          "({ to, subject, text, html })");
+      }
+      for (const key of Object.keys(m)) {
+        if (!keys.includes(key)) {
+          throw new TypeError(
+            "`" + key + "` is not part of a message; mail." + what + "() takes " + keys.join(", ")
+          );
+        }
+      }
+      if (typeof m.subject !== "string") {
+        throw new TypeError("mail." + what + "() needs a subject, as a string");
+      }
+      if (m.text !== undefined && m.text !== null && typeof m.text !== "string") {
+        throw new TypeError("mail." + what + "()'s text is a string");
+      }
+      if (m.from !== undefined && m.from !== null && typeof m.from !== "string") {
+        throw new TypeError("mail." + what + "()'s from is an address, as a string");
+      }
+      let html = null;
+      if (m.html !== undefined && m.html !== null) {
+        if (typeof m.html === "string") {
+          throw new TypeError(
+            "mail." + what + "()'s html is a plain string, which would be sent as markup with " +
+            "nothing in it escaped. Build it with html`<p>Dear ${name}</p>`, which escapes " +
+            "what it inserts, or say it is markup you trust with html.raw(string)"
+          );
+        }
+        if (!globalThis.__scHtml.isHtml(m.html)) {
+          throw new TypeError("mail." + what + "()'s html is built with html`…`");
+        }
+        html = m.html.markup;
+      }
+      const attachments = m.attachments === undefined || m.attachments === null ? [] : m.attachments;
+      if (!Array.isArray(attachments)) {
+        throw new TypeError("mail." + what + "()'s attachments are an array");
+      }
+      return {
+        op: "mail", what: what,
+        to: addresses("to", m.to), cc: addresses("cc", m.cc), bcc: addresses("bcc", m.bcc),
+        from: m.from ?? null, subject: m.subject, text: m.text ?? null, html: html,
+        attachments: attachments.map((a, i) => attachment(what, a, i)),
+      };
+    };
+    return Object.freeze({
+      send: async (m) => db.__scSend(message("send", m)),
+      preview: async (m) => db.__scSend(message("preview", m)),
+      html: globalThis.__scHtml,
     });
   },
 });
@@ -6995,6 +7225,12 @@ fn build_run_scripts(call: &CodeRun) -> Result<RunScripts> {
     }
     if wants_db && !call.bindings.contains_key(OAUTH) {
         consts.push_str(&format!("const {OAUTH} = __scMakeOauth({DB});\n"));
+    }
+    if wants_db && !call.bindings.contains_key(MAIL) {
+        consts.push_str(&format!("const {MAIL} = __scMakeMail({DB});\n"));
+    }
+    if !call.bindings.contains_key(HTML) {
+        consts.push_str(&format!("const {HTML} = __scHtml;\n"));
     }
     let args = serde_json::to_string(&Json::Object(bindings))
         .map_err(|e| Error::msg(format!("encode bindings: {e}")))?;

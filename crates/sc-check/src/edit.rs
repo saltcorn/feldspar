@@ -838,8 +838,8 @@ async fn check_run_as(catalog: &Catalog, editor: &Editor, run_as: Option<Uuid>) 
     if !editor.is_human() && !user.is_check_user() {
         return Err(Error::auth(
             "a checklist an agent writes may only run as a check user, and this one is not. \
-             Ask the admin to make a check user for the role (Users, \"Check user\"), or leave \
-             `run_as` empty to run as an anonymous visitor.",
+             Ask the admin to make it one (Users, the \"⋯\" menu on the user's row, \
+             \"Make check user\"), or leave `run_as` empty to run as an anonymous visitor.",
         ));
     }
     Ok(())

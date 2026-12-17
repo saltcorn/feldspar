@@ -125,8 +125,8 @@ pub(crate) fn library_params(mut handles: Vec<&'static str>) -> Vec<&'static str
 ///
 /// Everything before the code is on **one line**, so a line number the engine
 /// reports is the author's plus one ([`LIBRARY_LINE_OFFSET`]). `require` is the
-/// body's refusal, and `models`, `llm` and `oauth` ride on `db` exactly as in
-/// a body.
+/// body's refusal, `html` is the escaping tag, and `models`, `llm`, `oauth`
+/// and `mail` ride on `db` exactly as in a body.
 ///
 /// The code goes in a **block of its own**, so a top-level declaration in it
 /// shadows a handle rather than redeclaring it: `async function models()` or
@@ -143,12 +143,12 @@ pub(crate) fn library_definition(code: &str, handles: &[&str], wants_db: bool) -
         .join(", ");
     let models = if wants_db {
         "const models = __scMakeModels(db); const llm = __scMakeLlm(db); \
-         const oauth = __scMakeOauth(db); "
+         const oauth = __scMakeOauth(db); const mail = __scMakeMail(db); "
     } else {
         ""
     };
     format!(
-        "function ({params}) {{ \"use strict\"; const require = __scRequire(false); {models}{{\n\
+        "function ({params}) {{ \"use strict\"; const require = __scRequire(false); const html = __scHtml; {models}{{\n\
          {code}\n}}}}"
     )
 }

@@ -130,6 +130,7 @@ use sc_types::Role;
 mod files;
 mod history;
 mod llm;
+mod mail;
 mod models;
 mod oauth;
 mod plan;
@@ -249,6 +250,11 @@ pub struct TableHost<'a> {
     /// first one, so all of a run's imported writes are one import in row
     /// history, caused by the changeset the run itself is in.
     import_changeset: OnceLock<Arc<Changeset>>,
+    /// The transport `mail.send` sends through: the one a `send_email` action
+    /// in the same context would use, so a checklist run's outbox holds a
+    /// body's messages back as it holds the action's. `None` where the context
+    /// has none, and then `mail.send` says so.
+    mailer: Option<Arc<dyn sc_email::Mailer>>,
 }
 
 impl<'a> TableHost<'a> {
@@ -265,6 +271,7 @@ impl<'a> TableHost<'a> {
             default_authority: Authority::Admin,
             admin: None,
             import_changeset: OnceLock::new(),
+            mailer: None,
         }
     }
 
@@ -357,6 +364,14 @@ impl<'a> TableHost<'a> {
     #[must_use]
     pub fn with_evaluator(mut self, evaluator: Option<Arc<dyn JsEvaluator>>) -> TableHost<'a> {
         self.evaluator = evaluator;
+        self
+    }
+
+    /// Give `mail.send` a transport: the context's own, as a `send_email`
+    /// action there would get it.
+    #[must_use]
+    pub fn with_mailer(mut self, mailer: Option<Arc<dyn sc_email::Mailer>>) -> TableHost<'a> {
+        self.mailer = mailer;
         self
     }
 
@@ -1026,6 +1041,7 @@ impl<'a> TableHost<'a> {
                 .cloned()
                 .map(OnceLock::from)
                 .unwrap_or_default(),
+            mailer: self.mailer.clone(),
         }
     }
 
@@ -1228,6 +1244,11 @@ impl CodeHost for TableHost<'_> {
         // an access token handed out and renewed when it is due.
         if request.get("op").and_then(Json::as_str) == Some("oauth") {
             return oauth::answer(self, request).await;
+        }
+        // An email built in code (`mail.send`, `mail.preview`): through the
+        // context's transport, on the same budget.
+        if request.get("op").and_then(Json::as_str) == Some("mail") {
+            return mail::answer(self, request).await;
         }
         // Whoever is looking at the page this body renders (TODO-web-analytics
         // WA9): not a row, so no authority decides it.
