@@ -1,0 +1,318 @@
+//! `view_app` for the IDE terminal: Claude Code looking at the application it
+//! is working on (design §12.1, "Seeing the application").
+//!
+//! The built-in coding agent has had this since TODO §7b
+//! (`sc_agent_builtins`' `view_app`). This is the same tool over the same
+//! browser ([`BrowserDriver`]), offered over MCP to an open terminal. It is
+//! what lets Claude Code look at a page behind the sign-in: the terminal's
+//! environment has no database credentials, on purpose, so `feldspar auth
+//! token` cannot work there, and the project has no browser of its own.
+//!
+//! - **It shows the live mount**, signed in as the admin who opened the
+//!   terminal, or signed out when the call asks. `buildApplication` is what
+//!   puts a change there.
+//! - **Terminals only.** The administration MCP surface has deliberately no
+//!   tool that reads rows, and a page shows rows; a click can write them. A
+//!   terminal already runs commands as the server's own user, so this gives it
+//!   nothing it did not have. An API token would gain something, so it is not
+//!   offered the tool.
+//! - **One page per terminal**, in a browser context of its own. The context is
+//!   closed when the terminal ends, when the session turns to another
+//!   application, and after [`IDLE`] without a call: the server allows only a
+//!   few contexts at once (`--browser-contexts`), a terminal stays open for
+//!   hours, and agents and checklists need them too.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use sc_agent::{BrowserDriver, BrowserRequest, BrowserTarget};
+use sc_agent_builtins::{
+    view_app_action, view_app_parameters, view_app_report_text, view_app_title,
+};
+use sc_auth::ApiCaller;
+use sc_catalog::Catalog;
+use sc_error::{Error, ErrorKind, Result};
+use sc_llm::ToolSpec;
+use serde_json::{Value as Json, json};
+use uuid::Uuid;
+
+use crate::router::AppState;
+use crate::terminal::SessionGrant;
+
+/// The tool's name.
+pub(crate) const TOOL_VIEW_APP: &str = "view_app";
+
+/// How long one call may take.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a page is kept open without a call.
+const IDLE: Duration = Duration::from_secs(5 * 60);
+
+/// What a terminal's Claude Code is told about looking at an application, in
+/// its system prompt and at the MCP handshake.
+pub(crate) const SEEING_THE_APP: &str = "You are running in the terminal of this Feldspar \
+server's own IDE, connected to it by the `feldspar` MCP tools. To see and test an application \
+after changing its source: (1) `buildApplication` (its id is in `describe_applications`) builds \
+it and serves the result at once, or returns the compiler's diagnostics; (2) `view_app` opens it \
+in the server's headless browser, signed in as the admin you work for, and returns the page as \
+text, console errors, failed requests, and screenshots. Where a project's `AGENTS.md` or \
+`src/feldspar/README.md` says to use `pkill -HUP feldspar`, `feldspar auth token` or Playwright \
+for this, use these two tools instead. `feldspar` commands that open the database do not work \
+here: this session is deliberately given no database credentials, so do not look for them. \
+Instructions that mention a `check` tool mean `buildApplication`. The schema and the API are \
+yours to change with the MCP tools.";
+
+/// The page a terminal has open, if it has one.
+///
+/// Locked for the length of a call, so two calls sent at once take turns on the
+/// one page.
+#[derive(Default)]
+pub(crate) struct TerminalBrowser(tokio::sync::Mutex<Option<OpenPage>>);
+
+impl std::fmt::Debug for TerminalBrowser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TerminalBrowser")
+    }
+}
+
+/// One browser context, closed when this value goes.
+struct OpenPage {
+    driver: Arc<dyn BrowserDriver>,
+    context: Uuid,
+    /// The application it shows: a context shows only one.
+    subdomain: String,
+    last_used: Instant,
+}
+
+impl Drop for OpenPage {
+    fn drop(&mut self) {
+        self.driver.close(self.context);
+    }
+}
+
+impl TerminalBrowser {
+    /// Close the page with this `context` once it has gone unused for `idle`.
+    /// Started once, when the page is opened, so a call that fails or is
+    /// abandoned halfway cannot leave a page nothing will close.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "tokio::spawn: a timer that closes a browser context; it writes no rows for the caller, so there is no task scope to carry"
+    )]
+    fn close_when_idle(self: &Arc<Self>, context: Uuid, idle: Duration) {
+        // Weak: the timer must not keep the page of a closed terminal open.
+        let browser = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut wait = idle;
+            loop {
+                tokio::time::sleep(wait).await;
+                let Some(browser) = browser.upgrade() else {
+                    return;
+                };
+                let mut open = browser.0.lock().await;
+                let Some(page) = open.as_ref().filter(|page| page.context == context) else {
+                    return;
+                };
+                let unused = page.last_used.elapsed();
+                if unused >= idle {
+                    open.take();
+                    return;
+                }
+                wait = idle - unused;
+            }
+        });
+    }
+}
+
+/// The tool, as `tools/list` shows it.
+pub(crate) fn spec() -> ToolSpec {
+    let mut parameters = view_app_parameters(true, true);
+    parameters["properties"]["application"] = json!({
+        "type": "string",
+        "description": "The application's subdomain (describe_applications lists them)",
+    });
+    parameters["required"] = json!(["application", "action"]);
+    ToolSpec::new(
+        TOOL_VIEW_APP,
+        "Look at an application in the server's headless browser, one action per call, signed in \
+         as the admin you are working for. It shows what is being served now: run \
+         `buildApplication` first to see a change to the source. Start with `goto` and a path. \
+         Each result has the URL, the HTTP status, an accessibility snapshot of the page whose \
+         interactive elements carry refs (`@e12`) for the next action, and any console errors \
+         and failed requests since the last call; `screenshot` returns an image. Pass \
+         signed_out: true, on every call that needs it, to look as a visitor who is not signed \
+         in. The data is live: click and fill on a form write real rows. The page is closed \
+         after five minutes without a call, and the next call opens a new one.",
+        parameters,
+    )
+}
+
+/// The browser, or why there is none, for the person to act on.
+fn driver(state: &AppState) -> Result<Arc<dyn BrowserDriver>> {
+    let agents = state.apps.agents();
+    if let Some(driver) = agents.and_then(|a| a.view_services().browser()) {
+        return Ok(Arc::clone(driver));
+    }
+    let reason = agents
+        .and_then(|a| a.registry().host().browser.clone().err())
+        .unwrap_or_else(|| {
+            "this server has no base domain, or was started without its browser".to_owned()
+        });
+    Err(Error::config(format!(
+        "view_app needs a headless Chromium on the server, and there is none: {reason}. Tell the \
+         user: they can install Chromium on the server (or name one with `browser` in \
+         feldspar.toml) and restart it. Until then, `buildApplication` still says whether the \
+         application compiles."
+    )))
+}
+
+/// Perform one action and answer it as an MCP tool result: the report as text,
+/// and a screenshot as an image beside it.
+pub(crate) async fn call(
+    state: &AppState,
+    catalog: &Arc<Catalog>,
+    caller: &ApiCaller,
+    grant: &SessionGrant,
+    arguments: &Json,
+) -> Result<Json> {
+    let action = view_app_action(arguments, CALL_TIMEOUT)?;
+    let subdomain = arguments
+        .get("application")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            Error::invalid("`view_app` needs `application`, the application's subdomain")
+        })?;
+    if sc_app::load_application_by_subdomain(catalog, subdomain)
+        .await?
+        .is_none()
+    {
+        return Err(Error::not_found(format!(
+            "no application with subdomain `{subdomain}` (describe_applications lists them)"
+        )));
+    }
+    let driver = driver(state)?;
+    let signed_out = arguments
+        .get("signed_out")
+        .and_then(Json::as_bool)
+        .unwrap_or(false);
+    let title = view_app_title(&action, signed_out);
+    // The title and never the arguments: `fill`'s text may be a password.
+    sc_log::log_info!("MCP [{}] {title} on {subdomain}", caller.token.label);
+
+    let mut open = grant.browser.0.lock().await;
+    if open
+        .as_ref()
+        .is_some_and(|page| page.subdomain != subdomain)
+    {
+        open.take();
+    }
+    let page = open.get_or_insert_with(|| {
+        let context = Uuid::new_v4();
+        grant.browser.close_when_idle(context, IDLE);
+        OpenPage {
+            driver,
+            context,
+            subdomain: subdomain.to_owned(),
+            last_used: Instant::now(),
+        }
+    });
+    page.last_used = Instant::now();
+    let outcome = page
+        .driver
+        .act(BrowserRequest {
+            context: page.context,
+            target: &BrowserTarget::live(subdomain),
+            user: (!signed_out).then_some(&caller.user),
+            action,
+            timeout: CALL_TIMEOUT,
+        })
+        .await;
+    page.last_used = Instant::now();
+    let report = match outcome {
+        Ok(report) => report,
+        Err(e) => {
+            // The browser itself failed, rather than the action: a page of a
+            // browser that died would fail every later call too.
+            if e.kind() == ErrorKind::System {
+                open.take();
+            }
+            return Err(e);
+        }
+    };
+
+    let mut content = vec![json!({
+        "type": "text",
+        "text": view_app_report_text(&title, None, &report),
+    })];
+    if let Some(shot) = &report.screenshot {
+        content.push(json!({
+            "type": "image",
+            "data": base64::engine::general_purpose::STANDARD.encode(shot),
+            "mimeType": "image/jpeg",
+        }));
+    }
+    Ok(json!({ "content": content, "isError": false }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Mutex;
+
+    use sc_agent::BrowserReport;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Closed(Mutex<Vec<Uuid>>);
+
+    #[async_trait::async_trait]
+    impl BrowserDriver for Closed {
+        async fn act(&self, _: BrowserRequest<'_>) -> Result<BrowserReport> {
+            Ok(BrowserReport::default())
+        }
+
+        fn close(&self, context: Uuid) {
+            self.0.lock().unwrap().push(context);
+        }
+    }
+
+    /// An unused page gives its context back while the terminal stays open, and
+    /// one in use keeps it.
+    #[tokio::test]
+    async fn an_idle_page_is_closed_and_a_used_one_is_not() {
+        let idle = Duration::from_millis(400);
+        let driver = Arc::new(Closed::default());
+        let browser = Arc::new(TerminalBrowser::default());
+        let context = Uuid::new_v4();
+        *browser.0.lock().await = Some(OpenPage {
+            driver: driver.clone(),
+            context,
+            subdomain: "site".to_owned(),
+            last_used: Instant::now(),
+        });
+        browser.close_when_idle(context, idle);
+        tokio::time::sleep(idle / 2).await;
+        browser.0.lock().await.as_mut().unwrap().last_used = Instant::now();
+        tokio::time::sleep(idle * 3 / 4).await;
+        assert!(driver.0.lock().unwrap().is_empty(), "closed while in use");
+        tokio::time::sleep(idle * 2).await;
+        assert_eq!(*driver.0.lock().unwrap(), [context]);
+        assert!(browser.0.lock().await.is_none());
+    }
+
+    #[test]
+    fn the_tool_names_its_application_and_every_action() {
+        let spec = spec();
+        assert_eq!(
+            spec.parameters["required"],
+            json!(["application", "action"])
+        );
+        let actions = spec.parameters["properties"]["action"]["enum"].to_string();
+        for action in ["goto", "click", "fill", "screenshot"] {
+            assert!(actions.contains(action), "{actions}");
+        }
+    }
+}

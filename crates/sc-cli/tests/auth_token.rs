@@ -430,3 +430,111 @@ async fn admin_selection_skips_disabled_accounts() -> sc_error::Result<()> {
     assert!(err.contains(DORMANT) && err.contains(ADMIN), "{err}");
     Ok(())
 }
+
+/// Run the real binary with nothing from this machine's configuration.
+fn feldspar(args: &[&str]) -> (bool, String) {
+    let home = std::env::temp_dir().join(format!("sc-auth-token-home-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_feldspar"))
+        .args(args)
+        .current_dir(&home)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&home).ok();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), text)
+}
+
+#[test]
+fn help_is_help_and_not_an_unknown_argument() {
+    for args in [
+        &["--help"][..],
+        &["help", "auth"],
+        &["auth", "--help"],
+        &["auth", "token", "--help"],
+        &["auth", "token", "--app", "blog", "--help"],
+    ] {
+        let (ok, text) = feldspar(args);
+        assert!(ok, "{args:?}: {text}");
+        assert!(text.contains("feldspar auth token --app"), "{text}");
+        assert!(text.contains("DATABASE_URL"), "{text}");
+    }
+    let (ok, text) = feldspar(&["nonsense", "--help"]);
+    assert!(!ok && text.contains("unknown command `nonsense`"), "{text}");
+}
+
+/// `auth token` changes no schema: a database no server has started on is
+/// refused and left as it was, and so is one another release migrated.
+#[tokio::test]
+async fn the_command_never_migrates_the_database() -> sc_error::Result<()> {
+    let count = "SELECT count(*) FROM information_schema.tables \
+                 WHERE table_name LIKE '\\_fd\\_%'";
+    let db = TestDb::new().await?;
+    let client = db.client().await?;
+    let sql = |e: tokio_postgres::Error| sc_error::Error::database(e.to_string());
+    let before: i64 = client.query_one(count, &[]).await.map_err(sql)?.get(0);
+    let config = sc_cli::DbConfig::from_url(db.url());
+    let err = sc_cli::open_catalog(&config)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("not a Feldspar installation"), "{err}");
+    let after: i64 = client.query_one(count, &[]).await.map_err(sql)?.get(0);
+    assert_eq!(before, after, "it created tables");
+
+    // Once a server's own boot has run, it opens and a session can be started.
+    let served = sc_cli::connect_catalog(&config).await?;
+    db.on_teardown(served.teardown_hook());
+    sc_auth::create_user(&served, ADMIN, PASSWORD, Role::ADMIN).await?;
+    let opened = sc_cli::open_catalog(&config).await?;
+    db.on_teardown(opened.teardown_hook());
+    let user = auth::resolve_user(&opened, &UserSelector::Admin).await?;
+    let target = Target {
+        url: "http://127.0.0.1:1".to_owned(),
+        host: "blog.example.com".to_owned(),
+        secure: false,
+    };
+    auth::session_for(&opened, &target, &user).await?;
+
+    // A migration not recorded is one a newer binary would run: refused.
+    let removed = client
+        .execute(
+            "DELETE FROM _fd_migrations WHERE id = (SELECT max(id) FROM _fd_migrations)",
+            &[],
+        )
+        .await
+        .map_err(sql)?;
+    assert_eq!(removed, 1);
+    let err = sc_cli::open_catalog(&config)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("older release") && err.contains("1 pending"),
+        "{err}"
+    );
+    client
+        .execute(
+            "INSERT INTO _fd_migrations SELECT * FROM jsonb_populate_record(\
+               (SELECT m FROM _fd_migrations m LIMIT 1), '{\"id\": \"2999-01-01-from-the-future\"}')",
+            &[],
+        )
+        .await
+        .map_err(sql)?;
+    let err = sc_cli::open_catalog(&config)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("newer release"), "{err}");
+    Ok(())
+}

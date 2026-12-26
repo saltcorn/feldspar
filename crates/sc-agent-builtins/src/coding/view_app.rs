@@ -43,8 +43,8 @@
 use std::time::Duration;
 
 use sc_agent::{
-    BrowserAction, BrowserRequest, Element, Elidable, PreviewInfo, RunMode, TraitCheck,
-    TraitContext,
+    BrowserAction, BrowserReport, BrowserRequest, Element, Elidable, PreviewInfo, RunMode,
+    TraitCheck, TraitContext,
 };
 use sc_auth::User;
 use sc_error::{Error, Result};
@@ -130,13 +130,6 @@ const LOOKING: [&str; 3] = ["goto", "wait_for", "snapshot"];
 pub fn spec(scope: &FileScope, config: &Attrs, vision: bool, mode: RunMode) -> ToolSpec {
     let application = configured_application(config).unwrap_or_default();
     let acts = mode == RunMode::Act;
-    let mut actions = LOOKING.to_vec();
-    if acts {
-        actions.splice(1..1, ["click", "fill", "press"]);
-    }
-    if vision {
-        actions.push("screenshot");
-    }
     ToolSpec::new(
         tool_name(scope),
         format!(
@@ -159,13 +152,23 @@ pub fn spec(scope: &FileScope, config: &Attrs, vision: bool, mode: RunMode) -> T
                 ""
             }
         ),
-        parameters(actions, vision, acts),
+        parameters(vision, acts),
     )
 }
 
-/// The tool's arguments: `full_page` only beside `screenshot`, `key` only
-/// beside `press`.
-fn parameters(actions: Vec<&str>, vision: bool, acts: bool) -> Json {
+/// The tool's arguments, as a JSON schema: `screenshot` and `full_page` only
+/// with `vision`, and the actions that change a page only when it `acts`.
+///
+/// Public because the IDE terminal's MCP `view_app` (design §12.1) takes the
+/// same ones.
+pub fn parameters(vision: bool, acts: bool) -> Json {
+    let mut actions = LOOKING.to_vec();
+    if acts {
+        actions.splice(1..1, ["click", "fill", "press"]);
+    }
+    if vision {
+        actions.push("screenshot");
+    }
     let mut properties = json!({
         "action": {"type": "string", "enum": actions},
         "path": {"type": "string", "description": "For goto: the path to open, e.g. /tasks"},
@@ -196,8 +199,8 @@ fn parameters(actions: Vec<&str>, vision: bool, acts: bool) -> Json {
     })
 }
 
-/// The action the arguments ask for.
-fn action(args: &Json, limit: Duration) -> Result<BrowserAction> {
+/// The action the arguments ask for, a wait bounded by `limit`.
+pub fn action(args: &Json, limit: Duration) -> Result<BrowserAction> {
     let text = |key: &str| -> Result<String> {
         args.get(key)
             .and_then(Json::as_str)
@@ -382,15 +385,7 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
     } else {
         Some(viewer(config, ctx).await?)
     };
-    let name = action.name();
-    let target = match &action {
-        BrowserAction::Goto { path } => format!(" {path}"),
-        BrowserAction::Click { element } | BrowserAction::Fill { element, .. } => {
-            format!(" {element}")
-        }
-        BrowserAction::Press { key, .. } => format!(" {key}"),
-        _ => String::new(),
-    };
+    let title = title(&action, signed_out);
     let report = ctx
         .require_browser()?
         .act(BrowserRequest {
@@ -402,19 +397,45 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
         })
         .await?;
 
-    let mut out = format!(
-        "view_app {name}{target}{}\nurl: {}",
-        if signed_out { " (signed out)" } else { "" },
-        report.url
-    );
+    let live = live.then(|| {
+        format!(
+            "this run has no green check yet, so this is the live build of \
+             `{application}`; after one, it is the run's own build."
+        )
+    });
+    let out = report_text(&title, live.as_deref(), &report);
+    if let Some(shot) = report.screenshot {
+        ctx.attach_image(ImagePart::new("image/jpeg", shot));
+    }
+    Ok(Json::String(out))
+}
+
+/// The first line of a result: the action, and what it was done to.
+pub fn title(action: &BrowserAction, signed_out: bool) -> String {
+    let target = match action {
+        BrowserAction::Goto { path } => format!(" {path}"),
+        BrowserAction::Click { element } | BrowserAction::Fill { element, .. } => {
+            format!(" {element}")
+        }
+        BrowserAction::Press { key, .. } => format!(" {key}"),
+        _ => String::new(),
+    };
+    format!(
+        "view_app {}{target}{}",
+        action.name(),
+        if signed_out { " (signed out)" } else { "" }
+    )
+}
+
+/// A page's report as the model reads it. A screenshot is announced here and
+/// attached by the caller, whose results carry images in their own way.
+pub fn report_text(title: &str, note: Option<&str>, report: &BrowserReport) -> String {
+    let mut out = format!("{title}\nurl: {}", report.url);
     if let Some(status) = report.status {
         out.push_str(&format!(" (status {status})"));
     }
-    if live {
-        out.push_str(&format!(
-            "\nnote: this run has no green check yet, so this is the live build of \
-             `{application}`; after one, it is the run's own build."
-        ));
+    if let Some(note) = note {
+        out.push_str(&format!("\nnote: {note}"));
     }
     if let Some(note) = &report.note {
         out.push_str(&format!("\nnote: {note}"));
@@ -430,17 +451,16 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
             }
         }
     }
-    if let Some(shot) = report.screenshot {
+    if let Some(shot) = &report.screenshot {
         out.push_str(&format!(
             "\nscreenshot: attached ({} KB JPEG)",
             shot.len().div_ceil(1024)
         ));
-        ctx.attach_image(ImagePart::new("image/jpeg", shot));
     }
     if let Some(snapshot) = &report.snapshot {
         out.push_str(&format!("\nsnapshot:\n{snapshot}"));
     }
-    Ok(Json::String(out))
+    out
 }
 
 /// The action and its target: a repeated look at the same thing is a repeat.

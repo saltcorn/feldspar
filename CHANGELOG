@@ -2,6 +2,29 @@
 
 Changes in reverse chronological order.
 
+## Claude Code in the IDE can look at the application it is building
+
+- Claude Code in the IDE's terminal has a new MCP tool, `view_app`: it opens an application in the
+  server's headless browser, signed in as the admin who opened the terminal, and returns the page
+  as text, console errors, failed requests and screenshots. Before, the generated `AGENTS.md` sent
+  it to `feldspar auth token` and Playwright, and neither could work: the terminal is deliberately
+  given no database credentials. It needs Chromium on the server and says so when there is none.
+- The tool shows live rows and can write them, so only an open terminal has it. API tokens for
+  `/mcp` are not offered it.
+- The terminal's prompt says to build with `buildApplication` and look with `view_app`, so
+  applications created before this need no change. New projects' `AGENTS.md` says the same, and
+  every project's `src/feldspar/README.md` does after its next build.
+- `feldspar --help`, `feldspar help COMMAND` and `feldspar COMMAND --help` work.
+- A command run with no database configured says so and names the ways to configure one, instead
+  of failing at "migrating database localhost:5432/<default>".
+- `feldspar auth token` no longer migrates the database or creates tables in it. If the database
+  is not at the command's own release, it is refused with what to do.
+- The documentation no longer says that a restart ends an `auth token` session.
+- Code: `crates/sc-server/src/terminal_view.rs`, `mcp.rs`, `terminal.rs`;
+  `crates/sc-cli/src/help.rs`, `open_catalog` in `crates/sc-cli/src/lib.rs`,
+  `DbConfig::open_failure`; `scaffold/files.rs`. Design §12.1 and §13.3. Tests in
+  `ide_terminal.rs`, `terminal_view.rs`, `auth_token.rs` and `help.rs`.
+
 ## React Native apps reach a local server from the Android emulator or a phone
 
 - A React Native application's Mobile settings have a "Mobile URL" choice of the server the native apps

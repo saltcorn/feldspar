@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -29,6 +29,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use futures::{SinkExt, StreamExt};
+use sc_agent::{BrowserAction, BrowserDriver, BrowserReport, BrowserRequest};
 use sc_app::{Application, FrameworkRef};
 use sc_auth::{NewApiToken, SessionStore, User};
 use sc_catalog::Catalog;
@@ -78,7 +79,43 @@ struct Server {
     sessions: Arc<SessionStore>,
     catalog: Arc<Catalog>,
     root: PathBuf,
+    browser: Arc<FakeBrowser>,
     _db: TestDb,
+}
+
+/// One call to [`FakeBrowser`]: its context, the application, who was signed
+/// in, and the action.
+type BrowserCall = (Uuid, String, Option<Uuid>, String);
+
+/// A browser that writes down what it was asked, for `view_app`.
+#[derive(Default)]
+struct FakeBrowser {
+    calls: Mutex<Vec<BrowserCall>>,
+    closed: Mutex<Vec<Uuid>>,
+}
+
+#[async_trait::async_trait]
+impl BrowserDriver for FakeBrowser {
+    async fn act(&self, request: BrowserRequest<'_>) -> Result<BrowserReport> {
+        self.calls.lock().unwrap().push((
+            request.context,
+            request.target.subdomain.clone(),
+            request.user.map(User::id),
+            request.action.name().to_owned(),
+        ));
+        let shot = matches!(request.action, BrowserAction::Screenshot { .. });
+        Ok(BrowserReport {
+            url: "http://site.example.com/prototype".to_owned(),
+            status: Some(200),
+            snapshot: (!shot).then(|| "heading \"Prototype\"".to_owned()),
+            screenshot: shot.then(|| vec![0xff, 0xd8, 0xff]),
+            ..BrowserReport::default()
+        })
+    }
+
+    fn close(&self, context: Uuid) {
+        self.closed.lock().unwrap().push(context);
+    }
 }
 
 impl Server {
@@ -156,7 +193,10 @@ async fn serve_with(program: Option<&Path>, enabled: bool) -> Result<Server> {
     // Bound first, so the router knows the address its terminals reach MCP on.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let apps = Arc::new(AppMounts::new(Arc::clone(&catalog)));
+    let agents = sc_server::install_agents_on(&catalog, Default::default()).await?;
+    let browser = Arc::new(FakeBrowser::default());
+    agents.view_services().set_browser(browser.clone());
+    let apps = Arc::new(AppMounts::new(Arc::clone(&catalog)).with_agents(agents));
     let router = build_router_with_apps(
         &sc_api::admin_endpoints(),
         // The real ones, for the applications list's "Build with Claude".
@@ -189,6 +229,7 @@ async fn serve_with(program: Option<&Path>, enabled: bool) -> Result<Server> {
         sessions,
         catalog,
         root,
+        browser,
         _db: db,
     })
 }
@@ -546,6 +587,139 @@ async fn a_session_token_opens_mcp_while_its_terminal_is_open() -> Result<()> {
     Ok(())
 }
 
+/// One MCP request as `token`, answered with its `result` or its `error`.
+async fn rpc(url: &str, token: &str, method: &str, params: Value) -> Value {
+    let body: Value = reqwest::Client::new()
+        .post(url)
+        .bearer_auth(token)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    body.get("result").unwrap_or(&body["error"]).clone()
+}
+
+/// A terminal is offered `view_app`: the application as the server serves it,
+/// signed in as the admin who opened the terminal, on one page that goes with
+/// the terminal. A token is not offered it, whatever it was granted.
+#[tokio::test]
+async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()> {
+    let claude = StandIn::new();
+    let server = serve(&claude.program, true).await?;
+    save_app(&server, "site", "code", "web").await?;
+    save_app(&server, "other", "code", "other").await?;
+    let mut socket = server.open("").await;
+    let (_, url, token) = claude.mcp().await;
+    let offers = |listed: &Value| {
+        listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "view_app")
+    };
+    let look = async |arguments: Value| {
+        let params = json!({ "name": "view_app", "arguments": arguments });
+        rpc(&url, &token, "tools/call", params).await
+    };
+
+    assert!(offers(&rpc(&url, &token, "tools/list", json!({})).await));
+    let hello = rpc(&url, &token, "initialize", json!({})).await;
+    assert!(
+        hello["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("`view_app`"),
+        "{hello}"
+    );
+
+    let page = look(json!({ "application": "site", "action": "goto", "path": "/prototype" })).await;
+    assert_eq!(page["isError"], false, "{page}");
+    let text = page["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("status 200") && text.contains("Prototype"),
+        "{text}"
+    );
+    let shot = look(json!({ "application": "site", "action": "screenshot" })).await;
+    assert_eq!(shot["content"][1]["type"], "image", "{shot}");
+    assert_eq!(shot["content"][1]["mimeType"], "image/jpeg");
+    assert_eq!(shot["content"][1]["data"], "/9j/");
+    look(json!({ "application": "site", "action": "snapshot", "signed_out": true })).await;
+    // Refused before the browser is asked.
+    for bad in [
+        json!({ "application": "nowhere", "action": "snapshot" }),
+        json!({ "action": "snapshot" }),
+        json!({ "application": "site", "action": "goto" }),
+    ] {
+        assert_eq!(look(bad).await["isError"], true);
+    }
+
+    let calls = server.browser.calls.lock().unwrap().clone();
+    let first = calls[0].0;
+    let admin = Some(server.admin_id);
+    assert_eq!(
+        calls,
+        [
+            (first, "site".to_owned(), admin, "goto".to_owned()),
+            (first, "site".to_owned(), admin, "screenshot".to_owned()),
+            (first, "site".to_owned(), None, "snapshot".to_owned()),
+        ]
+    );
+    assert!(server.browser.closed.lock().unwrap().is_empty());
+
+    // Another application is another page, and the first one is closed.
+    look(json!({ "application": "other", "action": "snapshot" })).await;
+    let second = server.browser.calls.lock().unwrap()[3].0;
+    assert_ne!(first, second);
+    assert_eq!(*server.browser.closed.lock().unwrap(), [first]);
+
+    // A token with every grant is neither offered it nor allowed to call it.
+    set_config(&server.catalog, sc_config::MCP_ENABLED, json!(true)).await?;
+    let mut grants = sc_types::Attrs::new();
+    grants.insert(sc_api::mcp::ALLOW_ALL.to_owned(), json!(true));
+    let table = sc_auth::mint_api_token(
+        &server.catalog,
+        NewApiToken {
+            user_id: server.admin_id,
+            label: "laptop".to_owned(),
+            grants,
+            expires_at: None,
+        },
+    )
+    .await?;
+    assert!(!offers(
+        &rpc(&url, &table.secret, "tools/list", json!({})).await
+    ));
+    let refused = rpc(
+        &url,
+        &table.secret,
+        "tools/call",
+        json!({ "name": "view_app", "arguments": { "application": "site", "action": "snapshot" } }),
+    )
+    .await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("no tool called"),
+        "{refused}"
+    );
+
+    // The page goes with the terminal.
+    socket.close(None).await.unwrap();
+    drop(socket);
+    for _ in 0..50 {
+        if server.browser.closed.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(*server.browser.closed.lock().unwrap(), [first, second]);
+    Ok(())
+}
+
 /// A terminal lives as long as the admin session it was opened from: signing
 /// out closes it with the reason, ends the program, and its token stops
 /// opening MCP.
@@ -639,6 +813,8 @@ async fn an_application_session_gets_its_prompt_login_and_key() -> Result<()> {
         .expect("a prompt")
         + 1;
     assert!(args[at].contains("site"), "{}", args[at]);
+    // And how to see it, which an older project's `AGENTS.md` gets wrong.
+    assert!(args[at].contains("`view_app`"), "{}", args[at]);
     let env = claude.env();
     assert!(
         env["CLAUDE_CONFIG_DIR"].ends_with(&format!("/claude/{}", server.admin_id)),

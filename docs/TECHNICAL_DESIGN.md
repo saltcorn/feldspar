@@ -7440,6 +7440,25 @@ token table. A session token:
 - needs no expiry or revocation story: a server restart forgets it, and a crash cannot leave it
   valid in a table.
 
+**Seeing the application: `view_app`, for a terminal only.** A coding agent has to look at what
+it built, and most screens are behind a sign-in. The generated `AGENTS.md` used to send it to
+`feldspar auth token` and Playwright, which cannot work here: the environment above withholds
+the database credentials on purpose, and handing them over would give an agent the authority to
+rewrite every account for the sake of one session. The server already has a browser that signs
+itself in, the built-in coding agent's `view_app` (§11), so a terminal is offered the same tool
+over MCP (`crates/sc-server/src/terminal_view.rs`). No credential leaves the server.
+
+- **It shows the live mount**, as the admin who opened the terminal, or signed out on request.
+  `buildApplication` builds and serves a change first; there is no preview and no signal to send.
+- **A token is not offered it.** This surface has deliberately no tool that reads rows (§13.6),
+  and a page shows them. A terminal already runs commands as the server's user, so it gains
+  nothing; a token would, and would need a grant of its own, off by default.
+- **One browser context per terminal**, closed when the terminal ends, when the session turns to
+  another application, and after five minutes without a call: contexts are few
+  (`--browser-contexts`), and a terminal stays open for hours.
+- **The prompt says so**, in `--append-system-prompt` and at the MCP handshake, because
+  `AGENTS.md` is written once and existing projects still carry the old advice.
+
 **The installation's other MCP servers, through a proxy.** The remote MCP servers configured
 for agents (`_fd_mcp_servers`, `sc-mcp`) can be offered to the session too, so the CLI can use
 the same CRM or ticket system as the installation's agents. They are **not** written into the
@@ -9380,6 +9399,12 @@ gap, because the store it had to reach lived in the server's own memory; with th
 database there is nothing left to ask for, and the grant, the `POST /auth/token` route that
 redeemed it and the CSRF priming request it needed are all gone. `auth token` now works
 against a stopped server.
+
+**It changes nothing but that row.** It opens the database with `sc_cli::open_catalog`, which
+runs no migration and creates no table: a command that asks for a session is not where a schema
+should change under a running server. A database that is not at this binary's release is refused,
+saying whether it is older or newer. The IDE's terminal has no database credentials and uses
+`view_app` instead (§12.1).
 
 Out come the cookies: Playwright's `storageState` by default, a Netscape `cookies.txt` for
 `curl` on request, `0600` either way, and both default names in the scaffold's `.gitignore`

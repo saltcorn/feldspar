@@ -115,8 +115,8 @@ async fn report_extensions(catalog: &Catalog) -> Result<()> {
 ///
 /// This is the whole "bring the data layer up" step of `feldspar serve`. The
 /// first real connection happens in [`migrate_database`], so a database that is
-/// unreachable or misconfigured fails here — with the redacted
-/// [`DbConfig::target`] in the message rather than a silent, half-booted server.
+/// unreachable or misconfigured fails here — with
+/// [`DbConfig::open_failure`] as the message rather than a silent, half-booted server.
 ///
 /// **Migrations run first** (technical design §5.3), before the catalog reads
 /// the schema: each sees the schema of the release before it, and the catalog
@@ -138,7 +138,7 @@ pub async fn connect_catalog(db: &DbConfig) -> Result<Arc<Catalog>> {
         .with_context(|| format!("connecting to database {}", db.target()))?;
     migrate_database(driver.as_ref())
         .await
-        .with_context(|| format!("migrating database {}", db.target()))?;
+        .with_context(|| db.open_failure())?;
     let catalog = Catalog::init(driver)
         .await
         .with_context(|| format!("reading the schema of database {}", db.target()))?;
@@ -296,6 +296,49 @@ pub async fn connect_catalog(db: &DbConfig) -> Result<Arc<Catalog>> {
         );
     }
     Ok(catalog)
+}
+
+/// Connect to a database a server already keeps, **changing nothing about it**:
+/// no migration, no table created, no setting applied to this process.
+///
+/// For a command that only uses what is there, such as `feldspar auth token`.
+/// A command that asks for a session is not where anybody expects a schema to
+/// change, least of all under a running server of another release. So a
+/// database this binary's release would have to change first is refused, saying
+/// which way they differ.
+pub async fn open_catalog(db: &DbConfig) -> Result<Arc<Catalog>> {
+    let driver = db
+        .connect()
+        .await
+        .with_context(|| format!("connecting to database {}", db.target()))?;
+    let status = sc_migrate::status(driver.as_ref())
+        .await
+        .with_context(|| db.open_failure())?;
+    let target = db.target();
+    if status.new_database {
+        return Err(sc_error::Error::config(format!(
+            "database {target} is not a Feldspar installation: no server has been started on it"
+        )));
+    }
+    if !status.unknown.is_empty() {
+        return Err(sc_error::Error::config(format!(
+            "database {target} was migrated by a newer release than this one ({}): use the \
+             `feldspar` the server runs",
+            status.unknown.join(", ")
+        )));
+    }
+    if !status.pending.is_empty() {
+        return Err(sc_error::Error::config(format!(
+            "database {target} is from an older release than this one, and this command does not \
+             migrate it ({} pending): use the `feldspar` the server runs, or start the new \
+             server, or run `feldspar migrate`",
+            status.pending.len()
+        )));
+    }
+    let catalog = Catalog::init(driver)
+        .await
+        .with_context(|| format!("reading the schema of database {target}"))?;
+    Ok(Arc::new(catalog))
 }
 
 /// Connect every **stored** file store, logging the outcome, and return the

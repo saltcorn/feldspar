@@ -83,6 +83,17 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 - [x] CT5.3 Tests: a file written in the directory produces one debounced frame naming it;
       ignored directories produce none; an open editor shows the new contents.
 
+## CT6 — Seeing the application
+
+- [x] CT6.1 `view_app` over MCP for an open terminal and for no token
+      (`crates/sc-server/src/terminal_view.rs`): the coding agent's browser on the live mount,
+      signed in as the terminal's admin, with screenshots as MCP images. The browser context
+      closes with the terminal, on another application, and after five idle minutes.
+- [x] CT6.2 The session's prompt, the MCP handshake and the generated `AGENTS.md` and `README.md`
+      say to use `buildApplication` and `view_app` rather than `feldspar auth token`.
+- [x] CT6.3 The CLI: `--help` for every command, an error that says how to configure a database,
+      and an `auth token` that never migrates one.
+
 ### Try it
 
 Turn on `ide_terminal_enabled`. On a React application in a local store, click **Build with

@@ -2,7 +2,7 @@
 
 use sc_app::load_application_by_subdomain;
 use sc_cli::DbConfig;
-use sc_cli::connect_catalog;
+use sc_cli::open_catalog;
 use sc_error::Result;
 
 /// `feldspar auth SUBCOMMAND …` — sessions for driving an application without a
@@ -22,15 +22,13 @@ pub(crate) async fn auth_command(args: &[String]) -> Result<()> {
 /// `feldspar auth token --app SUBDOMAIN (--email EMAIL | --admin | --role NAME)
 /// [--url …] [--out PATH] [--format playwright|netscape]`.
 ///
-/// Mints a session for a user of the **running server** and writes the cookies a
-/// browser would have got, so a script can screenshot the screens behind the
-/// sign-in page (§13.3).
+/// Starts a session for a user and writes the cookies a browser would have got,
+/// so a script can screenshot the screens behind the sign-in page (§13.3).
 ///
 /// No password, because the caller already holds something stronger: the primary
-/// database's credentials. What it does with them is write a one-time grant
-/// (§7.2) that the server exchanges for an ordinary session — it still creates
-/// no user, resets no password and forges no cookie, because the only session
-/// the server accepts is one the server itself made.
+/// database's credentials. What it does with them is write a session row (§7.2),
+/// the one a sign-in would have made. It creates no user, resets no password and,
+/// opened with [`open_catalog`], leaves the schema alone.
 pub(crate) async fn auth_token_command(args: &[String]) -> Result<()> {
     let (db, rest) = DbConfig::extract(args)?;
     let parsed = sc_cli::auth::parse_token_args(&rest)?;
@@ -38,7 +36,7 @@ pub(crate) async fn auth_token_command(args: &[String]) -> Result<()> {
     if let Some(source) = db.source() {
         eprintln!("feldspar: database configured from {source}");
     }
-    let catalog = connect_catalog(&db).await?;
+    let catalog = open_catalog(&db).await?;
     let app = load_application_by_subdomain(&catalog, &parsed.app)
         .await?
         .ok_or_else(|| {

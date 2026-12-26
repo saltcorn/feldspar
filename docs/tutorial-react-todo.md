@@ -131,10 +131,10 @@ It asks for no password. You are at a shell that already holds the database this
 on, which can read every password hash and change any of them, so what the command needs from
 you is not a secret but a *user*: `--admin` takes the first admin, `--role NAME` the first user
 holding a role (the error lists the roles when the name is not one), and `--email
-you@example.com` that person exactly. The session itself is minted by the running server, from
-a single-use grant good for two minutes, so what comes back is exactly the session a browser
-would have got — the same user, the same role, the same limits. It writes
-`.feldspar-session.json`, which is Playwright's `storageState`:
+you@example.com` that person exactly. The session is a row in the database, the one a sign-in
+would have made, so what comes back is exactly the session a browser would have got — the same
+user, the same role, the same limits. It writes `.feldspar-session.json`, which is Playwright's
+`storageState`:
 
 ```js
 const context = await browser.newContext({ storageState: '.feldspar-session.json' });
@@ -145,9 +145,12 @@ await (await context.newPage()).goto('http://todo.localhost:3032/');
 `0600` and both names are in the project's `.gitignore`, because a session file is a password:
 give the script **its own account** at the lowest role that can see what it is looking at,
 rather than yours. The session lasts until the server's session lifetime runs out (24 hours by
-default) or the server restarts — sessions live in the server's memory. The generated
+default); a restart does not end it. The generated
 `todo/src/feldspar/README.md` says all of this again, in the project, where the script's author
 will be.
+
+Claude Code in the IDE's terminal needs none of this: it has the `buildApplication` and
+`view_app` MCP tools, which build the application and open it in the server's own browser.
 
 ## Step 6 — What was generated
 

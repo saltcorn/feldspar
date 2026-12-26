@@ -31,9 +31,14 @@ pub(crate) async fn migrate_command(args: &[String]) -> Result<()> {
         .with_context(|| format!("connecting to database {}", db.target()))?;
     sc_log::set_log_sql(false);
     if status {
-        return print_migration_status(&sc_migrate::status(driver.as_ref()).await?);
+        let status = sc_migrate::status(driver.as_ref())
+            .await
+            .with_context(|| db.open_failure())?;
+        return print_migration_status(&status);
     }
-    let report = sc_cli::migrate_database(driver.as_ref()).await?;
+    let report = sc_cli::migrate_database(driver.as_ref())
+        .await
+        .with_context(|| db.open_failure())?;
     match (report.stamped, report.applied.len()) {
         (0, 0) => println!("The database is up to date; there was nothing to migrate."),
         (0, n) => println!("Applied {n} migration{}.", if n == 1 { "" } else { "s" }),

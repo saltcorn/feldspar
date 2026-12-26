@@ -42,8 +42,9 @@
 //! each MCP server offered to the terminal ([`crate::mcp_proxy`]), with a
 //! **session token** ([`SessionTokens`]), in a file outside the store that goes
 //! with the session; `--strict-mcp-config`, so the session sees those and
-//! nothing an operator configured elsewhere; and, in an application's directory, its
-//! framework's builder-agent prompt. Its login and conversations live in a
+//! nothing an operator configured elsewhere; and a prompt saying how to see an
+//! application ([`crate::terminal_view`]), after its framework's builder-agent
+//! prompt when it starts in one's directory. Its login and conversations live in a
 //! directory of the admin's own under the installation's data directory
 //! (`CLAUDE_CONFIG_DIR`, [`claude_config_dir`]), and an Anthropic provider's
 //! key, when there is one, is passed so nothing is asked.
@@ -78,6 +79,7 @@ use uuid::Uuid;
 
 use crate::admin_session::{AdminSession, AdminWatch};
 use crate::lsp::{fit_close_reason, refuse};
+use crate::terminal_view::{SEEING_THE_APP, TerminalBrowser};
 
 /// The route the IDE opens a terminal on. `{store}` is the store the workbench
 /// has open; `?app=<name>` starts it in that application's source directory
@@ -153,6 +155,9 @@ pub(crate) struct SessionGrant {
     pub(crate) session: Uuid,
     /// When the terminal opened.
     pub(crate) opened: DateTime<Utc>,
+    /// The page its `view_app` has open ([`crate::terminal_view`]), closed when
+    /// the last copy of this grant goes.
+    pub(crate) browser: Arc<TerminalBrowser>,
 }
 
 impl SessionTokens {
@@ -168,6 +173,7 @@ impl SessionTokens {
             admin,
             session: Uuid::new_v4(),
             opened: Utc::now(),
+            browser: Arc::default(),
         };
         self.lock().insert(secret.clone(), grant);
         SessionToken {
@@ -750,7 +756,7 @@ pub(crate) async fn terminal_upgrade(
                             Some(catalog) => offered_servers(catalog).await,
                             None => Vec::new(),
                         },
-                        prompt: place.app.as_ref().and_then(builder_prompt),
+                        prompt: session_prompt(place.app.as_ref(), origin.is_ok()),
                         api_key: match catalog {
                             Some(catalog) => anthropic_provider(catalog).await,
                             None => None,
@@ -797,6 +803,23 @@ fn program_env() -> Vec<(String, String)> {
 /// the CLI would otherwise get wrong, such as which directory is generated.
 fn builder_prompt(app: &Application) -> Option<String> {
     sc_app::framework_builder_agent(&app.framework, app).map(|agent| agent.system_prompt)
+}
+
+/// What the session is told on top of Claude Code's own prompt: the builder
+/// prompt of the application it is in, and, when it has this server's MCP
+/// tools, how to see an application with them.
+///
+/// The second part is here as well as in the MCP handshake because a project's
+/// `AGENTS.md` is written once: the ones scaffolded before `view_app` existed
+/// send the reader to `feldspar auth token`, which needs database credentials
+/// this session is deliberately not given ([`INHERITED_ENV`]).
+fn session_prompt(app: Option<&Application>, has_mcp: bool) -> Option<String> {
+    let parts: Vec<String> = app
+        .and_then(builder_prompt)
+        .into_iter()
+        .chain(has_mcp.then(|| SEEING_THE_APP.to_owned()))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// The first Anthropic provider with a key: `(key, base URL if not the default)`.

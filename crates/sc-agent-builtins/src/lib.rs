@@ -173,6 +173,12 @@ pub use coding::{
     SHELL_ENV, ScopeDiff, agent_run_diff, diff_ledger, edit_format, kill_all_processes, matching,
     run_diff, run_tree, running_count,
 };
+/// The halves of `view_app` the IDE terminal's MCP tool shares: its arguments,
+/// the action they ask for, and how a page's report reads.
+pub use coding::view_app::{
+    action as view_app_action, parameters as view_app_parameters,
+    report_text as view_app_report_text, title as view_app_title,
+};
 pub use coding::{
     CFG_COMMIT, CFG_MAX_SESSIONS, CFG_WORKFLOW, DEFAULT_MAX_SESSIONS, FAILURES_TO_FAIL, Feature,
     FeatureKind, FeatureStatus, Plan, Progress, WORKFLOW_DIRECT, WORKFLOW_PLANNED, checklist,

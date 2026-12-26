@@ -101,7 +101,7 @@ mod search;
 mod shell;
 mod snapshot;
 mod state;
-mod view_app;
+pub mod view_app;
 mod view_image;
 mod write;
 

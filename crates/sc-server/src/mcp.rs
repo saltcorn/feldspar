@@ -41,6 +41,9 @@
 //! reason. A token that is not one leaves the four gates exactly as they were:
 //! with the switch off, the token table is still never read.
 //!
+//! A terminal is also offered one tool no token is: `view_app`
+//! ([`crate::terminal_view`]), which shows live rows.
+//!
 //! ## Bearer only, and that is the CSRF answer
 //!
 //! **A session cookie on this route is ignored, not accepted**, and that is the
@@ -106,6 +109,7 @@ use crate::handler::{Admin, Caller, HandlerCtx, HandlerRegistry};
 use crate::handlers::{self, HandlerState};
 use crate::router::AppState;
 use crate::terminal::SessionGrant;
+use crate::terminal_view;
 
 /// The route the server listens for MCP on.
 pub const MCP_ROUTE: &str = "/mcp";
@@ -205,7 +209,7 @@ pub(crate) async fn mcp(State(state): State<AppState>, request: Request) -> Resp
             );
         }
         return match terminal_caller(&state.sessions, &grant).await {
-            Ok(caller) => dispatch_rpc(&state, &catalog, &caller, &body).await,
+            Ok(caller) => dispatch_rpc(&state, &catalog, &caller, Some(&grant), &body).await,
             Err(e) => json_rpc_error(
                 StatusCode::UNAUTHORIZED,
                 Json::Null,
@@ -278,7 +282,7 @@ pub(crate) async fn mcp(State(state): State<AppState>, request: Request) -> Resp
         }
     };
 
-    dispatch_rpc(&state, &catalog, &caller, &body).await
+    dispatch_rpc(&state, &catalog, &caller, None, &body).await
 }
 
 /// The caller an open terminal's session token stands for: the admin who opened
@@ -322,11 +326,13 @@ pub(crate) async fn terminal_caller(
     })
 }
 
-/// Parse one JSON-RPC message and answer it.
+/// Parse one JSON-RPC message and answer it. `terminal` is the IDE terminal it
+/// came from, if it came from one, which is offered `view_app` besides.
 async fn dispatch_rpc(
     state: &AppState,
     catalog: &Arc<Catalog>,
     caller: &ApiCaller,
+    terminal: Option<&SessionGrant>,
     body: &Bytes,
 ) -> Response {
     let Ok(message) = serde_json::from_slice::<Json>(body) else {
@@ -372,7 +378,7 @@ async fn dispatch_rpc(
     }
 
     match method {
-        "initialize" => initialize(&id, &params),
+        "initialize" => initialize(&id, &params, terminal.is_some()),
         "tools/list" => {
             let tools = tool_set(state, caller);
             let listed: Vec<Json> = tools
@@ -381,6 +387,7 @@ async fn dispatch_rpc(
                 // The checklist tools (TODO-checklists C1.15): `sc-check`'s,
                 // the same six the copilot offers.
                 .chain(sc_check::tools::tool_specs())
+                .chain(terminal.map(|_| terminal_view::spec()))
                 .map(|spec| {
                     json!({
                         "name": spec.name,
@@ -397,7 +404,7 @@ async fn dispatch_rpc(
                 .session(Some(sc_auth::changeset_token_key(caller.token.id)));
             sc_catalog::changeset::scope(
                 Arc::new(changeset),
-                call_tool(state, catalog, caller, &id, &params),
+                call_tool(state, catalog, caller, terminal, &id, &params),
             )
             .await
         }
@@ -417,7 +424,7 @@ async fn dispatch_rpc(
 }
 
 /// The handshake, and the revision check that is the whole of it.
-fn initialize(id: &Json, params: &Json) -> Response {
+fn initialize(id: &Json, params: &Json, terminal: bool) -> Response {
     // What the client asked for is logged and **not** answered with: the reply
     // is always this server's own revision, which is what tells a client that
     // asked for a later one what it is actually talking to. A client that cannot
@@ -430,6 +437,13 @@ fn initialize(id: &Json, params: &Json) -> Response {
             "MCP: client asked for protocol {asked}; answering with {MCP_PROTOCOL_VERSION}"
         );
     }
+    // First rather than last for a terminal: a client may cut long
+    // instructions short.
+    let instructions = if terminal {
+        format!("{}\n\n{INSTRUCTIONS}", terminal_view::SEEING_THE_APP)
+    } else {
+        INSTRUCTIONS.to_owned()
+    };
     json_rpc_result(
         id,
         json!({
@@ -442,7 +456,7 @@ fn initialize(id: &Json, params: &Json) -> Response {
                 "name": MCP_SERVER_NAME,
                 "version": env!("CARGO_PKG_VERSION"),
             },
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions,
         }),
     )
 }
@@ -527,6 +541,7 @@ async fn call_tool(
     state: &AppState,
     catalog: &Arc<Catalog>,
     caller: &ApiCaller,
+    terminal: Option<&SessionGrant>,
     id: &Json,
     params: &Json,
 ) -> Response {
@@ -545,6 +560,13 @@ async fn call_tool(
             id,
             tool_result(checklist_tool(state, catalog, caller, name, &arguments).await),
         );
+    }
+
+    if let Some(grant) = terminal
+        && name == terminal_view::TOOL_VIEW_APP
+    {
+        let result = terminal_view::call(state, catalog, caller, grant, &arguments).await;
+        return json_rpc_result(id, result.unwrap_or_else(|e| tool_result(Err(e))));
     }
 
     let tools = tool_set(state, caller);
@@ -1191,7 +1213,11 @@ mod tests {
 
     #[test]
     fn a_client_asking_for_another_revision_is_answered_with_this_ones() {
-        let response = initialize(&json!(1), &json!({ "protocolVersion": "2999-01-01" }));
+        let response = initialize(
+            &json!(1),
+            &json!({ "protocolVersion": "2999-01-01" }),
+            false,
+        );
         assert_eq!(response.status(), StatusCode::OK);
         // The body is checked in the integration suite, which can read it; what
         // is asserted here is that the constant is the only revision named.

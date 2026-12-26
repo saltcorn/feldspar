@@ -536,8 +536,12 @@ fn add_query_command(ctx: &ProjectContext<'_>) -> String {
     )
 }
 
-/// The whole loop for looking at what you just changed: build, make the server
-/// serve it, sign in without a browser to sign in with, screenshot.
+/// The whole loop for looking at what you just changed: the two MCP tools that
+/// do it from the server's own IDE, and for everybody else build, make the
+/// server serve it, sign in without a browser to sign in with, screenshot.
+///
+/// The IDE's terminal comes first because the rest cannot work there: it is
+/// given no database credentials (§12.1), which `auth token` needs.
 ///
 /// This is the README's version — the full procedure. [`testing_summary`] is
 /// `AGENTS.md`'s: the two commands and a pointer here.
@@ -556,6 +560,20 @@ fn testing_section(ctx: &ProjectContext<'_>) -> String {
          This application is served at **{url}**{where_from} — an application \
          gets its own subdomain of the server's base domain (there is no path \
          prefix, and no port of its own).\n\
+         \n\
+         ### In the server's IDE\n\
+         \n\
+         A coding agent in the terminal of the Saltcorn IDE needs none of the \
+         steps below. It has two MCP tools instead: **`buildApplication`** builds \
+         this application and serves the result, or returns the compiler's \
+         diagnostics, and **`view_app`** opens it in the server's own headless \
+         browser, already signed in, and returns the page as text, its console \
+         errors and failed requests, and screenshots. That terminal has no \
+         database credentials, on purpose, so `feldspar auth token` does not work \
+         in it.\n\
+         \n\
+         The rest of this section is for a shell on the server that has the \
+         database configured, and for a script of your own.\n\
          \n\
          ### 1. Make the server serve the build\n\
          \n\
@@ -581,8 +599,8 @@ fn testing_section(ctx: &ProjectContext<'_>) -> String {
          \n\
          Most of this application's screens require a signed-in user, so a \
          browser driven by a script needs a session cookie before it can \
-         photograph anything but the sign-in page. `feldspar auth token` mints \
-         one against the **running server** and writes it to disk:\n\
+         photograph anything but the sign-in page. `feldspar auth token` starts \
+         one and writes it to disk:\n\
          \n\
          ```sh\n\
          feldspar auth token --app {subdomain} --admin\n\
@@ -590,7 +608,8 @@ fn testing_section(ctx: &ProjectContext<'_>) -> String {
          \n\
          {base_domain_section}\
          **It asks for no password.** The command runs on the server, from a \
-         shell that already holds the database's connection string — an \
+         shell that already holds the database's connection string (in \
+         `DATABASE_URL`, or given with `--database-url` or `--environment`) — an \
          authority that can read every password hash and change any of them — so \
          what it needs from you is not a secret but a *user*. Name one in \
          whichever of these three ways you can answer:\n\
@@ -604,9 +623,8 @@ fn testing_section(ctx: &ProjectContext<'_>) -> String {
          photographed, and name it here.\n\
          \n\
          {roles_list}\
-         It is **not** a back door. The session is minted by the server, from a \
-         single-use grant written to the database and good for two minutes, and \
-         it is the same session — made by the same code — that signing in would \
+         It is **not** a back door. The session is a row in the server's \
+         database, the same one — made by the same code — that signing in would \
          have produced. What it can do is exactly what that account can do: no \
          more, and no less.\n\
          \n\
@@ -622,13 +640,15 @@ fn testing_section(ctx: &ProjectContext<'_>) -> String {
          and one that leaks is a logged-in browser for whoever has it.\n\
          \n\
          A session lasts until the server's session lifetime runs out (24 hours \
-         unless the server was started with another) or until the server \
-         **restarts** — sessions are held in the server's memory, so a restart \
-         invalidates every token file. A `SIGHUP` reload does not: it reloads \
-         applications and the catalog, and leaves sessions alone, which is what \
-         makes the build-reload-screenshot loop worth having.\n\
+         unless the server was started with another). It is stored in the \
+         database, so neither a `SIGHUP` reload nor a restart ends it, which is \
+         what makes the build-reload-screenshot loop worth having.\n\
          \n\
          ### 3. The screenshot\n\
+         \n\
+         Playwright is not a dependency of this project; install it where your \
+         script lives (`npm install playwright && npx playwright install \
+         chromium`), not here.\n\
          \n\
          ```js\n\
          const browser = await chromium.launch();\n\
@@ -737,8 +757,18 @@ fn testing_summary(ctx: &ProjectContext<'_>) -> String {
     format!(
         "## Testing it and taking screenshots\n\
          \n\
-         This application is served at **{url}**{where_from}. Two things stand \
-         between an edit and a screenshot of it, and neither is obvious:\n\
+         This application is served at **{url}**{where_from}.\n\
+         \n\
+         **If you have the `view_app` MCP tool** (you do in the terminal of the \
+         Saltcorn IDE), use it: `buildApplication` builds this application and \
+         serves the result, and `view_app` opens it in the server's own browser, \
+         already signed in, and returns the page, its errors and screenshots. \
+         Nothing below is needed, and `feldspar auth token` does not work there: \
+         that terminal has no database credentials, on purpose.\n\
+         \n\
+         **Otherwise**, from a shell on the server that has the database \
+         configured, two things stand between an edit and a screenshot of it, \
+         and neither is obvious:\n\
          \n\
          ```sh\n\
          npm run build && pkill -HUP feldspar    # the server serves a cached bundle until this\n\
@@ -6288,6 +6318,13 @@ export function Board({ id }: { id: number }) {
                 doc.contains("feldspar auth token --app todo"),
                 "{path}: {doc}"
             );
+            // The way that works in the IDE's terminal, which has no database
+            // credentials, comes before the one that needs them.
+            assert!(
+                doc.find("`view_app`").expect(path) < doc.find("pkill -HUP").expect(path),
+                "{path}: {doc}"
+            );
+            assert!(doc.contains("`buildApplication`"), "{path}: {doc}");
             // And what loads the result, which is the point of the file.
             assert!(doc.contains("storageState"), "{path}: {doc}");
         }
@@ -6350,7 +6387,10 @@ export function Board({ id }: { id: number }) {
             readme.contains("**`Editor`** (role 40) — May write posts."),
             "{readme}"
         );
-        assert!(readme.contains("single-use grant"), "{readme}");
+        assert!(
+            readme.contains("a row in the server's database"),
+            "{readme}"
+        );
     }
 
     /// A generator given no roles points at the admin UI instead of printing an

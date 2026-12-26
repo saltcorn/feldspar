@@ -1409,7 +1409,7 @@ see is a tool it will try.
 Two things are not offered whatever you tick: **your source files** — the agent has
 the repository and an editor — and **row data**. There is no `list_rows` tool and
 there will not be one; this surface describes the shape of a database, never its
-contents.
+contents. (The IDE's own terminal, which is not a token, is the exception: §7.5.)
 
 ### 7.5 Coding a React application
 
@@ -1454,7 +1454,14 @@ things. What a given token actually has is its `tools/list`, and the file says s
 scaffold writes those files once and never touches them again. Adding a column
 updates the *types*; putting it on the page is the agent's job.
 
-Give the agent a session so it can check its own work, since most screens require
+**Claude Code in the IDE's terminal can already look at what it built.** It has an
+MCP tool that no token is offered, `view_app`: the application as it is being
+served, in the server's headless browser, signed in as the admin who opened the
+terminal. It shows live rows, and a click on a form writes them. It needs Chromium
+on the server (`browser` in §4.3); without one the tool says so. The terminal has no
+database credentials, so `feldspar auth token`, below, does not work in it.
+
+Give any other agent a session so it can check its own work, since most screens require
 a signed-in user and a browser driven by a script otherwise photographs the
 sign-in page:
 
@@ -1466,9 +1473,9 @@ It asks for no password — the command already holds the database, which is mor
 authority than any password buys — so what it needs is a *user*: `--admin` (the
 first admin), `--role NAME` (the first user holding it), or `--email` (that person
 exactly). **Give the agent its own account** at the lowest role that can see the
-screens it is looking at. The session is minted by the running server from a
-single-use grant good for two minutes; it forges nothing and can do exactly what
-that account can. The default output is `.feldspar-session.json` in Playwright's
+screens it is looking at. The session is the row a sign-in would have written, and
+can do exactly what that account can. The command never migrates the database: a
+`feldspar` of another release than the server's is refused instead. The default output is `.feldspar-session.json` in Playwright's
 `storageState` shape, written `0600` and already in the project's `.gitignore`;
 `--format netscape` writes a `cookies.txt` for `curl --cookie` instead.
 

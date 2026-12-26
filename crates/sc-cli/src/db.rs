@@ -466,6 +466,49 @@ impl DbConfig {
         }
     }
 
+    /// Whether anything at all says which database to use: a flag, a variable or
+    /// the configuration file. Nothing is still a connection — to the default
+    /// host and port — because a local server may accept it.
+    pub fn is_configured(&self) -> bool {
+        let flags = [
+            &self.url,
+            &self.host,
+            &self.port,
+            &self.user,
+            &self.dbname,
+            &self.sqlite,
+        ];
+        flags.iter().any(|flag| flag.is_some())
+            || self.password.is_some()
+            || self.section().is_some_and(|section| !section.is_empty())
+            || [
+                "DATABASE_URL",
+                SQLITE_VAR,
+                "PGHOST",
+                "PGPORT",
+                "PGUSER",
+                "PGPASSWORD",
+                "PGDATABASE",
+            ]
+            .iter()
+            .any(|name| env_var(name).is_some())
+    }
+
+    /// What to say when the first use of the database fails: which one it was,
+    /// or, when nobody named one, how to.
+    pub fn open_failure(&self) -> String {
+        if self.is_configured() {
+            return format!("opening database {}", self.target());
+        }
+        format!(
+            "no database is configured, and the default ({}) cannot be used. Name the database \
+             with the DATABASE_URL environment variable, with --database-url URL (or --db-host, \
+             --db-name …, or --sqlite PATH), or with --environment NAME, a section of a \
+             feldspar.toml",
+            self.target()
+        )
+    }
+
     /// The SQLite file this connection is for, if it is for one: the flag, then
     /// — in whichever order [`file_wins`](Self::file_wins) dictates —
     /// [`SQLITE_VAR`] and the selected environment's `sqlite`.
@@ -854,6 +897,15 @@ vision = "no"
             ..DbConfig::default()
         };
         assert!(cfg.resolved_port().is_err());
+    }
+
+    #[test]
+    fn a_failure_to_open_names_the_database_somebody_named() {
+        let cfg = DbConfig::from_url("postgres://u:secret@db.example.com/shop");
+        assert!(cfg.is_configured());
+        let said = cfg.open_failure();
+        assert!(said.contains("db.example.com/shop"), "{said}");
+        assert!(!said.contains("secret"), "{said}");
     }
 
     #[test]
