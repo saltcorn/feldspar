@@ -555,10 +555,10 @@ async fn a_card_moving_between_boards_leaves_one_view_and_enters_the_other() -> 
     assert_eq!(entered["row"]["board"], 2);
 
     server.cards("DELETE", "/api/cards/1", None).await;
-    assert_eq!(
-        next_change(&mut bob, "mine").await,
-        json!({ "op": "delete", "key": 1 })
-    );
+    // The row it was, as `old`: what it was about is no longer to be read.
+    let deleted = next_is(&mut bob, "mine", "delete", 1).await;
+    assert_eq!(deleted["old"], entered["row"], "{deleted}");
+    assert!(deleted.get("row").is_none(), "{deleted}");
 
     // Neither socket carried anything about a card its user could not read:
     // the next change each gets is its own.

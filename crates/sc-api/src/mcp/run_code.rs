@@ -57,6 +57,13 @@ const APPLICATIONS_TABLE: &str = "_fd_applications";
 /// The longest a body may run, as the code actions bound it.
 const MAX_TIMEOUT_MS: u64 = sc_expr::MAX_CODE_TIMEOUT.as_secs() * 1000;
 
+/// How many database calls a run that commits may make: any code body's.
+const MAX_CALLS: u32 = sc_expr::DEFAULT_MAX_HOST_CALLS;
+
+/// How many a run with `rollback` may make. It can only test, and a file of
+/// tests makes more calls than the code it tests; its clock bounds it still.
+const MAX_CALLS_ROLLED_BACK: u32 = 2_000;
+
 /// Run a code body once.
 pub(super) struct RunCode;
 
@@ -106,7 +113,8 @@ fn run_code_description(grants: &Grants) -> String {
          The body runs in one database transaction. A body that throws is rolled \
          back and changes nothing. With `rollback: true` a body that succeeds is \
          rolled back too: its writes are made and seen by its own reads, then \
-         undone — the way to test code. {commit}\n\n\
+         undone — the way to test code — and it may make \
+         {MAX_CALLS_ROLLED_BACK} database calls instead of {MAX_CALLS}. {commit}\n\n\
          A transaction cannot take back what left the database: a `fetch`, a file \
          written through `fs`, an email or a request sent by a trigger that a write \
          fired, rows of a table on another database or provided by a module, and a \
@@ -240,6 +248,10 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
             Authority::Caller(admin.principal()),
             application,
             rollback,
+            match rollback {
+                true => MAX_CALLS_ROLLED_BACK,
+                false => MAX_CALLS,
+            },
         )
         .await;
     let console: Vec<Json> = run

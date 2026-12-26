@@ -2,7 +2,8 @@
 
 What is left of the problems a coding agent ran into while building an application with the IDE's
 Claude Code (feedback of 2026-12-26). What was fixed at once is in [CHANGELOG](./CHANGELOG),
-"Fixes from building an application with Claude Code". Each item below is a design decision or a
+"Fixes from building an application with Claude Code" and "More fixes from building an application
+with Claude Code". Each item below is a design decision or a
 feature of its own.
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
@@ -32,5 +33,12 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 - [ ] **AF1.7** A run outside a request, for a conversion of a large table that does not fit in
       200 database calls and 60 seconds.
 - [ ] **AF1.8** `view_app` as a test user of a chosen role instead of the terminal's admin.
-      `signed_out` and `within` are what there is now.
+      `signed_out` and `within` are what there is now, and the terminal's `session`, whose
+      pages are all the same admin's. Two people of two roles on one page needs this.
 - [ ] **AF1.9** `run_code` as a given user or role, to try a query's access rules.
+- [ ] **AF1.10** A set-based write in the row layer, `db.t.updateMany([{ id, values }])`: one database
+      call that still validates, checks ownership and fires triggers. Until then one `db.sql`
+      statement does many rows in one call and one undo step, without those.
+- [ ] **AF1.11** `undo` narrowed to several tables at once (its payload's `table` is one name). An undo
+      changeset records one `undo_table`, so this needs a list there, and `undone` and
+      `session_undo_target` reading it.

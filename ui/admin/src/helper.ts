@@ -1151,12 +1151,13 @@ export class LiveConnection {
 /**
  * One change to a table's rows, as one subscriber is sent it. `insert`,
  * `update` and `enter` (a row came into this subscriber's view) carry the row
- * unless the stream sends keys only; `leave` (a row left the view) and `delete`
- * never do.
+ * unless the stream sends keys only. `delete` carries the row as it was, as
+ * `old`, on the same terms. `leave` (a row left the view) carries neither.
  */
 export type LiveChange<Row, Key = LiveTopic> =
   | { op: "insert" | "update" | "enter"; key: Key; row?: Row }
-  | { op: "leave" | "delete"; key: Key; row?: undefined };
+  | { op: "delete"; key: Key; row?: undefined; old?: Row }
+  | { op: "leave"; key: Key; row?: undefined };
 
 /** An element of a stream in its envelope, its `value` typed `V`. */
 export type LiveEnvelope<V> = {

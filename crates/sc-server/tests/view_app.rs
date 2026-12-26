@@ -116,14 +116,68 @@ fetch('/api/notes').then((r) => r.json()).then((rows) => {
 });
 "#;
 
+/// A page worked by keys: a field, a rich text, a grid that handles its own keys
+/// and pastes, and two kinds of drag.
+const KEYS_HTML: &str = r#"<!doctype html>
+<html><head><title>Keys</title></head><body>
+<label>Amount <input id="amount" value="7"></label>
+<div id="rich" contenteditable="true" role="textbox" aria-label="Rich"></div>
+<div id="grid" role="grid" tabindex="0" aria-label="Sheet">
+  <div role="row"><div role="gridcell">A1</div><div role="gridcell">B1</div></div>
+</div>
+<div id="card" draggable="true" role="button">Card</div>
+<div id="bin" role="button">Bin</div>
+<div id="knob" role="button">Knob</div>
+<div id="log"></div>
+<script src="/keys.js"></script>
+</body></html>
+"#;
+
+const KEYS_JS: &str = r#"
+const at = (id) => document.getElementById(id);
+const log = (text) => {
+  // One element each: a snapshot cuts a long text short.
+  const line = document.createElement('p');
+  line.textContent = '[' + text + ']';
+  at('log').appendChild(line);
+};
+at('amount').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') log('saved ' + e.target.value);
+});
+at('grid').addEventListener('click', (e) => log('cell ' + e.target.textContent));
+at('grid').addEventListener('keydown', (e) => {
+  const held = [e.ctrlKey && 'ctrl', e.shiftKey && 'shift'].filter(Boolean).join('+');
+  if (!['Control', 'Shift'].includes(e.key)) log('key ' + held + ' ' + e.key);
+});
+document.addEventListener('paste', (e) => {
+  if (e.target.id !== 'amount') {
+    log('paste ' + e.isTrusted + ' ' + JSON.stringify(e.clipboardData.getData('text/plain')));
+  }
+});
+at('card').addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'the card'));
+at('bin').addEventListener('dragover', (e) => e.preventDefault());
+at('bin').addEventListener('drop', (e) => {
+  e.preventDefault();
+  log('dropped ' + e.dataTransfer.getData('text/plain'));
+});
+let held = false;
+at('knob').addEventListener('pointerdown', () => { held = true; });
+document.addEventListener('pointerup', (e) => {
+  if (held) log('knob on ' + document.elementFromPoint(e.clientX, e.clientY).id);
+  held = false;
+});
+"#;
+
 fn write_source(root: &Path) {
     let web = root.join("web");
     std::fs::create_dir_all(web.join("src")).unwrap();
     std::fs::write(web.join("index.html"), INDEX_HTML).unwrap();
     std::fs::write(web.join("app.js"), APP_JS).unwrap();
+    std::fs::write(web.join("keys.html"), KEYS_HTML).unwrap();
+    std::fs::write(web.join("keys.js"), KEYS_JS).unwrap();
     std::fs::write(
         web.join("build.sh"),
-        "#!/bin/sh\nset -e\nmkdir -p dist\ncp index.html app.js dist/\n",
+        "#!/bin/sh\nset -e\nmkdir -p dist\ncp index.html app.js keys.html keys.js dist/\n",
     )
     .unwrap();
 }
@@ -529,6 +583,85 @@ async fn controls_are_named_by_what_they_say_and_refs_outlive_a_snapshot() -> Re
         .await;
     assert!(whole.contains("nothing on the page matches"), "{whole}");
     assert!(whole.contains("Row one"), "{whole}");
+
+    run.end();
+    env.driver.shutdown();
+    Ok(())
+}
+
+/// Keys type, chords reach the page and the browser's own editing, a paste is
+/// one the browser made, and an element is dragged to another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_is_worked_by_keys_pastes_and_drags() -> Result<()> {
+    let Some(executable) = browser("a_page_is_worked_by_keys_pastes_and_drags") else {
+        return Ok(());
+    };
+    let env = setup("keys", executable).await?;
+    let mut run = Run::new(&env, RunCaller::user(env.alice.clone()), config(&[]));
+    run.check_as_admin().await?;
+    let page = run
+        .view(json!({"action": "goto", "path": "/keys.html"}))
+        .await;
+
+    // Select all, type over it, a key at a time.
+    let amount = reference(&page, "textbox \"Amount");
+    run.view(json!({"action": "press", "ref": amount, "key": "Control+a"}))
+        .await;
+    let page = run.view(json!({"action": "type", "text": "50\n"})).await;
+    assert!(page.contains("[saved 50]"), "{page}");
+    run.view(json!({"action": "press", "key": "5"})).await;
+    let page = run.view(json!({"action": "press", "key": "Enter"})).await;
+    assert!(page.contains("[saved 505]"), "{page}");
+    // The browser's own undo, and its paste into a field.
+    run.view(json!({"action": "press", "ref": amount, "key": "Control+a"}))
+        .await;
+    run.view(json!({"action": "paste", "text": "12 \"é\""}))
+        .await;
+    let page = run.view(json!({"action": "press", "key": "Enter"})).await;
+    assert!(page.contains("[saved 12 \\\"é\\\"]"), "{page}");
+    run.view(json!({"action": "press", "key": "Control+z"}))
+        .await;
+    let page = run.view(json!({"action": "press", "key": "Enter"})).await;
+    assert_eq!(page.matches("[saved 505]").count(), 2, "{page}");
+
+    let page = run
+        .view(json!({"action": "type", "element": "label=Rich", "text": "Hé, you!"}))
+        .await;
+    assert!(page.contains("Hé, you!"), "{page}");
+
+    // A grid: a cell by ref, chords, and a paste where nothing is editable.
+    let cell = reference(&page, "gridcell \"B1\"");
+    let page = run.view(json!({"action": "click", "ref": cell})).await;
+    assert!(page.contains("[cell B1]"), "{page}");
+    run.view(json!({"action": "press", "key": "Shift+ArrowDown"}))
+        .await;
+    let page = run
+        .view(json!({"action": "press", "key": "Control+z"}))
+        .await;
+    assert!(page.contains("[key shift ArrowDown]"), "{page}");
+    assert!(page.contains("[key ctrl z]"), "{page}");
+    let page = run
+        .view(json!({"action": "paste", "text": "1\t2\n3\t4"}))
+        .await;
+    assert!(page.contains(r#"[paste true \"1\\t2\\n3\\t4\"]"#), "{page}");
+
+    // A `draggable` element, and one dragged by pointer events.
+    let (knob, bin) = (
+        reference(&page, "button \"Knob\""),
+        reference(&page, "button \"Bin\""),
+    );
+    let page = run
+        .view(json!({"action": "drag", "element": "button \"Card\"", "to": "button \"Bin\""}))
+        .await;
+    assert!(page.contains("[dropped the card]"), "{page}");
+    let page = run
+        .view(json!({"action": "drag", "ref": knob, "to": bin}))
+        .await;
+    assert!(page.contains("[knob on bin]"), "{page}");
+
+    let bad = json!({"action": "press", "key": "Hyper+z"});
+    let err = run.call("view_app", bad).await.0.unwrap_err().to_string();
+    assert!(err.contains("not a key name"), "{err}");
 
     run.end();
     env.driver.shutdown();

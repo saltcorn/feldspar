@@ -142,6 +142,9 @@ const INTERACTIVE: &[&str] = &[
     // The `<summary>` of a `<details>`, as Chromium names it.
     "DisclosureTriangle",
     "DisclosureTriangleGrouped",
+    // A cell of a `grid`, which is worked by clicking its cells. A plain
+    // table's `cell` is not.
+    "gridcell",
     "link",
     "listbox",
     "menuitem",
@@ -481,6 +484,23 @@ mod tests {
         assert_eq!(
             render(&nodes, &mut Refs::default(), None),
             "page\n  DisclosureTriangle \"More\" @e1\n  generic @e2\n    text \"Card\""
+        );
+    }
+
+    #[test]
+    fn a_grids_cells_can_be_named_and_a_tables_are_only_read() {
+        let nodes: Vec<AxNode> = serde_json::from_value(json!([
+            {"nodeId": "1", "role": {"value": "row"}, "childIds": ["2", "3"],
+             "backendDOMNodeId": 1},
+            {"nodeId": "2", "role": {"value": "gridcell"}, "name": {"value": "50"},
+             "parentId": "1", "backendDOMNodeId": 2},
+            {"nodeId": "3", "role": {"value": "cell"}, "name": {"value": "60"},
+             "parentId": "1", "backendDOMNodeId": 3}
+        ]))
+        .unwrap();
+        assert_eq!(
+            render(&nodes, &mut Refs::default(), None),
+            "row\n  gridcell \"50\" @e1\n  cell \"60\""
         );
     }
 

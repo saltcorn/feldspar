@@ -317,7 +317,12 @@ async fn the_owner_formula_is_decided_without_the_evaluator() -> Result<()> {
     assert_eq!(entered["row"]["title"], "ready");
 
     f.delete("cards", 1).await;
-    assert_eq!(b.next().await, json!({ "op": "delete", "key": 1 }));
+    let deleted = b.next_is("delete", 1).await;
+    assert!(deleted.get("row").is_none(), "{deleted}");
+    assert_eq!(
+        deleted["old"]["title"], entered["row"]["title"],
+        "{deleted}"
+    );
 
     // Alice was told nothing of the delete of a row she no longer reads, and
     // Bob nothing of a row he never read: the next frame each gets is theirs.
@@ -398,7 +403,7 @@ async fn a_publisher_through_a_key_is_followed_to_the_board() -> Result<()> {
     assert_eq!(b.next_is("enter", 1).await["row"]["board"], json!(2));
 
     f.delete("cards", 1).await;
-    assert_eq!(b.next().await, json!({ "op": "delete", "key": 1 }));
+    assert_eq!(b.next_is("delete", 1).await["old"]["board"], json!(2));
 
     f.insert("cards", json!({ "id": 2, "board": 1 })).await;
     f.insert("cards", json!({ "id": 3, "board": 2 })).await;

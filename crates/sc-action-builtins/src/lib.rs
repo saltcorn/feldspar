@@ -152,7 +152,7 @@ mod tests {
         );
         // Every one of them describes itself and its configuration as data, which
         // is what lets the admin UI render a form it has never heard of — and
-        // every one but `undo` (whose one setting narrows it, and which means
+        // every one but `undo` (whose settings are all optional, and which means
         // something with none) names something required, so a blank form
         // cannot be saved.
         for action in registry.all() {
@@ -231,7 +231,7 @@ mod tests {
         );
         assert_eq!(names("run_js_code"), vec!["code", "timeout_ms"]);
         assert_eq!(names("publish"), vec!["stream", "topic", "value"]);
-        assert_eq!(names("undo"), vec!["table"]);
+        assert_eq!(names("undo"), vec!["table", "caller_table", "as_admin"]);
         assert_eq!(
             names("grant_role"),
             vec![

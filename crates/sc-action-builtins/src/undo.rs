@@ -17,17 +17,59 @@ use crate::rows_scope::CFG_TABLE;
 ///
 /// The undo is [`Reverser::undo_changeset`]'s, as the caller, so the write
 /// rules apply and nothing is granted. Without `force`: a conflict refuses it.
+/// With [`CFG_AS_ADMIN`] the administrator who saved the trigger grants the
+/// write itself: for tables only the server's code writes, whose users could
+/// not take back what an endpoint did for them. Whose change it is, and which
+/// session's, is checked all the same.
 ///
 /// - **No `table`**: the session's most recent changeset that still has
 ///   entries not undone, skipping undos and the request running the action.
 /// - **`table`**: only that table's entries, of the session's most recent
 ///   changeset that has some not yet undone. A later unconfigured undo of the
 ///   same changeset takes back the rest.
+/// - **[`CFG_CALLER_TABLE`]**: the same, for the table the run's payload names.
+///   A setting, because a payload may have a `table` that means something else
+///   (a row's column), and a configured `table` is not to be widened.
 ///
 /// Changesets of other sessions, the same user's other devices included, are
 /// never picked. A refusal is an error with a sentence, because the button
 /// that ran it has someone waiting for the answer.
 pub struct Undo;
+
+/// The setting that makes the undo's writes the server's.
+const CFG_AS_ADMIN: &str = "as_admin";
+
+/// The setting that lets a run name the table, as `table` in its payload.
+const CFG_CALLER_TABLE: &str = "caller_table";
+
+/// Whether the switch `name` is on.
+fn switched_on(config: &sc_types::Attrs, name: &str) -> bool {
+    config.get(name).and_then(Json::as_bool).unwrap_or(false)
+}
+
+/// The table this run undoes in: the configured one, or, where the trigger
+/// lets the caller choose, the payload's.
+fn table_of<'a>(config: &'a sc_types::Attrs, payload: &'a Json) -> Result<Option<&'a str>> {
+    let configured = configured_table(config);
+    if !switched_on(config, CFG_CALLER_TABLE) {
+        return Ok(configured);
+    }
+    let asked = match payload.get(CFG_TABLE) {
+        None | Some(Json::Null) => return Ok(configured),
+        Some(Json::String(name)) if !name.trim().is_empty() => name.trim(),
+        Some(other) => {
+            return Err(Error::invalid(format!(
+                "`{CFG_TABLE}` should be the name of the table to undo in, got {other}"
+            )));
+        }
+    };
+    match configured {
+        Some(only) if only != asked => Err(Error::invalid(format!(
+            "this undoes changes to `{only}` only, not to `{asked}`"
+        ))),
+        _ => Ok(Some(asked)),
+    }
+}
 
 /// The configured table, when one is.
 fn configured_table(config: &sc_types::Attrs) -> Option<&str> {
@@ -49,7 +91,18 @@ impl Action for Undo {
     }
 
     fn config_spec(&self) -> Vec<FormField> {
-        vec![FormField::new(CFG_TABLE, BasicType::Text).label("Only in table")]
+        vec![
+            FormField::new(CFG_TABLE, BasicType::Text).label("Only in table"),
+            FormField::new(CFG_CALLER_TABLE, BasicType::Bool)
+                .label("The caller may name the table, as `table` in the payload")
+                .default_value(false),
+            FormField::new(CFG_AS_ADMIN, BasicType::Bool)
+                .label(
+                    "Write as the server, past the tables' write rules (still only the caller's \
+                     own changes)",
+                )
+                .default_value(false),
+        ]
     }
 
     async fn validate_config(&self, check: &ConfigCheck<'_>) -> Result<()> {
@@ -67,7 +120,7 @@ impl Action for Undo {
 
     async fn run(&self, ctx: &mut ActionContext<'_>) -> Result<Json> {
         let event = ctx.event;
-        let table = configured_table(ctx.config);
+        let table = table_of(ctx.config, &event.payload)?;
         let caller = ctx.caller();
         let user = User::from_json(caller.role(), caller.user())?;
         let session = event.changeset.as_ref().and_then(|c| c.session.clone());
@@ -85,7 +138,10 @@ impl Action for Undo {
                 None => "there is nothing to undo".to_owned(),
             }));
         };
-        let reverser = Reverser::new(ctx.catalog, Some(&user), ctx.evaluator().ok());
+        let mut reverser = Reverser::new(ctx.catalog, Some(&user), ctx.evaluator().ok());
+        if switched_on(ctx.config, CFG_AS_ADMIN) {
+            reverser = reverser.writing_as_server();
+        }
         match reverser.undo_changeset(target, table, false).await? {
             UndoOutcome::Undone {
                 changeset, entries, ..

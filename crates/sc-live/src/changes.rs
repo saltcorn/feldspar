@@ -9,7 +9,7 @@
 //! | The old image was… | The new image is… | They are sent |
 //! |---|---|---|
 //! | — (an insert) | readable and matching | `insert` with the row |
-//! | readable and matching | — (a delete) | `delete` with the key only |
+//! | readable and matching | — (a delete) | `delete` with the key and the row it was, as `old` |
 //! | readable and matching | readable and matching | `update` with the row |
 //! | not | readable and matching | `enter` with the row |
 //! | readable and matching | not | `leave` with the key only |
@@ -17,8 +17,11 @@
 //!
 //! [`deliver_to`] is that table, as a pure function. `leave` is what makes a
 //! card disappear from board 7 when it moves to board 8 — and when it stops
-//! being readable — and a `leave` or a `delete` carries no row, so nobody
-//! learns what a row they can no longer read became. Nobody learns that a row
+//! being readable — and a `leave` carries no row, so nobody learns what a row
+//! they can no longer read became. A `delete` carries the row it was: it is
+//! sent only to those who could read that image and whose filter matched it. It
+//! is `old` and not `row`, which clients built before it take as "the row is
+//! there". Nobody learns that a row
 //! they could never read changed at all: they are sent nothing, not even a
 //! frame saying so.
 //!
@@ -38,10 +41,11 @@
 //!
 //! ## What is sent
 //!
-//! `{op, key, row?}`, where `row` is the new image in **the REST read's
+//! `{op, key, row?, old?}`, where `row` is the new image in **the REST read's
 //! projection** ([`sc_access::api_row`]) — the users table's password hash is
 //! not in it, because no API returns it — and is absent for `leave`, `delete`
-//! and a stream whose payload is only the key.
+//! and a stream whose payload is only the key. `old` is a deleted row's last
+//! image in the same projection, on a stream that sends rows.
 
 use sc_types::Role;
 use std::collections::HashMap;
@@ -74,7 +78,7 @@ pub enum Delivered {
     /// A row left their view — it changed not to match, or stopped being
     /// readable: the key only.
     Leave,
-    /// A row they could see was deleted: the key only.
+    /// A row they could see was deleted: the key, and the row it was as `old`.
     Delete,
     /// Nothing: they never see this row change.
     Nothing,
@@ -93,8 +97,9 @@ impl Delivered {
         }
     }
 
-    /// Whether the row goes with it. Never for `leave` or `delete`: the
-    /// subscriber may no longer be entitled to it.
+    /// Whether the row as it is now goes with it. Never for `leave`, whose
+    /// subscriber may no longer be entitled to it, nor for `delete`, which has
+    /// none.
     pub fn carries_row(self) -> bool {
         matches!(
             self,
@@ -454,7 +459,7 @@ pub(crate) async fn decide(
             Arc::new(Envelope {
                 stream: element.stream.clone(),
                 topic: None,
-                value: sent(delivered, &change.key, change.new, payload, &table),
+                value: sent(delivered, &change, payload, &table),
                 received_at: element.received_at,
                 source: None,
             })
@@ -491,12 +496,12 @@ async fn verdict(
     }
 }
 
-/// What a page is sent: `{op, key}`, and the row in the REST projection when
-/// the verdict carries one and the stream sends rows.
+/// What a page is sent: `{op, key}`, and, when the stream sends rows, the row
+/// in the REST projection where the verdict carries one, or the row a delete
+/// removed.
 fn sent(
     delivered: Delivered,
-    key: &Json,
-    new: Option<&Json>,
+    change: &Change<'_>,
     payload: Payload,
     table: &sc_catalog::Table,
 ) -> Json {
@@ -505,12 +510,16 @@ fn sent(
         KEY_OP.to_owned(),
         Json::from(delivered.op().unwrap_or_default()),
     );
-    value.insert(KEY_KEY.to_owned(), key.clone());
+    value.insert(KEY_KEY.to_owned(), change.key.clone());
+    let image = match delivered {
+        Delivered::Delete => change.old.map(|row| (KEY_OLD, row)),
+        _ if delivered.carries_row() => change.new.map(|row| (KEY_ROW, row)),
+        _ => None,
+    };
     if payload == Payload::Row
-        && delivered.carries_row()
-        && let Some(row) = new
+        && let Some((name, row)) = image
     {
-        value.insert(KEY_ROW.to_owned(), sc_access::api_row(table, row));
+        value.insert(name.to_owned(), sc_access::api_row(table, row));
     }
     Json::Object(value)
 }
@@ -586,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_sent_is_op_and_key_and_the_projected_row_only_when_it_carries_one() {
+    fn what_is_sent_is_op_and_key_and_the_projected_row_the_verdict_carries() {
         let table = crate::filter::tests::table(
             "users",
             &[
@@ -596,23 +605,35 @@ mod tests {
             ],
         );
         let row = json!({ "id": 1, "email": "a@b.c", "password_hash": "x", "joined": 3 });
-        let key = json!(1);
+        let was = json!({ "id": 1, "email": "old@b.c", "password_hash": "y" });
+        let change = Change {
+            op: WriteOp::Update,
+            key: json!(1),
+            new: Some(&row),
+            old: Some(&was),
+        };
         assert_eq!(
-            sent(Delivered::Enter, &key, Some(&row), Payload::Row, &table),
+            sent(Delivered::Enter, &change, Payload::Row, &table),
             json!({ "op": "enter", "key": 1, "row": { "id": 1, "email": "a@b.c" } }),
             "the REST projection: no password hash, nothing the table does not declare"
         );
-        for delivered in [Delivered::Leave, Delivered::Delete] {
+        assert_eq!(
+            sent(Delivered::Leave, &change, Payload::Row, &table),
+            json!({ "op": "leave", "key": 1 }),
+            "neither image: the row became something they may not read"
+        );
+        assert_eq!(
+            sent(Delivered::Delete, &change, Payload::Row, &table),
+            json!({ "op": "delete", "key": 1, "old": { "id": 1, "email": "old@b.c" } }),
+            "the row it was, in the same projection"
+        );
+        for delivered in [Delivered::Update, Delivered::Delete] {
             assert_eq!(
-                sent(delivered, &key, Some(&row), Payload::Row, &table),
-                json!({ "op": delivered.op().unwrap(), "key": 1 })
+                sent(delivered, &change, Payload::Key, &table),
+                json!({ "op": delivered.op().unwrap(), "key": 1 }),
+                "a key payload never carries a row"
             );
         }
-        assert_eq!(
-            sent(Delivered::Update, &key, Some(&row), Payload::Key, &table),
-            json!({ "op": "update", "key": 1 }),
-            "a key payload never carries the row"
-        );
     }
 
     #[test]

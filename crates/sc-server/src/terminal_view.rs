@@ -16,12 +16,15 @@
 //!   terminal already runs commands as the server's own user, so this gives it
 //!   nothing it did not have. An API token would gain something, so it is not
 //!   offered the tool.
-//! - **One page per terminal**, in a browser context of its own. The context is
-//!   closed when the terminal ends, when the session turns to another
-//!   application, and after [`IDLE`] without a call: the server allows only a
+//! - **One page per terminal**, in a browser context of its own, unless a call
+//!   names a `session`: each name has a page and a sign-in of its own, so two
+//!   people with one page open can be tried out. A context is closed when the
+//!   terminal ends, when its session turns to another application, and after
+//!   [`IDLE`] without a call: the server allows only a
 //!   few contexts at once (`--browser-contexts`), a terminal stays open for
 //!   hours, and agents and checklists need them too.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,6 +52,13 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a page is kept open without a call.
 const IDLE: Duration = Duration::from_secs(5 * 60);
 
+/// How many pages one terminal may have open at once: two people and somebody
+/// watching, which leaves a context of the default four to everybody else.
+const MAX_SESSIONS: usize = 3;
+
+/// The session of a call that names none.
+const DEFAULT_SESSION: &str = "";
+
 /// What a terminal's Claude Code is told about looking at an application, in
 /// its system prompt and at the MCP handshake.
 pub(crate) const SEEING_THE_APP: &str = "You are running in the terminal of this Feldspar \
@@ -63,12 +73,11 @@ here: this session is deliberately given no database credentials, so do not look
 Instructions that mention a `check` tool mean `buildApplication`. The schema and the API are \
 yours to change with the MCP tools.";
 
-/// The page a terminal has open, if it has one.
+/// The pages a terminal has open, by session.
 ///
-/// Locked for the length of a call, so two calls sent at once take turns on the
-/// one page.
+/// Locked for the length of a call, so calls sent at once take turns.
 #[derive(Default)]
-pub(crate) struct TerminalBrowser(tokio::sync::Mutex<Option<OpenPage>>);
+pub(crate) struct TerminalBrowser(tokio::sync::Mutex<HashMap<String, OpenPage>>);
 
 impl std::fmt::Debug for TerminalBrowser {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -110,12 +119,14 @@ impl TerminalBrowser {
                     return;
                 };
                 let mut open = browser.0.lock().await;
-                let Some(page) = open.as_ref().filter(|page| page.context == context) else {
+                let Some((session, page)) = open.iter().find(|(_, page)| page.context == context)
+                else {
                     return;
                 };
                 let unused = page.last_used.elapsed();
                 if unused >= idle {
-                    open.take();
+                    let session = session.clone();
+                    open.remove(&session);
                     return;
                 }
                 wait = idle - unused;
@@ -131,6 +142,10 @@ pub(crate) fn spec() -> ToolSpec {
         "type": "string",
         "description": "The application's subdomain (describe_applications lists them)",
     });
+    parameters["properties"]["session"] = json!({
+        "type": "string",
+        "description": "A name, e.g. a or b: a page and sign-in of its own, beside the others",
+    });
     parameters["required"] = json!(["application", "action"]);
     ToolSpec::new(
         TOOL_VIEW_APP,
@@ -143,8 +158,13 @@ pub(crate) fn spec() -> ToolSpec {
          also name its element by what it says (`element: button \"Save\"`), which needs no \
          snapshot first. Pass within: main to get only that part of a long page. Pass \
          signed_out: true, on every call that needs it, to look as a visitor who is not signed \
-         in. The data is live: click and fill on a form write real rows. The page is closed \
-         after five minutes without a call, and the next call opens a new one.",
+         in. The data is live: click and fill on a form write real rows. `fill` replaces a \
+         field's value; `type` presses the keys of a text one by one where the caret is, `press` \
+         takes chords (Control+z), `paste` pastes a text and `drag` drags one element `to` \
+         another. To see what a second person with the same page open sees, give the calls a \
+         `session` name: each of up to 3 names is an independent page, all signed in as the \
+         same admin. A page is closed after five minutes without a call, and the next call \
+         opens a new one.",
         parameters,
     )
 }
@@ -200,18 +220,39 @@ pub(crate) async fn call(
         .get("signed_out")
         .and_then(Json::as_bool)
         .unwrap_or(false);
-    let title = view_app_title(&action, signed_out);
+    let session = match arguments.get("session") {
+        None | Some(Json::Null) => DEFAULT_SESSION,
+        Some(Json::String(name)) => name.trim(),
+        Some(other) => {
+            return Err(Error::invalid(format!(
+                "`session` should be a name, got {other}"
+            )));
+        }
+    };
+    let mut title = view_app_title(&action, signed_out);
+    if session != DEFAULT_SESSION {
+        title.push_str(&format!(" [session {session}]"));
+    }
     // The title and never the arguments: `fill`'s text may be a password.
     sc_log::log_info!("MCP [{}] {title} on {subdomain}", caller.token.label);
 
     let mut open = grant.browser.0.lock().await;
     if open
-        .as_ref()
+        .get(session)
         .is_some_and(|page| page.subdomain != subdomain)
     {
-        open.take();
+        open.remove(session);
     }
-    let page = open.get_or_insert_with(|| {
+    if !open.contains_key(session) && open.len() >= MAX_SESSIONS {
+        let mut names: Vec<String> = open.keys().map(|name| format!("{name:?}")).collect();
+        names.sort();
+        return Err(Error::invalid(format!(
+            "this terminal has {MAX_SESSIONS} pages open already (sessions {}); use one of \
+             them, or wait until one closes, five minutes after its last call",
+            names.join(", ")
+        )));
+    }
+    let page = open.entry(session.to_owned()).or_insert_with(|| {
         let context = Uuid::new_v4();
         grant.browser.close_when_idle(context, IDLE);
         OpenPage {
@@ -240,7 +281,7 @@ pub(crate) async fn call(
             // The browser itself failed, rather than the action: a page of a
             // browser that died would fail every later call too.
             if e.kind() == ErrorKind::System {
-                open.take();
+                open.remove(session);
             }
             return Err(e);
         }
@@ -291,20 +332,22 @@ mod tests {
         let driver = Arc::new(Closed::default());
         let browser = Arc::new(TerminalBrowser::default());
         let context = Uuid::new_v4();
-        *browser.0.lock().await = Some(OpenPage {
+        let page = OpenPage {
             driver: driver.clone(),
             context,
             subdomain: "site".to_owned(),
             last_used: Instant::now(),
-        });
+        };
+        browser.0.lock().await.insert("a".to_owned(), page);
         browser.close_when_idle(context, idle);
         tokio::time::sleep(idle / 2).await;
-        browser.0.lock().await.as_mut().unwrap().last_used = Instant::now();
+        let used = Instant::now();
+        browser.0.lock().await.get_mut("a").unwrap().last_used = used;
         tokio::time::sleep(idle * 3 / 4).await;
         assert!(driver.0.lock().unwrap().is_empty(), "closed while in use");
         tokio::time::sleep(idle * 2).await;
         assert_eq!(*driver.0.lock().unwrap(), [context]);
-        assert!(browser.0.lock().await.is_none());
+        assert!(browser.0.lock().await.is_empty());
     }
 
     #[test]
@@ -315,7 +358,16 @@ mod tests {
             json!(["application", "action"])
         );
         let actions = spec.parameters["properties"]["action"]["enum"].to_string();
-        for action in ["goto", "click", "fill", "select", "screenshot"] {
+        for action in [
+            "goto",
+            "click",
+            "fill",
+            "select",
+            "type",
+            "paste",
+            "drag",
+            "screenshot",
+        ] {
             assert!(actions.contains(action), "{actions}");
         }
     }

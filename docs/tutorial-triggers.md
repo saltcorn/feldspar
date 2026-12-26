@@ -1085,13 +1085,26 @@ What "the last change" means:
 - **Only in table** narrows it to one table: it takes back that table's rows from the most recent
   action that changed any, and leaves the action's other tables alone. A later undo without the
   setting takes back the rest. The table must keep history, or the trigger is refused on save.
+- **The caller may name the table** lets a run narrow itself: `runUndoLast({ table: "tasks" })`.
+  Use it when one page shows a table that did not exist when the trigger was made. With **Only in
+  table** set as well, naming any other table is refused.
 
 It is refused with a sentence, and nothing is written, when there is nothing left to undo, when
 the caller has no session, or when someone has changed the same fields since ("this cannot be
 undone, because it has been changed since: `title` of row `7` of `tasks` has been changed
 since"). The button never overwrites someone else's later edit; an administrator can, from the
-changeset's page in the admin UI. The undo is a write as the caller, so it is held to the same
-write rules as the original, and the triggers on the rows it writes fire as usual. What those
+changeset's page in the admin UI. The undo is a write as the caller, so it is held to the tables'
+write rules, and the triggers on the rows it writes fire as usual.
+
+**Tables only your code writes.** If users may not write a table themselves, and an endpoint does it
+for them with `db.asAdmin()`, their undo is refused by the same rule. **Write as the server** makes
+the undo's writes past those rules. It still takes back only the caller's own changes of this
+session, and still refuses when somebody has changed the row since. Before you turn it on, set the
+trigger's minimum role, and remember that a user who has lost access to a row since they changed it
+can still undo that change. To check more than the role, leave the trigger out of the application
+and run it from a query that checks first:
+`return await trigger("undo_last").asAdmin().run({ table })`. On a table with row-level security
+the setting does nothing. What those
 triggers did outside the database, such as an email they sent, is not undone.
 
 ## Things that trip people up

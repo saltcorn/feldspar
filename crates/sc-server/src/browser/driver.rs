@@ -60,8 +60,11 @@ use chromiumoxide::cdp::browser_protocol::dom::{
     QuerySelectorAllParams, ResolveNodeParams, ScrollIntoViewIfNeededParams,
     SetFileInputFilesParams,
 };
+use chromiumoxide::cdp::browser_protocol::emulation::SetFocusEmulationEnabledParams;
 use chromiumoxide::cdp::browser_protocol::input::{
-    DispatchKeyEventParams, DispatchKeyEventType, InsertTextParams,
+    DispatchDragEventParams, DispatchDragEventType, DispatchMouseEventParams,
+    DispatchMouseEventType, EventDragIntercepted, InsertTextParams, MouseButton,
+    SetInterceptDragsParams,
 };
 use chromiumoxide::cdp::browser_protocol::network::{
     CookieParam, CookieSameSite, DeleteCookiesParams, EventLoadingFailed, EventLoadingFinished,
@@ -73,8 +76,8 @@ use chromiumoxide::cdp::browser_protocol::target::{
     CreateBrowserContextParams, CreateTargetParams,
 };
 use chromiumoxide::cdp::js_protocol::runtime::{
-    CallFunctionOnParams, ConsoleApiCalledType, EventConsoleApiCalled, EventExceptionThrown,
-    RemoteObject,
+    CallFunctionOnParams, ConsoleApiCalledType, EvaluateParams, EventConsoleApiCalled,
+    EventExceptionThrown, RemoteObject,
 };
 use chromiumoxide::handler::viewport::Viewport;
 use chromiumoxide::layout::Point;
@@ -89,6 +92,7 @@ use sc_auth::SessionStore;
 use sc_error::{Error, Result};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use super::keys::{Chord, typing};
 use super::locate::Tree;
 use super::snapshot::{AxNode, Refs, render};
 use crate::apps::AppMounts;
@@ -201,6 +205,9 @@ pub struct ChromiumDriver {
     browser: Arc<tokio::sync::Mutex<Option<Launched>>>,
     runs: Mutex<HashMap<uuid::Uuid, Arc<tokio::sync::Mutex<RunPage>>>>,
     permits: Arc<Semaphore>,
+    /// Held from putting text on the clipboard to pasting it: the browser has
+    /// one clipboard for every context.
+    clipboard: tokio::sync::Mutex<()>,
 }
 
 impl ChromiumDriver {
@@ -219,6 +226,7 @@ impl ChromiumDriver {
             browser: Arc::new(tokio::sync::Mutex::new(None)),
             runs: Mutex::new(HashMap::new()),
             permits,
+            clipboard: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -409,6 +417,12 @@ impl ChromiumDriver {
                 .build()
                 .map_err(Error::msg)?;
             let page = browser.new_page(target).await.map_err(cdp)?;
+            // Only one page of a browser has the focus. Each of these acts as
+            // if it had: a page without it is told nothing of `focus` and may
+            // not use the clipboard.
+            page.execute(SetFocusEmulationEnabledParams::new(true))
+                .await
+                .map_err(cdp)?;
             (context, page)
         };
 
@@ -545,11 +559,31 @@ impl ChromiumDriver {
                         check(&page.page, node, *checked).await?;
                     }
                     BrowserAction::Press { key, element } => {
-                        if let Some(element) = element {
-                            let node = element_node(&page, element, deadline).await?;
-                            call_on(&page.page, node, "function() { this.focus(); }").await?;
+                        let chord: Chord = key.parse()?;
+                        focus(&page, element.as_ref(), deadline).await?;
+                        press(&page.page, &chord, None).await?;
+                        settle(&page.page).await;
+                        quiet(&page.seen, deadline).await;
+                    }
+                    BrowserAction::Type { text, element } => {
+                        focus(&page, element.as_ref(), deadline).await?;
+                        type_text(&page.page, text).await?;
+                        settle(&page.page).await;
+                        quiet(&page.seen, deadline).await;
+                    }
+                    BrowserAction::Paste { text, element } => {
+                        focus(&page, element.as_ref(), deadline).await?;
+                        {
+                            let _clipboard = self.clipboard.lock().await;
+                            paste(&page.page, text).await?;
                         }
-                        press(&page.page, key).await?;
+                        settle(&page.page).await;
+                        quiet(&page.seen, deadline).await;
+                    }
+                    BrowserAction::Drag { element, to } => {
+                        let from = element_node(&page, element, deadline).await?;
+                        let to = element_node(&page, to, deadline).await?;
+                        drag(&page.page, from, to).await?;
                         settle(&page.page).await;
                         quiet(&page.seen, deadline).await;
                     }
@@ -883,15 +917,20 @@ async fn unclickable(page: &Page, node: i64, e: chromiumoxide::error::CdpError) 
     stale(e)
 }
 
-/// Click the middle of a node, scrolled into view.
-async fn click(page: &Page, node: i64) -> Result<()> {
-    let id = BackendNodeId::new(node);
+/// Bring a node into view.
+async fn scroll_to(page: &Page, node: i64) -> Result<()> {
     let scroll = ScrollIntoViewIfNeededParams::builder()
-        .backend_node_id(id)
+        .backend_node_id(BackendNodeId::new(node))
         .build();
-    if let Err(e) = page.execute(scroll).await {
-        return Err(unclickable(page, node, e).await);
+    match page.execute(scroll).await {
+        Ok(_) => Ok(()),
+        Err(e) => Err(unclickable(page, node, e).await),
     }
+}
+
+/// The middle of a node, where it is in the viewport now.
+async fn middle(page: &Page, node: i64) -> Result<Point> {
+    let id = BackendNodeId::new(node);
     let boxed = GetBoxModelParams::builder().backend_node_id(id).build();
     let model = match page.execute(boxed).await {
         Ok(answer) => answer.result.model,
@@ -902,7 +941,119 @@ async fn click(page: &Page, node: i64) -> Result<()> {
         (quad[0] + quad[2] + quad[4] + quad[6]) / 4.0,
         (quad[1] + quad[3] + quad[5] + quad[7]) / 4.0,
     );
-    page.click(Point { x, y }).await.map_err(cdp)?;
+    Ok(Point { x, y })
+}
+
+/// Click the middle of a node, scrolled into view.
+async fn click(page: &Page, node: i64) -> Result<()> {
+    scroll_to(page, node).await?;
+    let at = middle(page, node).await?;
+    page.click(at).await.map_err(cdp)?;
+    Ok(())
+}
+
+/// How many moves a drag makes on its way. Libraries that drag by mouse or
+/// pointer events start one only after the pointer has moved a little.
+const DRAG_STEPS: u32 = 8;
+
+/// Drag the middle of one node to the middle of another with the mouse.
+///
+/// A page that drags by mouse or pointer events is served by those alone. For
+/// a `draggable` element the browser starts a drag of its own, which a headless
+/// one has no desktop to carry out: it is intercepted and its drag events sent
+/// to the target instead.
+async fn drag(page: &Page, from: i64, to: i64) -> Result<()> {
+    scroll_to(page, to).await?;
+    scroll_to(page, from).await?;
+    let (start, end) = (middle(page, from).await?, middle(page, to).await?);
+    let view = page
+        .evaluate("[innerWidth, innerHeight]")
+        .await
+        .map_err(cdp)?
+        .into_value::<(f64, f64)>()
+        .unwrap_or((f64::from(VIEWPORT.0), f64::from(VIEWPORT.1)));
+    if !(0.0..view.0).contains(&end.x) || !(0.0..view.1).contains(&end.y) {
+        return Err(Error::invalid(
+            "the two elements are too far apart to be on the screen at once, so one cannot be \
+             dragged to the other",
+        ));
+    }
+    let mut started = page
+        .event_listener::<EventDragIntercepted>()
+        .await
+        .map_err(cdp)?;
+    page.execute(SetInterceptDragsParams::new(true))
+        .await
+        .map_err(cdp)?;
+    let outcome = drag_between(page, start, end, &mut started).await;
+    // Whatever happened, the next action finds the mouse as usual.
+    let restored = page.execute(SetInterceptDragsParams::new(false)).await;
+    outcome?;
+    restored.map_err(cdp)?;
+    Ok(())
+}
+
+async fn drag_between(
+    page: &Page,
+    start: Point,
+    end: Point,
+    started: &mut chromiumoxide::listeners::EventStream<EventDragIntercepted>,
+) -> Result<()> {
+    let mouse = |kind: DispatchMouseEventType, at: Point, held: i64| {
+        DispatchMouseEventParams::builder()
+            .r#type(kind)
+            .x(at.x)
+            .y(at.y)
+            .button(MouseButton::Left)
+            .buttons(held)
+            .click_count(1)
+            .build()
+            .map_err(Error::msg)
+    };
+    page.move_mouse(start).await.map_err(cdp)?;
+    page.execute(mouse(DispatchMouseEventType::MousePressed, start, 1)?)
+        .await
+        .map_err(cdp)?;
+    let mut data = None;
+    for step in 1..=DRAG_STEPS {
+        let part = f64::from(step) / f64::from(DRAG_STEPS);
+        let at = Point {
+            x: start.x + (end.x - start.x) * part,
+            y: start.y + (end.y - start.y) * part,
+        };
+        page.execute(mouse(DispatchMouseEventType::MouseMoved, at, 1)?)
+            .await
+            .map_err(cdp)?;
+        // Said within moments of the move that started it, or not at all.
+        if let Ok(Some(event)) =
+            tokio::time::timeout(Duration::from_millis(40), started.next()).await
+        {
+            data = Some(event.data.clone());
+            break;
+        }
+    }
+    if let Some(data) = data {
+        for kind in [
+            DispatchDragEventType::DragEnter,
+            DispatchDragEventType::DragOver,
+            DispatchDragEventType::Drop,
+        ] {
+            page.execute(
+                DispatchDragEventParams::builder()
+                    .r#type(kind)
+                    .x(end.x)
+                    .y(end.y)
+                    .data(data.clone())
+                    .build()
+                    .map_err(Error::msg)?,
+            )
+            .await
+            .map_err(cdp)?;
+        }
+    }
+    page.execute(mouse(DispatchMouseEventType::MouseReleased, end, 0)?)
+        .await
+        .map_err(cdp)?;
     Ok(())
 }
 
@@ -942,34 +1093,80 @@ async fn fill(page: &Page, node: i64, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Press one key in the focused element.
-async fn press(page: &Page, key: &str) -> Result<()> {
-    let definition = chromiumoxide::keys::USKEYBOARD_LAYOUT
-        .iter()
-        .find(|k| k.key.eq_ignore_ascii_case(key) && k.key.len() == key.len())
-        .ok_or_else(|| {
-            Error::invalid(format!(
-                "`{key}` is not a key name; use one like Enter, Tab, Escape, Backspace or \
-                 ArrowDown"
-            ))
-        })?;
-    for kind in [DispatchKeyEventType::KeyDown, DispatchKeyEventType::KeyUp] {
-        let mut event = DispatchKeyEventParams::builder()
-            .r#type(kind.clone())
-            .key(definition.key)
-            .code(definition.code)
-            .windows_virtual_key_code(definition.key_code)
-            .native_virtual_key_code(definition.key_code);
-        if kind == DispatchKeyEventType::KeyDown
-            && let Some(text) = definition.text
-        {
-            event = event.text(text);
-        }
-        page.execute(event.build().map_err(Error::msg)?)
-            .await
-            .map_err(cdp)?;
+/// Focus `element`, when the action names one; without, the keys go to
+/// whatever has the focus.
+async fn focus(page: &RunPage, element: Option<&Element>, deadline: Instant) -> Result<()> {
+    if let Some(element) = element {
+        let node = element_node(page, element, deadline).await?;
+        call_on(&page.page, node, "function() { this.focus(); }").await?;
     }
     Ok(())
+}
+
+/// Press and release a chord in the focused element.
+async fn press(page: &Page, chord: &Chord, command: Option<&str>) -> Result<()> {
+    for event in chord.events(command)? {
+        page.execute(event).await.map_err(cdp)?;
+    }
+    Ok(())
+}
+
+/// Type `text` at the caret, a key at a time. A character the keyboard has no
+/// key for is inserted as an input method would.
+async fn type_text(page: &Page, text: &str) -> Result<()> {
+    for c in text.replace("\r\n", "\n").chars() {
+        match typing(c) {
+            Some(chord) => press(page, &chord, None).await?,
+            None => {
+                page.execute(InsertTextParams::new(c.to_string()))
+                    .await
+                    .map_err(cdp)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Put `text` on the clipboard and press the paste key, so the page is sent a
+/// `paste` event the browser made and the default action follows.
+async fn paste(page: &Page, text: &str) -> Result<()> {
+    let text = serde_json::to_string(text).map_err(|e| Error::msg(e.to_string()))?;
+    // A copy whose data is given in its event: it needs neither a selection nor
+    // the clipboard permission, and leaves the page's focus alone. The page's
+    // own `copy` handlers are not told.
+    let copied = page
+        .execute(
+            EvaluateParams::builder()
+                .expression(format!(
+                    "(() => {{ let done = false; \
+                       const put = (e) => {{ e.stopImmediatePropagation(); e.preventDefault(); \
+                         e.clipboardData.setData('text/plain', {text}); done = true; }}; \
+                       window.addEventListener('copy', put, true); \
+                       try {{ document.execCommand('copy'); }} \
+                       finally {{ window.removeEventListener('copy', put, true); }} \
+                       return done; }})()"
+                ))
+                .user_gesture(true)
+                .return_by_value(true)
+                .build()
+                .map_err(Error::msg)?,
+        )
+        .await
+        .map_err(cdp)?
+        .result
+        .result
+        .value;
+    if copied != Some(serde_json::Value::Bool(true)) {
+        return Err(Error::msg(
+            "the browser did not let the text be put on its clipboard",
+        ));
+    }
+    let (key, command) = match cfg!(target_os = "macos") {
+        // A Mac's menu pastes, and a headless browser has none.
+        true => ("Meta+v", Some("paste")),
+        false => ("Control+v", None),
+    };
+    press(page, &key.parse()?, command).await
 }
 
 /// The element a `wait_for` waits for.

@@ -536,7 +536,13 @@ async fn a_code_body_chooses_its_status_and_never_shows_its_stack() -> sc_error:
 
     let (status, body, _) = send(r, "POST", "/api/js/taken", Some(json!({})), &[], None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body, json!({ "field": "email", "taken": true }));
+    // The message is there beside the body's own fields, for the client to show.
+    let error = body["error"].as_str().unwrap_or_default().to_owned();
+    assert!(!error.is_empty(), "{body}");
+    assert_eq!(
+        body,
+        json!({ "error": error, "field": "email", "taken": true })
+    );
 
     // A no-params query receives the body it was sent (F1.1), with the web's
     // codecs to hand (F1.2), and answers 201 with a header of its own.

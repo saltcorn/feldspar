@@ -17,7 +17,8 @@
 //! One action per call, over one page:
 //!
 //! - `goto(path)`, `click(ref)`, `fill(ref, text)`, `select(ref, option)`,
-//!   `press(key, ref?)`, `wait_for(text | ref, timeout)` and `snapshot()` —
+//!   `press(key, ref?)`, `type(text, ref?)`, `paste(text, ref?)`,
+//!   `drag(ref, to)`, `wait_for(text | ref, timeout)` and `snapshot()` —
 //!   where a `ref` goes, an `element` locator does too — each answered with a
 //!   compact **accessibility snapshot** whose interactive elements carry refs
 //!   (`@e12`) for the next call. It is text, a few hundred tokens a page, and
@@ -27,7 +28,7 @@
 //!
 //! In a `plan` run only the looking actions are offered — `goto`, `wait_for`,
 //! `snapshot` and `screenshot` — because a plan is written from what is there,
-//! and `click`, `fill`, `select` and `press` change it.
+//! and the others change it.
 //!
 //! Any call may pass `signed_out`, and looks as a visitor who is not signed
 //! in: the browser context drops its session for that call (and a later call
@@ -126,6 +127,9 @@ pub async fn validate(check: &TraitCheck<'_>) -> Result<()> {
 /// The actions that change nothing: all a `plan` run is offered.
 const LOOKING: [&str; 3] = ["goto", "wait_for", "snapshot"];
 
+/// The actions that change the page, offered to a run that acts.
+const CHANGING: [&str; 7] = ["click", "fill", "select", "press", "type", "paste", "drag"];
+
 /// The tool, with `screenshot` only for a model that takes images, and only
 /// the looking actions outside `act`.
 pub fn spec(scope: &FileScope, config: &Attrs, vision: bool, mode: RunMode) -> ToolSpec {
@@ -139,11 +143,11 @@ pub fn spec(scope: &FileScope, config: &Attrs, vision: bool, mode: RunMode) -> T
              live build before there is one. Each result has the URL, the HTTP status, an \
              accessibility snapshot of the page whose interactive elements carry refs (`@e12`) \
              for the next action, and any console errors and failed requests since the last \
-             call. Pass signed_out: true to look as a visitor who is not signed in; every \
-             call that should stay signed out needs it, and a call without it signs back in \
-             and reloads the page.{}{}",
+             call. signed_out: true looks as a visitor who is not signed in; a call without it \
+             signs back in and reloads the page.{}{}",
             if acts {
-                " The data is live: click and fill on a form write real rows."
+                " The data is live: click and fill on a form write real rows. fill replaces a \
+                 value; type presses keys."
             } else {
                 " Only looking actions are available here."
             },
@@ -165,7 +169,7 @@ pub fn spec(scope: &FileScope, config: &Attrs, vision: bool, mode: RunMode) -> T
 pub fn parameters(vision: bool, acts: bool) -> Json {
     let mut actions = LOOKING.to_vec();
     if acts {
-        actions.splice(1..1, ["click", "fill", "select", "press"]);
+        actions.splice(1..1, CHANGING);
     }
     if vision {
         actions.push("screenshot");
@@ -176,15 +180,19 @@ pub fn parameters(vision: bool, acts: bool) -> Json {
         "ref": {"type": "string", "description": "An @e ref from a snapshot"},
         "element": {"type": "string", "description": "Instead of ref: button \"Save\", label=Email, text=Saved or css=.x"},
         "within": {"type": "string", "description": "Snapshot only this element, e.g. main"},
-        "text": {"type": "string", "description": "For fill: the text to type; for wait_for: text to wait for"},
+        "text": {"type": "string", "description": "The text to fill, type, paste or wait for"},
         "timeout": {"type": "integer", "description": "For wait_for: seconds to wait"},
-        "signed_out": {"type": "boolean", "description": "Look as a visitor who is not signed in, for this call"},
+        "signed_out": {"type": "boolean", "description": "Look signed out, for this call"},
     });
     if let Some(map) = properties.as_object_mut() {
         if acts {
             map.insert(
                 "key".to_owned(),
-                json!({"type": "string", "description": "For press: a key, e.g. Enter, Tab or Escape"}),
+                json!({"type": "string", "description": "For press: a key, e.g. Enter or Control+z"}),
+            );
+            map.insert(
+                "to".to_owned(),
+                json!({"type": "string", "description": "For drag: the ref or element to drop it on"}),
             );
             map.insert(
                 "option".to_owned(),
@@ -194,7 +202,7 @@ pub fn parameters(vision: bool, acts: bool) -> Json {
         if vision {
             map.insert(
                 "full_page".to_owned(),
-                json!({"type": "boolean", "description": "For screenshot: the whole page, not just the viewport"}),
+                json!({"type": "boolean", "description": "For screenshot: the whole page"}),
             );
         }
     }
@@ -275,6 +283,25 @@ pub fn action(args: &Json, limit: Duration) -> Result<BrowserAction> {
                 key: text("key")?,
                 element: named()?,
             },
+            // Spaces are text too, so `text` is not trimmed here.
+            "type" => BrowserAction::Type {
+                text: text("text")?,
+                element: named()?,
+            },
+            "paste" => BrowserAction::Paste {
+                text: text("text")?,
+                element: named()?,
+            },
+            "drag" => {
+                let to = text("to")?;
+                BrowserAction::Drag {
+                    element: element()?,
+                    to: match to.trim().starts_with("@e") {
+                        true => Element::Ref(to),
+                        false => Element::Locator(to.parse()?),
+                    },
+                }
+            }
             "wait_for" => {
                 let (text, element) = (optional("text"), named()?);
                 if text.is_none() && element.is_none() {
@@ -299,7 +326,7 @@ pub fn action(args: &Json, limit: Duration) -> Result<BrowserAction> {
             other => {
                 return Err(Error::invalid(format!(
                     "`{other}` is not a view_app action; use goto, click, fill, select, press, \
-                     wait_for or snapshot"
+                     type, paste, drag, wait_for or snapshot"
                 )));
             }
         },
@@ -469,6 +496,7 @@ pub fn title(action: &BrowserAction, signed_out: bool) -> String {
         }
         BrowserAction::Select { element, option } => format!(" {option:?} in {element}"),
         BrowserAction::Press { key, .. } => format!(" {key}"),
+        BrowserAction::Drag { element, to } => format!(" {element} to {to}"),
         _ => String::new(),
     };
     format!(
@@ -524,6 +552,7 @@ pub fn fingerprint(args: &Json) -> Json {
         "element",
         "within",
         "option",
+        "to",
         "key",
         "text",
         "signed_out",
@@ -625,6 +654,26 @@ mod tests {
             .is_err()
         );
         assert!(action(&json!({"action": "scroll"}), limit).is_err());
+        assert_eq!(
+            action(&json!({"action": "type", "text": " 50\n"}), limit).unwrap(),
+            BrowserAction::Type {
+                text: " 50\n".to_owned(),
+                element: None,
+            }
+        );
+        assert!(action(&json!({"action": "paste", "ref": "@e1"}), limit).is_err());
+        assert_eq!(
+            action(
+                &json!({"action": "drag", "ref": "@e1", "to": "button \"Bin\""}),
+                limit
+            )
+            .unwrap(),
+            BrowserAction::Drag {
+                element: Element::Ref("@e1".to_owned()),
+                to: Element::Locator("button \"Bin\"".parse().unwrap()),
+            }
+        );
+        assert!(action(&json!({"action": "drag", "ref": "@e1"}), limit).is_err());
     }
 
     #[test]

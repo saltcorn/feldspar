@@ -1843,9 +1843,11 @@ async fn code_answer(
         let body = reply
             .body
             .as_deref()
-            .and_then(|text| serde_json::from_str(text).ok())
-            .unwrap_or_else(|| json!({ "error": reply.message }));
-        return Ok(ApiResponse::with_status(reply.status, body));
+            .and_then(|text| serde_json::from_str(text).ok());
+        return Ok(ApiResponse::with_status(
+            reply.status,
+            refusal_body(&reply.message, body),
+        ));
     }
     let Some(failure) = sc_expr::code_failure(&err) else {
         return Err(err);
@@ -1868,6 +1870,23 @@ async fn code_answer(
         false => public,
     };
     Ok(ApiResponse::with_status(status, body))
+}
+
+/// The body of an `httpError(status, message, body?)`: `{ error: message }`
+/// with the fields of `body` beside it. A body with an `error` of its own keeps
+/// it, and one that is not an object (a list, a string) is sent as it is.
+/// Without `error` the generated client has no reason to show.
+fn refusal_body(message: &str, body: Option<Json>) -> Json {
+    match body {
+        None => json!({ "error": message }),
+        Some(Json::Object(mut fields)) => {
+            fields
+                .entry("error")
+                .or_insert_with(|| Json::String(message.to_owned()));
+            Json::Object(fields)
+        }
+        Some(other) => other,
+    }
 }
 
 /// In a run's preview, check a code query's successful JSON answer against its

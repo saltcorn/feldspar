@@ -297,6 +297,9 @@ pub struct ActionContext<'a> {
     /// straight to the engine — nothing between here and the isolate has to
     /// know the admin is watching.
     console: Option<ConsoleSink>,
+    /// How many database calls this action's code body may make, in place of
+    /// [`sc_expr::DEFAULT_MAX_HOST_CALLS`].
+    max_calls: Option<u32>,
     /// Where this run's code body records what it touched — the tables it
     /// named and whether it wrote — when somebody wants to reuse its answer (a
     /// server-rendered site's render cache). `None` for every ordinary firing.
@@ -366,6 +369,7 @@ impl<'a> ActionContext<'a> {
             triggers: None,
             tx: None,
             console: None,
+            max_calls: None,
             trace: None,
             context: Attrs::new(),
             in_run: false,
@@ -489,6 +493,17 @@ impl<'a> ActionContext<'a> {
     /// Where this action's code body should send what it prints, if anywhere.
     pub fn console(&self) -> Option<&ConsoleSink> {
         self.console.as_ref()
+    }
+
+    /// Let this action's code body make `max` database calls.
+    pub fn with_max_calls(mut self, max: u32) -> ActionContext<'a> {
+        self.max_calls = Some(max);
+        self
+    }
+
+    /// How many database calls this action's code body may make.
+    pub fn max_calls(&self) -> u32 {
+        self.max_calls.unwrap_or(sc_expr::DEFAULT_MAX_HOST_CALLS)
     }
 
     /// Record what this action's code body touches into `trace`.

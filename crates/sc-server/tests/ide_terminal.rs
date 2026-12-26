@@ -675,6 +675,24 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
     assert_ne!(first, second);
     assert_eq!(*server.browser.closed.lock().unwrap(), [first]);
 
+    // Two named sessions are two more pages, beside it; a fourth is refused.
+    for session in ["a", "b", "a"] {
+        let page =
+            look(json!({ "application": "other", "action": "snapshot", "session": session })).await;
+        assert_eq!(page["isError"], false, "{page}");
+    }
+    let contexts: Vec<Uuid> = server.browser.calls.lock().unwrap()[4..]
+        .iter()
+        .map(|call| call.0)
+        .collect();
+    let (a, b) = (contexts[0], contexts[1]);
+    assert_eq!(contexts, [a, b, a]);
+    assert!(a != b && a != second && b != second);
+    let fourth = json!({ "application": "other", "action": "snapshot", "session": "c" });
+    let refused = look(fourth).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(*server.browser.closed.lock().unwrap(), [first]);
+
     // A token with every grant is neither offered it nor allowed to call it.
     set_config(&server.catalog, sc_config::MCP_ENABLED, json!(true)).await?;
     let mut grants = sc_types::Attrs::new();
@@ -711,12 +729,17 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
     socket.close(None).await.unwrap();
     drop(socket);
     for _ in 0..50 {
-        if server.browser.closed.lock().unwrap().len() == 2 {
+        if server.browser.closed.lock().unwrap().len() == 4 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(*server.browser.closed.lock().unwrap(), [first, second]);
+    let mut closed = server.browser.closed.lock().unwrap().clone();
+    assert_eq!(closed.remove(0), first);
+    closed.sort();
+    let mut open = vec![second, a, b];
+    open.sort();
+    assert_eq!(closed, open);
     Ok(())
 }
 

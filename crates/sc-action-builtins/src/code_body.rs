@@ -17,7 +17,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sc_api::code_host::{Authority, FileStoreHost, TableHost, TriggerRunHost, schema_snapshot};
+use sc_api::code_host::{
+    Authority, FileStoreHost, HostLimits, TableHost, TriggerRunHost, schema_snapshot,
+};
 use sc_error::{Error, Result};
 use sc_expr::{
     CodeCall, CodeHosts, ConsoleSink, DEFAULT_CODE_TIMEOUT, JsEvaluator, LiveHost,
@@ -249,6 +251,8 @@ pub struct Hosts<'a> {
     /// Where this run's `ratelimit` counts (TODO F4.5): its application, or
     /// the instance for a trigger.
     ratelimit_scope: Option<String>,
+    /// How many database calls the run may make.
+    max_calls: u32,
 }
 
 impl<'a> Hosts<'a> {
@@ -299,6 +303,10 @@ impl<'a> Hosts<'a> {
             // says who caused it and how deep in a cascade it already is.
             table: table
                 .defaulting_to(default.clone())
+                .with_limits(HostLimits {
+                    max_calls: ctx.max_calls(),
+                    ..HostLimits::default()
+                })
                 // The step's transaction, when this body is a workflow step:
                 // what it writes commits with the step or is rolled back with
                 // it, and what it reads sees what the step has already written
@@ -367,6 +375,7 @@ impl<'a> Hosts<'a> {
             libraries: ctx.catalog.code_libraries_for(ctx.application()),
             // Keys a body counts with `ratelimit` are its application's own.
             ratelimit_scope: ctx.application().map(|id| format!("app:{id}")),
+            max_calls: ctx.max_calls(),
         }
     }
 
@@ -412,6 +421,7 @@ impl<'a> Hosts<'a> {
             console: self.console.clone(),
             trace: self.trace.clone(),
             timeout,
+            max_calls: self.max_calls,
             libraries: self.libraries.clone(),
             ratelimit_scope: self.ratelimit_scope.clone(),
             ..CodeCall::default()

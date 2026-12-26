@@ -2526,6 +2526,20 @@ async fn run_code_commits_a_migration_and_rolls_back_a_trial_run() -> sc_error::
     let (_, out) = call_tool(&router, &full, "run_code", json!({ "code": count })).await;
     assert_eq!(out["result"], json!(0), "the trial run left nothing: {out}");
 
+    // A trial run may make more database calls than one that commits.
+    let loops = "for (let i = 0; i < 250; i++) await db.notes.count(); return 'done';";
+    let trial = json!({ "code": loops, "rollback": true });
+    let (failed, out) = call_tool(&router, &full, "run_code", trial).await;
+    assert!(!failed, "{out}");
+    let (failed, out) = call_tool(&router, &full, "run_code", json!({ "code": loops })).await;
+    assert!(failed, "{out}");
+    assert!(
+        out.as_str()
+            .unwrap_or_default()
+            .contains("more than 200 database calls"),
+        "{out}"
+    );
+
     // A migration: committed.
     let (failed, out) = call_tool(
         &router,

@@ -365,3 +365,116 @@ async fn the_table_must_keep_history_when_the_trigger_is_saved() -> Result<()> {
     );
     Ok(())
 }
+
+const MEMBER: &str = "00000000-0000-4000-8000-0000000000be";
+const OTHER: &str = "00000000-0000-4000-8000-0000000000ce";
+
+fn member(id: &str) -> Principal {
+    Principal::recorded(Role::of(80), Some(json!({ "id": id, "role": 80 })))
+}
+
+/// `undo` as the member `id` in session `s1`, with `config` and `payload`.
+async fn member_undo(catalog: &Catalog, id: &str, config: Json, payload: Json) -> Result<Json> {
+    let changeset = request("s1");
+    let event = Event::new(EventKind::None)
+        .caller(Role::of(80), Some(json!({ "id": id, "role": 80 })))
+        .payload(payload)
+        .in_changeset(Some(changeset.clone()));
+    let config: Attrs = config.as_object().unwrap().clone().into_iter().collect();
+    let action = builtin_actions()?.require("undo")?.clone();
+    changeset::scope(changeset, async {
+        let mut ctx = ActionContext::new(catalog, &event, &config, "undo-button");
+        action.run(&mut ctx).await
+    })
+    .await
+}
+
+/// Whom each write's event is caused by, as a trigger would see it.
+#[derive(Clone, Default)]
+struct Causes(Arc<std::sync::Mutex<Vec<(Role, Json)>>>);
+
+#[async_trait::async_trait]
+impl sc_catalog::TableEvents for Causes {
+    fn observes(&self, _: &str, _: sc_catalog::WriteOp) -> bool {
+        true
+    }
+
+    async fn emit(&self, _: &Catalog, write: sc_catalog::TableWrite<'_>) -> Result<()> {
+        let caller = write.caller.unwrap();
+        let user = caller.event_user().map_or(Json::Null, |u| u["id"].clone());
+        self.0.lock().unwrap().push((caller.event_role(), user));
+        Ok(())
+    }
+}
+
+/// A write the server's code makes for the member `id`, in session `s1`, to a
+/// table only an administrator may write.
+async fn written_for(catalog: &Catalog, id: &str, table: &str, body: Json) -> Result<String> {
+    changeset::scope(request("s1"), async {
+        let table = catalog.require(table)?;
+        let row = rows::create_row(
+            catalog,
+            &table,
+            &body,
+            sc_catalog::Unchecked::vouched(&member(id), "test"),
+        )
+        .await?;
+        Ok(row["id"].to_string())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn writing_as_the_server_undoes_what_code_wrote_for_the_caller_and_no_more() -> Result<()> {
+    let db = TestDb::new().await?;
+    let catalog = setup(&db).await?;
+    let id = written_for(&catalog, MEMBER, "projects", json!({ "name": "Roof" })).await?;
+
+    // The table's own rule refuses the member, as it does without the setting.
+    let refused = member_undo(&catalog, MEMBER, json!({}), json!({})).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(get(&catalog, "projects", &id).await?.is_some());
+
+    // The setting elevates the write, not whose change it is: the same session
+    // signed in as somebody else takes back nothing.
+    let as_admin = json!({ "as_admin": true });
+    let refused = member_undo(&catalog, OTHER, as_admin.clone(), json!({})).await;
+    let msg = refused.unwrap_err().to_string();
+    assert!(msg.contains("only your own changes"), "{msg}");
+
+    // Nor does it lend itself to the triggers the undo's write fires: they are
+    // caused by the member.
+    let causes = Causes::default();
+    catalog.add_table_events(sc_catalog::TRIGGER_EVENTS, Arc::new(causes.clone()))?;
+    member_undo(&catalog, MEMBER, as_admin, json!({})).await?;
+    assert!(get(&catalog, "projects", &id).await?.is_none());
+    assert_eq!(*causes.0.lock().unwrap(), [(Role::of(80), json!(MEMBER))]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_caller_names_the_table_only_where_the_trigger_lets_them() -> Result<()> {
+    let db = TestDb::new().await?;
+    let catalog = setup(&db).await?;
+    let project = written_for(&catalog, MEMBER, "projects", json!({ "name": "Roof" })).await?;
+    let task = written_for(&catalog, MEMBER, "tasks", json!({ "title": "Tiles" })).await?;
+    let asks = json!({ "table": "projects" });
+
+    // A configured table is not widened, and what is not a name is refused.
+    let config = json!({ "as_admin": true, "caller_table": true, "table": "tasks" });
+    let msg = refusal(member_undo(&catalog, MEMBER, config, asks.clone()).await);
+    assert!(msg.contains("`tasks` only"), "{msg}");
+    let config = json!({ "as_admin": true, "caller_table": true });
+    let odd = member_undo(&catalog, MEMBER, config.clone(), json!({ "table": 7 })).await;
+    assert!(refusal(odd).contains("name of the table"));
+
+    // The table named, past the later change to another one.
+    member_undo(&catalog, MEMBER, config, asks.clone()).await?;
+    assert!(get(&catalog, "projects", &project).await?.is_none());
+    assert!(get(&catalog, "tasks", &task).await?.is_some());
+
+    // Without the setting a payload's `table` means nothing, as before.
+    member_undo(&catalog, MEMBER, json!({ "as_admin": true }), asks).await?;
+    assert!(get(&catalog, "tasks", &task).await?.is_none());
+    Ok(())
+}

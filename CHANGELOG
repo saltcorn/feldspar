@@ -2,6 +2,36 @@
 
 Changes in reverse chronological order.
 
+## More fixes from building an application with Claude Code
+
+- `view_app` (in the terminal and for the coding agent):
+  - `press` types: a key that is a character inserts it. Before, only the key events were sent. It
+    also takes modifiers: `Control+z`, `Shift+ArrowDown`. Checklists' `browser.press` does too.
+  - New actions: `type` presses the keys of a text one by one at the caret, `paste` pastes a text
+    through the browser's clipboard, and `drag` drags an element `to` another, whether the page
+    uses pointer events or HTML drag and drop.
+  - The cells of a grid (`gridcell`) have refs. A plain table's cells do not.
+  - In the terminal, `session` names a page of its own (up to three), so two people with the same
+    page open can be tried out. All are signed in as the same admin.
+- `httpError(422, "no such field", { field: "x" })` answers `{ error: "no such field", field: "x" }`.
+  The message used to be dropped, so the generated client could not show it. A body with its own
+  `error`, or one that is not an object, is sent as it was.
+- The `undo` action has two new settings, both off: "The caller may name the table" (`table` in the
+  payload), and "Write as the server", for tables whose users write only through an endpoint's
+  `db.asAdmin()`. It still takes back only the caller's own changes of the session.
+- A `delete` on a `table_changes` stream that sends rows carries the deleted row as `old`, for the
+  subscribers who could read it. `row` is still absent, so existing clients are not affected.
+- `run_code` with `rollback: true` may make 2000 database calls instead of 200.
+- `describe_code_api` says that each write in `db.atomically` is one of the run's database calls, and
+  shows how to update many rows with one `db.sql`.
+- Code: `browser/keys.rs`, `browser/driver.rs` and `terminal_view.rs` in `crates/sc-server/src`,
+  `coding/view_app.rs`, `refusal_body` in `crates/sc-api/src/rest/mod.rs`,
+  `crates/sc-action-builtins/src/undo.rs`, `Reverser::writing_as_server` in
+  `crates/sc-api/src/undo.rs`, `sent` in `crates/sc-live/src/changes.rs`, `mcp/run_code.rs`. Design
+  §14.12. Tests in `view_app.rs`, `ide_terminal.rs`, `undo_action.rs`, `readers.rs`,
+  `app_live_changes.rs`, `app_public_endpoints.rs` and `mcp_server.rs`. What is left is in
+  `TODO-app-building-feedback.md`.
+
 ## `db.transaction` in code bodies
 
 - Custom queries, triggers and other code bodies can open a transaction and work in it:

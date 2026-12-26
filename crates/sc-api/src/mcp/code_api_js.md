@@ -99,11 +99,12 @@ thread, so it does not count against the one-second slice.
 
 ```js
 if (!user) throw httpError(401, "sign in");             // 401 { "error": "sign in" }
-throw httpError(409, "taken", { field: "email" });      // 409, the third argument is the body
+throw httpError(409, "taken", { field: "email" });      // 409 { "error": "taken", "field": "email" }
 return response({ status: 201, headers: { "x-id": id }, body: { id } });
 ```
 
-`httpError` takes 400–599. `response` takes 200–599 and any header except the ones the server
+`httpError` takes 400–599. Its third argument is the body; an object without an `error` of its own
+gets the message as `error`, which is what the generated client's error says. `response` takes 200–599 and any header except the ones the server
 owns (`set-cookie`, the CSP, framing, `content-type` on a JSON body, …), which it refuses. **A refusal the body
 did not catch** — a table, file or trigger the caller may not use — **is a 403**
 ``{ "error": "you may not read `t`", "id": "…" }``. **Any other throw is a 500**
@@ -293,6 +294,10 @@ const [order] = await db.atomically((db) => {
 });
 ```
 
+Each write in it is one of the run's 200 database calls. For more rows than that, or to change many
+in one call, use one `db.sql` statement (below): it is one call, one transaction and, with the rest
+of the request, one undo step, but it fires no trigger and checks no ownership.
+
 When a write needs an earlier one's answer, or a read or `db.sql` belongs in between, use
 `db.transaction(async (tx) => { … }, options)`. It commits when the function returns, answering
 what it returned, and rolls back when it throws:
@@ -403,6 +408,7 @@ An array binds to an array parameter, and an object or array to a `json`/`jsonb`
 ```js
 await db.sql("select title from books where id = any($1)", [[1, 2, 3]]);
 await db.sql("insert into books (title, pages) select title, pages from jsonb_to_recordset($1::jsonb) as r(title text, pages int)", [rows]);
+await db.sql("update books b set pages = r.pages from jsonb_to_recordset($1::jsonb) as r(id int, pages int) where b.id = r.id", [rows]);
 ```
 
 A string bound to `jsonb` is read as JSON text, so a plain string goes through `JSON.stringify`.
@@ -752,7 +758,8 @@ const me = requireUser();
 
 ## Bounds
 
-1000 rows per read (walk more with `.iter()`), 200 database calls, 50 fetches, 100 file
+1000 rows per read (walk more with `.iter()`), 200 database calls (2000 in `run_code` with `rollback: true`; each write in `db.atomically` is
+one), 50 fetches, 100 file
 operations and 20 trigger runs per run, 8 MB per fetch response and per file read or write
 (`--code-max-file-bytes`; read larger files in pieces), 256 MB per host-side copy or `concat`
 (`--code-max-copy-bytes`), the trigger's `timeout_ms`,

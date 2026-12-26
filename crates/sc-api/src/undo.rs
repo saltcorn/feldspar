@@ -46,6 +46,11 @@ use sc_access::write_as::{self, Caller, Denied};
 /// checked as theirs. Listed in the system-authority inventory.
 const UNDO_CHECK_READ: &str = "history: the existing-row checks of a restore or an undo";
 
+/// What stands behind the raised role of [`Reverser::writing_as_server`]'s
+/// writes. Listed in the system-authority inventory.
+const SERVER_UNDO_RULE: &str =
+    "undo: the trigger's administrator lets its undo write as the server";
+
 /// Who is restoring or undoing: their role and user, and the evaluator a
 /// write rule may need.
 #[derive(Clone, Copy)]
@@ -61,6 +66,8 @@ pub struct Reverser<'a> {
     user: Option<&'a User>,
     /// For a write rule that needs JavaScript.
     evaluator: Option<&'a Arc<dyn JsEvaluator>>,
+    /// Whether the writes are the server's ([`Reverser::writing_as_server`]).
+    server_writes: bool,
 }
 
 /// A restored or reverted row.
@@ -199,6 +206,7 @@ impl<'a> Reverser<'a> {
             role: sc_auth::role_of(user),
             user,
             evaluator,
+            server_writes: false,
         }
     }
 
@@ -215,6 +223,7 @@ impl<'a> Reverser<'a> {
             role: principal.role(),
             user,
             evaluator,
+            server_writes: false,
         })
     }
 
@@ -226,6 +235,19 @@ impl<'a> Reverser<'a> {
         evaluator: Option<&'a Arc<dyn JsEvaluator>>,
     ) -> Result<Reverser<'a>> {
         Reverser::of(catalog, admin.principal(), user, evaluator)
+    }
+
+    /// Make the writes at the server's authority, past the tables' role floors
+    /// and ownership formulas, still in the caller's name.
+    ///
+    /// Only the writes. Whose changeset may be undone, who may `force`, and
+    /// which history may be read stay the caller's. On a table with row-level
+    /// security nothing elevates (TODO-type-hardening H8.2), so there the
+    /// writes stay the caller's too.
+    #[must_use]
+    pub fn writing_as_server(mut self) -> Reverser<'a> {
+        self.server_writes = true;
+        self
     }
 
     fn is_admin(&self) -> bool {
@@ -266,10 +288,16 @@ impl<'a> Reverser<'a> {
         )
     }
 
-    /// The caller, as the writes carry it. Built inside the changeset's scope,
-    /// which is where it picks the changeset up.
-    fn context(&self) -> Principal {
-        principal_at(self.role, self.user)
+    /// The caller, as the writes to `table` carry it. Built inside the
+    /// changeset's scope, which is where it picks the changeset up.
+    fn context(&self, table: &Table) -> Principal {
+        let caller = principal_at(self.role, self.user);
+        match self.server_writes && !table.rls_enabled {
+            // Elevated over the caller rather than made an administrator: what
+            // the write's triggers may do is still judged by its cause.
+            true => Principal::elevated(&caller, SERVER_UNDO_RULE).into_principal(),
+            false => caller,
+        }
     }
 
     /// For the reads the checks make: whether a row is there, and what it
@@ -604,7 +632,7 @@ impl<'a> Reverser<'a> {
         values: Map<String, Json>,
     ) -> Result<Json> {
         self.check_references(tx, table, &values).await?;
-        let context = self.context();
+        let context = self.context(table);
         let executor = Executor::Transaction(tx.clone());
         let caller = self.caller(&context, &executor);
         write_as::create(self.catalog, table, &Json::Object(values), &caller)
@@ -621,7 +649,7 @@ impl<'a> Reverser<'a> {
         values: Map<String, Json>,
     ) -> Result<Json> {
         self.check_references(tx, table, &values).await?;
-        let context = self.context();
+        let context = self.context(table);
         let executor = Executor::Transaction(tx.clone());
         let caller = self.caller(&context, &executor);
         write_as::update(self.catalog, table, key, &Json::Object(values), &caller)
@@ -631,7 +659,7 @@ impl<'a> Reverser<'a> {
 
     /// Delete row `key` of `table` as the caller.
     async fn delete(&self, tx: &SharedTx, table: &Table, key: &str) -> Result<()> {
-        let context = self.context();
+        let context = self.context(table);
         let executor = Executor::Transaction(tx.clone());
         let caller = self.caller(&context, &executor);
         write_as::delete(self.catalog, table, key, &caller)

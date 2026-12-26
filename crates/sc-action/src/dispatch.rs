@@ -906,7 +906,8 @@ impl TriggerDispatcher {
     /// `config` is the action's configuration (`code`, and `timeout_ms` if
     /// given). With an `application`, its `lib()` imports that application's
     /// code libraries over the instance's, as one of its queries does. The run
-    /// is a level of the cascade, named `name`. The failure is a
+    /// is a level of the cascade, named `name`, and may make `max_calls`
+    /// database calls. The failure is a
     /// value, for the reason [`test_run_trigger`](TriggerDispatcher::test_run_trigger)'s is.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_snippet(
@@ -919,6 +920,7 @@ impl TriggerDispatcher {
         caller: Authority<'_>,
         application: Option<uuid::Uuid>,
         rollback: bool,
+        max_calls: u32,
     ) -> TestRun {
         let console = sc_expr::console_sink();
         let result = self
@@ -931,6 +933,7 @@ impl TriggerDispatcher {
                 caller,
                 application,
                 rollback,
+                max_calls,
                 &console,
             )
             .await;
@@ -952,6 +955,7 @@ impl TriggerDispatcher {
         caller: Authority<'_>,
         application: Option<uuid::Uuid>,
         rollback: bool,
+        max_calls: u32,
         console: &ConsoleSink,
     ) -> Result<Json> {
         let mut event = Event::new(EventKind::None).payload(payload);
@@ -968,6 +972,7 @@ impl TriggerDispatcher {
             .with_chain(chain)
             .with_transaction(tx.clone())
             .with_application(application)
+            .with_max_calls(max_calls)
             .with_console(Arc::clone(console));
         let outcome = sc_catalog::cascade::surfacing_refusals(sc_catalog::with_origin(
             event.origin(),

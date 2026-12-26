@@ -78,12 +78,28 @@ pub enum BrowserAction {
     /// Make a checkbox, radio or switch checked or not, clicking it only when
     /// it is not so already.
     Check { element: Element, checked: bool },
-    /// Press a key (`Enter`, `Tab`, `Escape`, …) in the focused element, or in
-    /// `element` after focusing it.
+    /// Press a key (`Enter`, `Tab`, `5`, …), or one with modifiers
+    /// (`Control+z`), in the focused element, or in `element` after focusing
+    /// it.
     Press {
         key: String,
         element: Option<Element>,
     },
+    /// Type `text` key by key where the caret is, or in `element` after
+    /// focusing it. Unlike [`Fill`](BrowserAction::Fill) it replaces nothing,
+    /// and the page sees every key.
+    Type {
+        text: String,
+        element: Option<Element>,
+    },
+    /// Put `text` on the clipboard and press the paste key in the focused
+    /// element, or in `element` after focusing it.
+    Paste {
+        text: String,
+        element: Option<Element>,
+    },
+    /// Drag the middle of `element` to the middle of `to`.
+    Drag { element: Element, to: Element },
     /// Set a file input's files (paths on the server).
     Upload {
         element: Element,
@@ -116,6 +132,9 @@ impl BrowserAction {
             BrowserAction::Select { .. } => "select",
             BrowserAction::Check { .. } => "check",
             BrowserAction::Press { .. } => "press",
+            BrowserAction::Type { .. } => "type",
+            BrowserAction::Paste { .. } => "paste",
+            BrowserAction::Drag { .. } => "drag",
             BrowserAction::Upload { .. } => "upload",
             BrowserAction::WaitFor { .. } => "wait_for",
             BrowserAction::Inspect { .. } => "inspect",

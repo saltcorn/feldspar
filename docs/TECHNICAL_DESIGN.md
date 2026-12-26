@@ -13869,14 +13869,17 @@ matches_new)`, a pure function:
 | Old image | New image | Sent |
 |---|---|---|
 | — (insert) | readable and matching | `insert` + row |
-| readable and matching | — (delete) | `delete`, key only |
+| readable and matching | — (delete) | `delete` + the row it was, as `old` |
 | readable and matching | readable and matching | `update` + row |
 | not | readable and matching | `enter` + row |
 | readable and matching | not | `leave`, key only |
 | not | not | nothing — no frame at all |
 
-`leave` and `delete` never carry the row, so nobody learns what a row they can no longer read
-became, and nobody learns anything about a row they could never read.
+`leave` never carries the row, so nobody learns what a row they can no longer read became, and
+nobody learns anything about a row they could never read. `delete` carries the deleted row's last
+image, which its subscribers could read and their filter matched. It is `old`, not `row`, so that
+a client generated before it existed does not take the row to be there. A stream with a `key`
+payload sends neither.
 
 - **Matching** is the filter evaluated in Rust (`sc_live::RowFilter`) on the image's typed values,
   with SQL's three-valued logic: a comparison with a null is unknown, and only *true* matches.
@@ -14099,7 +14102,7 @@ scaffold's `AGENTS.md`.
 `LiveChangesStream<CardsSchema, Key>` whose `subscribe({ where }, handlers)` takes the REST
 read's own `Filters<CardsRow>` (`{ board: "eq.7" }`) — **one filter type** for the read and the
 subscription — and whose envelope is `LiveEnvelope<LiveChange<CardsRow, Key>>`, the change's
-`row` typed as the read's row (`leave` and `delete` have none). The client lowers each `op.value`
+`row` typed as the read's row (`leave` and `delete` have none; `delete` has `old`). The client lowers each `op.value`
 to the socket's filter object (`{ board: { eq: "7" } }`, `in.(…)` to a list, `is_null.*` to a
 boolean) as the server lowers a query string, and the filter travels in the `subscribe` frame
 and again after a reconnect. The table's object carries the same accessor as `changes`
@@ -14791,6 +14794,13 @@ changeset's `at`, then `txid`; `_fd_changesets (session, at)` is indexed for it.
 On success the result is `{ undid, changeset, entries }`. The action has no required setting,
 the one built-in without one. It reaches applications as any action does: a trigger with it,
 exposed by the application, is an API endpoint and a Saltcorn UI button.
+
+Two settings, both off by default. `caller_table` lets the run name the table, as `table` in its
+payload; a configured `table` is not widened by it. It is a setting because a payload may carry a
+`table` that means something else. `as_admin` makes the undo's writes at the server's authority
+(`Reverser::writing_as_server`), for tables whose users write only through an endpoint's
+`db.asAdmin()`. Only the writes: whose changeset and session it is, and the refusal of `force`, stay
+the caller's, and on a table with row-level security the writes do too.
 
 #### Files
 
