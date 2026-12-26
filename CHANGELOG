@@ -2,6 +2,12 @@
 
 Changes in reverse chronological order.
 
+## The IDE's editor has no minimap and wraps long lines
+
+- The IDE now opens with the minimap hidden and word wrap on. Both can still be changed from the
+  View menu or in Settings.
+- Code: `ui/ide/src/user/configuration.json`. Test in `ui/ide/src/configuration.test.ts`.
+
 ## `view_app` works on `.app`, `.dev` and other HTTPS-only domains
 
 - On a server whose base domain is under `.app` or `.dev`, or is itself on browsers' built-in

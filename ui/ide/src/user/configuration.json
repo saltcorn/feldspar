@@ -3,6 +3,8 @@
   "workbench.startupEditor": "none",
   "editor.formatOnSave": true,
   "editor.tabSize": 2,
+  "editor.minimap.enabled": false,
+  "editor.wordWrap": "on",
   "files.autoSave": "off",
   "files.exclude": {
     "**/node_modules": true,
