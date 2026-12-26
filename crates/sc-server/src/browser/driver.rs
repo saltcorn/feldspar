@@ -12,9 +12,9 @@
 //! reach this server and nothing else: `view_app` is a view of this application,
 //! not a way to browse the internet from the server. The port is a listener of
 //! its own that `serve` binds on the loopback address only, serving the same
-//! router in plain HTTP with non-`Secure` cookies (see
-//! [`crate::serve`](crate::serve())). So no certificate has to be trusted,
-//! however the public listener is set up. Every navigation is checked as well:
+//! router over TLS (see [`crate::serve_browser`]). Its certificate is made at
+//! startup and this browser is told to accept that one key, so nothing depends
+//! on how the public listener is set up. Every navigation is checked as well:
 //! `goto` takes only a path, and a page that leaves the preview host is taken
 //! back, with the attempt reported.
 //!
@@ -116,6 +116,9 @@ pub struct DriverConfig {
     pub base_domain: String,
     /// The loopback port the browser's listener is bound to.
     pub port: u16,
+    /// The base64 SHA-256 of that listener's public key, the one certificate
+    /// the browser accepts without a CA.
+    pub certificate_pin: String,
 }
 
 /// The browser process, the task pumping its protocol connection, and the
@@ -221,7 +224,7 @@ impl ChromiumDriver {
 
     /// The origin a preview host is reached at through the loopback listener.
     pub fn origin(&self, host: &str) -> String {
-        format!("http://{host}:{}", self.config.port)
+        format!("https://{host}:{}", self.config.port)
     }
 
     /// The host a target's pages are on: the preview's, or the application's
@@ -291,6 +294,10 @@ impl ChromiumDriver {
             .launch_timeout(Duration::from_secs(30))
             .user_data_dir(profile)
             .arg(("host-resolver-rules", rules.as_str()))
+            .arg((
+                "ignore-certificate-errors-spki-list",
+                self.config.certificate_pin.as_str(),
+            ))
             .arg("no-proxy-server")
             .arg("disable-gpu");
         if !self.config.sandbox {
@@ -480,6 +487,7 @@ impl ChromiumDriver {
                     .value(value)
                     .url(origin.clone())
                     .http_only(true)
+                    .secure(true)
                     .same_site(CookieSameSite::Strict)
                     .build()
                     .map_err(Error::msg)?;
@@ -785,7 +793,9 @@ fn node_for(refs: &HashMap<String, i64>, reference: &str) -> Result<i64> {
 
 /// Open `url` and wait for it to load.
 async fn navigate(page: &Page, url: &str) -> Result<()> {
-    page.goto(url).await.map_err(cdp)?;
+    page.goto(url)
+        .await
+        .map_err(|e| Error::msg(format!("the browser could not open {url}: {e}")))?;
     settle(page).await;
     Ok(())
 }

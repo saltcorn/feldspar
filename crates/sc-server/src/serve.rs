@@ -138,10 +138,17 @@ pub async fn serve(
 /// services and returns it.
 ///
 /// **The listener is the browser's own**: bound on the loopback address only,
-/// on a port the system picks, serving the same routes as the public one in
-/// plain HTTP and with non-`Secure` cookies. The browser maps every host under
-/// the base domain onto it and no other name resolves, so no certificate needs
-/// trusting and a page cannot reach anything but this server (TODO §7b).
+/// on a port the system picks, serving the same routes as the public one. The
+/// browser maps every host under the base domain onto it and no other name
+/// resolves, so a page cannot reach anything but this server (TODO §7b).
+///
+/// **It speaks TLS, whatever the public listener does**, with a certificate made
+/// here ([`crate::tls::throwaway_certificate`]) that this browser alone is told
+/// to accept. Plain HTTP does not work for every domain: Chromium has a built-in
+/// list of names it only opens over HTTPS — all of `.app` and `.dev`, and many
+/// single domains — and rewrites `http://` to `https://` for them, port kept.
+/// (It ignores the list once its build is ten weeks old, so an outdated browser
+/// hides the failure.)
 #[allow(
     clippy::disallowed_methods,
     reason = "tokio::spawn: a background loop for the life of the process, at no caller's behalf, so it must not inherit the starting task's scope"
@@ -160,9 +167,11 @@ pub async fn serve_browser(
         return Ok(None);
     };
     let loopback = ServerConfig {
-        secure_cookies: false,
+        // The scheme pages are reached by here, for cookies and absolute links.
+        secure_cookies: true,
         ..config.clone()
     };
+    let (certificate, certificate_pin) = crate::tls::throwaway_certificate()?;
     let router = build_router_with_apps(
         endpoints,
         handlers.clone(),
@@ -170,19 +179,16 @@ pub async fn serve_browser(
         &loopback,
         apps.clone(),
     )?;
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .await
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .context("binding the browser's loopback listener")?;
     let port = listener
         .local_addr()
         .context("reading the browser's loopback listener's address")?
         .port();
     tokio::spawn(async move {
-        let served = axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
+        let served =
+            crate::tls::serve_https_with(listener, router, certificate, axum_server::Handle::new())
+                .await;
         if let Err(e) = served {
             sc_log::log_error!("the browser's loopback listener stopped: {e}");
         }
@@ -194,6 +200,7 @@ pub async fn serve_browser(
             contexts: config.browser_contexts,
             base_domain,
             port,
+            certificate_pin,
         },
         sessions.clone(),
         apps.clone(),

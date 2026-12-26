@@ -2,6 +2,20 @@
 
 Changes in reverse chronological order.
 
+## `view_app` works on `.app`, `.dev` and other HTTPS-only domains
+
+- On a server whose base domain is under `.app` or `.dev`, or is itself on browsers' built-in
+  HSTS list, `view_app` and the checklists' browser steps failed on every page with
+  `net::ERR_SSL_PROTOCOL_ERROR`. The server's headless browser reached it over plain HTTP on a
+  private loopback port, and Chromium rewrites `http://` to `https://` for those names. Chromium
+  ignores the list once its build is ten weeks old, so it failed only with an up-to-date browser.
+- That private listener now speaks TLS on every server, with a certificate made at each start that
+  only this browser accepts. Nothing has to be configured, and the public listener is unchanged.
+  In `view_app`, pages now have `https://` addresses and `Secure` cookies, as behind any HTTPS.
+- A page the browser cannot open is reported with the address it tried.
+- Code: `serve_browser` in `crates/sc-server/src/serve.rs`, `throwaway_certificate` in `tls.rs`,
+  `browser/driver.rs`. Design §13.3. `tests/view_app.rs` now runs on a `.app` domain.
+
 ## Claude Code in the IDE can look at the application it is building
 
 - Claude Code in the IDE's terminal has a new MCP tool, `view_app`: it opens an application in the

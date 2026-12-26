@@ -582,8 +582,8 @@ pty-process = { version = "=0.5.3", features = ["async"] }
 # What the IDE terminal's program changed on disk (`sc-server`'s `terminal_watch.rs`):
 # inotify on Linux. Already in the tree as `deno_runtime`'s dependency.
 notify = "8.2"
-# Certificate generation **for tests only** (a dev-dependency wherever it is
-# used): a TLS test needs a certificate, and the two alternatives — checking one
+# Certificate generation, for the headless browser's loopback listener
+# (sc-server) and for tests: a TLS test needs a certificate, and the two alternatives — checking one
 # into the repository or asking a CA for one — are a key in git and a network
 # dependency respectively. Already in the tree as `rustls-acme`'s own
 # dependency, pinned here so there is one version of it.

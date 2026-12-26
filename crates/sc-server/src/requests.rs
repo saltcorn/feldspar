@@ -243,7 +243,7 @@ impl AppRequester for AppRequests {
 /// Install `call_api`'s requester into the agents' view services, where this
 /// server has applications (a base domain) and agents. Returns it.
 ///
-/// Its router is built like the browser's loopback one, without `Secure`
+/// Its router is built like the browser's loopback one, but without `Secure`
 /// cookies: the requests never leave the process, and what the router sets
 /// is only read back as text.
 pub fn install_app_requests(

@@ -8038,7 +8038,10 @@ request through it — not "not written to".
   still look at the public pages.
 - **The browser reaches it over a listener of its own.** Rather than teaching Chromium to trust
   the public listener's certificate, `serve` binds a second loopback-only listener serving the
-  same router in plain HTTP with non-`Secure` cookies, and the browser is started with
+  same router over TLS, with a self-signed certificate made at each start whose key this one
+  browser is told to accept (`--ignore-certificate-errors-spki-list`). It is TLS however the
+  public listener is set up, because Chromium opens the names on its built-in HSTS list (all of
+  `.app` and `.dev`, among others) over HTTPS only. The browser is started with
   `--host-resolver-rules` mapping the base domain and everything under it to that address and
   **every other name to NOTFOUND**. One Chromium for the server, a context per run, a
   concurrency cap (`--browser-contexts`), and a watchdog that kills the browser if the server

@@ -148,6 +148,10 @@ rustls.workspace = true
 rustls-pemfile.workspace = true
 webpki.workspace = true
 rustls-acme.workspace = true
+# The headless browser's loopback listener has a certificate made at startup, and
+# the TLS tests make theirs. Already in the tree: `rustls-acme` builds its
+# challenge certificates with it.
+rcgen.workspace = true
 # The chat socket's client protocol, parsed rather than hand-matched (§11.4).
 serde = { workspace = true }
 # The async trait the provider connector is expressed as (§11.4) — and, in the
@@ -213,11 +217,6 @@ sc-db-sqlite.workspace = true
 # (§16).
 sc-log = { workspace = true, features = ["capture"] }
 tokio-tungstenite.workspace = true
-# Certificates for the TLS tests, generated in-process: a test must not carry a
-# checked-in key (it would expire, and a repository is not where keys live) and
-# must not reach a CA. `rcgen` is already in the tree — `rustls-acme` builds its
-# challenge certificates with it.
-rcgen.workspace = true
 # (The end-to-end TLS test's HTTPS client is `reqwest`, a normal dependency.)
 # The scripted provider (`sc-agent`'s `testing` feature, decision 7): the chat
 # socket is driven through a whole turn without a vendor and without a token.

@@ -30,7 +30,10 @@ use sc_test_harness::{TestDb, TestServer};
 use sc_types::Attrs;
 use serde_json::{Value as Json, json};
 
-const BASE_DOMAIN: &str = "example.com";
+/// Under `.app` on purpose: Chromium opens every name there over HTTPS only (its
+/// built-in HSTS list), so plain HTTP to the server fails there and nowhere
+/// else. A browser built more than ten weeks ago ignores that list.
+const BASE_DOMAIN: &str = "example.app";
 const ALICE: &str = "alice@example.com";
 const BOB: &str = "bob@example.com";
 
@@ -354,11 +357,11 @@ async fn a_user_run_builds_looks_clicks_fills_and_hears_about_errors() -> Result
     // goto: the page, as Alice. Her note, not Bob's, and the 404 reported.
     let opened = run.view(json!({"action": "goto", "path": "/"})).await;
     assert!(
-        opened.starts_with("view_app goto /\nurl: http://"),
+        opened.starts_with("view_app goto /\nurl: https://"),
         "{opened}"
     );
     assert!(
-        opened.contains("--notes.example.com/ (status 200)"),
+        opened.contains("--notes.example.app/ (status 200)"),
         "{opened}"
     );
     let page = run
@@ -410,7 +413,7 @@ async fn a_user_run_builds_looks_clicks_fills_and_hears_about_errors() -> Result
     let page = run.view(json!({"action": "click", "ref": away})).await;
     assert!(page.contains("tried to leave"), "{page}");
     assert!(
-        page.contains("--notes.example.com/ ("),
+        page.contains("--notes.example.app/ ("),
         "taken back: {page}"
     );
 
@@ -666,7 +669,7 @@ async fn a_planned_features_pages_are_looked_at_on_the_planners_preview() -> Res
         "{notes}"
     );
     assert!(
-        notes.contains("\npages:\nview_app goto /\nurl: http://"),
+        notes.contains("\npages:\nview_app goto /\nurl: https://"),
         "{notes}"
     );
     assert!(notes.contains("heading \"Notes\" [level=1]"), "{notes}");
