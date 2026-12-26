@@ -181,8 +181,15 @@ async fn the_scaffold_ships_the_build_and_runtime_and_a_page_per_table() {
     );
     assert!(file("package.json").contains("\"@astrojs/compiler\": \"4.0.0\""));
 
-    // A conversion is recorded from its row (TODO-web-analytics WA7.2).
+    // An empty `CHANGELOG`, which `AGENTS.md` asks to be kept.
     let agents = file("AGENTS.md");
+    assert_eq!(file("CHANGELOG"), "");
+    assert!(
+        agents.contains("describe the change in `CHANGELOG`"),
+        "{agents}"
+    );
+
+    // A conversion is recorded from its row (TODO-web-analytics WA7.2).
     for said in ["track(", "consent(", "`visitor()`", "`record_conversion`"] {
         assert!(agents.contains(said), "{said}: {agents}");
     }

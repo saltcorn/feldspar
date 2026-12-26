@@ -127,6 +127,7 @@ async fn the_server_writes_a_complete_project_against_the_apps_own_tables() -> s
         "src/useAgentChat.ts",
         "AGENTS.md",
         "CLAUDE.md",
+        "CHANGELOG",
         "src/feldspar/client.ts",
         "src/feldspar/helper.ts",
         "src/feldspar/hooks.ts",
@@ -141,12 +142,12 @@ async fn the_server_writes_a_complete_project_against_the_apps_own_tables() -> s
     ] {
         assert!(project.join(expected).is_file(), "missing {expected}");
     }
-    // 17 project files (`CLAUDE.md` importing `AGENTS.md`, the agent chat
+    // 18 project files (`CLAUDE.md` importing `AGENTS.md`, the empty `CHANGELOG`, the agent chat
     // hook, and the two-factor sign-in step and security page) + one page for the app's one table + the eleven-file
     // runtime (the client, its helper, the hooks, the store, the two halves of
     // the message runtime, the live-update hooks, the browser events, the
     // schema, and the two documents — one for a person, one for a coding agent).
-    assert_eq!(report.files.len(), 29);
+    assert_eq!(report.files.len(), 30);
 
     // What a coding agent opening this project finds: a root file pointing at the
     // generated directory, and in it a README and a `schema.sql` describing the

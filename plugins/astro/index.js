@@ -541,6 +541,11 @@ An Astro-syntax website, compiled and served by Saltcorn. Build it with
 \`npm run build\` (the Build button runs the same thing), and the server serves
 \`dist/\`.
 
+## Record changes in \`CHANGELOG\`
+
+When you change this project, describe the change in \`CHANGELOG\`, in the
+project root: a short entry saying what changed and why, newest first.
+
 ## What is different from Astro
 
 Saltcorn compiles \`.astro\` files with Astro's own compiler, but it does **not
@@ -848,6 +853,7 @@ function scaffold(ctx) {
     { path: ".gitignore", contents: GITIGNORE },
     { path: "tsconfig.json", contents: tsconfig(ctx) },
     { path: "AGENTS.md", contents: agentsMd(ctx) },
+    { path: "CHANGELOG", contents: "" },
     { path: "src/layouts/Layout.astro", contents: layoutAstro(ctx) },
     { path: "src/components/Feature.astro", contents: FEATURE_ASTRO },
     { path: "src/pages/index.astro", contents: indexAstro(ctx) },

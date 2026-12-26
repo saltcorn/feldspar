@@ -2,6 +2,15 @@
 
 Changes in reverse chronological order.
 
+## New React and Astro applications start with a `CHANGELOG`
+
+- Scaffolding a React or Astro application now also writes an empty `CHANGELOG` in the root of its
+  code directory, and the generated `AGENTS.md` asks for every change to the project to be recorded
+  there, newest first. Existing projects are not touched: both files are written only by the scaffold.
+- Code: `project_files` and `agents_md` in `crates/sc-app/src/scaffold/files.rs`, and
+  `plugins/astro/index.js`. Tests in `scaffold/files.rs`, `sc-app/tests/scaffold_app.rs` and
+  `sc-module/tests/bundled_astro.rs`.
+
 ## The IDE's editor has no minimap and wraps long lines
 
 - The IDE now opens with the minimap hidden and word wrap on. Both can still be changed from the

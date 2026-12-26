@@ -131,6 +131,10 @@ const AGENTS_FILE: &str = "AGENTS.md";
 /// like [`AGENTS_FILE`], and the developer's from then on.
 const CLAUDE_FILE: &str = "CLAUDE.md";
 
+/// The project's record of changes: scaffolded empty, and kept by whoever changes
+/// the project, which [`AGENTS_FILE`] asks for. Written once, like it.
+const CHANGELOG_FILE: &str = "CHANGELOG";
+
 /// Everything the generator needs about the application it is writing a project
 /// for, gathered once by the caller (which is the half that has a [`Catalog`]).
 ///
@@ -480,6 +484,7 @@ pub fn project_files(ctx: &ProjectContext<'_>) -> Vec<GeneratedFile> {
         // never again, because the developer and their agents own it.
         GeneratedFile::new(AGENTS_FILE, agents_md(ctx)),
         GeneratedFile::new(CLAUDE_FILE, format!("@{AGENTS_FILE}\n")),
+        GeneratedFile::new(CHANGELOG_FILE, ""),
         GeneratedFile::new("src/main.tsx", main_tsx(auth)),
         GeneratedFile::new("src/App.tsx", app_tsx(project, auth)),
         GeneratedFile::new("src/routes.tsx", routes_tsx(&exposed, auth)),
@@ -1121,6 +1126,12 @@ fn agents_md(ctx: &ProjectContext<'_>) -> String {
          server serves.\n\
          \n\
          {testing}\
+         \n\
+         ## Record changes in `{CHANGELOG_FILE}`\n\
+         \n\
+         When you change this project, describe the change in `{CHANGELOG_FILE}`, in \
+         the project root: a short entry saying what changed and why, newest \
+         first.\n\
          \n\
          ## `{REACT_RUNTIME_SUBDIR}/` is generated — never edit it\n\
          \n\
@@ -6270,6 +6281,20 @@ export function Board({ id }: { id: number }) {
             .map(|f| f.contents.clone())
             .expect("a helper");
         assert!(helper.contains("export async function upload("), "{helper}");
+    }
+
+    /// The project starts with an empty `CHANGELOG`, and `AGENTS.md` says to keep it.
+    #[test]
+    fn a_project_starts_with_an_empty_changelog_that_agents_md_asks_for() {
+        let tables = [tasks()];
+        let app = todo();
+        let files = project_files(&ctx(&app, &tables, &endpoints(&tables), None));
+        assert_eq!(file(&files, "CHANGELOG"), "");
+        let agents = file(&files, "AGENTS.md");
+        assert!(
+            agents.contains("describe the change in `CHANGELOG`"),
+            "{agents}"
+        );
     }
 
     /// Claude Code reads `CLAUDE.md`, not `AGENTS.md`, so the scaffold writes one
