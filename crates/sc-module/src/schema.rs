@@ -55,8 +55,9 @@
 
 use sc_action::ActionContext;
 use sc_api::schema_edit::{self, ApplyOptions, Grants, Operation};
-use sc_catalog::{Catalog, DbId, Editor};
+use sc_catalog::{Catalog, DataFieldKind, DbId, Editor, SharedTx, Unchecked};
 use sc_error::{Error, Result};
+use sc_query::{Statement, Value};
 use serde_json::{Map, Value as Json, json};
 use uuid::Uuid;
 
@@ -91,6 +92,9 @@ pub struct ModuleSchema<'a> {
     user: Option<Json>,
     /// The application whose request ran the action, if one did.
     app: Option<Uuid>,
+    /// The transaction the run that asked is in, if it is in one (`run_code`, a
+    /// workflow step). A batch commits in a transaction of its own.
+    tx: Option<SharedTx>,
 }
 
 impl<'a> ModuleSchema<'a> {
@@ -113,6 +117,7 @@ impl<'a> ModuleSchema<'a> {
                 .as_ref()
                 .map(|app| app.id)
                 .or_else(|| ctx.application()),
+            tx: ctx.transaction(),
         }
     }
 
@@ -126,7 +131,15 @@ impl<'a> ModuleSchema<'a> {
             refused: None,
             user: None,
             app: None,
+            tx: None,
         }
+    }
+
+    /// The same, asked for by a run that is inside `tx`.
+    #[must_use]
+    pub fn within(mut self, tx: SharedTx) -> ModuleSchema<'a> {
+        self.tx = Some(tx);
+        self
     }
 
     /// The same, as run for the application `app` — what connects the tables a
@@ -170,6 +183,7 @@ impl<'a> ModuleSchema<'a> {
                 .map_err(|e| Error::invalid(format!("operation {index}: {e}")))?;
         }
         if !dry_run {
+            self.refuse_deadlock(&operations).await?;
             // Who changed the schema, under which grant, for whom: the
             // inventory's promise, kept where every applied batch passes.
             eprintln!(
@@ -205,6 +219,14 @@ impl<'a> ModuleSchema<'a> {
             self.connect(&applied, &mut notes).await?
         };
         answer["generation"] = json!(self.catalog.generation());
+        answer["committed"] = json!(!applied.dry_run);
+        if !applied.dry_run && self.tx.is_some() {
+            notes.push(json!(
+                "this schema change is committed, outside the transaction of the run that \
+                 asked for it: if the run fails or is rolled back, its rows are undone and this \
+                 change stays"
+            ));
+        }
         if !applied.dry_run && !applied.tables_created.is_empty() {
             notes.push(json!(
                 "the rest of this run reaches the new tables through `db` (and v1's \
@@ -215,6 +237,75 @@ impl<'a> ModuleSchema<'a> {
         }
         answer["notes"] = Json::Array(notes);
         Ok(answer)
+    }
+
+    /// Refuse a batch that would wait for the very run that asked for it.
+    ///
+    /// The batch runs on a connection of its own, and `ALTER TABLE` waits for
+    /// everyone who has read or written the table to finish. When one of them
+    /// is this run's own open transaction, which is waiting for the batch,
+    /// nothing moves until the run times out, and Postgres sees no deadlock,
+    /// because half of the wait is in this process. So ask what the run holds.
+    async fn refuse_deadlock(&self, operations: &[Operation]) -> Result<()> {
+        let Some(tx) = &self.tx else {
+            return Ok(());
+        };
+        if self.catalog.primary_dialect().is_sqlite() {
+            return Ok(());
+        }
+        // What this run's transaction has locked: `true` for a table it wrote.
+        let held = tx
+            .run(
+                Unchecked::system(MODULE_SCHEMA_EDIT),
+                &Statement::raw(
+                    "SELECT c.relname::text AS name, \
+                            bool_or(l.mode NOT IN ('AccessShareLock', 'RowShareLock')) AS wrote \
+                     FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+                     WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation' AND l.granted \
+                       AND l.database = (SELECT oid FROM pg_database \
+                                         WHERE datname = current_database()) \
+                     GROUP BY 1",
+                    Vec::new(),
+                ),
+            )
+            .await?;
+        let holds = |table: &str, written: bool| {
+            held.iter().any(|row| {
+                matches!(row.get("name"), Some(Value::Text(name)) if name == table)
+                    && (!written || row.get("wrote") == Some(&Value::Bool(true)))
+            })
+        };
+        for (index, op) in operations.iter().enumerate() {
+            // The table itself is locked against readers too; one a new key
+            // points at, only against writers.
+            let targets = match op {
+                Operation::CreateTable { fields, .. } => fields.iter().collect(),
+                Operation::AddField { field, .. } => vec![field],
+                _ => Vec::new(),
+            };
+            let blocked = Some(op.table())
+                .filter(|table| holds(table, false))
+                .or_else(|| {
+                    targets.iter().find_map(|field| match &field.kind {
+                        DataFieldKind::Key { target_table, .. } if holds(target_table, true) => {
+                            Some(target_table.as_str())
+                        }
+                        _ => None,
+                    })
+                });
+            if let Some(table) = blocked {
+                return Err(Error::invalid(format!(
+                    "operation {index} ({} on `{}`): this run has already read or written \
+                     `{table}` in its own transaction, which the change would wait for, and the \
+                     run would wait for the change. Nothing was applied. A schema change commits \
+                     separately, so make it before the run touches the table, or in a run of \
+                     its own",
+                    op.op_name(),
+                    op.table()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Connect what the batch created to the calling application, and

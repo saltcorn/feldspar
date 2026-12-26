@@ -411,6 +411,7 @@ async fn failure_screenshot(env: &CheckEnv<'_>, prepared: &Prepared, run: Uuid) 
             target: &target,
             user: prepared.user.as_ref(),
             action: BrowserAction::Screenshot { full_page: false },
+            within: None,
             timeout: Duration::from_secs(15),
         })
         .await

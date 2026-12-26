@@ -675,6 +675,16 @@ impl ScopedTables<'_> {
                     kind = self.kind
                 )));
             }
+            // Its handle lives as long as the service does and serves every
+            // call at once, so one call's transaction would shut the others out.
+            Some("transaction") => {
+                return Err(Error::invalid(format!(
+                    "a {kind} of `{}` cannot use ctx.db.transaction(): make writes that belong \
+                     together with ctx.db.atomically()",
+                    self.module,
+                    kind = self.kind
+                )));
+            }
             Some("models") => {
                 return Err(Error::invalid(format!(
                     "a {kind} of `{}` cannot use models: a {kind} reaches only its module's \

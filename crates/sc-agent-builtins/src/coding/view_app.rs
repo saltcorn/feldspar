@@ -16,8 +16,9 @@
 //!
 //! One action per call, over one page:
 //!
-//! - `goto(path)`, `click(ref)`, `fill(ref, text)`, `press(key)`,
-//!   `wait_for(text | ref, timeout)` and `snapshot()`, each answered with a
+//! - `goto(path)`, `click(ref)`, `fill(ref, text)`, `select(ref, option)`,
+//!   `press(key, ref?)`, `wait_for(text | ref, timeout)` and `snapshot()` —
+//!   where a `ref` goes, an `element` locator does too — each answered with a
 //!   compact **accessibility snapshot** whose interactive elements carry refs
 //!   (`@e12`) for the next call. It is text, a few hundred tokens a page, and
 //!   works for any model.
@@ -26,7 +27,7 @@
 //!
 //! In a `plan` run only the looking actions are offered — `goto`, `wait_for`,
 //! `snapshot` and `screenshot` — because a plan is written from what is there,
-//! and `click`, `fill` and `press` change it.
+//! and `click`, `fill`, `select` and `press` change it.
 //!
 //! Any call may pass `signed_out`, and looks as a visitor who is not signed
 //! in: the browser context drops its session for that call (and a later call
@@ -43,7 +44,7 @@
 use std::time::Duration;
 
 use sc_agent::{
-    BrowserAction, BrowserReport, BrowserRequest, Element, Elidable, PreviewInfo, RunMode,
+    BrowserAction, BrowserReport, BrowserRequest, Element, Elidable, Locator, PreviewInfo, RunMode,
     TraitCheck, TraitContext,
 };
 use sc_auth::User;
@@ -164,7 +165,7 @@ pub fn spec(scope: &FileScope, config: &Attrs, vision: bool, mode: RunMode) -> T
 pub fn parameters(vision: bool, acts: bool) -> Json {
     let mut actions = LOOKING.to_vec();
     if acts {
-        actions.splice(1..1, ["click", "fill", "press"]);
+        actions.splice(1..1, ["click", "fill", "select", "press"]);
     }
     if vision {
         actions.push("screenshot");
@@ -172,7 +173,9 @@ pub fn parameters(vision: bool, acts: bool) -> Json {
     let mut properties = json!({
         "action": {"type": "string", "enum": actions},
         "path": {"type": "string", "description": "For goto: the path to open, e.g. /tasks"},
-        "ref": {"type": "string", "description": "For click, fill, wait_for: an @e ref from the last snapshot"},
+        "ref": {"type": "string", "description": "An @e ref from a snapshot"},
+        "element": {"type": "string", "description": "Instead of ref: button \"Save\", label=Email, text=Saved or css=.x"},
+        "within": {"type": "string", "description": "Snapshot only this element, e.g. main"},
         "text": {"type": "string", "description": "For fill: the text to type; for wait_for: text to wait for"},
         "timeout": {"type": "integer", "description": "For wait_for: seconds to wait"},
         "signed_out": {"type": "boolean", "description": "Look as a visitor who is not signed in, for this call"},
@@ -182,6 +185,10 @@ pub fn parameters(vision: bool, acts: bool) -> Json {
             map.insert(
                 "key".to_owned(),
                 json!({"type": "string", "description": "For press: a key, e.g. Enter, Tab or Escape"}),
+            );
+            map.insert(
+                "option".to_owned(),
+                json!({"type": "string", "description": "For select: the option's value or text"}),
             );
         }
         if vision {
@@ -213,7 +220,28 @@ pub fn action(args: &Json, limit: Duration) -> Result<BrowserAction> {
                 ))
             })
     };
-    let optional = |key: &str| args.get(key).and_then(Json::as_str).map(str::to_owned);
+    let optional = |key: &str| {
+        args.get(key)
+            .and_then(Json::as_str)
+            .map(str::to_owned)
+            .filter(|s| !s.trim().is_empty())
+    };
+    let named = || -> Result<Option<Element>> {
+        match (optional("ref"), optional("element")) {
+            (Some(_), Some(_)) => Err(Error::invalid("give `ref` or `element`, not both")),
+            (Some(reference), None) => Ok(Some(Element::Ref(reference))),
+            (None, Some(locator)) => Ok(Some(Element::Locator(locator.parse()?))),
+            (None, None) => Ok(None),
+        }
+    };
+    let element = || -> Result<Element> {
+        named()?.ok_or_else(|| {
+            Error::invalid(format!(
+                "`{}` needs `ref` (an @e ref from a snapshot) or `element` (e.g. button \"Save\")",
+                args.get("action").and_then(Json::as_str).unwrap_or("?")
+            ))
+        })
+    };
     Ok(
         match args
             .get("action")
@@ -224,10 +252,19 @@ pub fn action(args: &Json, limit: Duration) -> Result<BrowserAction> {
                 path: text("path")?,
             },
             "click" => BrowserAction::Click {
-                element: Element::Ref(text("ref")?),
+                element: element()?,
+            },
+            "select" => BrowserAction::Select {
+                element: element()?,
+                // Present but empty is a choice: a placeholder's value is "".
+                option: args
+                    .get("option")
+                    .and_then(Json::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| Error::invalid("`select` needs `option`"))?,
             },
             "fill" => BrowserAction::Fill {
-                element: Element::Ref(text("ref")?),
+                element: element()?,
                 text: args
                     .get("text")
                     .and_then(Json::as_str)
@@ -236,17 +273,19 @@ pub fn action(args: &Json, limit: Duration) -> Result<BrowserAction> {
             },
             "press" => BrowserAction::Press {
                 key: text("key")?,
-                element: None,
+                element: named()?,
             },
             "wait_for" => {
-                let (text, reference) = (optional("text"), optional("ref"));
-                if text.is_none() && reference.is_none() {
-                    return Err(Error::invalid("`wait_for` needs `text` or `ref`"));
+                let (text, element) = (optional("text"), named()?);
+                if text.is_none() && element.is_none() {
+                    return Err(Error::invalid(
+                        "`wait_for` needs `text`, `ref` or `element`",
+                    ));
                 }
                 let seconds = args.get("timeout").and_then(Json::as_u64).unwrap_or(10);
                 BrowserAction::WaitFor {
                     text,
-                    reference,
+                    element,
                     timeout: Duration::from_secs(seconds).min(limit),
                 }
             }
@@ -259,12 +298,21 @@ pub fn action(args: &Json, limit: Duration) -> Result<BrowserAction> {
             },
             other => {
                 return Err(Error::invalid(format!(
-                    "`{other}` is not a view_app action; use goto, click, fill, press, wait_for \
-                     or snapshot"
+                    "`{other}` is not a view_app action; use goto, click, fill, select, press, \
+                     wait_for or snapshot"
                 )));
             }
         },
     )
+}
+
+/// The part of the page the arguments ask to see, if they name one.
+pub fn within(args: &Json) -> Result<Option<Locator>> {
+    args.get("within")
+        .and_then(Json::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::parse)
+        .transpose()
 }
 
 /// The run's preview of `application`, and whether it was mounted just now
@@ -360,6 +408,7 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
         DEFAULT_VIEW_APP_TIMEOUT,
     )?);
     let action = action(args, limit)?;
+    let within = within(args)?;
     let looks = matches!(
         action,
         BrowserAction::Goto { .. }
@@ -393,6 +442,7 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
             target: &preview.target(ctx.run),
             user: user.as_ref(),
             action,
+            within: within.as_ref(),
             timeout: limit,
         })
         .await?;
@@ -417,6 +467,7 @@ pub fn title(action: &BrowserAction, signed_out: bool) -> String {
         BrowserAction::Click { element } | BrowserAction::Fill { element, .. } => {
             format!(" {element}")
         }
+        BrowserAction::Select { element, option } => format!(" {option:?} in {element}"),
         BrowserAction::Press { key, .. } => format!(" {key}"),
         _ => String::new(),
     };
@@ -466,7 +517,17 @@ pub fn report_text(title: &str, note: Option<&str>, report: &BrowserReport) -> S
 /// The action and its target: a repeated look at the same thing is a repeat.
 pub fn fingerprint(args: &Json) -> Json {
     let mut out = serde_json::Map::new();
-    for key in ["action", "path", "ref", "key", "text", "signed_out"] {
+    for key in [
+        "action",
+        "path",
+        "ref",
+        "element",
+        "within",
+        "option",
+        "key",
+        "text",
+        "signed_out",
+    ] {
         if let Some(value) = args.get(key) {
             out.insert(key.to_owned(), value.clone());
         }
@@ -523,7 +584,7 @@ mod tests {
             .unwrap(),
             BrowserAction::WaitFor {
                 text: Some("Saved".to_owned()),
-                reference: None,
+                element: None,
                 timeout: limit,
             }
         );
@@ -534,6 +595,35 @@ mod tests {
                 .contains("`click` needs `ref`")
         );
         assert!(action(&json!({"action": "wait_for"}), limit).is_err());
+        assert_eq!(
+            action(
+                &json!({"action": "click", "element": "button \"Save\""}),
+                limit
+            )
+            .unwrap(),
+            BrowserAction::Click {
+                element: Element::Locator("button \"Save\"".parse().unwrap()),
+            }
+        );
+        assert_eq!(
+            action(
+                &json!({"action": "select", "ref": "@e2", "option": ""}),
+                limit
+            )
+            .unwrap(),
+            BrowserAction::Select {
+                element: Element::Ref("@e2".to_owned()),
+                option: String::new(),
+            }
+        );
+        assert!(action(&json!({"action": "select", "ref": "@e2"}), limit).is_err());
+        assert!(
+            action(
+                &json!({"action": "click", "ref": "@e2", "element": "button"}),
+                limit
+            )
+            .is_err()
+        );
         assert!(action(&json!({"action": "scroll"}), limit).is_err());
     }
 

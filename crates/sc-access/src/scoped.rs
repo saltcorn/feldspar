@@ -204,6 +204,7 @@ impl<'a> Scoped<'a> {
                     query,
                     principal,
                     user.as_ref(),
+                    &self.executor,
                 )
                 .await
             }
@@ -255,10 +256,19 @@ impl<'a> Scoped<'a> {
     pub async fn insert(&self, table: &Table, body: &Json) -> Result<Json> {
         match self.decided()? {
             Decided::Unchecked(access) => {
-                rows::create_row_in(self.catalog, table, body, access, &self.executor).await
+                // Boxed, as every write below: it runs the triggers it fires, whose
+                // own writes come back here, all of them on one stack.
+                Box::pin(rows::create_row_in(
+                    self.catalog,
+                    table,
+                    body,
+                    access,
+                    &self.executor,
+                ))
+                .await
             }
             Decided::Checked(principal, user) => {
-                ownership::insert_row_by(
+                Box::pin(ownership::insert_row_by(
                     self.catalog,
                     table,
                     body,
@@ -266,7 +276,7 @@ impl<'a> Scoped<'a> {
                     user.as_ref(),
                     self.evaluator.as_ref(),
                     &self.executor,
-                )
+                ))
                 .await
             }
         }
@@ -278,10 +288,18 @@ impl<'a> Scoped<'a> {
     pub async fn update(&self, table: &Table, id: &str, body: &Json) -> Result<Json> {
         match self.decided()? {
             Decided::Unchecked(access) => {
-                rows::update_row_in(self.catalog, table, id, body, access, &self.executor).await
+                Box::pin(rows::update_row_in(
+                    self.catalog,
+                    table,
+                    id,
+                    body,
+                    access,
+                    &self.executor,
+                ))
+                .await
             }
             Decided::Checked(principal, user) => {
-                ownership::update_row_by(
+                Box::pin(ownership::update_row_by(
                     self.catalog,
                     table,
                     id,
@@ -290,7 +308,7 @@ impl<'a> Scoped<'a> {
                     user.as_ref(),
                     self.evaluator.as_ref(),
                     &self.executor,
-                )
+                ))
                 .await
             }
         }
@@ -300,10 +318,17 @@ impl<'a> Scoped<'a> {
     pub async fn delete(&self, table: &Table, id: &str) -> Result<Json> {
         match self.decided()? {
             Decided::Unchecked(access) => {
-                rows::delete_row_in(self.catalog, table, id, access, &self.executor).await
+                Box::pin(rows::delete_row_in(
+                    self.catalog,
+                    table,
+                    id,
+                    access,
+                    &self.executor,
+                ))
+                .await
             }
             Decided::Checked(principal, user) => {
-                ownership::delete_row_by(
+                Box::pin(ownership::delete_row_by(
                     self.catalog,
                     table,
                     id,
@@ -311,7 +336,7 @@ impl<'a> Scoped<'a> {
                     user.as_ref(),
                     self.evaluator.as_ref(),
                     &self.executor,
-                )
+                ))
                 .await
             }
         }

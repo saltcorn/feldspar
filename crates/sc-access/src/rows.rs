@@ -90,9 +90,15 @@ impl Executor {
     /// for the pooled path, and `None` for a table the transaction does not
     /// serve.
     fn serving(&self, table: &Table) -> Option<&SharedTx> {
+        self.shared().filter(|tx| tx.serves(table))
+    }
+
+    /// The transaction this executor runs in, if any, whichever tables it
+    /// serves.
+    pub(crate) fn shared(&self) -> Option<&SharedTx> {
         match self {
             Executor::Pooled => None,
-            Executor::Transaction(tx) => tx.serves(table).then_some(tx),
+            Executor::Transaction(tx) => Some(tx),
         }
     }
 }
@@ -702,12 +708,13 @@ pub async fn create_row_in(
     context: Unchecked<'_>,
     executor: &Executor,
 ) -> Result<Json> {
-    let body = &fill_defaults(
+    let body = &Box::pin(fill_defaults(
         catalog,
         table,
         body,
         context.principal().and_then(|c| c.user()),
-    )
+        executor,
+    ))
     .await?;
     let body = &*crate::vector::embed_insert(catalog, table, body).await?;
     let obj = require_object(body)?;
@@ -782,6 +789,7 @@ pub(crate) async fn fill_defaults(
     table: &Table,
     body: &Json,
     user: Option<&Json>,
+    executor: &Executor,
 ) -> Result<Json> {
     let obj = require_object(body)?;
     let missing = |f: &&DataField| {
@@ -830,9 +838,16 @@ pub(crate) async fn fill_defaults(
             .validate(&shape, &table.name)
             .map_err(|e| failed(name, &e))?;
         let mut bound = row.clone();
-        sc_catalog::prefetch_bindings(catalog, table, &analysis, &shape, &mut bound)
-            .await
-            .map_err(|e| failed(name, &e))?;
+        sc_catalog::prefetch_bindings_in(
+            catalog,
+            table,
+            &analysis,
+            &shape,
+            &mut bound,
+            executor.shared(),
+        )
+        .await
+        .map_err(|e| failed(name, &e))?;
         // `visitor()` (TODO-web-analytics WA1.10): the visitor id of the
         // browser request this insert runs inside, or null.
         if analysis.visitor {

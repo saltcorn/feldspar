@@ -213,13 +213,16 @@ async fn a_graphql_only_app_gets_a_client_with_no_auth_layer() -> sc_error::Resu
     assert!(!std::fs::read_to_string(project.join("src/main.tsx"))?.contains("AuthProvider"));
 
     // What it does get is the shell and the GraphQL runtime. There are no
-    // generated *pages*: those are written from the table endpoints the REST
+    // generated *table pages*: those are written from the table endpoints the REST
     // provider projects (`exposed_tables`), and this app has none — its data
     // layer is the typed `graphql()` call, which is the workflow this provider is
     // for.
     assert!(project.join("src/feldspar/graphql.ts").is_file());
     assert!(project.join("src/feldspar/schema.graphql").is_file());
-    assert!(!project.join("src/pages").exists());
+    let pages: Vec<_> = std::fs::read_dir(project.join("src/pages"))?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<std::io::Result<_>>()?;
+    assert_eq!(pages, ["Home.tsx"], "only the placeholder at `/`");
 
     if !npm_available() {
         eprintln!("skipping the type-check: `npm` is not on PATH");

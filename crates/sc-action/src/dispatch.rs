@@ -904,7 +904,9 @@ impl TriggerDispatcher {
     /// cascaded trigger sent, a row on another database or a module's table.
     ///
     /// `config` is the action's configuration (`code`, and `timeout_ms` if
-    /// given). The run is a level of the cascade, named `name`. The failure is a
+    /// given). With an `application`, its `lib()` imports that application's
+    /// code libraries over the instance's, as one of its queries does. The run
+    /// is a level of the cascade, named `name`. The failure is a
     /// value, for the reason [`test_run_trigger`](TriggerDispatcher::test_run_trigger)'s is.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_snippet(
@@ -915,12 +917,21 @@ impl TriggerDispatcher {
         config: &Attrs,
         payload: Json,
         caller: Authority<'_>,
+        application: Option<uuid::Uuid>,
         rollback: bool,
     ) -> TestRun {
         let console = sc_expr::console_sink();
         let result = self
             .run_snippet_inner(
-                catalog, action, name, config, payload, caller, rollback, &console,
+                catalog,
+                action,
+                name,
+                config,
+                payload,
+                caller,
+                application,
+                rollback,
+                &console,
             )
             .await;
         TestRun {
@@ -939,6 +950,7 @@ impl TriggerDispatcher {
         config: &Attrs,
         payload: Json,
         caller: Authority<'_>,
+        application: Option<uuid::Uuid>,
         rollback: bool,
         console: &ConsoleSink,
     ) -> Result<Json> {
@@ -955,6 +967,7 @@ impl TriggerDispatcher {
         let mut ctx = with_services(ActionContext::new(catalog, &event, config, name), self)
             .with_chain(chain)
             .with_transaction(tx.clone())
+            .with_application(application)
             .with_console(Arc::clone(console));
         let outcome = sc_catalog::cascade::surfacing_refusals(sc_catalog::with_origin(
             event.origin(),

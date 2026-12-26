@@ -103,7 +103,9 @@ An agent connected over MCP has three tools for this:
 
 - `describe_code_libraries` lists every library with its code, its scope and its `used_by`;
 - `save_code_library` (`name`, `code`, optional `description` and `application`) creates one or
-  replaces the code of the one with that name, and needs the `allow_edit` grant;
+  replaces the code of the one with that name, and needs the `allow_edit` grant. For code that is
+  already a file, such as a bundled dependency, `file` (`{ "store": …, "path": … }`) replaces
+  `code`;
 - `delete_code_library` needs `allow_drop`.
 
 `describe_code_api` documents `lib()` beside `db` and `fs`, and every scaffolded app's

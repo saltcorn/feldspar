@@ -106,7 +106,9 @@ impl ModuleAgentTrait {
             .viewer_only()
             .with_evaluator(evaluator.cloned());
         let trigger_host = triggers.map(|d| {
-            TriggerRunHost::new(d, catalog).caused_by(principal.role(), principal.user().cloned())
+            TriggerRunHost::new(d, catalog)
+                .caused_by(principal.role(), principal.user().cloned())
+                .sharing(table.run_transaction())
         });
         let schema = schema_snapshot(catalog).ok();
         let hosts = CallHosts {

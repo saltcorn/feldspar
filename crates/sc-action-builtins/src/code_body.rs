@@ -286,6 +286,7 @@ impl<'a> Hosts<'a> {
             true => table.acting_as(ctx.admin_principal().clone()),
             false => table,
         };
+        let transaction = table.run_transaction();
         let files = FileStoreHost::new(ctx.catalog).for_caller(&caller);
         let files = match ctx.runs_as_system() {
             true => files.acting_as(ctx.admin_principal().clone()),
@@ -331,6 +332,7 @@ impl<'a> Hosts<'a> {
                     .for_caller(&caller)
                     .defaulting_to(default.clone())
                     .in_transaction(ctx.transaction())
+                    .sharing(transaction)
             }),
             // This server's tables as the guest sees them without asking — what
             // v1's synchronous `Table.findOne` is answered from. Built here,

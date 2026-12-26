@@ -381,6 +381,24 @@ const [order] = await db.atomically((db) => {
 Each write is what it would be alone, with its checks and its triggers. The triggers fire once
 all the writes are in.
 
+**When one write needs another's answer, open a transaction.** `db.transaction(fn)` gives an
+`async` function a handle, `tx`, and commits what was made on it when the function returns. When
+it throws, none of it is saved:
+
+```js
+await db.transaction(async (tx) => {
+  const order = await tx.orders.insert({ customer: payload.customer, state: "paying" });
+  const res = await fetch(payload.url, { method: "POST", body: { order: order.id } });
+  if (!res.ok) throw new Error("the payment was refused");
+  await tx.orders.where({ id: order.id }).update({ state: "paid" });
+}, { timeout_ms: 10000 });
+```
+
+Use `tx` rather than `db` for everything inside, and `await` every call. The rows it wrote stay
+locked until it ends, so set `timeout_ms` (how long it may stay open) when it calls another
+service, and `lock_timeout_ms` for how long it may wait for a row somebody else has locked. The
+other options are `read_only` and `isolation`. A `fetch` or an email is not undone by a rollback.
+
 **When the chain cannot ask it, write the SQL.** A window function, a recursive CTE, an
 `ON CONFLICT` — `db.sql()` runs a statement you wrote and gives you its rows. The values go in
 the array and are **bound**, never pasted into the text, so `$1` is a value even when the value

@@ -3,9 +3,10 @@
 //! A page as a model reads it: CDP's accessibility tree
 //! (`Accessibility.getFullAXTree`), with everything a reader of the page would
 //! not notice taken out, one line per node, indented by depth. Interactive
-//! nodes carry a short **ref** (`@e3`) that `click` and `fill` name. Refs are
-//! handed out in document order, so an unchanged page renders byte-identically
-//! and keeps its refs.
+//! nodes carry a short **ref** (`@e3`) that `click` and `fill` name. An element
+//! keeps its ref for as long as the page has it ([`Refs`]), so an unchanged page
+//! renders byte-identically, and no ref is ever given to a second element: one
+//! from a page that is gone is known to be old.
 //!
 //! ```text
 //! page "Tasks"
@@ -25,6 +26,7 @@
 
 use std::collections::HashMap;
 
+use sc_error::{Error, Result};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
@@ -74,11 +76,62 @@ pub struct AxProperty {
     pub value: AxValue,
 }
 
-/// A rendered snapshot: the text, and the DOM node each ref names.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Snapshot {
-    pub text: String,
-    pub refs: HashMap<String, i64>,
+/// The refs one browser context has handed out: the DOM node each names, for
+/// the document it shows now.
+#[derive(Debug, Default)]
+pub struct Refs {
+    /// The document they are of, by its DOM node. Another one starts afresh.
+    document: Option<i64>,
+    by_node: HashMap<i64, u64>,
+    by_ref: HashMap<u64, i64>,
+    /// The last number handed out, over every document: never reused.
+    issued: u64,
+}
+
+impl Refs {
+    /// Forget the refs of any document but `document`.
+    fn showing(&mut self, document: Option<i64>) {
+        if self.document != document {
+            self.document = document;
+            self.by_node.clear();
+            self.by_ref.clear();
+        }
+    }
+
+    /// `node`'s ref: the one it has, or the next.
+    fn of(&mut self, node: i64) -> u64 {
+        if let Some(number) = self.by_node.get(&node) {
+            return *number;
+        }
+        self.issued += 1;
+        self.by_node.insert(node, self.issued);
+        self.by_ref.insert(self.issued, node);
+        self.issued
+    }
+
+    /// The DOM node `reference` (`@e3` or `e3`) names.
+    pub fn node(&self, reference: &str) -> Result<i64> {
+        let reference = reference.trim();
+        let number = reference
+            .trim_start_matches('@')
+            .strip_prefix('e')
+            .and_then(|n| n.parse::<u64>().ok());
+        if let Some(node) = number.and_then(|n| self.by_ref.get(&n)) {
+            return Ok(*node);
+        }
+        Err(Error::invalid(
+            match number.is_some_and(|n| (1..=self.issued).contains(&n)) {
+                true => format!(
+                    "`{reference}` is from an older snapshot, of a page that has been left or \
+                     reloaded since; take a snapshot for fresh refs"
+                ),
+                false => format!(
+                    "`{reference}` is not a ref any snapshot has shown; take a snapshot and use \
+                     one of the @e refs it shows"
+                ),
+            },
+        ))
+    }
 }
 
 /// Roles a model can act on, and so get a ref.
@@ -86,6 +139,9 @@ const INTERACTIVE: &[&str] = &[
     "button",
     "checkbox",
     "combobox",
+    // The `<summary>` of a `<details>`, as Chromium names it.
+    "DisclosureTriangle",
+    "DisclosureTriangleGrouped",
     "link",
     "listbox",
     "menuitem",
@@ -128,18 +184,24 @@ const SHOWN: &[&str] = &[
 /// tree's cycle) stop here too.
 const MAX_TREE_DEPTH: usize = 256;
 
-/// Render `nodes` (the whole tree, in the protocol's order).
-pub fn render(nodes: &[AxNode]) -> Snapshot {
+/// Render `nodes` (the whole tree, in the protocol's order), or only what is at
+/// and below the DOM node `within`, taking the refs from `refs`.
+pub fn render(nodes: &[AxNode], refs: &mut Refs, within: Option<i64>) -> String {
     let by_id: HashMap<&str, &AxNode> = nodes.iter().map(|n| (n.node_id.as_str(), n)).collect();
     let root = nodes.iter().find(|n| {
         n.parent_id
             .as_deref()
             .is_none_or(|p| !by_id.contains_key(p))
     });
+    refs.showing(root.and_then(|n| n.backend_dom_node_id));
+    let root = match within {
+        Some(node) => nodes.iter().find(|n| n.backend_dom_node_id == Some(node)),
+        None => root,
+    };
     let mut out = Renderer {
         by_id: &by_id,
         lines: Vec::new(),
-        refs: HashMap::new(),
+        refs,
         chars: 0,
         dropped: 0,
     };
@@ -149,20 +211,28 @@ pub fn render(nodes: &[AxNode]) -> Snapshot {
     let mut text = out.lines.join("\n");
     if out.dropped > 0 {
         text.push_str(&format!(
-            "\n[{} more lines not shown: wait_for the part you need, or scroll to it]",
+            "\n[{} more lines not shown: pass `within` to see one part of the page]",
             out.dropped
         ));
     }
-    Snapshot {
-        text,
-        refs: out.refs,
-    }
+    text
+}
+
+/// Whether `node` can be used: its role says so, or the page made it focusable
+/// (`tabindex`). The page itself always is, and is not something to click.
+fn interactive(node: &AxNode, role: &str) -> bool {
+    INTERACTIVE.contains(&role)
+        || (!matches!(role, "RootWebArea" | "WebArea")
+            && node
+                .properties
+                .iter()
+                .any(|p| p.name == "focusable" && p.value.value == Some(Json::Bool(true))))
 }
 
 struct Renderer<'a> {
     by_id: &'a HashMap<&'a str, &'a AxNode>,
     lines: Vec<String>,
-    refs: HashMap<String, i64>,
+    refs: &'a mut Refs,
     chars: usize,
     dropped: usize,
 }
@@ -199,7 +269,7 @@ impl Renderer<'_> {
         match role {
             "" | "InlineTextBox" | "LineBreak" | "ListMarker" => false,
             "StaticText" => !name.is_empty() && !self.repeats_parent(node, name),
-            role if STRUCTURAL.contains(&role) => !name.is_empty(),
+            role if STRUCTURAL.contains(&role) => !name.is_empty() || interactive(node, role),
             _ => true,
         }
     }
@@ -252,12 +322,10 @@ impl Renderer<'_> {
         if !flags.is_empty() {
             line.push_str(&format!(" [{}]", flags.join(", ")));
         }
-        if INTERACTIVE.contains(&role)
+        if interactive(node, role)
             && let Some(backend) = node.backend_dom_node_id
         {
-            let reference = format!("@e{}", self.refs.len() + 1);
-            line.push_str(&format!(" {reference}"));
-            self.refs.insert(reference, backend);
+            line.push_str(&format!(" @e{}", self.refs.of(backend)));
         }
         if self.lines.len() >= MAX_SNAPSHOT_LINES || self.chars + line.len() > MAX_SNAPSHOT_CHARS {
             self.dropped += 1;
@@ -335,9 +403,9 @@ mod tests {
 
     #[test]
     fn a_page_renders_as_a_compact_tree_with_refs_on_what_can_be_used() {
-        let snapshot = render(&tree());
+        let mut refs = Refs::default();
         assert_eq!(
-            snapshot.text,
+            render(&tree(), &mut refs, None),
             "page \"Tasks\"\n\
              \x20 heading \"Tasks\" [level=1]\n\
              \x20 textbox \"New task\" = \"milk\" [focused] @e1\n\
@@ -347,15 +415,73 @@ mod tests {
              \x20     checkbox \"Buy milk\" [checked] @e3\n\
              \x20     text \"due today\""
         );
-        assert_eq!(snapshot.refs.get("@e1"), Some(&4));
-        assert_eq!(snapshot.refs.get("@e2"), Some(&6));
-        assert_eq!(snapshot.refs.get("@e3"), Some(&10));
-        assert_eq!(snapshot.refs.len(), 3);
+        assert_eq!(refs.node("@e1").unwrap(), 4);
+        assert_eq!(refs.node("e2").unwrap(), 6);
+        assert_eq!(refs.node("@e3").unwrap(), 10);
+        assert!(refs.node("@e4").is_err());
     }
 
     #[test]
     fn an_unchanged_page_renders_identically() {
-        assert_eq!(render(&tree()), render(&tree()));
+        let mut refs = Refs::default();
+        assert_eq!(
+            render(&tree(), &mut refs, None),
+            render(&tree(), &mut refs, None)
+        );
+    }
+
+    #[test]
+    fn an_element_keeps_its_ref_and_no_ref_is_given_twice() {
+        let mut refs = Refs::default();
+        render(&tree(), &mut refs, None);
+        // The button is re-rendered as another node, before what kept its own.
+        let mut changed = tree();
+        changed[6].backend_dom_node_id = Some(60);
+        let text = render(&changed, &mut refs, None);
+        assert!(text.contains("button \"Add\" @e4"), "{text}");
+        assert!(
+            text.contains("checkbox \"Buy milk\" [checked] @e3"),
+            "{text}"
+        );
+        // Another document: the old refs are known to be old.
+        let mut other = tree();
+        other[0].backend_dom_node_id = Some(1000);
+        let text = render(&other, &mut refs, None);
+        assert!(text.contains("textbox \"New task\" = \"milk\" [focused] @e5"));
+        let old = refs.node("@e1").unwrap_err().to_string();
+        assert!(old.contains("older snapshot"), "{old}");
+        let never = refs.node("@e99").unwrap_err().to_string();
+        assert!(never.contains("take a snapshot"), "{never}");
+    }
+
+    #[test]
+    fn a_part_of_the_page_is_rendered_alone() {
+        let mut refs = Refs::default();
+        assert_eq!(
+            render(&tree(), &mut refs, Some(9)),
+            "listitem\n  checkbox \"Buy milk\" [checked] @e1\n  text \"due today\""
+        );
+    }
+
+    #[test]
+    fn a_summary_and_a_focusable_element_can_be_named() {
+        let nodes: Vec<AxNode> = serde_json::from_value(json!([
+            {"nodeId": "1", "role": {"value": "RootWebArea"}, "childIds": ["2", "3"],
+             "properties": [{"name": "focusable", "value": {"value": true}}],
+             "backendDOMNodeId": 1},
+            {"nodeId": "2", "role": {"value": "DisclosureTriangle"}, "name": {"value": "More"},
+             "parentId": "1", "backendDOMNodeId": 2},
+            {"nodeId": "3", "role": {"value": "generic"}, "parentId": "1", "childIds": ["4"],
+             "properties": [{"name": "focusable", "value": {"value": true}}],
+             "backendDOMNodeId": 3},
+            {"nodeId": "4", "role": {"value": "StaticText"}, "name": {"value": "Card"},
+             "parentId": "3", "backendDOMNodeId": 4}
+        ]))
+        .unwrap();
+        assert_eq!(
+            render(&nodes, &mut Refs::default(), None),
+            "page\n  DisclosureTriangle \"More\" @e1\n  generic @e2\n    text \"Card\""
+        );
     }
 
     #[test]
@@ -370,14 +496,14 @@ mod tests {
             );
         }
         let nodes: Vec<AxNode> = serde_json::from_value(Json::Array(nodes)).unwrap();
-        let snapshot = render(&nodes);
-        let lines: Vec<&str> = snapshot.text.lines().collect();
+        let text = render(&nodes, &mut Refs::default(), None);
+        let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), MAX_SNAPSHOT_LINES + 1);
         assert_eq!(
             lines.last().copied(),
-            Some("[601 more lines not shown: wait_for the part you need, or scroll to it]")
+            Some("[601 more lines not shown: pass `within` to see one part of the page]")
         );
-        assert!(snapshot.text.len() <= MAX_SNAPSHOT_CHARS + 100);
+        assert!(text.len() <= MAX_SNAPSHOT_CHARS + 100);
     }
 
     #[test]
@@ -393,13 +519,9 @@ mod tests {
             nodes.push(node);
         }
         let nodes: Vec<AxNode> = serde_json::from_value(Json::Array(nodes)).unwrap();
-        let snapshot = render(&nodes);
-        assert!(snapshot.text.contains("Button 0"));
-        assert!(
-            snapshot.text.contains("more lines not shown"),
-            "{}",
-            snapshot.text
-        );
+        let text = render(&nodes, &mut Refs::default(), None);
+        assert!(text.contains("Button 0"));
+        assert!(text.contains("more lines not shown"), "{text}");
 
         // A node that is its own child.
         let cyclic: Vec<AxNode> = serde_json::from_value(json!([
@@ -407,11 +529,11 @@ mod tests {
              "childIds": ["1"]}
         ]))
         .unwrap();
-        assert!(render(&cyclic).text.starts_with("button \"Again\""));
+        assert!(render(&cyclic, &mut Refs::default(), None).starts_with("button \"Again\""));
     }
 
     #[test]
     fn nothing_renders_as_nothing() {
-        assert_eq!(render(&[]), Snapshot::default());
+        assert_eq!(render(&[], &mut Refs::default(), None), "");
     }
 }

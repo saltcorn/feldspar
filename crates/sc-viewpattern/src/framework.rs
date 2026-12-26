@@ -1528,17 +1528,21 @@ impl<'a> ViewerHosts<'a> {
         declared: &'a [TriggerRef],
     ) -> ViewerHosts<'a> {
         let caller = sc_access::principal_of(user);
+        // The viewer's authority is the ceiling (7.2): a read a pattern
+        // leaves unmarked is the viewer's, not the admin's it would be in a
+        // code body.
+        let table = TableHost::new(cat)
+            .caused_by(caller.role(), caller.user().cloned())
+            .with_evaluator(evaluator)
+            .viewer_only();
+        let transaction = table.run_transaction();
         ViewerHosts {
-            // The viewer's authority is the ceiling (7.2): a read a pattern
-            // leaves unmarked is the viewer's, not the admin's it would be in a
-            // code body.
-            table: TableHost::new(cat)
-                .caused_by(caller.role(), caller.user().cloned())
-                .with_evaluator(evaluator)
-                .viewer_only(),
+            table,
             files: FileStoreHost::new(cat).caused_by(caller.role(), caller.user()),
             triggers: triggers.map(|d| AppTriggers {
-                inner: TriggerRunHost::new(d, cat).caused_by(caller.role(), caller.user().cloned()),
+                inner: TriggerRunHost::new(d, cat)
+                    .caused_by(caller.role(), caller.user().cloned())
+                    .sharing(transaction),
                 declared,
             }),
             module_fns: cat.module_functions(),

@@ -197,8 +197,11 @@ pub async fn run_route(
     let table = TableHost::new(catalog)
         .caused_by(caller.role(), caller.user().cloned())
         .viewer_only();
-    let triggers = dispatcher
-        .map(|d| TriggerRunHost::new(d, catalog).caused_by(caller.role(), caller.user().cloned()));
+    let triggers = dispatcher.map(|d| {
+        TriggerRunHost::new(d, catalog)
+            .caused_by(caller.role(), caller.user().cloned())
+            .sharing(table.run_transaction())
+    });
     let schema = schema_snapshot(catalog).ok();
     let call = CallHosts {
         hosts: CodeHosts {

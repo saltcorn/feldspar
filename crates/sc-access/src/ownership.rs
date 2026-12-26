@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sc_auth::{COL_ID, COL_ROLE, User};
-use sc_catalog::{Catalog, Principal, Table, Unchecked, prefetch_bindings};
+use sc_catalog::{Catalog, Principal, Table, Unchecked, prefetch_bindings, prefetch_bindings_in};
 use sc_db::Row;
 use sc_error::{Error, Result};
 use sc_expr::{
@@ -445,7 +445,8 @@ pub async fn row_insertable_as(
         return Ok(false);
     };
     let caller = principal_at(role, user);
-    let body = rows::fill_defaults(cat, table, body, caller.user()).await?;
+    let pooled = rows::Executor::Pooled;
+    let body = rows::fill_defaults(cat, table, body, caller.user(), &pooled).await?;
     let proposed = proposed_insert_row(table, &body)?;
     row_allowed(
         cat,
@@ -843,7 +844,8 @@ pub(crate) async fn aggregate_grouped_as(
     user: Option<&User>,
 ) -> Result<Vec<BTreeMap<String, Value>>> {
     let ctx = principal_at(role, user);
-    aggregate_grouped_by(cat, table, projections, query, &ctx, user).await
+    let pooled = rows::Executor::Pooled;
+    aggregate_grouped_by(cat, table, projections, query, &ctx, user, &pooled).await
 }
 
 /// [`aggregate_grouped_as`] for a caller who is already a [`Principal`] (see
@@ -855,17 +857,19 @@ pub(crate) async fn aggregate_grouped_by(
     query: &rows::RowQuery,
     ctx: &Principal,
     user: Option<&User>,
+    executor: &rows::Executor,
 ) -> Result<Vec<BTreeMap<String, Value>>> {
     match aggregate_guard(cat, table, &table.name, ctx.role(), user)? {
         AggregateGuard::InContext => {
-            rows::aggregate_grouped(cat, table, projections, query, decided(ctx)).await
+            rows::aggregate_grouped_in(cat, table, projections, query, decided(ctx), executor).await
         }
         AggregateGuard::Predicate(pred) => {
             let query = match pred {
                 Some(pred) => query.clone().and_filter(pred),
                 None => query.clone(),
             };
-            rows::aggregate_grouped(cat, table, projections, &query, decided(ctx)).await
+            rows::aggregate_grouped_in(cat, table, projections, &query, decided(ctx), executor)
+                .await
         }
     }
 }
@@ -896,9 +900,8 @@ pub(crate) async fn aggregate_grouped_by(
 /// this is reached from inside one (§10.3, decision 6), so a delegated write is
 /// as much part of the step's atomic advance as an undelegated one, and
 /// [`Pooled`](rows::Executor::Pooled) everywhere else. The ownership *checks*
-/// above it read through the pool either way — they decide permission and write
-/// nothing, and a check that cannot see an uncommitted row denies rather than
-/// grants.
+/// above it read there too, so they decide on the rows as this transaction
+/// left them: a row it inserted can be updated, and one it gave away cannot.
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_row_as(
     cat: &Catalog,
@@ -928,7 +931,7 @@ pub(crate) async fn insert_row_by(
     let role = caller.role();
     // The defaults first, so the check below sees the row that would be
     // written — an `owner` defaulted to `user.id` is what grants it.
-    let body = &rows::fill_defaults(cat, table, body, caller.user()).await?;
+    let body = &rows::fill_defaults(cat, table, body, caller.user(), executor).await?;
     // The database enforces this table's ownership: the policies decide, and a
     // `WITH CHECK` they refuse surfaces from `run_in_context`.
     if table.rls_enabled {
@@ -936,7 +939,7 @@ pub(crate) async fn insert_row_by(
     }
     if let Some(formula) = write_formula(table, role, "write")? {
         let proposed = proposed_insert_row(table, body)?;
-        if !row_allowed(
+        if !row_allowed_in(
             cat,
             table,
             formula,
@@ -944,6 +947,7 @@ pub(crate) async fn insert_row_by(
             user,
             evaluator,
             &proposed,
+            executor,
         )
         .await?
         {
@@ -1003,10 +1007,24 @@ pub(crate) async fn update_row_by(
     let Some(formula) = write_formula(table, role, "write")? else {
         return rows::update_row_in(cat, table, id, body, decided(caller), executor).await;
     };
-    let existing = owned_row(cat, table, formula, Operation::Update, user, evaluator, id).await?;
+    let existing = owned_row(
+        cat,
+        table,
+        formula,
+        Operation::Update,
+        user,
+        evaluator,
+        id,
+        executor,
+    )
+    .await?;
     let changes = rows::coerce_row_values(table, body)?;
     let merged = merged_row(table, &existing, &changes);
-    if !update_allowed(cat, table, formula, user, evaluator, &existing, &merged).await? {
+    if !update_allowed_in(
+        cat, table, formula, user, evaluator, &existing, &merged, executor,
+    )
+    .await?
+    {
         return Err(Error::auth(format!(
             "that update would move the row out of what you may reach in `{}`",
             table.name
@@ -1056,7 +1074,17 @@ pub(crate) async fn delete_row_by(
     let Some(formula) = write_formula(table, role, "delete from")? else {
         return rows::delete_row_in(cat, table, id, decided(caller), executor).await;
     };
-    owned_row(cat, table, formula, Operation::Delete, user, evaluator, id).await?;
+    owned_row(
+        cat,
+        table,
+        formula,
+        Operation::Delete,
+        user,
+        evaluator,
+        id,
+        executor,
+    )
+    .await?;
     let guard = write_guard(cat, table, formula, Operation::Delete, user)?;
     rows::delete_row_guarded_in(cat, table, id, guard, decided(caller), executor).await
 }
@@ -1079,6 +1107,7 @@ fn write_formula<'a>(table: &'a Table, role: Role, verb: &str) -> Result<Option<
 /// The existing row `id`, granted to the caller by the formula for `op` — or the
 /// **same not-found a missing row gets**, which is what makes a denial
 /// indistinguishable from an absence. The twin of `RestProvider::owned_row`.
+#[allow(clippy::too_many_arguments)]
 async fn owned_row(
     cat: &Catalog,
     table: &Table,
@@ -1087,15 +1116,20 @@ async fn owned_row(
     user: Option<&User>,
     evaluator: Option<&Arc<dyn JsEvaluator>>,
     id: &str,
+    executor: &rows::Executor,
 ) -> Result<BTreeMap<String, Value>> {
     let not_found = || {
         let pk = rows::single_pk(table)?;
         Err(Error::not_found(format!("no row with {pk} = {id}")))
     };
-    let Some(existing) = fetch_row_values(cat, table, formula, id).await? else {
+    let Some(existing) = fetch_row_values(cat, table, formula, id, executor).await? else {
         return not_found();
     };
-    if !row_allowed(cat, table, formula, op, user, evaluator, &existing).await? {
+    if !row_allowed_in(
+        cat, table, formula, op, user, evaluator, &existing, executor,
+    )
+    .await?
+    {
         return not_found();
     }
     Ok(existing)
@@ -1114,6 +1148,23 @@ pub async fn row_allowed(
     evaluator: Option<&Arc<dyn JsEvaluator>>,
     values: &BTreeMap<String, Value>,
 ) -> Result<bool> {
+    let pooled = rows::Executor::Pooled;
+    row_allowed_in(cat, table, formula, op, user, evaluator, values, &pooled).await
+}
+
+/// [`row_allowed`] on a caller's executor: what the formula reads beyond the
+/// row is read in the transaction the write is in.
+#[allow(clippy::too_many_arguments)]
+async fn row_allowed_in(
+    cat: &Catalog,
+    table: &Table,
+    formula: &Formula,
+    op: Operation,
+    user: Option<&User>,
+    evaluator: Option<&Arc<dyn JsEvaluator>>,
+    values: &BTreeMap<String, Value>,
+    executor: &rows::Executor,
+) -> Result<bool> {
     let evaluator = require_evaluator(evaluator)?;
     let shape = cat.schema_shape()?;
     let analysis = formula.validate(&shape, &table.name)?;
@@ -1122,7 +1173,15 @@ pub async fn row_allowed(
     // resolved by `sc_catalog::prefetch_bindings`, which a trigger's `only_if`
     // (Phase 2) shares, so there is one implementation of "what does a reified
     // formula get bound".
-    prefetch_bindings(cat, table, &analysis, &shape, &mut values).await?;
+    prefetch_bindings_in(
+        cat,
+        table,
+        &analysis,
+        &shape,
+        &mut values,
+        executor.shared(),
+    )
+    .await?;
     // The existing-row check of an update sees `old` as the row itself, as the
     // translated guard reads it from the row being updated (TODO-type-hardening
     // H7.3); every other operation sees it null.
@@ -1166,11 +1225,38 @@ pub async fn update_allowed(
     existing: &BTreeMap<String, Value>,
     proposed: &BTreeMap<String, Value>,
 ) -> Result<bool> {
+    let pooled = rows::Executor::Pooled;
+    update_allowed_in(
+        cat, table, formula, user, evaluator, existing, proposed, &pooled,
+    )
+    .await
+}
+
+/// [`update_allowed`] on a caller's executor (see [`row_allowed_in`]).
+#[allow(clippy::too_many_arguments)]
+async fn update_allowed_in(
+    cat: &Catalog,
+    table: &Table,
+    formula: &Formula,
+    user: Option<&User>,
+    evaluator: Option<&Arc<dyn JsEvaluator>>,
+    existing: &BTreeMap<String, Value>,
+    proposed: &BTreeMap<String, Value>,
+    executor: &rows::Executor,
+) -> Result<bool> {
     let evaluator = require_evaluator(evaluator)?;
     let shape = cat.schema_shape()?;
     let analysis = formula.validate(&shape, &table.name)?;
     let mut values = proposed.clone();
-    prefetch_bindings(cat, table, &analysis, &shape, &mut values).await?;
+    prefetch_bindings_in(
+        cat,
+        table,
+        &analysis,
+        &shape,
+        &mut values,
+        executor.shared(),
+    )
+    .await?;
     let old = own_columns(table, existing);
     Ok(allowed_with_old(
         evaluator,
@@ -1254,6 +1340,7 @@ pub(crate) async fn fetch_row_values(
     table: &Table,
     formula: &Formula,
     id: &str,
+    executor: &rows::Executor,
 ) -> Result<Option<BTreeMap<String, Value>>> {
     let shape = cat.schema_shape()?;
     let pk = rows::single_pk(table)?;
@@ -1265,6 +1352,7 @@ pub(crate) async fn fetch_row_values(
         &shape,
         FetchShape {
             filter: Some(filter),
+            executor: executor.clone(),
             ..FetchShape::new(Unchecked::system(
                 "ownership check: read the row a formula decides",
             ))

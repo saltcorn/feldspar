@@ -77,6 +77,12 @@ const INDEX_HTML: &str = r#"<!doctype html>
 <button id="add">Add</button>
 <ul id="added"></ul>
 <button id="boom">Break</button>
+<label>Kind <select id="kind"><option value="">Choose</option><option value="number">A number</option><option value="text">Some text</option></select></label>
+<p id="picked"></p>
+<details><summary>More</summary><p>Hidden until opened</p></details>
+<p style="text-transform: uppercase">Estimate, before</p>
+<div id="list"><button>Row one</button></div>
+<button id="rerender">Render again</button>
 <a href="https://example.org/away">Away</a>
 <script src="/app.js"></script>
 </body></html>
@@ -87,6 +93,12 @@ document.getElementById('add').addEventListener('click', () => {
   const li = document.createElement('li');
   li.textContent = 'added ' + document.getElementById('new').value;
   document.getElementById('added').appendChild(li);
+});
+document.getElementById('kind').addEventListener('change', (e) => {
+  document.getElementById('picked').textContent = 'picked ' + e.target.value;
+});
+document.getElementById('rerender').addEventListener('click', () => {
+  document.getElementById('list').innerHTML = '<button>Row one</button>';
 });
 document.getElementById('boom').addEventListener('click', () => {
   throw new Error('kaboom');
@@ -430,6 +442,93 @@ async fn a_user_run_builds_looks_clicks_fills_and_hears_about_errors() -> Result
     let (shot, images) = run.call("view_app", json!({"action": "screenshot"})).await;
     assert!(shot?.contains("screenshot: attached"));
     assert_eq!(images, 1);
+
+    run.end();
+    env.driver.shutdown();
+    Ok(())
+}
+
+/// What building an application with the tool ran into: a select, a `<details>`,
+/// text styled into capitals, elements rendered again, a long page.
+#[tokio::test(flavor = "multi_thread")]
+async fn controls_are_named_by_what_they_say_and_refs_outlive_a_snapshot() -> Result<()> {
+    let Some(executable) =
+        browser("controls_are_named_by_what_they_say_and_refs_outlive_a_snapshot")
+    else {
+        return Ok(());
+    };
+    let env = setup("controls", executable).await?;
+    let mut run = Run::new(&env, RunCaller::user(env.alice.clone()), config(&[]));
+    run.check_as_admin().await?;
+
+    // The rows are fetched after `load`, and `goto` waits for them.
+    let page = run.view(json!({"action": "goto", "path": "/"})).await;
+    assert!(page.contains("alice note"), "{page}");
+
+    // A select: by option value, by its text, through `fill`, and not silently.
+    let kind = reference(&page, "combobox \"Kind");
+    let page = run
+        .view(json!({"action": "select", "ref": kind, "option": "number"}))
+        .await;
+    assert!(page.contains("picked number"), "{page}");
+    let page = run
+        .view(json!({"action": "select", "element": "label=Kind", "option": "some text"}))
+        .await;
+    assert!(page.contains("picked text"), "{page}");
+    let page = run
+        .view(json!({"action": "fill", "ref": kind, "text": "number"}))
+        .await;
+    assert!(page.contains("picked number"), "{page}");
+    let refused = async |run: &mut Run<'_>, args: Json| {
+        run.call("view_app", args).await.0.unwrap_err().to_string()
+    };
+    let err = refused(
+        &mut run,
+        json!({"action": "fill", "ref": kind, "text": "date"}),
+    )
+    .await;
+    assert!(err.contains("it has no option \"date\""), "{err}");
+
+    // A summary has a ref, and opens.
+    let more = reference(&page, "\"More\"");
+    assert!(!page.contains("Hidden until opened"), "{page}");
+    let page = run.view(json!({"action": "click", "ref": more})).await;
+    assert!(page.contains("Hidden until opened"), "{page}");
+
+    // Text is waited for whatever case CSS shows it in, and so is an element.
+    let waited = run
+        .view(json!({"action": "wait_for", "text": "Estimate, before", "timeout": 3}))
+        .await;
+    assert!(!waited.contains("timed out"), "{waited}");
+    let waited = run
+        .view(json!({"action": "wait_for", "element": "button \"Row one\"", "timeout": 3}))
+        .await;
+    assert!(!waited.contains("timed out"), "{waited}");
+
+    // A ref survives other elements changing; one rendered again is said to be
+    // old, and its name still finds the new one.
+    let row = reference(&page, "button \"Row one\"");
+    let add = reference(&page, "button \"Add\"");
+    let page = run
+        .view(json!({"action": "click", "element": "button \"Render again\""}))
+        .await;
+    assert_eq!(reference(&page, "button \"Add\""), add);
+    assert_ne!(reference(&page, "button \"Row one\""), row);
+    let err = refused(&mut run, json!({"action": "click", "ref": row})).await;
+    assert!(err.contains("older snapshot"), "{err}");
+    run.view(json!({"action": "click", "element": "text=\"Row one\""}))
+        .await;
+
+    // Only a part of the page.
+    let part = run
+        .view(json!({"action": "snapshot", "within": "css=#list"}))
+        .await;
+    assert!(part.contains("Row one") && !part.contains("Add"), "{part}");
+    let whole = run
+        .view(json!({"action": "snapshot", "within": "main"}))
+        .await;
+    assert!(whole.contains("nothing on the page matches"), "{whole}");
+    assert!(whole.contains("Row one"), "{whole}");
 
     run.end();
     env.driver.shutdown();

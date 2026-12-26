@@ -1021,7 +1021,8 @@ catalog's `generation` added. The other actions take the same Saltcorn 1 shaped 
 `add_field` (`{ table, field: { name, type, required, is_unique, reftable_name } }`),
 `alter_field` (`{ table, field, label, required, rename_to, … }`), `rename_table` (`{ table, to }`),
 `drop_field` and `drop_table`. `schema_apply` takes a whole batch in `edit_schema`'s shape,
-`{ operations: [...] }`, applied in one transaction or not at all.
+`{ operations: [...] }`, applied in one transaction or not at all. That transaction is its own:
+a change that was made stays, even if the query that asked for it fails afterwards.
 
 **3. What the new table is connected to.** A table the trigger creates is added to the tables of
 the application whose query ran it, at once, and a table it drops is taken out. Its generic row

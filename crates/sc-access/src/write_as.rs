@@ -102,7 +102,14 @@ pub async fn create(
     };
     // The defaults first, so the ownership check sees the row that would be
     // written (`rows::fill_defaults`).
-    let body = &rows::fill_defaults(cat, table, body, caller.context.user()).await?;
+    let body = &rows::fill_defaults(
+        cat,
+        table,
+        body,
+        caller.context.user(),
+        &rows::Executor::Pooled,
+    )
+    .await?;
     if let Some(f) = formula {
         // An insert is checked against the proposed row, `_insert` folded true
         // (§7.3) — WITH CHECK semantics at runtime.
@@ -256,7 +263,9 @@ pub async fn owned_row_as(
         let pk = rows::single_pk(table)?;
         Err(Error::not_found(format!("no row with {pk} = {id}")))
     };
-    let Some(existing) = ownership::fetch_row_values(cat, table, formula, id).await? else {
+    let Some(existing) =
+        ownership::fetch_row_values(cat, table, formula, id, &rows::Executor::Pooled).await?
+    else {
         return not_found();
     };
     if !ownership::row_allowed(cat, table, formula, op, user, evaluator, &existing).await? {

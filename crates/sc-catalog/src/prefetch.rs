@@ -24,14 +24,16 @@ use std::collections::BTreeMap;
 use sc_db::Row;
 use sc_error::{Error, Result};
 use sc_expr::{AggUse, Analysis, ModelCall, ModuleArg, ModuleCall, SchemaShape};
-use sc_query::{Expr, Projection, Select, Source, Value};
+use sc_query::{Expr, Projection, Select, Source, Statement, Value};
 use sc_types::{value_from_json, value_to_script_json};
 use serde_json::{Map, Value as Json};
 
+use crate::caller::Authority;
 use crate::catalog::Catalog;
 use crate::field::DataFieldKind;
 use crate::model_host::PredictRows;
 use crate::table::Table;
+use crate::tx::SharedTx;
 
 /// Add one binding per Ⱶ-join path and per Ↄ-relation the `analysis` names to
 /// `values`, leaving any the caller already supplied untouched.
@@ -48,9 +50,23 @@ pub async fn prefetch_bindings(
     shape: &SchemaShape,
     values: &mut BTreeMap<String, Value>,
 ) -> Result<()> {
+    prefetch_bindings_in(cat, table, analysis, shape, values, None).await
+}
+
+/// [`prefetch_bindings`] for a row inside a transaction: the Ⱶ-join values and
+/// the child rows are read there, so they include what it has written and not
+/// committed yet.
+pub async fn prefetch_bindings_in(
+    cat: &Catalog,
+    table: &Table,
+    analysis: &Analysis,
+    shape: &SchemaShape,
+    values: &mut BTreeMap<String, Value>,
+    tx: Option<&SharedTx>,
+) -> Result<()> {
     for path in &analysis.join_paths {
         if !values.contains_key(&path.ident) {
-            let value = resolve_join_value(cat, table, &path.segments, values).await?;
+            let value = resolve_join_value(cat, table, &path.segments, values, tx).await?;
             values.insert(path.ident.clone(), value);
         }
     }
@@ -79,7 +95,7 @@ pub async fn prefetch_bindings(
     for agg in &analysis.agg_uses {
         let ident = agg.relation_ident();
         if !values.contains_key(&ident) {
-            let rows = resolve_agg_relation(cat, shape, agg, values).await?;
+            let rows = resolve_agg_relation(cat, shape, agg, values, tx).await?;
             values.insert(ident, rows);
         }
     }
@@ -214,6 +230,36 @@ async fn resolve_model_call(
     Ok(value_from_json(&value))
 }
 
+/// The rows `select` reads of `table`, in `tx` when that is where the caller is
+/// and it reaches the table.
+///
+/// A table with row-level security is always read outside it: this read has no
+/// caller, so its policies withhold every row there, while a transaction would
+/// have to be told who is asking.
+async fn read_related(
+    cat: &Catalog,
+    table: &Table,
+    select: Select,
+    tx: Option<&SharedTx>,
+) -> Result<Vec<Row>> {
+    match tx {
+        Some(tx) if tx.serves(table) && !table.rls_enabled => {
+            tx.run_as(
+                Authority::system("formula bindings: the related rows a formula reads"),
+                &Statement::Select(Box::new(select)),
+            )
+            .await
+        }
+        _ => {
+            cat.provider_of(table)?
+                .query(&select)
+                .await?
+                .try_collect()
+                .await
+        }
+    }
+}
+
 /// Fetch the child rows an aggregation ranges over, as a JSON array bound under
 /// the relation identifier for the reified evaluator. The correlation is the
 /// parent's own value in the column the child key targets; a null there (or no
@@ -223,6 +269,7 @@ async fn resolve_agg_relation(
     shape: &SchemaShape,
     agg: &AggUse,
     values: &BTreeMap<String, Value>,
+    tx: Option<&SharedTx>,
 ) -> Result<Value> {
     let empty = Value::Json(Json::Array(Vec::new()));
     // The parent column the child key references (the correlation target), or,
@@ -247,12 +294,7 @@ async fn resolve_agg_relation(
     let select = Select::from(Source::table(child.name.clone()))
         .columns(vec![Projection::all()])
         .filter(Expr::col(agg.key_field.clone()).eq(Expr::lit(parent_value)));
-    let fetched: Vec<Row> = cat
-        .provider_of(&child)?
-        .query(&select)
-        .await?
-        .try_collect()
-        .await?;
+    let fetched = read_related(cat, &child, select, tx).await?;
     let rows: Vec<Json> = fetched
         .iter()
         .map(|row| {
@@ -276,6 +318,7 @@ async fn resolve_join_value(
     table: &Table,
     segments: &[String],
     values: &BTreeMap<String, Value>,
+    tx: Option<&SharedTx>,
 ) -> Result<Value> {
     let Some(first) = segments.first() else {
         return Ok(Value::Null);
@@ -307,12 +350,7 @@ async fn resolve_join_value(
             .columns(vec![Projection::expr(Expr::col(next.clone()))])
             .filter(Expr::col(target_field.0.clone()).eq(Expr::lit(value)))
             .limit(1);
-        let fetched: Vec<Row> = cat
-            .provider_of(&target)?
-            .query(&select)
-            .await?
-            .try_collect()
-            .await?;
+        let fetched = read_related(cat, &target, select, tx).await?;
         value = fetched
             .first()
             .and_then(|r| r.values().first().cloned())

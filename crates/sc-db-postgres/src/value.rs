@@ -24,7 +24,7 @@ use rust_decimal::Decimal;
 use sc_error::{Error, Result};
 use sc_query::Value;
 use tokio_postgres::Row as PgRow;
-use tokio_postgres::types::{Format, FromSql, IsNull, ToSql, Type};
+use tokio_postgres::types::{Format, FromSql, IsNull, Kind, ToSql, Type};
 use uuid::Uuid;
 
 /// The boxed error type tokio-postgres' `ToSql` methods return.
@@ -49,6 +49,9 @@ impl PgParam<'_> {
             // A NULL is valid for any column type, so bypass the per-type
             // `accepts` gate that the concrete `ToSql` impls apply.
             Value::Null => Ok(IsNull::Yes),
+            Value::Bool(v) if *ty == Type::JSON || *ty == Type::JSONB => {
+                serde_json::Value::from(*v).to_sql_checked(ty, out)
+            }
             Value::Bool(v) => v.to_sql_checked(ty, out),
             // An integer literal reaches a placeholder whose inferred type is
             // whatever the surrounding expression wants: it may be a narrower
@@ -71,6 +74,7 @@ impl PgParam<'_> {
                 // literal is still a number there.
                 Type::FLOAT8 => (*v as f64).to_sql_checked(ty, out),
                 Type::FLOAT4 => (*v as f32).to_sql_checked(ty, out),
+                Type::JSON | Type::JSONB => serde_json::Value::from(*v).to_sql_checked(ty, out),
                 _ => v.to_sql_checked(ty, out),
             },
             Value::Float(v) => match *ty {
@@ -78,6 +82,7 @@ impl PgParam<'_> {
                     .map_err(BoxError::from)
                     .and_then(|d| d.to_sql_checked(ty, out)),
                 Type::FLOAT4 => single_precision(*v).to_sql_checked(ty, out),
+                Type::JSON | Type::JSONB => serde_json::Value::from(*v).to_sql_checked(ty, out),
                 _ => v.to_sql_checked(ty, out),
             },
             // A geometry travels as GeoJSON and PostGIS takes EWKB (see
@@ -152,6 +157,19 @@ impl PgParam<'_> {
             Value::Text(v) if *ty == Type::BOOL => {
                 parse_text(v, ty, parse_bool)?.to_sql_checked(ty, out)
             }
+            // `$1::jsonb` given text is JSON text, as Postgres reads the same
+            // literal; given a number or a boolean (below), that JSON value.
+            Value::Text(v) if *ty == Type::JSON || *ty == Type::JSONB => {
+                serde_json::from_str::<serde_json::Value>(v)
+                    .map_err(|e| {
+                        BoxError::from(format!(
+                            "the text bound to a {} parameter is not JSON ({e}); a string \
+                             value is written with its quotes, as JSON.stringify gives it",
+                            ty.name()
+                        ))
+                    })?
+                    .to_sql_checked(ty, out)
+            }
             // A type this driver has no binary form for (`halfvec`, `interval`,
             // `inet`, …): `encode_format` sent the parameter in text format, so
             // its bytes are the text, which the type's own input function reads.
@@ -161,6 +179,12 @@ impl PgParam<'_> {
             }
             Value::Text(v) => v.to_sql_checked(ty, out),
             Value::Bytes(v) => v.to_sql_checked(ty, out),
+            // A code body's `where id = any($1)` with a JavaScript array: sent
+            // in text format (`encode_format`), as Postgres's array literal.
+            Value::Json(v) if array_member(ty).is_some() => {
+                out.extend_from_slice(array_literal(v, ty)?.as_bytes());
+                Ok(IsNull::No)
+            }
             Value::Json(v) => v.to_sql_checked(ty, out),
             Value::Uuid(v) => v.to_sql_checked(ty, out),
             Value::Date(v) => v.to_sql_checked(ty, out),
@@ -169,6 +193,45 @@ impl PgParam<'_> {
             Value::Decimal(v) => v.to_sql_checked(ty, out),
         }
     }
+}
+
+/// The type of an array type's elements; `None` for a type that is not one.
+fn array_member(ty: &Type) -> Option<&Type> {
+    match ty.kind() {
+        Kind::Array(member) => Some(member),
+        _ => None,
+    }
+}
+
+/// A JSON array as Postgres's array literal for the array type `ty`:
+/// `{"1","2",NULL}`. Every element is quoted, which each type's input function
+/// takes, so no element's text can read as syntax.
+fn array_literal(value: &serde_json::Value, ty: &Type) -> std::result::Result<String, BoxError> {
+    let serde_json::Value::Array(items) = value else {
+        return Err(format!(
+            "{value} is not an array, and the parameter is {}",
+            ty.name()
+        )
+        .into());
+    };
+    let json = array_member(ty).is_some_and(|m| *m == Type::JSON || *m == Type::JSONB);
+    let mut parts = Vec::with_capacity(items.len());
+    for item in items {
+        parts.push(match item {
+            serde_json::Value::Null => "NULL".to_owned(),
+            // An array of arrays is one array with more dimensions — unless its
+            // elements are JSON, where an array is an element.
+            serde_json::Value::Array(_) if !json => array_literal(item, ty)?,
+            serde_json::Value::String(s) if !json => quoted_element(s),
+            other => quoted_element(&other.to_string()),
+        });
+    }
+    Ok(format!("{{{}}}", parts.join(",")))
+}
+
+/// One element of an array literal, quoted.
+fn quoted_element(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// Text read as the value a placeholder of type `ty` takes, or the error
@@ -400,6 +463,7 @@ impl ToSql for PgParam<'_> {
     fn encode_format(&self, ty: &Type) -> Format {
         match self.0 {
             Value::Text(_) if sends_text_format(ty) => Format::Text,
+            Value::Json(_) if array_member(ty).is_some() => Format::Text,
             _ => Format::Binary,
         }
     }

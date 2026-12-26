@@ -30,6 +30,7 @@
 
 use sc_catalog::{Authority, Catalog};
 use sc_error::{Error, Result};
+use sc_query::{Expr, Projection, Select, Source, Statement, Value};
 use sc_types::Attrs;
 use serde_json::{Value as Json, json};
 
@@ -45,9 +46,13 @@ const ARG_LANGUAGE: &str = "language";
 const ARG_ROLLBACK: &str = "rollback";
 const ARG_PAYLOAD: &str = "payload";
 const ARG_TIMEOUT: &str = "timeout_ms";
+const ARG_APPLICATION: &str = "application";
 
 /// The name the run carries in a cascade's chain and in an error.
 const RUN_NAME: &str = "run_code";
+
+/// `sc_app::APPLICATIONS_TABLE`, which this crate cannot name.
+const APPLICATIONS_TABLE: &str = "_fd_applications";
 
 /// The longest a body may run, as the code actions bound it.
 const MAX_TIMEOUT_MS: u64 = sc_expr::MAX_CODE_TIMEOUT.as_secs() * 1000;
@@ -95,14 +100,17 @@ fn run_code_description(grants: &Grants) -> String {
          (or `run_python_code` with `language: \"python\"`): the same scope, \
          `db`, `fetch`, `fs`, `trigger`, `lib()` and bounds, at most \
          {MAX_TIMEOUT_MS} ms. Read `{TOOL_DESCRIBE_CODE_API}` first. `payload` \
-         is what the body sees as `payload`; there is no `row`.\n\n\
+         is what the body sees as `payload`; there is no `row`. With \
+         `application`, `lib()` imports that application's code libraries, as its \
+         queries do.\n\n\
          The body runs in one database transaction. A body that throws is rolled \
          back and changes nothing. With `rollback: true` a body that succeeds is \
          rolled back too: its writes are made and seen by its own reads, then \
          undone — the way to test code. {commit}\n\n\
          A transaction cannot take back what left the database: a `fetch`, a file \
          written through `fs`, an email or a request sent by a trigger that a write \
-         fired, and rows of a table on another database or provided by a module. \
+         fired, rows of a table on another database or provided by a module, and a \
+         schema change made through a module (`@feldspar/schema`). \
          Those happen even with `rollback`. Every run is written to the server log \
          with its code.\n\n\
          Answers `result` (what the body returned), `committed`, and `console` \
@@ -132,6 +140,11 @@ fn run_code_parameters() -> Json {
             ARG_PAYLOAD: {
                 "description": "What the body sees as `payload`. Default {}.",
             },
+            ARG_APPLICATION: {
+                "type": "string",
+                "description": "An application, by subdomain, whose code libraries \
+                                `lib()` can import. Omit for the instance-wide ones only.",
+            },
             ARG_TIMEOUT: {
                 "type": "integer",
                 "minimum": 1,
@@ -154,6 +167,7 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
             ARG_LANGUAGE,
             ARG_PAYLOAD,
             ARG_TIMEOUT,
+            ARG_APPLICATION,
         ],
     )?;
     let code = args
@@ -199,6 +213,17 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
     }
 
     let admin = ctx.require_admin(TOOL_RUN_CODE)?;
+    let application = match args.get(ARG_APPLICATION) {
+        None | Some(Json::Null) => None,
+        Some(Json::String(subdomain)) => {
+            Some(application_id(ctx.catalog, admin, subdomain.trim()).await?)
+        }
+        Some(other) => {
+            return Err(Error::invalid(format!(
+                "`{ARG_APPLICATION}` should be a subdomain, got {other}"
+            )));
+        }
+    };
     let dispatcher = ctx.require_triggers()?;
     let mode = match rollback {
         true => "rolled back",
@@ -213,6 +238,7 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
             &config,
             payload,
             Authority::Caller(admin.principal()),
+            application,
             rollback,
         )
         .await;
@@ -228,6 +254,38 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
             "console": console,
         })),
         Err(e) => Err(failure(&e, &run.console)),
+    }
+}
+
+/// The id of the application at `subdomain`. Read from its table, because
+/// applications are `sc-app`'s, above this crate.
+async fn application_id(
+    catalog: &Catalog,
+    admin: &sc_catalog::ConsoleAdmin,
+    subdomain: &str,
+) -> Result<uuid::Uuid> {
+    let rows = match catalog.get(APPLICATIONS_TABLE)? {
+        None => Vec::new(),
+        Some(_) => {
+            let mut select = Select::from(Source::table(APPLICATIONS_TABLE));
+            select.filter = Some(Expr::eq(
+                Expr::col("subdomain"),
+                Expr::lit(subdomain.to_owned()),
+            ));
+            sc_catalog::run_in_context(
+                catalog,
+                sc_access::admin_access(admin.principal()),
+                &Statement::from(select.columns(vec![Projection::expr(Expr::col("id"))])),
+            )
+            .await?
+        }
+    };
+    match rows.first().and_then(|row| row.get("id")) {
+        Some(Value::Uuid(id)) => Ok(*id),
+        _ => Err(Error::invalid(format!(
+            "there is no application at the subdomain `{subdomain}`; \
+             `describe_applications` lists them"
+        ))),
     }
 }
 

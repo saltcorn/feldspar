@@ -155,12 +155,17 @@ pub use admin_copilot::{
     AdminCopilot, CFG_ALLOW_ACCESS, CFG_ALLOW_APPLICATIONS, CFG_ALLOW_CREATE, CFG_ALLOW_DROP,
     CFG_ALLOW_EDIT, CFG_ALLOW_TRIGGERS,
 };
-pub use data_model::{DATA_MODEL_TOOLS, DataModel};
 pub use ask_user::{
     AskUser, CFG_ANSWER_PROMPT, CFG_ASK_PROMPT, CFG_ASK_TOOL_NAME, CFG_DISCUSS_LABEL,
     CFG_DISCUSS_PROMPT, DEFAULT_ASK_TOOL, DISCUSS_VALUE,
 };
 pub use build_application::{BuildApplication, CFG_APPLICATION};
+/// The halves of `view_app` the IDE terminal's MCP tool shares: its arguments,
+/// the action they ask for, and how a page's report reads.
+pub use coding::view_app::{
+    action as view_app_action, parameters as view_app_parameters,
+    report_text as view_app_report_text, title as view_app_title, within as view_app_within,
+};
 pub use coding::{
     Baseline, CFG_CHECKS, CFG_DIAGNOSE, CFG_EDIT_FORMAT, CFG_MAX_LINES, CFG_MAX_RESULTS,
     CFG_MAY_CHECK, CFG_MAY_EDIT, CFG_MAY_INSTALL_MODULES, CFG_MAY_RUN_SCRIPTS, CFG_MAY_USE_SHELL,
@@ -173,17 +178,12 @@ pub use coding::{
     SHELL_ENV, ScopeDiff, agent_run_diff, diff_ledger, edit_format, kill_all_processes, matching,
     run_diff, run_tree, running_count,
 };
-/// The halves of `view_app` the IDE terminal's MCP tool shares: its arguments,
-/// the action they ask for, and how a page's report reads.
-pub use coding::view_app::{
-    action as view_app_action, parameters as view_app_parameters,
-    report_text as view_app_report_text, title as view_app_title,
-};
 pub use coding::{
     CFG_COMMIT, CFG_MAX_SESSIONS, CFG_WORKFLOW, DEFAULT_MAX_SESSIONS, FAILURES_TO_FAIL, Feature,
     FeatureKind, FeatureStatus, Plan, Progress, WORKFLOW_DIRECT, WORKFLOW_PLANNED, checklist,
     run_plan,
 };
+pub use data_model::{DATA_MODEL_TOOLS, DataModel};
 pub use docs::Docs;
 pub use edit_table_rows::{
     CFG_ALLOW_DELETE, CFG_ALLOW_INSERT, CFG_ALLOW_UPDATE, DEFAULT_MAX_WRITE_ROWS, EditTableRows,

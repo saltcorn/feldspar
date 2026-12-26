@@ -131,7 +131,7 @@ pub use observer::{
     ApplicationHook, ReprojectedApp, SchemaChanged, SchemaObserver, TableRenameHook,
 };
 pub use origin::{PublicBaseUrl, PublicOrigin, TrustedHost, is_valid_host};
-pub use prefetch::prefetch_bindings;
+pub use prefetch::{prefetch_bindings, prefetch_bindings_in};
 pub use projection::SchemaProjection;
 pub use provider::{
     DriverTableProvider, ProvidedTableProvider, ProvidedWrites, TableProvider, TableProviderHost,
@@ -157,7 +157,7 @@ pub use table_meta::{
     TableMetaId, bootstrap_table_meta, delete_table_meta, list_table_meta, load_table_meta,
     load_table_meta_by_name, orphan_table_meta, save_table_meta, save_table_meta_row,
 };
-pub use tx::{AfterCommit, SharedTx};
+pub use tx::{AfterCommit, Isolation, SharedTx, Timeouts, TxSettings};
 pub use vector::{VECTOR_SCAN_LIMIT, bootstrap_vector, write_expr};
 pub use wakeups::RunWakeups;
 

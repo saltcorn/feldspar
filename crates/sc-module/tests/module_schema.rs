@@ -377,3 +377,77 @@ async fn created_tables_are_connected_to_the_calling_application() {
         .unwrap();
     assert!(!stored.can_access_table("ut_pages"));
 }
+
+/// A run that is in a transaction and has touched the table it asks to change
+/// is refused at once, where it used to wait for itself until it timed out; one
+/// that has not is told its change is committed apart from it.
+#[tokio::test]
+async fn a_run_that_holds_the_table_is_refused_rather_than_left_waiting() {
+    use sc_catalog::{SharedTx, Unchecked};
+    use sc_query::Statement;
+
+    let db = TestDb::new().await.unwrap();
+    let cat = catalog(&db).await;
+    let all = grant(true, true, true);
+    apply(&cat, &all, json!([create("ut_a"), create("ut_b")]))
+        .await
+        .unwrap();
+    let in_tx = async |sql: &'static str, operations: Value| {
+        let tx = SharedTx::begin_primary(&cat).unwrap();
+        tx.run(
+            Unchecked::system("a test"),
+            &Statement::raw(sql, Vec::new()),
+        )
+        .await
+        .unwrap();
+        let asked = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            ModuleSchema::new(&cat, MODULE, &all)
+                .within(tx.clone())
+                .ask(json!({ "op": "apply", "operations": operations })),
+        )
+        .await
+        .expect("answered, not left waiting for itself");
+        tx.rollback().await.unwrap();
+        asked.map_err(|e| e.to_string())
+    };
+    let add = |table: &str, field: &Value| {
+        let mut op = field.clone();
+        op["op"] = json!("add_field");
+        op["table"] = json!(table);
+        json!([op])
+    };
+    let title = json!({ "field": "title", "type": "text" });
+
+    for sql in ["INSERT INTO ut_a (id) VALUES (1)", "SELECT * FROM ut_a"] {
+        let refused = in_tx(sql, add("ut_a", &title)).await.unwrap_err();
+        assert!(
+            refused.contains("already read or written `ut_a`"),
+            "{refused}"
+        );
+    }
+    assert!(cat.require("ut_a").unwrap().field("title").is_none());
+
+    // A key to a table the run wrote waits too; to one it only read, it does not.
+    let key = json!({ "field": "a", "references": "ut_a" });
+    let refused = in_tx("INSERT INTO ut_a (id) VALUES (1)", add("ut_b", &key))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("`ut_a`"), "{refused}");
+    in_tx("SELECT * FROM ut_a", add("ut_b", &key))
+        .await
+        .unwrap();
+
+    // Another table: applied, and it outlives the run's rollback.
+    let answer = in_tx("INSERT INTO ut_a (id) VALUES (1)", add("ut_b", &title))
+        .await
+        .unwrap();
+    assert_eq!(answer["committed"], json!(true), "{answer}");
+    assert!(
+        answer["notes"]
+            .to_string()
+            .contains("outside the transaction"),
+        "{answer}"
+    );
+    assert!(cat.require("ut_b").unwrap().field("title").is_some());
+}

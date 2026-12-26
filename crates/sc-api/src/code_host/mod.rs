@@ -135,6 +135,7 @@ mod models;
 mod oauth;
 mod plan;
 pub mod schema;
+mod transaction;
 mod triggers;
 mod visitor;
 
@@ -161,6 +162,7 @@ pub use llm::CODE_MAX_EMBED_INPUTS;
 pub use models::CODE_MAX_DRAWS;
 pub use plan::{AggSpec, Authority, Dir, Op, OrderKey, Plan, Selection, SqlOp, SqlPlan};
 pub use schema::snapshot as schema_snapshot;
+pub use transaction::RunTransaction;
 pub use triggers::TriggerRunHost;
 
 /// How many rows one read may return before it is refused.
@@ -255,6 +257,11 @@ pub struct TableHost<'a> {
     /// body's messages back as it holds the action's. `None` where the context
     /// has none, and then `mail.send` says so.
     mailer: Option<Arc<dyn sc_email::Mailer>>,
+    /// The `db.transaction()` this run has open, if any.
+    transaction: RunTransaction,
+    /// Whether a **delegated** read joins the executor's transaction too, as it
+    /// does in `db.transaction()` ([`read_scope`](TableHost::read_scope)).
+    joins_reads: bool,
 }
 
 impl<'a> TableHost<'a> {
@@ -272,7 +279,16 @@ impl<'a> TableHost<'a> {
             admin: None,
             import_changeset: OnceLock::new(),
             mailer: None,
+            transaction: RunTransaction::default(),
+            joins_reads: false,
         }
+    }
+
+    /// The transaction this run has open, for the run's other handles to join
+    /// ([`TriggerRunHost::sharing`]).
+    #[must_use]
+    pub fn run_transaction(&self) -> RunTransaction {
+        self.transaction.clone()
     }
 
     /// Act at `admin`'s authority where a plan is the admin's, in place of
@@ -414,8 +430,8 @@ impl<'a> TableHost<'a> {
             Op::Select if plan.render => self.render(plan, &actor).await,
             Op::Select => self.select(plan, &actor).await,
             Op::Aggregate => self.aggregate(plan, &actor).await,
-            Op::Insert => self.insert(plan, &actor).await,
-            Op::Update | Op::Delete => self.write(plan, &actor).await,
+            Op::Insert => Box::pin(self.insert(plan, &actor)).await,
+            Op::Update | Op::Delete => Box::pin(self.write(plan, &actor)).await,
         }
     }
 
@@ -548,7 +564,19 @@ impl<'a> TableHost<'a> {
         if !import {
             return actor;
         }
-        let changeset = Some(Arc::clone(self.import_changeset.get_or_init(|| {
+        let changeset = Some(self.import_changeset());
+        match actor {
+            Actor::Admin(admin) => Actor::Admin(admin.in_changeset(changeset)),
+            Actor::Caller { principal, user } => Actor::Caller {
+                principal: principal.in_changeset(changeset),
+                user,
+            },
+        }
+    }
+
+    /// The changeset of this run's imported writes, minted by the first.
+    fn import_changeset(&self) -> Arc<Changeset> {
+        Arc::clone(self.import_changeset.get_or_init(|| {
             let cause = self
                 .caller
                 .changeset()
@@ -562,14 +590,7 @@ impl<'a> TableHost<'a> {
                     .in_application(cause.application()),
                 None => base,
             })
-        })));
-        match actor {
-            Actor::Admin(admin) => Actor::Admin(admin.in_changeset(changeset)),
-            Actor::Caller { principal, user } => Actor::Caller {
-                principal: principal.in_changeset(changeset),
-                user,
-            },
-        }
+        }))
     }
 
     /// [`actor`](TableHost::actor) for an operation on `table`, refusing an
@@ -724,7 +745,7 @@ impl<'a> TableHost<'a> {
             self.delegable_aggregate(&agg.table, principal.role(), user.as_ref())?;
         }
         let values = self
-            .scope(actor)
+            .read_scope(actor)
             .aggregate_grouped(&agg.table, agg.projections, &agg.query)
             .await?;
         let group = |values: &std::collections::BTreeMap<String, sc_query::Value>| {
@@ -953,9 +974,11 @@ impl<'a> TableHost<'a> {
 
     /// [`scope`](TableHost::scope) for a read: a delegated read goes through
     /// the pool, as it always has (the ownership functions' reads were never
-    /// handed the step's transaction); the admin's reads join it.
+    /// handed the step's transaction); the admin's reads join it. In a
+    /// `db.transaction()` both do: a body there reads what it has just written.
     fn read_scope<'s>(&'s self, actor: &'s Actor) -> Scoped<'s> {
         match actor {
+            _ if self.joins_reads => self.scope(actor),
             Actor::Admin(_) => self.scope(actor),
             Actor::Caller { .. } => self.scope(actor).in_executor(rows::Executor::Pooled),
         }
@@ -1042,6 +1065,16 @@ impl<'a> TableHost<'a> {
                 .map(OnceLock::from)
                 .unwrap_or_default(),
             mailer: self.mailer.clone(),
+            transaction: RunTransaction::default(),
+            joins_reads: self.joins_reads,
+        }
+    }
+
+    /// The same host inside the `db.transaction()` its run has open.
+    fn inside(&self, tx: SharedTx) -> TableHost<'a> {
+        TableHost {
+            joins_reads: true,
+            ..self.joined(tx)
         }
     }
 
@@ -1213,8 +1246,38 @@ const CODE_SQL_RULE: &str = "a code body's admin-authored db.sql(), in its calle
 
 #[async_trait]
 impl CodeHost for TableHost<'_> {
-    async fn call(&self, request: Json) -> Result<Json> {
+    async fn call(&self, mut request: Json) -> Result<Json> {
+        // Boxed below, each of them: a trigger's write runs triggers whose bodies
+        // come back here, and every level of that cascade is on one stack.
         self.spend_call()?;
+        if request.get("op").and_then(Json::as_str) == Some("transaction") {
+            return Box::pin(transaction::answer(self, &request)).await;
+        }
+        // Made on the handle `db.transaction()` gave its function.
+        if let Some(id) = request.get("tx").and_then(Json::as_u64) {
+            if let Json::Object(fields) = &mut request {
+                fields.remove("tx");
+            }
+            return Box::pin(transaction::within(self, id, request)).await;
+        }
+        match transaction::outside(self, request.get("op").and_then(Json::as_str))? {
+            Some(tx) => {
+                let inside = self.inside(tx);
+                let outcome = Box::pin(inside.answer(request)).await;
+                if outcome.is_err() {
+                    self.transaction.mark_failed();
+                }
+                outcome
+            }
+            None => Box::pin(self.answer(request)).await,
+        }
+    }
+}
+
+impl TableHost<'_> {
+    /// Answer one request, on this host's executor. Its call is counted
+    /// already.
+    async fn answer(&self, request: Json) -> Result<Json> {
         let refuse = |e: serde_json::Error| {
             Error::invalid(format!(
                 "this database request is not one the server understands: {e}"
@@ -1275,7 +1338,7 @@ impl CodeHost for TableHost<'_> {
             request: presented,
             ..sc_catalog::current_origin()
         };
-        sc_catalog::with_origin(origin, self.run(&plan)).await
+        sc_catalog::with_origin(origin, Box::pin(self.run(&plan))).await
     }
 }
 

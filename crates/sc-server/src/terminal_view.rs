@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use sc_agent::{BrowserDriver, BrowserRequest, BrowserTarget};
 use sc_agent_builtins::{
-    view_app_action, view_app_parameters, view_app_report_text, view_app_title,
+    view_app_action, view_app_parameters, view_app_report_text, view_app_title, view_app_within,
 };
 use sc_auth::ApiCaller;
 use sc_catalog::Catalog;
@@ -139,7 +139,9 @@ pub(crate) fn spec() -> ToolSpec {
          `buildApplication` first to see a change to the source. Start with `goto` and a path. \
          Each result has the URL, the HTTP status, an accessibility snapshot of the page whose \
          interactive elements carry refs (`@e12`) for the next action, and any console errors \
-         and failed requests since the last call; `screenshot` returns an image. Pass \
+         and failed requests since the last call; `screenshot` returns an image. An action can \
+         also name its element by what it says (`element: button \"Save\"`), which needs no \
+         snapshot first. Pass within: main to get only that part of a long page. Pass \
          signed_out: true, on every call that needs it, to look as a visitor who is not signed \
          in. The data is live: click and fill on a form write real rows. The page is closed \
          after five minutes without a call, and the next call opens a new one.",
@@ -176,6 +178,7 @@ pub(crate) async fn call(
     arguments: &Json,
 ) -> Result<Json> {
     let action = view_app_action(arguments, CALL_TIMEOUT)?;
+    let within = view_app_within(arguments)?;
     let subdomain = arguments
         .get("application")
         .and_then(Json::as_str)
@@ -226,6 +229,7 @@ pub(crate) async fn call(
             target: &BrowserTarget::live(subdomain),
             user: (!signed_out).then_some(&caller.user),
             action,
+            within: within.as_ref(),
             timeout: CALL_TIMEOUT,
         })
         .await;
@@ -311,7 +315,7 @@ mod tests {
             json!(["application", "action"])
         );
         let actions = spec.parameters["properties"]["action"]["enum"].to_string();
-        for action in ["goto", "click", "fill", "screenshot"] {
+        for action in ["goto", "click", "fill", "select", "screenshot"] {
             assert!(actions.contains(action), "{actions}");
         }
     }

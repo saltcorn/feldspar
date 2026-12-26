@@ -65,10 +65,11 @@
 
 use sc_types::Role;
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard};
+use std::time::Duration;
 
 use sc_db::{DatabaseDriver, Row};
 use sc_error::{Error, Result};
-use sc_query::Statement;
+use sc_query::{Statement, Value};
 use tokio::sync::Mutex;
 
 use crate::caller::{Authority, Unchecked};
@@ -113,6 +114,40 @@ enum Applied {
         Option<String>,
         sc_expr::RequestValues,
     ),
+}
+
+/// How much of other transactions' work a transaction sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Isolation {
+    /// Each statement sees what was committed when it began: the default.
+    ReadCommitted,
+    /// Every statement sees one snapshot, taken by the first.
+    RepeatableRead,
+    /// As if the transactions had run one after another.
+    Serializable,
+}
+
+/// What a transaction is held to ([`SharedTx::configure`]). SQLite has one
+/// writer at a time and one snapshot per transaction, so there only
+/// `read_only` changes anything.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TxSettings {
+    /// The isolation level. Only before the transaction's first statement.
+    pub isolation: Option<Isolation>,
+    /// Refuse every write.
+    pub read_only: bool,
+    /// How long a statement may wait for a lock somebody else holds.
+    pub lock_timeout: Option<Duration>,
+    /// How long one statement may take.
+    pub statement_timeout: Option<Duration>,
+}
+
+/// The two timeouts as they were before [`SharedTx::configure`] changed them,
+/// for [`SharedTx::restore_timeouts`].
+#[derive(Debug, Clone)]
+pub struct Timeouts {
+    lock: String,
+    statement: String,
 }
 
 /// Something to do once the transaction has committed
@@ -282,6 +317,101 @@ impl SharedTx {
     pub(crate) async fn batch(&self, sql: &str) -> Result<()> {
         let mut open = self.inner.lock().await;
         open.handle(&self.driver).await?.batch(sql).await
+    }
+
+    /// Hold the transaction to `settings`, beginning it if nothing has, and
+    /// answer the timeouts it had before.
+    pub async fn configure(&self, settings: TxSettings) -> Result<Timeouts> {
+        let sqlite = self.driver.dialect().is_sqlite();
+        let mut open = self.inner.lock().await;
+        let tx = open.handle(&self.driver).await?;
+        if let Some(isolation) = settings.isolation
+            && !sqlite
+        {
+            tx.batch(match isolation {
+                Isolation::ReadCommitted => "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+                Isolation::RepeatableRead => "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                Isolation::Serializable => "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            })
+            .await?;
+        }
+        if settings.read_only {
+            tx.set_read_only().await?;
+        }
+        let mut before = Timeouts {
+            lock: String::new(),
+            statement: String::new(),
+        };
+        if sqlite || (settings.lock_timeout.is_none() && settings.statement_timeout.is_none()) {
+            return Ok(before);
+        }
+        let now = Statement::raw(
+            "SELECT current_setting('lock_timeout') AS lock, \
+                    current_setting('statement_timeout') AS statement",
+            Vec::new(),
+        );
+        let rows: Vec<Row> = tx.query(&now).await?.try_collect().await?;
+        let read = |name: &str| match rows.first().and_then(|row| row.get(name)) {
+            Some(Value::Text(text)) => text.clone(),
+            _ => String::new(),
+        };
+        before.lock = read("lock");
+        before.statement = read("statement");
+        if let Some(limit) = settings.lock_timeout {
+            tx.set_local("lock_timeout", &milliseconds(limit)).await?;
+        }
+        if let Some(limit) = settings.statement_timeout {
+            tx.set_local("statement_timeout", &milliseconds(limit))
+                .await?;
+        }
+        Ok(before)
+    }
+
+    /// Change how long one statement may take, from the next one on.
+    pub async fn limit_statements(&self, limit: Duration) -> Result<()> {
+        if self.driver.dialect().is_sqlite() {
+            return Ok(());
+        }
+        let mut open = self.inner.lock().await;
+        open.handle(&self.driver)
+            .await?
+            .set_local("statement_timeout", &milliseconds(limit))
+            .await
+            .map_err(poisoned)
+    }
+
+    /// Put the timeouts back to `before`: what a part of a transaction that
+    /// had its own settings does when it ends and the rest goes on.
+    pub async fn restore_timeouts(&self, before: &Timeouts) -> Result<()> {
+        let mut open = self.inner.lock().await;
+        let tx = open.handle(&self.driver).await?;
+        for (name, value) in [
+            ("lock_timeout", &before.lock),
+            ("statement_timeout", &before.statement),
+        ] {
+            if !value.is_empty() {
+                tx.set_local(name, value).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// An error if a statement in this transaction has failed and the database
+    /// will therefore undo all of it. Asked before a commit by a caller that
+    /// may have swallowed the failure: Postgres answers `COMMIT` of such a
+    /// transaction with a rollback, not with an error.
+    pub async fn check_usable(&self) -> Result<()> {
+        let mut open = self.inner.lock().await;
+        if matches!(open.state, State::Pending) {
+            return Ok(());
+        }
+        let tx = open.handle(&self.driver).await?;
+        let probe = Statement::raw("SELECT 1 AS usable", Vec::new());
+        let outcome = match tx.query(&probe).await {
+            Ok(stream) => stream.try_collect().await.map(|_: Vec<Row>| ()),
+            Err(e) => Err(e),
+        };
+        outcome.map_err(poisoned)
     }
 
     /// Defer foreign-key checking to the commit (§13.1's import).
@@ -467,6 +597,11 @@ impl Open {
             _ => Err(finished()),
         }
     }
+}
+
+/// A timeout as Postgres takes it. Never `0ms`, which means no limit.
+fn milliseconds(limit: Duration) -> String {
+    format!("{}ms", limit.as_millis().max(1))
 }
 
 /// Say what "current transaction is aborted" means **here**, which is not what

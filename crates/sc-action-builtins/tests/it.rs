@@ -19,6 +19,8 @@ mod code_mail;
 mod code_files;
 #[path = "code_run_triggers.rs"]
 mod code_run_triggers;
+#[path = "code_transaction.rs"]
+mod code_transaction;
 #[path = "fetch_action.rs"]
 mod fetch_action;
 #[path = "grant_role.rs"]

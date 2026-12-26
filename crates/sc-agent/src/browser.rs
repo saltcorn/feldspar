@@ -89,10 +89,12 @@ pub enum BrowserAction {
         element: Element,
         files: Vec<PathBuf>,
     },
-    /// Wait until the text appears in the page, or the element exists.
+    /// Wait until the text appears in the page (ignoring case and runs of
+    /// whitespace: `text-transform` changes what the page reads as), or the
+    /// element is shown.
     WaitFor {
         text: Option<String>,
-        reference: Option<String>,
+        element: Option<Element>,
         timeout: Duration,
     },
     /// Report the elements `locator` finds now (without waiting) and the
@@ -136,6 +138,9 @@ pub struct BrowserRequest<'a> {
     pub user: Option<&'a User>,
     /// What to do.
     pub action: BrowserAction,
+    /// The part of the page a snapshot shows; `None` for all of it. A part
+    /// that is not there is noted, and the whole page shown.
+    pub within: Option<&'a Locator>,
     /// How long the whole call may take, including waiting for a context and,
     /// for a locator, for its element to appear.
     pub timeout: Duration,

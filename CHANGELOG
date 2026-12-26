@@ -2,6 +2,59 @@
 
 Changes in reverse chronological order.
 
+## `db.transaction` in code bodies
+
+- Custom queries, triggers and other code bodies can open a transaction and work in it:
+  `await db.transaction(async (tx) => { … }, options)`. It commits when the function returns and
+  rolls back when it throws. Unlike `db.atomically`, the function may be `async`: it can read, use
+  `tx.sql`, use one write's answer in the next, and call `fetch` or `llm` before it finishes.
+- Options: `timeout_ms` rolls it back, freeing its locks, when it has been open that long;
+  `lock_timeout_ms` bounds the wait for somebody else's lock; `read_only`; and `isolation`
+  (`read committed`, `repeatable read`, `serializable`).
+- Triggers run inside it join it. The outer `db` is refused while it is open. In a workflow step
+  or `run_code` it is a savepoint.
+- A table called `transaction` is still reached as `db.transaction`.
+- In a workflow step, the ownership check of a write made as the user (`asUser()`), and a default
+  value or ownership formula that looks up another row, now see what the step has already written.
+  Before, updating a row the step had just inserted was refused as not found.
+- Code: `code_host/transaction.rs` in `crates/sc-api/src`, `DB_PRELUDE` in
+  `crates/sc-expr/src/code.rs`, `SharedTx::configure` in `crates/sc-catalog/src/tx.rs`,
+  `crates/sc-access/src/ownership.rs`. Design §10.1. Tests in
+  `sc-action-builtins/tests/code_transaction.rs`.
+
+## Fixes from building an application with Claude Code
+
+- `view_app`:
+  - A new action, `select`, chooses an option of a `<select>` by value or text. `fill` on a select
+    does the same, or says which options there are; it used to do nothing and report no error.
+  - `click`, `fill`, `select`, `press` and `wait_for` take an `element` (`button "Save"`,
+    `label=Email`, `text="Saved"`) instead of a ref.
+  - A ref names the same element for as long as it is on the page, and is never given to another
+    one. A ref whose element is gone is refused as being from an older snapshot.
+  - The summary of a `<details>`, and anything with a `tabindex`, has a ref.
+  - `wait_for` ignores case, so it finds text that CSS shows in capitals.
+  - `goto` and the actions wait for the page's requests to finish (four seconds at most), so a
+    route loaded with `React.lazy` is in the snapshot. The checklists' browser steps do too.
+  - `within` (e.g. `main`) returns only that part of the page.
+- `db.sql` binds a JavaScript array to an array parameter (`id = any($1)`), and an object, array,
+  number, boolean or JSON text to a `json`/`jsonb` one. These were errors before.
+- A schema change through `@feldspar/schema` by a run whose own transaction has read or written
+  the table is refused at once. It used to wait for itself until the run timed out. The answer
+  now has `committed`, and says when a change was made outside the run's transaction.
+- `run_code` takes an `application`, whose code libraries `lib()` can then import.
+- `save_code_library` takes a `file` (`{ store, path }`, up to 4 MB) instead of `code`.
+  `describe_code_libraries` gives each library's `code_sha256` and `code_bytes`, takes a `name`,
+  and leaves out code over 64 KB unless the library is asked for by name.
+- `describe_code_api` says that `timeout_ms` does not raise the one-second compute limit, that a
+  query is not one transaction, and that row history records `db.sql` writes.
+- A new React application with no tables has a home page, and every new one a "Page not found"
+  page. Existing projects are not touched.
+- Code: `browser/driver.rs` and `browser/snapshot.rs` in `crates/sc-server/src`,
+  `coding/view_app.rs`, `crates/sc-db-postgres/src/value.rs`, `crates/sc-module/src/schema.rs`,
+  `mcp/run_code.rs`, `crates/sc-app/src/mcp/libraries.rs`, `scaffold/files.rs`. Design §12.1 and
+  §15.1m. Tests in `view_app.rs`, `mcp_server.rs`, `module_schema.rs` and `unknown_types.rs`.
+  What is left is in `TODO-app-building-feedback.md`.
+
 ## New React and Astro applications start with a `CHANGELOG`
 
 - Scaffolding a React or Astro application now also writes an empty `CHANGELOG` in the root of its

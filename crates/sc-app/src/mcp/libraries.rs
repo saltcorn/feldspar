@@ -22,6 +22,7 @@ use sc_api::schema_edit::Grants;
 use sc_catalog::{Catalog, CodeLibrary};
 use sc_error::{Error, Result};
 use serde_json::{Value as Json, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{ARG_APPLICATION, unknown_application};
@@ -36,6 +37,14 @@ pub const TOOL_DELETE_CODE_LIBRARY: &str = "delete_code_library";
 const ARG_NAME: &str = "name";
 const ARG_DESCRIPTION: &str = "description";
 const ARG_CODE: &str = "code";
+const ARG_FILE: &str = "file";
+
+/// The largest file a library is saved from.
+const MAX_LIBRARY_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The longest code `describe_code_libraries` shows in full unless its library
+/// is asked for by name: a bundled dependency would fill an agent's context.
+const MAX_LISTED_CODE: usize = 64 * 1024;
 
 /// The three tools.
 pub fn library_tools() -> Vec<Arc<dyn AdminTool>> {
@@ -64,9 +73,12 @@ impl AdminTool for DescribeLibraries {
              triggers, imported with `const {{ f }} = lib(\"name\")`. Each comes with \
              its code, its scope (`application` — a subdomain — or null for \
              instance-wide) and `used_by`, the queries and triggers whose code \
-             imports it by name. Read this before `{TOOL_SAVE_CODE_LIBRARY}` so an \
+             imports it by name, plus `code_sha256` and `code_bytes`, to compare \
+             with a source file. Code over {} KB is left out unless you ask for the \
+             library by `{ARG_NAME}`. Read this before `{TOOL_SAVE_CODE_LIBRARY}` so an \
              edit does not break an importer, and before writing the same helper \
-             into a second query."
+             into a second query.",
+            MAX_LISTED_CODE / 1024
         )
     }
 
@@ -74,6 +86,11 @@ impl AdminTool for DescribeLibraries {
         json!({
             "type": "object",
             "properties": {
+                ARG_NAME: {
+                    "type": "string",
+                    "description": "Only libraries of this name, with their code \
+                        whatever its size."
+                },
                 ARG_APPLICATION: {
                     "type": "string",
                     "description": "Only this application's libraries and the \
@@ -85,8 +102,20 @@ impl AdminTool for DescribeLibraries {
     }
 
     async fn call(&self, ctx: &ToolContext<'_>, _grants: &Grants, args: &Json) -> Result<Json> {
-        let args = arguments(args, &[ARG_APPLICATION])?;
+        let args = arguments(args, &[ARG_APPLICATION, ARG_NAME])?;
         let mut libraries = crate::describe_code_libraries(ctx.catalog).await?;
+        let name = args.optional_string(ARG_NAME)?;
+        if let Some(name) = &name {
+            libraries.retain(|l| l["name"] == json!(name));
+        }
+        for library in &mut libraries {
+            let code = library["code"].as_str().unwrap_or_default().to_owned();
+            library["code_sha256"] = json!(sha256(&code));
+            library["code_bytes"] = json!(code.len());
+            if name.is_none() && code.len() > MAX_LISTED_CODE {
+                library["code"] = Json::Null;
+            }
+        }
         if let Some(subdomain) = args.optional_string(ARG_APPLICATION)? {
             application_id(ctx, &subdomain).await?;
             libraries
@@ -127,7 +156,10 @@ impl AdminTool for SaveLibrary {
              runs once per importing run with that run's own `db`, `fs`, `fetch`, \
              `user` … so it can do no more than the code importing it, and may \
              itself call `lib()`. Use one for anything two queries or triggers \
-             share, rather than copying it. The code is compile-checked (not run) \
+             share, rather than copying it. Code that is a file already (a bundled \
+             dependency, a source file of the application) is saved with `{ARG_FILE}` \
+             instead of `{ARG_CODE}`: it is read once, now, so save again after the \
+             file changes. The code is compile-checked (not run) \
              and a syntax error is refused with its line. An edit reaches every \
              importer on its next call — check `used_by` with \
              `{TOOL_DESCRIBE_CODE_LIBRARIES}` first. {permitted}"
@@ -148,6 +180,19 @@ impl AdminTool for SaveLibrary {
                     "description": "JavaScript statements assigning to `exports`, e.g. \
                         `exports.requireUser = () => { if (!user) throw httpError(401, \"sign in\"); return user; };`"
                 },
+                ARG_FILE: {
+                    "type": "object",
+                    "description": "Instead of `code`: the file to read it from, at \
+                        most 4 MB of UTF-8. It must assign to `exports` too, so bundle \
+                        a dependency as CommonJS.",
+                    "properties": {
+                        "store": { "type": "string", "description": "The file store's name." },
+                        "path": { "type": "string", "description": "The path in it, e.g. \
+                            `my-app/dist/server/markdown.js`." }
+                    },
+                    "required": ["store", "path"],
+                    "additionalProperties": false
+                },
                 ARG_DESCRIPTION: { "type": "string", "description": "What it is for." },
                 ARG_APPLICATION: {
                     "type": "string",
@@ -156,7 +201,7 @@ impl AdminTool for SaveLibrary {
                         trigger can import."
                 }
             },
-            "required": [ARG_NAME, ARG_CODE],
+            "required": [ARG_NAME],
             "additionalProperties": false
         })
     }
@@ -164,13 +209,27 @@ impl AdminTool for SaveLibrary {
     async fn call(&self, ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result<Json> {
         let args = arguments(
             args,
-            &[ARG_NAME, ARG_CODE, ARG_DESCRIPTION, ARG_APPLICATION],
+            &[
+                ARG_NAME,
+                ARG_CODE,
+                ARG_FILE,
+                ARG_DESCRIPTION,
+                ARG_APPLICATION,
+            ],
         )?;
         require_grant(grants.edit, "create or change a code library", GRANT_EDIT)?;
         let name = args.required_string(ARG_NAME)?;
-        let code = args
-            .optional_string(ARG_CODE)?
-            .ok_or_else(|| Error::invalid(format!("`{ARG_CODE}` is required")))?;
+        let file = args.get(ARG_FILE).filter(|f| !f.is_null());
+        let code = match (args.optional_string(ARG_CODE)?, file) {
+            (Some(code), None) => code,
+            (None, Some(file)) => code_from_file(ctx, file).await?,
+            _ => {
+                return Err(Error::invalid(format!(
+                    "give `{ARG_CODE}` or `{ARG_FILE}`, and not both"
+                )));
+            }
+        };
+        let digest = sha256(&code);
         let subdomain = args.optional_string(ARG_APPLICATION)?;
         let application = match &subdomain {
             Some(s) => Some(application_id(ctx, s).await?),
@@ -202,6 +261,7 @@ impl AdminTool for SaveLibrary {
             "saved": name,
             "created": existing.is_none(),
             "scope": scope,
+            "code_sha256": digest,
             "note": "Importers see the new code on their next run: `lib(\"".to_owned()
                 + &name + "\")`.",
         }))
@@ -272,6 +332,44 @@ impl AdminTool for DeleteLibrary {
         sc_catalog::delete_code_library(ctx.catalog, library.id).await?;
         Ok(json!({ "deleted": name }))
     }
+}
+
+/// The SHA-256 of a library's code, in hex, as `sha256sum` prints a file's.
+fn sha256(code: &str) -> String {
+    Sha256::digest(code.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The text of `{ store, path }`, read as the administrator who asks.
+async fn code_from_file(ctx: &ToolContext<'_>, file: &Json) -> Result<String> {
+    let admin = ctx.require_admin(TOOL_SAVE_CODE_LIBRARY)?;
+    let part = |key: &str| {
+        file.get(key)
+            .and_then(Json::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::invalid(format!("`{ARG_FILE}` needs `{key}`")))
+    };
+    let (store_name, path) = (part("store")?, part("path")?);
+    let store = ctx
+        .catalog
+        .file_store(store_name, sc_access::admin_access(admin.principal()))?
+        .ok_or_else(|| Error::invalid(format!("there is no file store `{store_name}`")))?;
+    let at = sc_files::StorePath::parse(path)?;
+    let size = store
+        .stat(&at)
+        .await?
+        .ok_or_else(|| Error::invalid(format!("there is no file `{path}` in `{store_name}`")))?
+        .size;
+    if size > MAX_LIBRARY_BYTES {
+        return Err(Error::invalid(format!(
+            "`{path}` is {size} bytes, and a library is at most {MAX_LIBRARY_BYTES}"
+        )));
+    }
+    let bytes = store.read(&at).await?;
+    String::from_utf8(bytes.to_vec())
+        .map_err(|_| Error::invalid(format!("`{path}` is not UTF-8 text")))
 }
 
 /// The id of the application with this subdomain, or the refusal naming the

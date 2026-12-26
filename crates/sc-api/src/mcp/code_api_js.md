@@ -68,6 +68,8 @@ from `payload`, never `row`. `user` is in scope for every event.
   from the query string; its client method takes a `Blob`, `ArrayBuffer` or `Uint8Array`.
   A query's body has 5 s unless the query is saved with `timeout_ms` (at most 60000), as a
   `run_js_code` trigger's is; past it the caller gets a 503 `{ "error": "timeout" }`.
+  `timeout_ms` does not raise the **one second of computing without an `await`** (Bounds,
+  below): that one stops a long parse or loop however long the body may run.
 - `db`, `models`, `llm`, `oauth`, `mail`, `html`, `fetch`, `fs`, `trigger`, `modfn`, `console`, `lib` — below.
 - `btoa`, `atob`, `TextEncoder`, `TextDecoder`, `crypto`, `httpError`, `response`,
   `ratelimit` — below.
@@ -291,6 +293,40 @@ const [order] = await db.atomically((db) => {
 });
 ```
 
+When a write needs an earlier one's answer, or a read or `db.sql` belongs in between, use
+`db.transaction(async (tx) => { … }, options)`. It commits when the function returns, answering
+what it returned, and rolls back when it throws:
+
+```js
+const id = await db.transaction(async (tx) => {
+  const order = await tx.orders.insert({ customer: 3, state: "paying" });
+  await tx.sql("update stock set held = held + 1 where item = $1", [9]);
+  const res = await fetch("https://pay.example.com/charge", { method: "POST", body: { order: order.id } });
+  if (!res.ok) throw new Error("payment failed");           // nothing above is saved
+  await tx.orders.where({ id: order.id }).update({ state: "paid" });
+  return order.id;
+}, { timeout_ms: 10000, lock_timeout_ms: 2000 });
+```
+
+- **Use `tx`, not `db`, for every database call inside, and `await` each one.** `tx` is a `db`
+  handle (`tx.asAdmin()`, `tx.sql`, …) that sees the transaction's own writes. `db` is refused
+  while the function runs, as is a library or v1 `Table` that uses it: pass `tx` in.
+- `fetch`, `llm`, `mail` and `fs` work inside and are **not** undone by a rollback. Rows written
+  or locked before such a call stay locked until the function ends, so others wait for them.
+- `trigger(...).run()` joins the transaction, as the triggers its writes fire do. A schema change
+  still commits on its own.
+- Options: `timeout_ms`, how long it may stay open before it is rolled back (the body's own
+  `timeout_ms` bounds it too); `lock_timeout_ms`, how long a statement waits for somebody else's
+  lock before it throws; `read_only: true`; `isolation`: `"read committed"` (default),
+  `"repeatable read"` or `"serializable"` (either of these can throw because of a concurrent
+  write: run it again).
+- To lock rows before deciding on them: `await tx.sql("select * from orders where id = $1 for
+  update", [id])`; add `skip locked` or `nowait` for a queue. To let one run at a time do a job
+  without locking rows: `await tx.sql("select pg_advisory_xact_lock(42)::text")`.
+- After an SQL error the whole transaction is lost: do not catch it inside and go on.
+- One at a time in a run, and not nested. In a workflow step or `run_code`, whose body is one
+  transaction already, it is a savepoint of it, and takes no `isolation`.
+
 Conditions (`.where()`, `.having()`): an object — `{ status: "open", pages: { gte: 100 },
 id: { in: [1, 2] }, due: { gte: start, lt: end } }`, operators `eq ne gt gte lt lte in nin like
 ilike is_null` (several on one field must all hold, so two make a range), nested with
@@ -362,8 +398,23 @@ For what the chain cannot say, raw SQL with `$1` binds, answering the rows:
 const top = await db.sql("select owner, count(*) as n from books where pages > $1 group by owner", [200]);
 ```
 
+An array binds to an array parameter, and an object or array to a `json`/`jsonb` one:
+
+```js
+await db.sql("select title from books where id = any($1)", [[1, 2, 3]]);
+await db.sql("insert into books (title, pages) select title, pages from jsonb_to_recordset($1::jsonb) as r(title text, pages int)", [rows]);
+```
+
+A string bound to `jsonb` is read as JSON text, so a plain string goes through `JSON.stringify`.
+
 `db.sql` does not go through the row layer: no ownership formula, and **a write in it fires no
-trigger**. Prefer the chain for writes.
+trigger**. Prefer the chain for writes. Row history does record it, on a table that keeps one.
+
+**A query is not one transaction.** Each `db` call in a query or trigger commits on its own, so
+a body that throws half way leaves what it had written, unless it was made in `db.transaction` or
+`db.atomically`; one `db.sql` statement is atomic, and so is a workflow step. (`run_code` runs its body in one.) A schema change through
+`@feldspar/schema` always commits on its own, whatever it is called from: inside a transaction,
+make it before the run reads or writes that table, or it is refused.
 
 **Writing as an import.** `db.asImport()` (or `.asImport()` on one query) makes every write that
 follows an import: each statement runs with the setting `sc.import = '1'`, which an application's
@@ -622,8 +673,8 @@ await mail.send({
 - `mail.send` answers `{ sent: true, from, to, cc, bcc, subject, attachments }`, and throws if the
   message could not be sent. A message needs a subject, a recipient and `text` or `html` (send
   both). An attachment is at most 20 MB, and a file is read at the handle's authority.
-- Each call is a database call of this run. Mail is **not** undone when a workflow step or
-  `db.atomically` is rolled back. A checklist run holds the messages in its outbox, as it holds
+- Each call is a database call of this run. Mail is **not** undone when a workflow step,
+  `db.transaction` or `db.atomically` is rolled back. A checklist run holds the messages in its outbox, as it holds
   `send_email`'s. `mail` is not available where code runs at its viewer's authority.
 
 ## The other handles

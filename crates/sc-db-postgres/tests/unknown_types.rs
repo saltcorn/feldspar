@@ -249,3 +249,57 @@ async fn a_halfvec_column_is_read_and_written_as_a_vector() -> sc_error::Result<
     assert_eq!(e.sql_type, "halfvec(3)");
     Ok(())
 }
+
+/// What a code body's `db.sql` binds: a JavaScript array to an array parameter,
+/// and a value or JSON text to a `jsonb` one.
+#[tokio::test]
+async fn arrays_and_json_bind_to_the_types_the_sql_names() -> sc_error::Result<()> {
+    use serde_json::json;
+
+    let db = TestDb::new().await?;
+    let driver = PgDriver::from_pool(db.pool().clone());
+    let ask = async |sql: &str, bind: Value| {
+        let stmt = Statement::raw(TrustedSql::admin_authored(sql), vec![bind]);
+        rows(&driver, stmt)
+            .await
+            .map(|rows| rows[0].get("x").cloned())
+    };
+    let json = |v: serde_json::Value| Value::Json(v);
+
+    let any = "select count(*) as x from generate_series(1, 9) n where n::bigint = any($1)";
+    assert_eq!(
+        ask(any, json(json!([2, 4, 40]))).await?,
+        Some(Value::Int(2))
+    );
+    assert_eq!(ask(any, json(json!([]))).await?, Some(Value::Int(0)));
+    let nasty = json!(["a,b", "q\"uote", "back\\slash", "{x}", "NULL", null, ""]);
+    assert_eq!(
+        ask("select to_jsonb($1::text[]) as x", json(nasty.clone())).await?,
+        Some(json(nasty))
+    );
+    let grid = json!([[1, 2], [3, 4]]);
+    assert_eq!(
+        ask("select to_jsonb($1::int[]) as x", json(grid.clone())).await?,
+        Some(json(grid))
+    );
+    let docs = json!([{ "a": [1] }, [2]]);
+    assert_eq!(
+        ask("select to_jsonb($1::jsonb[]) as x", json(docs.clone())).await?,
+        Some(json(docs))
+    );
+
+    let echo = "select $1::jsonb as x";
+    for (bind, want) in [
+        (json(json!([{ "id": 1 }])), json!([{ "id": 1 }])),
+        (Value::Text("{\"a\": 1}".into()), json!({ "a": 1 })),
+        (Value::Int(3), json!(3)),
+        (Value::Bool(true), json!(true)),
+    ] {
+        assert_eq!(ask(echo, bind).await?, Some(json(want)));
+    }
+    let err = ask(echo, Value::Text("plain".into())).await.unwrap_err();
+    assert!(err.to_string().contains("JSON.stringify"), "{err}");
+    let err = ask(any, json(json!({ "a": 1 }))).await.unwrap_err();
+    assert!(err.to_string().contains("not an array"), "{err}");
+    Ok(())
+}

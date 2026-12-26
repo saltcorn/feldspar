@@ -4084,8 +4084,30 @@ reaching it stops the worker admitting new runs rather than aborting the process
 statements each autocommit, as every action's writes do — **except inside a workflow step**,
 where the whole body runs in the step's transaction (§10.3): its `db` operations, its `db.sql()`
 and the triggers its `trigger(…)` calls run all join it, so a body that fails half way through a
-step leaves nothing behind. A body-scoped `db.transaction(fn)` is a later addition over the same
-seam, the row layer's `Executor::Transaction`.
+step leaves nothing behind.
+
+**`db.transaction(async (tx) => …, options)`** is the same seam, the row layer's
+`Executor::Transaction`, opened by the body (`code_host/transaction.rs`). The guest sends a begin,
+then the plans made on `tx` tagged with the transaction's id, then a commit or a rollback; the
+host keeps the `SharedTx` on the run's `TableHost` between them, so a run that ends without
+finishing it drops it, which rolls it back. While it is open:
+
+- a plan on the outer `db` is refused: it would commit on its own, and could wait for a lock the
+  body itself holds, which Postgres cannot see as a deadlock;
+- `trigger(…)` joins it, for the same reason, and so do a model's reads and write-backs;
+- `fetch`, `llm`, `mail` and `fs` are allowed, on purpose: "write, call a service, write" is what
+  it is for. The author bounds the locks with `timeout_ms` (a task rolls the transaction back at
+  the deadline even while the body waits for a service, and each statement is given what is left)
+  and `lock_timeout_ms`; `read_only` and `isolation` are the database's own;
+- a delegated read, and the ownership check of a delegated write, read inside it, so a caller can
+  update the row they just inserted. In a workflow step the checks do so too, while a delegated
+  read there still goes through the pool.
+
+A commit after a caught SQL error asks the database first, because Postgres answers `COMMIT` of a
+failed transaction with a rollback and no error. A call on `tx` still running when the function
+returns rolls it back. Inside a transaction already it is a savepoint, whose timeouts are put back
+when it ends. A module's service has no `transaction`: its one handle serves every call at once.
+`db.transaction` is also still the handle of a table called `transaction`.
 
 **How many run at once.** A run suspended on a host call costs a pending promise rather than a
 thread, so one isolate serves hundreds of bodies at once and the pool stays small: more isolates
@@ -7456,6 +7478,11 @@ over MCP (`crates/sc-server/src/terminal_view.rs`). No credential leaves the ser
 - **One browser context per terminal**, closed when the terminal ends, when the session turns to
   another application, and after five minutes without a call: contexts are few
   (`--browser-contexts`), and a terminal stays open for hours.
+- **Elements by ref or by name.** A ref belongs to its element for as long as the document has it
+  and is never reused in a context, so an old one is refused rather than acted on. `element`
+  takes the checklists' stable locators, and `within` limits the snapshot to one.
+- **A snapshot waits for the page's requests** to this server to finish, for four seconds at
+  most: `load` fires before a lazy route's chunk and the rows it reads.
 - **The prompt says so**, in `--append-system-prompt` and at the MCP handshake, because
   `AGENTS.md` is written once and existing projects still carry the old advice.
 
@@ -15935,6 +15962,14 @@ it just created, in the same run. v1's synchronous `Table.findOne` and `Table.fi
 schema snapshot the run started with (§15.1): refreshing a snapshot already defined in another
 isolate, across the trigger boundary, is not done. They see the table from the next run, and the
 answer's notes say so.
+
+**Outside the run's transaction.** The batch commits on a connection of its own, because the
+catalog it reloads is the whole process's. So when the calling run is in a transaction
+(`run_code`, a workflow step), its rollback does not undo the change, and the answer says so.
+And `ALTER TABLE` would wait for a table that run has already read or written while the run waits
+for the batch, which Postgres cannot see as a deadlock. The ask therefore reads the run's own
+locks (`pg_locks`, on its transaction) first and refuses such a batch
+(`ModuleSchema::refuse_deadlock`). A custom query has no transaction and is not affected.
 
 **The module** (`@feldspar/schema`, bundled, not unsafe) requests `create` and `edit` on `ut_`.
 `schema_apply` passes a batch through. `create_table`, `add_field`, `alter_field`,

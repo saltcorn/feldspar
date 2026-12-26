@@ -2583,3 +2583,81 @@ async fn run_code_commits_a_migration_and_rolls_back_a_trial_run() -> sc_error::
     assert_eq!(out["result"], json!(2), "{out}");
     Ok(())
 }
+
+/// `run_code` for an application imports that application's code libraries, and
+/// a library is saved from a file in a store.
+#[tokio::test]
+async fn run_code_imports_an_applications_library_saved_from_a_file() -> sc_error::Result<()> {
+    let Harness {
+        mut client,
+        router,
+        catalog,
+        _db,
+        ..
+    } = setup().await?;
+    enable_mcp(&catalog, true).await?;
+    let full = mint(&mut client, "full", json!({})).await;
+    sc_catalog::bootstrap_code_libraries(&catalog).await?;
+    let framework = sc_app::FrameworkRef::new("none")
+        .with("store", "lib-src")
+        .with("source", "shop");
+    sc_app::save_application(
+        &catalog,
+        &sc_app::Application::new("Shop", "shop", framework),
+    )
+    .await?;
+    let dir = std::env::temp_dir().join(format!("sc-mcp-library-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("tax.js"), "exports.tax = (n) => n * 2;").unwrap();
+    catalog.connect_file_store(Arc::new(sc_files::LocalFileStore::new("lib-src", &dir)?))?;
+    let (failed, saved) = call_tool(
+        &router,
+        &full,
+        "save_code_library",
+        json!({ "name": "tax", "application": "shop",
+                "file": { "store": "lib-src", "path": "tax.js" } }),
+    )
+    .await;
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(!failed, "{saved}");
+    let (_, listed) = call_tool(
+        &router,
+        &full,
+        "describe_code_libraries",
+        json!({ "name": "tax" }),
+    )
+    .await;
+    assert_eq!(
+        listed["libraries"][0]["code"],
+        json!("exports.tax = (n) => n * 2;"),
+        "{listed}"
+    );
+    assert_eq!(listed["libraries"][0]["code_sha256"], saved["code_sha256"]);
+    let import = "return lib('tax').tax(21);";
+    let (failed, out) = call_tool(
+        &router,
+        &full,
+        "run_code",
+        json!({ "code": import, "application": "shop", "rollback": true }),
+    )
+    .await;
+    assert!(!failed, "{out}");
+    assert_eq!(out["result"], json!(42), "{out}");
+    let (failed, out) = call_tool(&router, &full, "run_code", json!({ "code": import })).await;
+    assert!(
+        failed,
+        "another application's library is not instance-wide: {out}"
+    );
+    let (failed, out) = call_tool(
+        &router,
+        &full,
+        "run_code",
+        json!({ "code": import, "application": "nowhere" }),
+    )
+    .await;
+    assert!(
+        failed && out.as_str().unwrap_or_default().contains("no application"),
+        "{out}"
+    );
+    Ok(())
+}

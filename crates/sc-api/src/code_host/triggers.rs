@@ -60,6 +60,7 @@ use sc_expr::{DEFAULT_MAX_TRIGGER_RUNS, TriggerHost};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
+use super::RunTransaction;
 use super::plan::Authority;
 
 /// The `trigger` handle of one code-body run, on the host's side.
@@ -82,6 +83,9 @@ pub struct TriggerRunHost<'a> {
     /// `trigger("name")` does to the database is as much the step's work as what
     /// the body did itself, and lands where the step lands.
     tx: Option<SharedTx>,
+    /// The `db.transaction()` the body has open: a trigger run meanwhile joins
+    /// it, in place of `tx`.
+    open: RunTransaction,
     /// The event's caller, as a principal (TODO-code-quality Q3.4): the role
     /// it was served at — what a delegated run is checked against, and public
     /// for an event with no caller at all; the user, as the event carries it —
@@ -107,6 +111,7 @@ impl<'a> TriggerRunHost<'a> {
             catalog,
             caller: Principal::anonymous(),
             tx: None,
+            open: RunTransaction::default(),
             max_runs: DEFAULT_MAX_TRIGGER_RUNS,
             runs: AtomicU32::new(0),
             default_authority: Authority::Admin,
@@ -160,6 +165,14 @@ impl<'a> TriggerRunHost<'a> {
     #[must_use]
     pub fn in_transaction(mut self, tx: Option<SharedTx>) -> TriggerRunHost<'a> {
         self.tx = tx;
+        self
+    }
+
+    /// Join whatever `db.transaction()` the body has open when it runs a
+    /// trigger ([`TableHost::run_transaction`](super::TableHost::run_transaction)).
+    #[must_use]
+    pub fn sharing(mut self, open: RunTransaction) -> TriggerRunHost<'a> {
+        self.open = open;
         self
     }
 
@@ -234,13 +247,14 @@ impl<'a> TriggerRunHost<'a> {
         // The caller carries the chain that led here, so the trigger that runs
         // sees who caused it and the cascade bound counts this level.
         let caller = caller.chained(self.caller.chain().to_vec());
-        let run = self.dispatcher.run_trigger_in(
+        let joined = self.open.current();
+        let run = Box::pin(self.dispatcher.run_trigger_in(
             self.catalog,
             name,
             request.payload,
             sc_catalog::Authority::Caller(&caller),
-            self.tx.as_ref(),
-        );
+            joined.as_ref().or(self.tx.as_ref()),
+        ));
         let Some(limit) = request.timeout_ms.map(Duration::from_millis) else {
             return run.await;
         };
@@ -298,7 +312,13 @@ impl TriggerHost for TriggerRunHost<'_> {
             super::refuse_admin_on_rls(self.catalog, &table)?;
         }
         request.authority = request.authority.resolve(&self.default_authority);
-        self.run_one(request).await
+        // Boxed, as the run itself is below: a trigger that runs triggers nests
+        // all of them on one stack.
+        let outcome = Box::pin(self.run_one(request)).await;
+        if outcome.is_err() {
+            self.open.mark_failed();
+        }
+        outcome
     }
 
     /// What this run may name — read from the live set, so a typo is a sentence

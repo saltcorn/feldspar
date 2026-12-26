@@ -853,6 +853,11 @@ Object.defineProperty(globalThis, "__scMakeDb", {
         "atomically() takes a function that makes the writes, e.g. db.atomically((db) => { db.a.insert({ x: 1 }); })"
       );
     }
+    if (sender.transaction) {
+      throw new Error(
+        "atomically() is not needed inside transaction(): everything made on its handle is one transaction already"
+      );
+    }
     if (recording || sender !== send) {
       throw new Error("atomically() cannot be called inside atomically()");
     }
@@ -883,6 +888,64 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       );
     }
     return __scDbCall(__scTok, { op: "batch", plans: plans });
+  };
+  // `db.transaction(async (tx) => { … }, options)`: a transaction the function
+  // works in, awaiting what it likes, committed when it returns and rolled back
+  // when it throws. The host keeps it open between the calls; each one made on
+  // `tx` carries its id.
+  //
+  // A call on `tx` that nobody awaited is still running when the function
+  // returns: committing then would keep half of what the body meant to do, so
+  // it is rolled back and says so.
+  const transaction = (authority, imp, work, options, sender) => {
+    if (typeof work !== "function") {
+      throw new Error(
+        "transaction() takes an async function that is given the transaction, e.g. db.transaction(async (tx) => { await tx.a.insert({ x: 1 }); })"
+      );
+    }
+    if (options !== undefined && options !== null &&
+        (typeof options !== "object" || Array.isArray(options))) {
+      throw new Error("transaction()'s second argument is an options object, e.g. { timeout_ms: 5000 }");
+    }
+    if (recording || sender !== send) {
+      throw new Error("transaction() cannot be called inside another transaction() or atomically()");
+    }
+    const ask = (what, extra) =>
+      __scDbCall(__scTok, Object.assign({ op: "transaction", what: what }, extra));
+    return ask("begin", { options: options === undefined ? null : options }).then(async (begun) => {
+      let open = true;
+      let running = 0;
+      const within = (plan) => {
+        if (!open) {
+          return Promise.reject(new Error(
+            "this call was made on the handle of a transaction() that has finished: await every call inside its function"
+          ));
+        }
+        running += 1;
+        return __scDbCall(__scTok, Object.assign({}, plan, { tx: begun.id })).then(
+          (answer) => { running -= 1; return answer; },
+          (error) => { running -= 1; throw error; }
+        );
+      };
+      within.transaction = true;
+      let answer;
+      try {
+        answer = await work(handle(authority, imp, within));
+        if (running > 0) {
+          throw new Error(
+            "transaction()'s function returned while a call on its handle was still running, so the transaction was rolled back: await every call inside it"
+          );
+        }
+      } catch (error) {
+        open = false;
+        // The run's end undoes it if this cannot; the error is the news.
+        await ask("rollback", { id: begun.id }).catch(() => {});
+        throw error;
+      }
+      open = false;
+      await ask("commit", { id: begun.id });
+      return answer;
+    });
   };
   const userAuthority = (who) => {
     // TODO-type-hardening H8.8: `asUser()` is the event's caller; `asUser(id)`
@@ -1228,6 +1291,12 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       table: (name) => table(authority, name, imp, sender),
       sql: (text, params, options) => sql(authority, imp, text, params, options, sender),
       atomically: (build) => atomically(authority, imp, build, sender),
+      // Also the handle of a table called `transaction`, which applications
+      // reached as `db.transaction` before this was a method.
+      transaction: Object.assign(
+        (work, options) => transaction(authority, imp, work, options, sender),
+        table(authority, "transaction", imp, sender)
+      ),
       asUser: (who) => handle(userAuthority(who), imp, sender),
       asAdmin: () => handle("admin", imp, sender),
       asImport: () => handle(authority, true, sender),

@@ -501,6 +501,11 @@ pub fn project_files(ctx: &ProjectContext<'_>) -> Vec<GeneratedFile> {
         ));
         files.push(GeneratedFile::new("src/Security.tsx", SECURITY_TSX));
     }
+    // With no table there is no page to own `/`, and an application that opens
+    // on nothing looks broken.
+    if exposed.is_empty() {
+        files.push(GeneratedFile::new("src/pages/Home.tsx", HOME_TSX));
+    }
     for table in &exposed {
         files.push(GeneratedFile::new(
             format!("src/pages/{}.tsx", pascal(&table.name)),
@@ -3200,10 +3205,9 @@ export default function SetPassword() {
 fn app_tsx(project: &str, auth: bool) -> String {
     let (auth_imports, user_hook, user_cell, element) = if auth {
         (
-            "import { useT } from \"./feldspar/i18n\";\n\
-             import { useUser } from \"./auth\";\n\
+            "import { useUser } from \"./auth\";\n\
              import Login from \"./Login\";\n",
-            "  const { t } = useT();\n  const { user, signOut } = useUser();\n",
+            "  const { user, signOut } = useUser();\n",
             r#"        <span className="sc-user">
           {user ? (
             <>
@@ -3224,8 +3228,10 @@ fn app_tsx(project: &str, auth: bool) -> String {
     format!(
         r#"import {{ Link, Route, Routes, useLocation }} from "react-router-dom";
 import {{ routes }} from "./routes";
+import {{ useT }} from "./feldspar/i18n";
 {auth_imports}
 export default function App() {{
+  const {{ t }} = useT();
 {user_hook}  const location = useLocation();
 
   return (
@@ -3251,6 +3257,7 @@ export default function App() {{
           {{routes.map((r) => (
             <Route key={{r.path}} path={{r.path}} element={{{element}}} />
           ))}}
+          <Route path="*" element={{<p>{{t("Page not found")}}</p>}} />
         </Routes>
       </main>
     </div>
@@ -3259,6 +3266,22 @@ export default function App() {{
 "#
     )
 }
+
+/// The page at `/` of an application scaffolded with no tables: a placeholder
+/// that says it is one.
+const HOME_TSX: &str = r#"import { useT } from "../feldspar/i18n";
+
+/** The page at `/`. A placeholder: replace it with the application's own. */
+export default function Home() {
+  const { t } = useT();
+  return (
+    <section>
+      <h1>{t("Welcome")}</h1>
+      <p>{t("This application has no pages yet.")}</p>
+    </section>
+  );
+}
+"#;
 
 /// The route list, as data.
 ///
@@ -3285,6 +3308,13 @@ fn routes_tsx(tables: &[&Table], auth: bool) -> String {
         imports.push_str("import Security from \"./Security\";\n");
     }
     let mut entries = String::new();
+    if tables.is_empty() {
+        imports.push_str("import Home from \"./pages/Home\";\n");
+        entries.push_str(&format!(
+            "  {{ path: \"/\", label: null, element: <Home />{} }},\n",
+            if auth { ", public: true" } else { "" }
+        ));
+    }
     for table in tables {
         let component = format!("{}Page", pascal(&table.name));
         imports.push_str(&format!(
@@ -6862,6 +6892,22 @@ export function Board({ id }: { id: number }) {
         assert!(!hooks.contains("useMachines"), "{hooks}");
         let store = store_ts(&tables, &eps);
         assert!(!store.contains("machines"), "{store}");
+    }
+
+    #[test]
+    fn an_application_with_no_tables_still_has_a_page_at_its_own_address() {
+        let routes = routes_tsx(&[], true);
+        assert!(routes.contains(r#"import Home from "./pages/Home";"#));
+        assert!(
+            routes.contains(r#"{ path: "/", label: null, element: <Home />, public: true }"#),
+            "{routes}"
+        );
+        assert!(!routes_tsx(&[], false).contains("public"));
+        for auth in [true, false] {
+            let app = app_tsx("Todo", auth);
+            assert!(app.contains(r#"<Route path="*" element={<p>{t("Page not found")}</p>} />"#));
+            assert_eq!(app.matches("const { t } = useT();").count(), 1, "{app}");
+        }
     }
 
     #[test]

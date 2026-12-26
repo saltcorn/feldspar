@@ -90,7 +90,7 @@ use sc_error::{Error, Result};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::locate::Tree;
-use super::snapshot::{AxNode, render};
+use super::snapshot::{AxNode, Refs, render};
 use crate::apps::AppMounts;
 use crate::security::{PREVIEW_COOKIE, SESSION_COOKIE, new_csrf_token};
 
@@ -178,8 +178,8 @@ struct RunPage {
     signed_out: Option<bool>,
     /// The origins the cookies for the current mode have been set for.
     origins: Vec<String>,
-    /// The DOM node each ref of the last snapshot names.
-    refs: HashMap<String, i64>,
+    /// The refs its snapshots have handed out.
+    refs: Refs,
     seen: Arc<Mutex<Seen>>,
     listeners: Vec<tokio::task::JoinHandle<()>>,
     _permit: OwnedSemaphorePermit,
@@ -423,7 +423,7 @@ impl ChromiumDriver {
             pass,
             signed_out: None,
             origins: Vec::new(),
-            refs: HashMap::new(),
+            refs: Refs::default(),
             seen,
             listeners,
             _permit: permit,
@@ -503,6 +503,7 @@ impl ChromiumDriver {
             BrowserAction::Goto { path } => {
                 let path = preview_path(path)?;
                 navigate(&page.page, &format!("{origin}{path}")).await?;
+                quiet(&page.seen, deadline).await;
             }
             action => {
                 // Everything but `goto` acts on the page as it is; a page that
@@ -510,23 +511,34 @@ impl ChromiumDriver {
                 // one opened in the other mode is loaded again in this one.
                 if !on_preview {
                     navigate(&page.page, &format!("{origin}/")).await?;
+                    quiet(&page.seen, deadline).await;
                 } else if switched {
                     navigate(&page.page, &current).await?;
+                    quiet(&page.seen, deadline).await;
                 }
                 match action {
                     BrowserAction::Click { element } => {
                         let node = element_node(&page, element, deadline).await?;
                         click(&page.page, node).await?;
                         settle(&page.page).await;
+                        quiet(&page.seen, deadline).await;
                     }
                     BrowserAction::Fill { element, text } => {
                         let node = element_node(&page, element, deadline).await?;
-                        fill(&page.page, node, text).await?;
+                        // Typing into a `<select>` chooses nothing, silently.
+                        if is_select(&page.page, node).await? {
+                            select(&page.page, node, text).await?;
+                            settle(&page.page).await;
+                            quiet(&page.seen, deadline).await;
+                        } else {
+                            fill(&page.page, node, text).await?;
+                        }
                     }
                     BrowserAction::Select { element, option } => {
                         let node = element_node(&page, element, deadline).await?;
                         select(&page.page, node, option).await?;
                         settle(&page.page).await;
+                        quiet(&page.seen, deadline).await;
                     }
                     BrowserAction::Check { element, checked } => {
                         let node = element_node(&page, element, deadline).await?;
@@ -539,6 +551,7 @@ impl ChromiumDriver {
                         }
                         press(&page.page, key).await?;
                         settle(&page.page).await;
+                        quiet(&page.seen, deadline).await;
                     }
                     BrowserAction::Upload { element, files } => {
                         let node = element_node(&page, element, deadline).await?;
@@ -546,15 +559,16 @@ impl ChromiumDriver {
                     }
                     BrowserAction::WaitFor {
                         text,
-                        reference,
+                        element,
                         timeout,
                     } => {
                         let until = (Instant::now() + *timeout).min(deadline);
-                        let node = reference
-                            .as_deref()
-                            .map(|r| node_for(&page.refs, r))
-                            .transpose()?;
-                        if !wait_for(&page.page, text.as_deref(), node, until).await? {
+                        let target = match element {
+                            None => None,
+                            Some(Element::Ref(r)) => Some(Awaited::Node(page.refs.node(r)?)),
+                            Some(Element::Locator(l)) => Some(Awaited::Found(l)),
+                        };
+                        if !wait_for(&page.page, text.as_deref(), target, until).await? {
                             note = Some(format!(
                                 "wait_for timed out after {:.0} seconds",
                                 timeout.as_secs_f64()
@@ -601,9 +615,26 @@ impl ChromiumDriver {
                 report.text = Some(tree.visible_text());
             }
             _ => {
-                let snapshot = snapshot(&page.page).await?;
-                page.refs = snapshot.refs;
-                report.snapshot = Some(snapshot.text);
+                let nodes = ax_nodes(&page.page).await?;
+                let part = match request.within {
+                    None => None,
+                    Some(locator) => {
+                        let found = find(&page.page, &Tree::new(&nodes), locator).await?;
+                        let part = found.into_iter().find(|(_, info)| info.visible);
+                        if part.is_none() {
+                            let missing = format!(
+                                "nothing on the page matches within: {locator}, so this is all \
+                                 of it"
+                            );
+                            report.note = Some(match report.note.take() {
+                                Some(note) => format!("{note}; {missing}"),
+                                None => missing,
+                            });
+                        }
+                        part.map(|(node, _)| node)
+                    }
+                };
+                report.snapshot = Some(render(&nodes, &mut page.refs, part));
             }
         }
         let mut seen = page.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -775,22 +806,6 @@ fn preview_path(path: &str) -> Result<String> {
     Ok(path.to_owned())
 }
 
-/// The DOM node a ref of the last snapshot names.
-fn node_for(refs: &HashMap<String, i64>, reference: &str) -> Result<i64> {
-    let reference = reference.trim();
-    let key = if reference.starts_with('@') {
-        reference.to_owned()
-    } else {
-        format!("@{reference}")
-    };
-    refs.get(&key).copied().ok_or_else(|| {
-        Error::invalid(format!(
-            "`{reference}` is not a ref in the last snapshot; take a snapshot and use one of \
-             the @e refs it shows"
-        ))
-    })
-}
-
 /// Open `url` and wait for it to load.
 async fn navigate(page: &Page, url: &str) -> Result<()> {
     page.goto(url)
@@ -817,22 +832,71 @@ async fn settle(page: &Page) {
     }
 }
 
+/// Wait, for a few seconds at most, until the page has stopped asking this
+/// server for things: a route's own chunk, then the rows it shows. `load` fires
+/// before either, so a snapshot taken then shows an empty page.
+async fn quiet(seen: &Mutex<Seen>, deadline: Instant) {
+    let limit = Instant::now() + Duration::from_secs(4);
+    let until = deadline
+        .checked_sub(Duration::from_secs(1))
+        .map_or(limit, |d| d.min(limit));
+    let mut idle = 0;
+    while idle < 3 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let busy = !seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .in_flight
+            .is_empty();
+        idle = if busy { 0 } else { idle + 1 };
+    }
+}
+
+/// Whether a node is a `<select>`.
+async fn is_select(page: &Page, node: i64) -> Result<bool> {
+    let is = call_on(
+        page,
+        node,
+        "function() { return this instanceof HTMLSelectElement; }",
+    )
+    .await?;
+    Ok(is == serde_json::Value::Bool(true))
+}
+
+/// Whether a node is still in the page: one a framework replaced is not, though
+/// it may still be scripted.
+async fn connected(page: &Page, node: i64) -> bool {
+    call_on(page, node, "function() { return this.isConnected; }")
+        .await
+        .is_ok_and(|v| v == serde_json::Value::Bool(true))
+}
+
+/// Why a node could not be clicked: it is gone, or it has no box.
+async fn unclickable(page: &Page, node: i64, e: chromiumoxide::error::CdpError) -> Error {
+    if connected(page, node).await {
+        return Error::invalid(
+            "that element is on the page but takes up no room there, so there is nothing to \
+             click: it is hidden, or it is an <option>, which `select` chooses by naming its \
+             <select>",
+        );
+    }
+    stale(e)
+}
+
 /// Click the middle of a node, scrolled into view.
 async fn click(page: &Page, node: i64) -> Result<()> {
     let id = BackendNodeId::new(node);
-    page.execute(
-        ScrollIntoViewIfNeededParams::builder()
-            .backend_node_id(id)
-            .build(),
-    )
-    .await
-    .map_err(stale)?;
-    let model = page
-        .execute(GetBoxModelParams::builder().backend_node_id(id).build())
-        .await
-        .map_err(stale)?
-        .result
-        .model;
+    let scroll = ScrollIntoViewIfNeededParams::builder()
+        .backend_node_id(id)
+        .build();
+    if let Err(e) = page.execute(scroll).await {
+        return Err(unclickable(page, node, e).await);
+    }
+    let boxed = GetBoxModelParams::builder().backend_node_id(id).build();
+    let model = match page.execute(boxed).await {
+        Ok(answer) => answer.result.model,
+        Err(e) => return Err(unclickable(page, node, e).await),
+    };
     let quad = model.content.inner();
     let (x, y) = (
         (quad[0] + quad[2] + quad[4] + quad[6]) / 4.0,
@@ -908,17 +972,30 @@ async fn press(page: &Page, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Wait until `text` is in the page or `node` is laid out. `false` on timeout.
+/// The element a `wait_for` waits for.
+#[derive(Clone, Copy)]
+enum Awaited<'a> {
+    /// A ref's node.
+    Node(i64),
+    /// Whatever a locator finds.
+    Found(&'a Locator),
+}
+
+/// Wait until `text` is in the page and `target` is shown. `false` on timeout.
+/// The text matches as a locator's does: a label styled with `text-transform`
+/// reads "TOTAL" in the page and "Total" in its source.
 async fn wait_for(
     page: &Page,
     text: Option<&str>,
-    node: Option<i64>,
+    target: Option<Awaited<'_>>,
     until: Instant,
 ) -> Result<bool> {
     let probe = text.map(|t| {
         format!(
-            "!!(document.body && document.body.innerText.includes({}))",
-            serde_json::to_string(t).unwrap_or_default()
+            "!!(document.body && document.body.innerText.replace(/\\s+/g, ' ').toLowerCase()\
+             .includes({}.toLowerCase()))",
+            serde_json::to_string(&t.split_whitespace().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default()
         )
     });
     loop {
@@ -931,8 +1008,13 @@ async fn wait_for(
                 .unwrap_or(false),
             None => true,
         };
-        let node_ok = match node {
-            Some(node) => page
+        let node_ok = match target {
+            Some(Awaited::Found(locator)) => {
+                let nodes = ax_nodes(page).await?;
+                let found = find(page, &Tree::new(&nodes), locator).await?;
+                found.iter().any(|(_, info)| info.visible)
+            }
+            Some(Awaited::Node(node)) => page
                 .execute(
                     GetBoxModelParams::builder()
                         .backend_node_id(BackendNodeId::new(node))
@@ -971,16 +1053,21 @@ async fn ax_nodes(page: &Page) -> Result<Vec<AxNode>> {
     serde_json::from_value(json).map_err(|e| Error::msg(format!("accessibility tree: {e}")))
 }
 
-/// The page's accessibility tree, rendered.
-async fn snapshot(page: &Page) -> Result<super::snapshot::Snapshot> {
-    Ok(render(&ax_nodes(page).await?))
-}
-
-/// The DOM node an action's element names: a ref of the last snapshot, or the
+/// The DOM node an action's element names: a snapshot's ref, or the
 /// one element a locator finds, waited for until `deadline`.
 async fn element_node(page: &RunPage, element: &Element, deadline: Instant) -> Result<i64> {
     match element {
-        Element::Ref(reference) => node_for(&page.refs, reference),
+        Element::Ref(reference) => {
+            let node = page.refs.node(reference)?;
+            if !connected(&page.page, node).await {
+                return Err(Error::invalid(format!(
+                    "`{reference}` is from an older snapshot: its element is no longer on the \
+                     page (removed, or rendered again as a new one); take a snapshot for fresh \
+                     refs"
+                )));
+            }
+            Ok(node)
+        }
         Element::Locator(locator) => resolve(&page.page, locator, deadline).await,
     }
 }
@@ -1487,18 +1574,5 @@ mod tests {
             None
         );
         assert_eq!(refused_by_this_browser("", unresolved, "localhost"), None);
-    }
-
-    #[test]
-    fn a_ref_is_looked_up_with_or_without_its_at() {
-        let refs: HashMap<String, i64> = [("@e2".to_owned(), 7)].into_iter().collect();
-        assert_eq!(node_for(&refs, "@e2").unwrap(), 7);
-        assert_eq!(node_for(&refs, "e2").unwrap(), 7);
-        assert!(
-            node_for(&refs, "@e9")
-                .unwrap_err()
-                .to_string()
-                .contains("take a snapshot")
-        );
     }
 }

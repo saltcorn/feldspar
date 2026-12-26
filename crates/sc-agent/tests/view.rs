@@ -126,6 +126,7 @@ impl AgentTrait for Look {
                 target: &preview.target(ctx.run),
                 user: Some(&user),
                 action: BrowserAction::Screenshot { full_page: false },
+                within: None,
                 timeout: std::time::Duration::from_secs(5),
             })
             .await?;
