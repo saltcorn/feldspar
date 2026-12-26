@@ -312,6 +312,10 @@ impl<'a> Hosts<'a> {
                 // it, and what it reads sees what the step has already written
                 // (§10.3, decision 6).
                 .in_transaction(ctx.transaction())
+                // A body that acts as its caller by default and has a
+                // transaction is a trial run as somebody (`run_code`), whose
+                // reads must see its writes as a committed query's would.
+                .joining_reads(ctx.acts_as_caller() && ctx.transaction().is_some())
                 .with_evaluator(evaluator.map(Arc::clone))
                 // `mail.send`'s transport: the one a `send_email` action in
                 // this context is handed, so a checklist's outbox holds both.

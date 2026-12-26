@@ -2598,6 +2598,111 @@ async fn run_code_commits_a_migration_and_rolls_back_a_trial_run() -> sc_error::
     Ok(())
 }
 
+/// `run_code` as a user or a role: the body's `db` is held to their access, as
+/// a query's is, and sees what the run itself wrote. A trial run only.
+#[tokio::test]
+async fn run_code_as_a_user_or_a_role_is_held_to_their_access() -> sc_error::Result<()> {
+    let Harness {
+        mut client,
+        router,
+        catalog,
+        _db,
+        ..
+    } = setup().await?;
+    enable_mcp(&catalog, true).await?;
+    let full = mint(&mut client, "full", json!({})).await;
+    let staff = sc_types::Role::of(40);
+    sc_auth::save_role(&catalog, &sc_auth::RoleDef::new(staff, "Staff")).await?;
+    let ann = sc_auth::create_user(&catalog, "ann@example.com", "ann-pw-1", staff).await?;
+    let result = edit_schema(
+        &router,
+        &full,
+        json!([{
+            "op": "create_table",
+            "table": "notes",
+            "fields": [
+                { "name": "id", "type": "int", "primary_key": true },
+                { "name": "title", "type": "text" },
+                { "name": "owner", "type": "text" },
+            ],
+        }]),
+    )
+    .await;
+    assert_eq!(result["isError"], json!(false), "{result}");
+    let mut meta = sc_catalog::TableMeta::new("notes");
+    meta.set_ownership_formula(Some("owner === user.email"));
+    sc_catalog::save_table_meta(&catalog, &meta).await?;
+    let seed = "await db.notes.insert([{ id: 1, title: 'a', owner: 'ann@example.com' }, \
+                { id: 2, title: 'b', owner: 'bob@example.com' }]);";
+    let (failed, out) = call_tool(&router, &full, "run_code", json!({ "code": seed })).await;
+    assert!(!failed, "{out}");
+
+    let run = async |code: &str, who: serde_json::Value| {
+        let mut args = json!({ "code": code, "rollback": true });
+        args.as_object_mut()
+            .unwrap()
+            .extend(who.as_object().unwrap().clone());
+        call_tool(&router, &full, "run_code", args).await
+    };
+    // Ann's rows, by her email or her id, and the row the run adds to them.
+    let code = "await db.notes.insert({ id: 3, title: 'c', owner: user.email });\n\
+                await db.notes.updateMany([{ id: 1, values: { title: 'A' } }]);\n\
+                const mine = await db.notes.select('title').orderBy('id').rows();\n\
+                return [mine.map((n) => n.title), await db.asAdmin().notes.count()];";
+    for who in [
+        json!({ "user": "ann@example.com" }),
+        json!({ "user": ann.id() }),
+    ] {
+        let (failed, out) = run(code, who).await;
+        assert!(!failed, "{out}");
+        assert_eq!(out["result"], json!([["A", "c"], 3]), "{out}");
+    }
+    let bobs = "return await db.notes.updateMany([{ id: 2, values: { title: 'x' } }]);";
+    let (failed, out) = run(bobs, json!({ "user": "ann@example.com" })).await;
+    assert!(failed, "{out}");
+
+    // A role is somebody of that role and no account: nobody's rows.
+    let count = "return [user, (await db.notes.rows()).length];";
+    for role in [json!("staff"), json!(40), json!("40")] {
+        let (failed, out) = run(count, json!({ "role": role })).await;
+        assert!(!failed, "{out}");
+        assert_eq!(out["result"], json!([null, 0]), "{out}");
+    }
+
+    // Refused: a run that commits, both at once, and nobody.
+    let commits = json!({ "code": count, "role": "staff" });
+    let (failed, out) = call_tool(&router, &full, "run_code", commits).await;
+    assert!(
+        failed && out.to_string().contains("rollback: true"),
+        "{out}"
+    );
+    for (who, says) in [
+        (
+            json!({ "user": "ann@example.com", "role": "staff" }),
+            "not both",
+        ),
+        (json!({ "user": "nobody@example.com" }), "no enabled user"),
+        (json!({ "role": "wizard" }), "no role"),
+        (json!({ "user": 7 }), "should be a name"),
+    ] {
+        let (failed, out) = run(count, who).await;
+        assert!(failed && out.to_string().contains(says), "{out}");
+    }
+    let (_, out) = call_tool(
+        &router,
+        &full,
+        "run_code",
+        json!({ "code": "return await db.notes.count();" }),
+    )
+    .await;
+    assert_eq!(
+        out["result"],
+        json!(2),
+        "the trial runs left nothing: {out}"
+    );
+    Ok(())
+}
+
 /// `run_code` for an application imports that application's code libraries, and
 /// a library is saved from a file in a store.
 #[tokio::test]

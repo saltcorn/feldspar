@@ -244,7 +244,10 @@ impl CodeHost for SandboxTables<'_> {
             )));
         }
         if self.access == TableAccess::ReadOnly
-            && matches!(plan.op, Op::Insert | Op::Update | Op::Delete)
+            && matches!(
+                plan.op,
+                Op::Insert | Op::Update | Op::UpdateMany | Op::Delete
+            )
         {
             return Err(Error::auth(format!(
                 "table `{}` is read-only to this code, so it cannot be written",

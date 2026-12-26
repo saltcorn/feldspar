@@ -743,6 +743,61 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
     Ok(())
 }
 
+/// `view_app` as a check user, by email or by role, and as no other account.
+#[tokio::test]
+async fn a_terminal_looks_as_a_check_user_and_as_nobody_else() -> Result<()> {
+    let claude = StandIn::new();
+    let server = serve(&claude.program, true).await?;
+    save_app(&server, "site", "code", "web").await?;
+    let _socket = server.open("").await;
+    let (_, url, token) = claude.mcp().await;
+    let look = async |arguments: Value| {
+        let params = json!({ "name": "view_app", "arguments": arguments });
+        rpc(&url, &token, "tools/call", params).await
+    };
+    let staff = sc_types::Role::of(40);
+    sc_auth::save_role(&server.catalog, &sc_auth::RoleDef::new(staff, "Staff")).await?;
+    let real = sc_auth::create_user(&server.catalog, "ann@example.com", "ann-pw-1", staff).await?;
+    let check = sc_auth::create_user(&server.catalog, "zoe@example.com", "zoe-pw-1", staff).await?;
+    let as_user = async |user: &str| {
+        look(json!({ "application": "site", "action": "snapshot", "session": "a", "user": user }))
+            .await
+    };
+    let none = as_user("staff").await;
+    assert_eq!(none["isError"], true, "{none}");
+    assert!(none.to_string().contains("This server has none"), "{none}");
+    sc_auth::set_check_user(&server.catalog, check.id(), true).await?;
+    for user in ["zoe@example.com", "staff"] {
+        let page = as_user(user).await;
+        let text = page["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("(as zoe@example.com) [session a]"), "{text}");
+    }
+    let refused = as_user("ann@example.com").await.to_string();
+    assert!(
+        refused.contains("zoe@example.com (role Staff)"),
+        "{refused}"
+    );
+    let both = json!({ "application": "site", "action": "snapshot", "user": "staff",
+                       "signed_out": true });
+    assert_eq!(look(both).await["isError"], true);
+    // For that call only: the next is the admin's again, on the same page.
+    look(json!({ "application": "site", "action": "snapshot", "session": "a" })).await;
+    let viewers: Vec<(Uuid, Option<Uuid>)> = server
+        .browser
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|call| (call.0, call.2))
+        .collect();
+    let zoe = Some(check.id());
+    let a = viewers[0].0;
+    let admin = Some(server.admin_id);
+    assert_eq!(viewers, [(a, zoe), (a, zoe), (a, admin)]);
+    assert!(viewers.iter().all(|v| v.1 != Some(real.id())));
+    Ok(())
+}
+
 /// A terminal lives as long as the admin session it was opened from: signing
 /// out closes it with the reason, ends the program, and its token stops
 /// opening MCP.

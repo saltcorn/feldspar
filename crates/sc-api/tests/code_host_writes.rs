@@ -25,7 +25,7 @@ use sc_action::{
     Action, ActionContext, ActionRegistry, Event, EventKind, MAX_DEPTH, Trigger, TriggerDispatcher,
     bootstrap_triggers, save_trigger,
 };
-use sc_api::code_host::TableHost;
+use sc_api::code_host::{HostLimits, TableHost};
 use sc_catalog::Catalog;
 use sc_db::DatabaseDriver;
 use sc_db_postgres::PgDriver;
@@ -504,5 +504,107 @@ async fn code_body_writing_its_own_table() -> Result<()> {
     let message = runs[0].outcome.as_ref().unwrap_err().to_string();
     assert!(message.contains("feed → feed → feed"), "{message}");
     assert!(message.contains("was not run"), "{message}");
+    Ok(())
+}
+
+/// `updateMany`: one call of the run's budget, each row an update of its own
+/// (validated, and an event), and all of them or none, in a transaction the
+/// body has open too.
+#[tokio::test]
+async fn update_many_writes_each_row_its_own_values_or_none() -> Result<()> {
+    let db = TestDb::new().await?;
+    let catalog = setup(&db).await?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    with_triggers(
+        &catalog,
+        vec![Arc::new(Recorder(Arc::clone(&seen)))],
+        vec![Trigger::new("watch", EventKind::Update, "record").on("books")],
+    )
+    .await?;
+    let limits = HostLimits {
+        max_calls: 2,
+        ..HostLimits::default()
+    };
+    ask(
+        &TableHost::new(&catalog),
+        json!({ "op": "insert", "table": "books",
+                "values": [{ "title": "a" }, { "title": "b" }, { "title": "c" }] }),
+    )
+    .await?;
+    let many = |values: Json| json!({ "op": "update_many", "table": "books", "values": values });
+    let titles = || rows_of(&db, "SELECT title FROM books ORDER BY id");
+    let named = |names: [&str; 3]| names.map(|n| vec![Some(n.to_owned())]).to_vec();
+
+    // The key as a number or as its text; both rows in one call of two.
+    let host = TableHost::new(&catalog).with_limits(limits);
+    let answer = ask(
+        &host,
+        many(json!([
+            { "id": 1, "values": { "title": "A", "pages": 10 } },
+            { "id": "3", "values": { "title": "C" } },
+        ])),
+    )
+    .await?;
+    assert_eq!(answer, json!({ "updated": 2, "ids": [1, 3] }));
+    assert_eq!(titles().await, named(["A", "b", "C"]));
+    assert_eq!(seen.lock().unwrap().len(), 2, "each row is an event");
+    assert_eq!(
+        ask(&host, many(json!([]))).await?,
+        json!({ "updated": 0, "ids": [] })
+    );
+
+    // Refused before anything is written.
+    let host = TableHost::new(&catalog);
+    for (values, says) in [
+        (
+            json!({ "id": 1, "values": { "title": "x" } }),
+            "takes an array",
+        ),
+        (json!([{ "id": 1, "title": "x" }]), "takes an array"),
+        (
+            json!([{ "id": null, "values": { "title": "x" } }]),
+            "takes an array",
+        ),
+        (
+            json!([{ "id": 1, "values": { "title": "x" } }, { "id": "1", "values": { "pages": 2 } }]),
+            "twice",
+        ),
+        (
+            json!([{ "id": 1, "values": { "title": "x" } }, { "id": 2, "values": { "pages": "lots" } }]),
+            "`pages`",
+        ),
+    ] {
+        let err = ask(&host, many(values)).await.expect_err("refused");
+        assert!(err.to_string().contains(says), "{err}");
+    }
+    let mut filtered = many(json!([]));
+    filtered["where"] = json!({ "id": 1 });
+    let err = ask(&host, filtered).await.expect_err("refused");
+    assert!(err.to_string().contains(".where()"), "{err}");
+
+    // A row that is not there takes back the ones before it...
+    let absent = many(json!([
+        { "id": 1, "values": { "title": "x" } },
+        { "id": 99, "values": { "title": "y" } },
+    ]));
+    ask(&host, absent.clone()).await.expect_err("no row 99");
+    assert_eq!(titles().await, named(["A", "b", "C"]));
+
+    // ...and only them, in a transaction that goes on.
+    let tx = sc_catalog::SharedTx::begin_primary(&catalog)?;
+    let inside = TableHost::new(&catalog).in_transaction(Some(tx.clone()));
+    ask(
+        &inside,
+        many(json!([{ "id": 2, "values": { "title": "B" } }])),
+    )
+    .await?;
+    ask(&inside, absent).await.expect_err("no row 99");
+    tx.commit().await?;
+    assert_eq!(titles().await, named(["A", "B", "C"]));
+
+    // One of the writes a batch may hold.
+    let batch = json!({ "op": "batch",
+                        "plans": [many(json!([{ "id": 2, "values": { "title": "bb" } }]))] });
+    assert_eq!(ask(&host, batch).await?[0]["updated"], 1);
     Ok(())
 }

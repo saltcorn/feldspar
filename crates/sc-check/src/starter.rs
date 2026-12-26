@@ -20,10 +20,9 @@
 //!   opens clean.
 
 use sc_app::Application;
-use sc_auth::{COL_EMAIL, USERS_TABLE, User};
+use sc_auth::COL_EMAIL;
 use sc_catalog::Catalog;
 use sc_error::{Error, Result};
-use sc_query::{Expr, OrderBy, Projection, Select, Source, Statement};
 use sc_types::Role;
 use serde_json::{Value as Json, json};
 use uuid::Uuid;
@@ -204,18 +203,9 @@ fn offer(
 /// Every check user, as `(id, email, role)`, most privileged first — one
 /// per role, the first of each, since a starter is per role.
 async fn check_users(catalog: &Catalog) -> Result<Vec<(Uuid, String, Role)>> {
-    let mut select = Select::from(Source::table(USERS_TABLE)).columns(vec![Projection::all()]);
-    select.order = vec![OrderBy::asc(Expr::col(COL_EMAIL))];
-    let rows = catalog
-        .primary(crate::INTERNAL_TABLES)
-        .query(&Statement::from(select))
-        .await?
-        .try_collect()
-        .await?;
     let mut out: Vec<(Uuid, String, Role)> = Vec::new();
-    for row in &rows {
-        let user = User::from_row(row)?;
-        if !user.is_check_user() || user.is_disabled() || out.iter().any(|u| u.2 == user.role()) {
+    for user in sc_auth::check_users(catalog).await? {
+        if out.iter().any(|u| u.2 == user.role()) {
             continue;
         }
         let email = user

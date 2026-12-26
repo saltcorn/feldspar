@@ -143,9 +143,10 @@ async fn undo(
 ) -> Result<UndoOutcome> {
     let user = admin();
     let reverser = Reverser::new(catalog, Some(&user), None);
+    let table = table.map(|t| vec![t.to_owned()]);
     changeset::scope(
         Arc::new(Changeset::new(ChangesetSource::Request)),
-        reverser.undo_changeset(id, table, force),
+        reverser.undo_changeset(id, table.as_deref(), force),
     )
     .await
 }
@@ -362,6 +363,7 @@ async fn an_undo_of_one_table_leaves_the_others_for_later() -> Result<()> {
         .changeset(&undone(&scoped).to_string())
         .await?;
     assert_eq!(recorded["undo_table"], "tasks");
+    assert_eq!(recorded["undo_tables"], Json::Null);
     assert_eq!(get(&catalog, "tasks", &task).await?.unwrap()["done"], false);
     assert_eq!(
         get(&catalog, "projects", &project).await?.unwrap()["budget"],

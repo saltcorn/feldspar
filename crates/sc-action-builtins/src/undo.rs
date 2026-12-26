@@ -8,7 +8,7 @@ use sc_types::{BasicType, FormField};
 use serde_json::{Value as Json, json};
 
 use sc_action::{Action, ActionContext, ConfigCheck};
-use sc_api::undo::{Reverser, UndoOutcome};
+use sc_api::undo::{Reverser, UndoOutcome, named};
 
 use crate::rows_scope::CFG_TABLE;
 
@@ -27,7 +27,8 @@ use crate::rows_scope::CFG_TABLE;
 /// - **`table`**: only that table's entries, of the session's most recent
 ///   changeset that has some not yet undone. A later unconfigured undo of the
 ///   same changeset takes back the rest.
-/// - **[`CFG_CALLER_TABLE`]**: the same, for the table the run's payload names.
+/// - **[`CFG_CALLER_TABLE`]**: the same, for the table the run's payload names,
+///   or the several it lists: their entries of the one changeset, together.
 ///   A setting, because a payload may have a `table` that means something else
 ///   (a row's column), and a configured `table` is not to be widened.
 ///
@@ -39,7 +40,7 @@ pub struct Undo;
 /// The setting that makes the undo's writes the server's.
 const CFG_AS_ADMIN: &str = "as_admin";
 
-/// The setting that lets a run name the table, as `table` in its payload.
+/// The setting that lets a run name the table or tables, as `table` in its payload.
 const CFG_CALLER_TABLE: &str = "caller_table";
 
 /// Whether the switch `name` is on.
@@ -47,28 +48,44 @@ fn switched_on(config: &sc_types::Attrs, name: &str) -> bool {
     config.get(name).and_then(Json::as_bool).unwrap_or(false)
 }
 
-/// The table this run undoes in: the configured one, or, where the trigger
+/// The tables this run undoes in (`None` for all): the configured one, or, where the trigger
 /// lets the caller choose, the payload's.
-fn table_of<'a>(config: &'a sc_types::Attrs, payload: &'a Json) -> Result<Option<&'a str>> {
+fn tables_of(config: &sc_types::Attrs, payload: &Json) -> Result<Option<Vec<String>>> {
     let configured = configured_table(config);
-    if !switched_on(config, CFG_CALLER_TABLE) {
-        return Ok(configured);
-    }
-    let asked = match payload.get(CFG_TABLE) {
-        None | Some(Json::Null) => return Ok(configured),
-        Some(Json::String(name)) if !name.trim().is_empty() => name.trim(),
-        Some(other) => {
+    let asked = payload
+        .get(CFG_TABLE)
+        .filter(|asked| !asked.is_null() && switched_on(config, CFG_CALLER_TABLE));
+    let Some(asked) = asked else {
+        return Ok(configured.map(|only| vec![only.to_owned()]));
+    };
+    let odd = || {
+        Error::invalid(format!(
+            "`{CFG_TABLE}` should be the name of the table to undo in, or an array of names, \
+             got {asked}"
+        ))
+    };
+    let names = match asked {
+        Json::Array(names) => names.as_slice(),
+        one => std::slice::from_ref(one),
+    };
+    let mut tables: Vec<String> = Vec::with_capacity(names.len());
+    for name in names {
+        let name = name.as_str().map(str::trim).filter(|n| !n.is_empty());
+        let name = name.ok_or_else(odd)?;
+        if let Some(only) = configured.filter(|only| *only != name) {
             return Err(Error::invalid(format!(
-                "`{CFG_TABLE}` should be the name of the table to undo in, got {other}"
+                "this undoes changes to `{only}` only, not to `{name}`"
             )));
         }
-    };
-    match configured {
-        Some(only) if only != asked => Err(Error::invalid(format!(
-            "this undoes changes to `{only}` only, not to `{asked}`"
-        ))),
-        _ => Ok(Some(asked)),
+        if !tables.iter().any(|t| t == name) {
+            tables.push(name.to_owned());
+        }
     }
+    // Not "every table": a list that came out empty asked for none.
+    if tables.is_empty() {
+        return Err(odd());
+    }
+    Ok(Some(tables))
 }
 
 /// The configured table, when one is.
@@ -94,7 +111,7 @@ impl Action for Undo {
         vec![
             FormField::new(CFG_TABLE, BasicType::Text).label("Only in table"),
             FormField::new(CFG_CALLER_TABLE, BasicType::Bool)
-                .label("The caller may name the table, as `table` in the payload")
+                .label("The caller may name the table (or an array of them), as `table` in the payload")
                 .default_value(false),
             FormField::new(CFG_AS_ADMIN, BasicType::Bool)
                 .label(
@@ -120,7 +137,8 @@ impl Action for Undo {
 
     async fn run(&self, ctx: &mut ActionContext<'_>) -> Result<Json> {
         let event = ctx.event;
-        let table = table_of(ctx.config, &event.payload)?;
+        let tables = tables_of(ctx.config, &event.payload)?;
+        let tables = tables.as_deref();
         let caller = ctx.caller();
         let user = User::from_json(caller.role(), caller.user())?;
         let session = event.changeset.as_ref().and_then(|c| c.session.clone());
@@ -131,10 +149,10 @@ impl Action for Undo {
         };
         let running = event.changeset.as_ref().map(|c| c.id);
         let Some(target) =
-            history::session_undo_target(ctx.catalog, &session, table, running).await?
+            history::session_undo_target(ctx.catalog, &session, tables, running).await?
         else {
-            return Err(Error::invalid(match table {
-                Some(t) => format!("there is nothing in `{t}` to undo"),
+            return Err(Error::invalid(match tables {
+                Some(t) => format!("there is nothing in {} to undo", named(t)),
                 None => "there is nothing to undo".to_owned(),
             }));
         };
@@ -142,7 +160,7 @@ impl Action for Undo {
         if switched_on(ctx.config, CFG_AS_ADMIN) {
             reverser = reverser.writing_as_server();
         }
-        match reverser.undo_changeset(target, table, false).await? {
+        match reverser.undo_changeset(target, tables, false).await? {
             UndoOutcome::Undone {
                 changeset, entries, ..
             } => Ok(json!({ "undid": target, "changeset": changeset, "entries": entries })),

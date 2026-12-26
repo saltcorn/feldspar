@@ -111,8 +111,10 @@ pub struct Changeset {
     pub cause: Option<Uuid>,
     /// An optional reason.
     pub description: Option<String>,
-    /// For an undo limited to one table, that table.
+    /// For an undo limited to some tables, the first of them.
     pub undo_table: Option<String>,
+    /// For an undo limited to more than one table, all of them.
+    pub undo_tables: Option<Vec<String>>,
     /// For a sync upload, the device.
     pub client_id: Option<Uuid>,
     /// For a sync upload, the device's own number for the change.
@@ -135,6 +137,7 @@ impl Changeset {
             cause: None,
             description: None,
             undo_table: None,
+            undo_tables: None,
             client_id: None,
             mutation: None,
         }
@@ -152,9 +155,13 @@ impl Changeset {
         self
     }
 
-    /// Limit an undo to one table's entries ([`undo_table`](Changeset::undo_table)).
-    pub fn undoing_table(mut self, table: Option<String>) -> Changeset {
-        self.undo_table = table;
+    /// Limit an undo to these tables' entries; `None` is a whole changeset.
+    ///
+    /// [`undo_table`](Changeset::undo_table) is set for several tables too:
+    /// null in it means a whole undo, to every reader of the column.
+    pub fn undoing_tables(mut self, tables: Option<&[String]>) -> Changeset {
+        self.undo_table = tables.and_then(|t| t.first().cloned());
+        self.undo_tables = tables.filter(|t| t.len() > 1).map(<[String]>::to_vec);
         self
     }
 
@@ -225,6 +232,9 @@ impl Changeset {
                 out.insert(key.into(), text(&value));
             }
         }
+        if let Some(tables) = &self.undo_tables {
+            out.insert("undo_tables".into(), Json::from(tables.clone()));
+        }
         if let Some(mutation) = self.mutation {
             out.insert("mutation".into(), Json::from(mutation));
         }
@@ -275,6 +285,7 @@ pub(crate) fn changesets_fields() -> Vec<DataField> {
         DataField::plain("description", text()),
         DataField::plain("cause", uuid()),
         DataField::plain("undo_table", text()),
+        DataField::plain("undo_tables", TypeRef::Basic(BasicType::Json)),
         DataField::plain("client_id", uuid()),
         DataField::plain("mutation", int()),
     ]

@@ -280,10 +280,12 @@ BEGIN
     created := marker = cs_id::text || ':new';
   ELSE
     INSERT INTO {CHANGESETS_TABLE} (id, txid, user_id, session, source, application,
-                                description, cause, undo_table, client_id, mutation)
+                                description, cause, undo_table, undo_tables, client_id,
+                                mutation)
     VALUES (cs_id, txid_current(), (cs ->> 'user_id')::uuid, cs ->> 'session',
             coalesce(cs ->> 'source', 'sql'), (cs ->> 'application')::uuid,
             cs ->> 'description', (cs ->> 'cause')::uuid, cs ->> 'undo_table',
+            cs -> 'undo_tables',
             (cs ->> 'client_id')::uuid, (cs ->> 'mutation')::bigint)
     ON CONFLICT (id) DO NOTHING;
     created := FOUND;

@@ -9,8 +9,12 @@
 //! token` cannot work there, and the project has no browser of its own.
 //!
 //! - **It shows the live mount**, signed in as the admin who opened the
-//!   terminal, or signed out when the call asks. `buildApplication` is what
-//!   puts a change there.
+//!   terminal, as a check user (`user`), or signed out when the call asks.
+//!   `buildApplication` is what puts a change there.
+//! - **Only a check user**, never any account: the ones an administrator set
+//!   aside for signing in without a password (`sc_auth::check_users`), so that
+//!   what a page does is not recorded as a real person's doing. Claude Code is
+//!   told which there are, and cannot make one here.
 //! - **Terminals only.** The administration MCP surface has deliberately no
 //!   tool that reads rows, and a page shows rows; a click can write them. A
 //!   terminal already runs commands as the server's own user, so this gives it
@@ -33,7 +37,7 @@ use sc_agent::{BrowserDriver, BrowserRequest, BrowserTarget};
 use sc_agent_builtins::{
     view_app_action, view_app_parameters, view_app_report_text, view_app_title, view_app_within,
 };
-use sc_auth::ApiCaller;
+use sc_auth::{ApiCaller, User};
 use sc_catalog::Catalog;
 use sc_error::{Error, ErrorKind, Result};
 use sc_llm::ToolSpec;
@@ -146,6 +150,10 @@ pub(crate) fn spec() -> ToolSpec {
         "type": "string",
         "description": "A name, e.g. a or b: a page and sign-in of its own, beside the others",
     });
+    parameters["properties"]["user"] = json!({
+        "type": "string",
+        "description": "Look as this check user, for this call: an email, or a role's name",
+    });
     parameters["required"] = json!(["application", "action"]);
     ToolSpec::new(
         TOOL_VIEW_APP,
@@ -162,8 +170,10 @@ pub(crate) fn spec() -> ToolSpec {
          field's value; `type` presses the keys of a text one by one where the caret is, `press` \
          takes chords (Control+z), `paste` pastes a text and `drag` drags one element `to` \
          another. To see what a second person with the same page open sees, give the calls a \
-         `session` name: each of up to 3 names is an independent page, all signed in as the \
-         same admin. A page is closed after five minutes without a call, and the next call \
+         `session` name: each of up to 3 names is an independent page. To see what a role other \
+         than yours sees, pass `user`, on every call that needs it: a check user's email, or a \
+         role's name for that role's check user (accounts an administrator set aside for \
+         testing; a wrong name answers with the ones there are). A page is closed after five minutes without a call, and the next call \
          opens a new one.",
         parameters,
     )
@@ -185,6 +195,55 @@ fn driver(state: &AppState) -> Result<Arc<dyn BrowserDriver>> {
          user: they can install Chromium on the server (or name one with `browser` in \
          feldspar.toml) and restart it. Until then, `buildApplication` still says whether the \
          application compiles."
+    )))
+}
+
+/// The argument `key`, a name, or `None` when it is left out or blank.
+fn name<'a>(arguments: &'a Json, key: &str) -> Result<Option<&'a str>> {
+    match arguments.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(name)) => Ok(Some(name.trim()).filter(|n| !n.is_empty())),
+        Some(other) => Err(Error::invalid(format!(
+            "`{key}` should be a name, got {other}"
+        ))),
+    }
+}
+
+fn email(user: &User) -> &str {
+    user.get(sc_auth::COL_EMAIL)
+        .and_then(sc_query::Value::as_text)
+        .unwrap_or_default()
+}
+
+/// The check user `asked` names: by email, or the first by email of the role
+/// it names.
+async fn check_user(catalog: &Catalog, asked: &str) -> Result<User> {
+    let users = sc_auth::check_users(catalog).await?;
+    let roles = sc_auth::list_roles(catalog).await?;
+    let role = |user: &User| {
+        let known = roles.iter().find(|r| r.role == user.role());
+        known.map_or_else(|| user.role().to_string(), |r| r.name.clone())
+    };
+    let same = |name: &str| name.eq_ignore_ascii_case(asked);
+    let found = users
+        .iter()
+        .find(|user| same(email(user)))
+        .or_else(|| users.iter().find(|user| same(&role(user))));
+    if let Some(user) = found {
+        return Ok(user.clone());
+    }
+    let there: Vec<String> = users
+        .iter()
+        .map(|user| format!("{} (role {})", email(user), role(user)))
+        .collect();
+    Err(Error::invalid(format!(
+        "there is no check user `{asked}`, by email or by role. {}. An administrator makes one on \
+         the Users screen: a user of the role, then \"Make check user\" in the \"⋯\" menu of its \
+         row. Ask them to; do not change the users table yourself.",
+        match there.is_empty() {
+            true => "This server has none".to_owned(),
+            false => format!("There are: {}", there.join(", ")),
+        }
     )))
 }
 
@@ -220,16 +279,20 @@ pub(crate) async fn call(
         .get("signed_out")
         .and_then(Json::as_bool)
         .unwrap_or(false);
-    let session = match arguments.get("session") {
-        None | Some(Json::Null) => DEFAULT_SESSION,
-        Some(Json::String(name)) => name.trim(),
-        Some(other) => {
-            return Err(Error::invalid(format!(
-                "`session` should be a name, got {other}"
-            )));
+    let session = name(arguments, "session")?.unwrap_or(DEFAULT_SESSION);
+    let check_user = match name(arguments, "user")? {
+        Some(_) if signed_out => {
+            return Err(Error::invalid(
+                "`user` and `signed_out` cannot both be given: one signs in and the other does not",
+            ));
         }
+        Some(asked) => Some(check_user(catalog, asked).await?),
+        None => None,
     };
     let mut title = view_app_title(&action, signed_out);
+    if let Some(user) = &check_user {
+        title.push_str(&format!(" (as {})", email(user)));
+    }
     if session != DEFAULT_SESSION {
         title.push_str(&format!(" [session {session}]"));
     }
@@ -268,7 +331,10 @@ pub(crate) async fn call(
         .act(BrowserRequest {
             context: page.context,
             target: &BrowserTarget::live(subdomain),
-            user: (!signed_out).then_some(&caller.user),
+            user: match &check_user {
+                Some(user) => Some(user),
+                None => (!signed_out).then_some(&caller.user),
+            },
             action,
             within: within.as_ref(),
             timeout: CALL_TIMEOUT,

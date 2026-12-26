@@ -458,6 +458,7 @@ fn changeset_json(changeset: &ChangesetRecord, emails: &BTreeMap<Uuid, String>) 
         "description": changeset.description,
         "cause": changeset.cause,
         "undo_table": changeset.undo_table,
+        "undo_tables": changeset.undo_tables,
         "client_id": changeset.client_id,
         "mutation": changeset.mutation,
     })

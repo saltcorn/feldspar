@@ -962,6 +962,21 @@ async fn signed_out_looks_as_a_visitor_and_signs_back_in() -> Result<()> {
         .view(json!({"action": "wait_for", "text": "loaded", "timeout": 10}))
         .await;
     assert!(page.contains("alice note"), "{page}");
+
+    // A call for somebody else signs the same page in as them, and back again:
+    // what the terminal's `user` asks for.
+    for (user, theirs, not) in [
+        (BOB, "bob note", "alice note"),
+        (ALICE, "alice note", "bob note"),
+    ] {
+        let user = sc_auth::load_user_by_email(&env.catalog, user).await?;
+        run.caller = RunCaller::user(user.expect("the user"));
+        run.view(json!({"action": "snapshot"})).await;
+        let page = run
+            .view(json!({"action": "wait_for", "text": "loaded", "timeout": 10}))
+            .await;
+        assert!(page.contains(theirs) && !page.contains(not), "{page}");
+    }
     run.end();
 
     // Nobody chatting and no `view_app_user`: signed out still looks.

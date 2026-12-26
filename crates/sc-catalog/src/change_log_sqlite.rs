@@ -364,11 +364,12 @@ pub(crate) fn bootstrap_sql() -> String {
            INSERT OR REPLACE INTO {settings} (name, value) SELECT {minted_lit}, '1' \
              WHERE changes() > 0;\n  \
            INSERT OR IGNORE INTO {sets} (id, txid, user_id, session, source, application, \
-             description, cause, undo_table, client_id, mutation)\n  \
+             description, cause, undo_table, undo_tables, client_id, mutation)\n  \
            SELECT json_extract(cs, '$.id'), {next}, json_extract(cs, '$.user_id'), \
              json_extract(cs, '$.session'), coalesce(json_extract(cs, '$.source'), 'sql'), \
              json_extract(cs, '$.application'), json_extract(cs, '$.description'), \
              json_extract(cs, '$.cause'), json_extract(cs, '$.undo_table'), \
+             json_extract(cs, '$.undo_tables'), \
              json_extract(cs, '$.client_id'), json_extract(cs, '$.mutation')\n    \
              FROM (SELECT {cs} AS cs) WHERE NOT {seen};\n  \
            INSERT OR REPLACE INTO {settings} (name, value)\n  \

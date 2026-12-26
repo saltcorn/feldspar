@@ -196,7 +196,7 @@ pub enum SqlOp {
     Sql,
 }
 
-/// The five operations a plan may be.
+/// The six operations a plan may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
@@ -208,6 +208,8 @@ pub enum Op {
     Insert,
     /// Change matched rows.
     Update,
+    /// Change rows named by key, each with values of its own.
+    UpdateMany,
     /// Remove matched rows.
     Delete,
 }
@@ -911,6 +913,69 @@ pub(crate) fn insert(cat: &Catalog, plan: &Plan, limits: &HostLimits) -> Result<
         writable_values(&table, row, "insert")?;
     }
     Ok(Insertion { table, rows, many })
+}
+
+/// An `update_many` plan, resolved: each row's key and what it is assigned.
+pub(crate) struct UpdateMany {
+    /// The table written to.
+    pub(crate) table: Table,
+    /// Each row's key as the row layer addresses it, the key as it is
+    /// answered, and the row's assignments.
+    pub(crate) rows: Vec<(String, Json, Json)>,
+}
+
+/// Resolve an `update_many` plan against the catalog: every row's key and
+/// values are checked before any row is written, as [`insert`]'s are.
+pub(crate) fn update_many(cat: &Catalog, plan: &Plan, limits: &HostLimits) -> Result<UpdateMany> {
+    let table = cat.require(&plan.table)?;
+    refuse_read_shaping(plan, "updateMany", false)?;
+    let shape = |got: &Json| {
+        Error::invalid(format!(
+            "`db.{}.updateMany()` takes an array of `{{ id, values }}`, one for each row: its \
+             primary key and the values to assign; got {got}",
+            table.name
+        ))
+    };
+    let items = match &plan.values {
+        Some(Json::Array(items)) => items,
+        other => return Err(shape(other.as_ref().unwrap_or(&Json::Null))),
+    };
+    if items.len() as u64 > limits.max_rows {
+        return Err(Error::invalid(format!(
+            "this updateMany names {} rows of `{}`, more than the {} a code body may write \
+             in one call",
+            items.len(),
+            table.name,
+            limits.max_rows
+        )));
+    }
+    let pk = rows::single_pk(&table)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut resolved = Vec::with_capacity(items.len());
+    for item in items {
+        let (Some(id), Some(values), Some(2)) = (
+            item.get("id").filter(|id| !id.is_null()),
+            item.get("values"),
+            item.as_object().map(serde_json::Map::len),
+        ) else {
+            return Err(shape(item));
+        };
+        writable_values(&table, values, "updateMany")?;
+        let key = rows::column_value(&table, &pk, id)?;
+        let row = std::collections::BTreeMap::from([(pk.clone(), key)]);
+        let (id, key) = rows::row_key(&table, &pk, &row)?;
+        if !seen.insert(id.clone()) {
+            return Err(Error::invalid(format!(
+                "this updateMany names row `{id}` of `{}` twice; put its values together",
+                table.name
+            )));
+        }
+        resolved.push((id, key, values.clone()));
+    }
+    Ok(UpdateMany {
+        table,
+        rows: resolved,
+    })
 }
 
 /// Resolve an `update` or `delete` plan against the catalog.

@@ -594,3 +594,52 @@ async fn a_renamed_table_keeps_its_history() -> Result<()> {
     );
     Ok(())
 }
+
+/// An undo of several tables' entries records them all, a renamed one under
+/// its new name.
+#[tokio::test]
+async fn an_undo_of_several_tables_is_remembered() -> Result<()> {
+    let catalog = setup().await?;
+    let user = admin();
+    let reverser = Reverser::new(&catalog, Some(&user), None);
+    let change = request();
+    in_changeset(
+        &catalog,
+        &change,
+        "UPDATE todo SET title = 'eggs' WHERE id = 1",
+    )
+    .await?;
+    in_changeset(
+        &catalog,
+        &change,
+        "INSERT INTO audit (what) VALUES ('eggs')",
+    )
+    .await?;
+    let both = ["todo".to_owned(), "audit".to_owned()];
+    let undo = |tables: Vec<String>| {
+        let reverser = &reverser;
+        let id = change.id;
+        async move {
+            changeset::scope(request(), reverser.undo_changeset(id, Some(&tables), false)).await
+        }
+    };
+    let outcome = undo(both.to_vec()).await?;
+    assert!(
+        matches!(outcome, UndoOutcome::Undone { entries: 2, .. }),
+        "{outcome:?}"
+    );
+    edit(
+        &catalog,
+        schema_edit::Operation::RenameTable {
+            table: "audit".into(),
+            to: "journal".into(),
+        },
+    )
+    .await?;
+    let undone = sc_catalog::history::undone(&catalog, change.id).await?;
+    assert!(!undone.whole);
+    assert!(undone.covers("todo") && undone.covers("journal") && !undone.covers("audit"));
+    let again = undo(vec!["journal".to_owned()]).await.unwrap_err();
+    assert!(again.to_string().contains("undone already"), "{again}");
+    Ok(())
+}

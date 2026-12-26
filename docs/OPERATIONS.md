@@ -1353,7 +1353,7 @@ from tagged endpoints:
 | `edit_schema` | an **ordered list** of schema operations, applied as one transaction |
 | `describe_triggers`, `describe_action`, `save_trigger`, `delete_trigger` | the trigger half |
 | `describe_code_api` | the JavaScript API a `run_js_code` body or a `javascript` API query can call — `db`, `fetch`, `fs`, `trigger` |
-| `run_code` | run a code body once, without saving a trigger: committed when it succeeds (a one-off data migration, needs `allow_edit`), or with `rollback: true` rolled back either way (trying code out). A body that throws is always rolled back; a `fetch`, a file write or an email a cascaded trigger sent is not. With `application`, `lib()` imports that application's code libraries. Logged with its code. MCP only, not the in-app copilot |
+| `run_code` | run a code body once, without saving a trigger: committed when it succeeds (a one-off data migration, needs `allow_edit`), or with `rollback: true` rolled back either way (trying code out). A body that throws is always rolled back; a `fetch`, a file write or an email a cascaded trigger sent is not. With `application`, `lib()` imports that application's code libraries. With `user` or `role` (and `rollback: true`) it runs as that caller, to try a query's access rules. Logged with its code. MCP only, not the in-app copilot |
 | `describe_applications`, `save_api_query`, `delete_api_query` | applications and their custom SQL |
 | `create_application`, `create_file_store` | a new application (React and a new local store by default; a git store on request) |
 | `update_application` | an application's connected tables, the store folders it serves as files, its CSP (the `csp` section needs `allow_access_changes`), its locales and the streams it exposes |
@@ -1457,7 +1457,9 @@ updates the *types*; putting it on the page is the agent's job.
 **Claude Code in the IDE's terminal can already look at what it built.** It has an
 MCP tool that no token is offered, `view_app`: the application as it is being
 served, in the server's headless browser, signed in as the admin who opened the
-terminal. It shows live rows, and a click on a form writes them. It needs Chromium
+terminal. To let it see what another role sees, make a user of that role and choose
+**Make check user** in the "⋯" menu of its row on the Users screen; `view_app` can then
+look as that user, and as no other account. It shows live rows, and a click on a form writes them. It needs Chromium
 on the server (`browser` in §4.3); without one the tool says so. The terminal has no
 database credentials, so `feldspar auth token`, below, does not work in it.
 

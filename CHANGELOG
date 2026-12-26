@@ -2,6 +2,29 @@
 
 Changes in reverse chronological order.
 
+## Looking and running as another user, `updateMany`, and undo over several tables
+
+- The terminal's `view_app` takes `user`: a check user's email, or a role's name for that role's
+  check user. The page is then signed in as them, so an agent can see what another role sees, and
+  with `session` two people of two roles can have one page open. Only check users (Users screen, "⋯",
+  "Make check user") can be named.
+- `run_code` takes `user` (an email or an id) or `role`, to try a query's access rules: `db`, `fs`,
+  `models` and `trigger(...)` act as that caller unless the code says `asAdmin()`, as in a query. It
+  needs `rollback: true`, so nothing is recorded as done by them.
+- `db.t.updateMany([{ id, values }, …])` in code bodies gives many rows values of their own in one
+  database call. Every row is validated, checked against ownership and fires its triggers, and
+  either all of them change or none does. At most 1000 rows a call.
+- With "The caller may name the table" on, the `undo` action also takes an array:
+  `{ table: ["tasks", "comments"] }`. Their changes in the most recent action are undone together.
+- `_fd_changesets` has a new nullable column, `undo_tables`, added at startup. The admin API shows
+  it on a changeset.
+- Code: `terminal_view.rs` and `browser/driver.rs` in `crates/sc-server/src`, `check_users` in
+  `crates/sc-auth/src/check_user.rs`, `mcp/run_code.rs` and `code_host/{mod,plan}.rs` in
+  `crates/sc-api/src`, `DB_PRELUDE` in `crates/sc-expr/src/code.rs`, `history.rs` and `changeset.rs`
+  in `crates/sc-catalog/src`, `crates/sc-action-builtins/src/undo.rs`. Tests in `ide_terminal.rs`,
+  `view_app.rs`, `mcp_server.rs`, `code_host_writes.rs`, `code_host_as_user.rs`, `undo_action.rs` and
+  `history_sqlite.rs`. This finishes AF1.8 to AF1.11 of `TODO-app-building-feedback.md`.
+
 ## More fixes from building an application with Claude Code
 
 - `view_app` (in the terminal and for the coding agent):

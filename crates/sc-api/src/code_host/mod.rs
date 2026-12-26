@@ -391,6 +391,15 @@ impl<'a> TableHost<'a> {
         self
     }
 
+    /// Whether a delegated read joins the run's transaction, and so sees what
+    /// the run has written, rather than going through the pool
+    /// ([`read_scope`](TableHost::read_scope)).
+    #[must_use]
+    pub fn joining_reads(mut self, joins: bool) -> TableHost<'a> {
+        self.joins_reads = joins;
+        self
+    }
+
     /// Attach the trigger chain that led here.
     #[must_use]
     pub fn chained(mut self, chain: Vec<String>) -> TableHost<'a> {
@@ -421,6 +430,7 @@ impl<'a> TableHost<'a> {
                     Op::Aggregate => "grouped read",
                     Op::Insert => "insert",
                     Op::Update => "update",
+                    Op::UpdateMany => "updateMany",
                     _ => "delete",
                 },
                 plan.table
@@ -432,6 +442,7 @@ impl<'a> TableHost<'a> {
             Op::Aggregate => self.aggregate(plan, &actor).await,
             Op::Insert => Box::pin(self.insert(plan, &actor)).await,
             Op::Update | Op::Delete => Box::pin(self.write(plan, &actor)).await,
+            Op::UpdateMany => Box::pin(self.update_many(plan, &actor)).await,
         }
     }
 
@@ -917,6 +928,44 @@ impl<'a> TableHost<'a> {
         Ok(Json::Object(out))
     }
 
+    /// An `update_many`: rows named by key, each with values of its own, in one
+    /// call and all or none (TODO-app-building-feedback AF1.10). Answers what an
+    /// `update` does.
+    ///
+    /// Each row goes through the row layer as an `update` of it would, so it is
+    /// validated, checked against the ownership rule and an event. Unlike an
+    /// `update`, which passes over what its filter does not match, a row that is
+    /// not there (or that the caller may not see) refuses the lot: it was named.
+    ///
+    /// In a transaction of its own, or, in a run that has one, a savepoint of
+    /// it, so a body that catches the refusal goes on with none of it written.
+    async fn update_many(&self, plan: &Plan, actor: &Actor) -> Result<Json> {
+        let plan::UpdateMany { table, rows: named } =
+            plan::update_many(self.catalog, plan, &self.limits)?;
+        let table = &table;
+        let write = |host: TableHost<'a>| async move {
+            let scope = host.scope(actor);
+            let mut ids = Vec::with_capacity(named.len());
+            for (id, key, values) in named {
+                scope.update(table, &id, &values).await?;
+                ids.push(key);
+            }
+            Ok(serde_json::json!({ "updated": ids.len(), "ids": ids }))
+        };
+        if let rows::Executor::Transaction(tx) = &self.executor {
+            tx.savepoint(UPDATE_MANY_SAVEPOINT).await?;
+            let outcome = write(self.joined(tx.clone())).await;
+            if outcome.is_err() {
+                tx.rollback_to_savepoint(UPDATE_MANY_SAVEPOINT).await?;
+            }
+            tx.release_savepoint(UPDATE_MANY_SAVEPOINT).await?;
+            return outcome;
+        }
+        let tx = SharedTx::begin(self.catalog, &table.database)?;
+        let outcome = write(self.joined(tx.clone())).await;
+        tx.finish(outcome).await
+    }
+
     /// The row cap, asserted on rows that are already in hand — a read's answer,
     /// the rows a bulk write matched, or what the body's own SQL returned.
     ///
@@ -1093,10 +1142,10 @@ impl<'a> TableHost<'a> {
         };
         for plan in plans {
             match plan.get("op").and_then(Json::as_str) {
-                Some("insert" | "update" | "delete") => {}
+                Some("insert" | "update" | "update_many" | "delete") => {}
                 other => {
                     return Err(Error::invalid(format!(
-                        "a batch holds writes (insert, update, delete), and `{}` is not one; \
+                        "a batch holds writes (insert, update, updateMany, delete), and `{}` is not one; \
                          read before the batch or after it",
                         other.unwrap_or("this request")
                     )));
@@ -1237,6 +1286,9 @@ impl Actor {
 /// wrote, and runs as admin in its event's user's name unless it narrows
 /// (§10.3). Listed in the system-authority inventory.
 pub(crate) const CODE_ADMIN_RULE: &str = "a code body's admin actor (admin-authored configuration)";
+
+/// What a failed `updateMany` in a run's own transaction is rolled back to.
+const UPDATE_MANY_SAVEPOINT: &str = "sc_update_many";
 
 /// What stands behind a delegated `db.sql()`'s unchecked statement: the SQL is
 /// the body's own — server-side configuration an administrator wrote, the

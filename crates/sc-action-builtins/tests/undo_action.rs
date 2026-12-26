@@ -468,6 +468,9 @@ async fn the_caller_names_the_table_only_where_the_trigger_lets_them() -> Result
     let odd = member_undo(&catalog, MEMBER, config.clone(), json!({ "table": 7 })).await;
     assert!(refusal(odd).contains("name of the table"));
 
+    let none = member_undo(&catalog, MEMBER, config.clone(), json!({ "table": [] })).await;
+    assert!(refusal(none).contains("array of names"));
+
     // The table named, past the later change to another one.
     member_undo(&catalog, MEMBER, config, asks.clone()).await?;
     assert!(get(&catalog, "projects", &project).await?.is_none());
@@ -476,5 +479,73 @@ async fn the_caller_names_the_table_only_where_the_trigger_lets_them() -> Result
     // Without the setting a payload's `table` means nothing, as before.
     member_undo(&catalog, MEMBER, json!({ "as_admin": true }), asks).await?;
     assert!(get(&catalog, "tasks", &task).await?.is_none());
+    Ok(())
+}
+
+/// Several tables named at once are taken back together, in one undo; the rest
+/// of the action is left for a later one, also once a table has been renamed.
+#[tokio::test]
+async fn the_caller_names_several_tables() -> Result<()> {
+    let db = TestDb::new().await?;
+    let catalog = setup(&db).await?;
+    schema_edit::apply(
+        &catalog,
+        &[schema_edit::Operation::AlterTable {
+            table: "notes".to_owned(),
+            settings: schema_edit::TableSettings {
+                history_enabled: Some(true),
+                ..Default::default()
+            },
+        }],
+        &schema_edit::ApplyOptions::default(),
+    )
+    .await?;
+    // One action that writes three tables.
+    let (project, task, note) = changeset::scope(request("s1"), async {
+        let mut ids = Vec::new();
+        for (table, body) in [
+            ("projects", json!({ "name": "Roof" })),
+            ("tasks", json!({ "title": "Tiles" })),
+            ("notes", json!({ "body": "Slate" })),
+        ] {
+            let caller = member(MEMBER);
+            let access = sc_catalog::Unchecked::vouched(&caller, "test");
+            let row = rows::create_row(&catalog, &catalog.require(table)?, &body, access).await?;
+            ids.push(row["id"].to_string());
+        }
+        Ok::<_, Error>((ids[0].clone(), ids[1].clone(), ids[2].clone()))
+    })
+    .await?;
+
+    let config = json!({ "as_admin": true, "caller_table": true });
+    let both = json!({ "table": ["tasks", "notes", "tasks"] });
+    let done = member_undo(&catalog, MEMBER, config.clone(), both).await?;
+    assert_eq!(done["entries"], 2, "{done}");
+    assert!(get(&catalog, "tasks", &task).await?.is_none());
+    assert!(get(&catalog, "notes", &note).await?.is_none());
+    assert!(get(&catalog, "projects", &project).await?.is_some());
+    let undone =
+        sc_catalog::history::undone(&catalog, done["undid"].as_str().unwrap().parse().unwrap())
+            .await?;
+    assert!(!undone.whole && undone.covers("tasks") && undone.covers("notes"));
+
+    // Neither is there to undo again, by its own name or a new one.
+    let rename = schema_edit::Operation::RenameTable {
+        table: "notes".into(),
+        to: "remarks".into(),
+    };
+    schema_edit::apply(&catalog, &[rename], &schema_edit::ApplyOptions::default()).await?;
+    for gone in [
+        json!("tasks"),
+        json!("remarks"),
+        json!(["tasks", "remarks"]),
+    ] {
+        let again = member_undo(&catalog, MEMBER, config.clone(), json!({ "table": gone })).await;
+        assert!(refusal(again).contains("there is nothing in"));
+    }
+    // What is left of the action is a later undo's.
+    let rest = member_undo(&catalog, MEMBER, config, json!({})).await?;
+    assert_eq!(rest["entries"], 1, "{rest}");
+    assert!(get(&catalog, "projects", &project).await?.is_none());
     Ok(())
 }

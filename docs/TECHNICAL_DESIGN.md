@@ -3419,7 +3419,8 @@ erDiagram
     uuid application "by value"
     text description
     uuid cause "the changeset this one undid, or whose event started it"
-    text undo_table "an undo limited to one table; null for a whole changeset"
+    text undo_table "an undo limited to some tables: the first; null for a whole changeset"
+    json undo_tables "all of them, when there is more than one"
     uuid client_id "the uploading device, for source sync"
     int mutation "the device's own number for the change"
     int txid "the first transaction"
@@ -4108,6 +4109,12 @@ failed transaction with a rollback and no error. A call on `tx` still running wh
 returns rolls it back. Inside a transaction already it is a savepoint, whose timeouts are put back
 when it ends. A module's service has no `transaction`: its one handle serves every call at once.
 `db.transaction` is also still the handle of a table called `transaction`.
+
+**`db.t.updateMany([{ id, values }])`** is one plan, `update_many`, and one call of the budget:
+every key and value is checked first, then each row is an `update` through the row layer (so it is
+validated, checked against ownership and an event), in a transaction of its own, or a savepoint of
+the run's. A row that is not there refuses them all, because it was named; `.where().update()`
+passes over what its filter does not match.
 
 **How many run at once.** A run suspended on a host call costs a pending promise rather than a
 thread, so one isolate serves hundreds of bodies at once and the pool stays small: more isolates
@@ -7471,6 +7478,11 @@ itself in, the built-in coding agent's `view_app` (§11), so a terminal is offer
 over MCP (`crates/sc-server/src/terminal_view.rs`). No credential leaves the server.
 
 - **It shows the live mount**, as the admin who opened the terminal, or signed out on request.
+- **Or as a check user**, with `user`: an email, or a role's name for that role's check user. Only
+  those accounts, which an administrator marks for signing in without a password
+  (`docs/CHECKLISTS.md`), so a page's writes are never recorded as a real person's. The terminal
+  is told which there are and cannot make one with the tool. Like `signed_out` it holds for one
+  call, and a call for somebody else signs the page out, clears what it stored and loads it again.
   `buildApplication` builds and serves a change first; there is no preview and no signal to send.
 - **A token is not offered it.** This surface has deliberately no tool that reads rows (§13.6),
   and a page shows them. A terminal already runs commands as the server's user, so it gains
@@ -14587,6 +14599,8 @@ indexes `(txid, seq)` and `(table_name, row_key, txid)` serve history's per-row 
 - `cause`: for an undo, the changeset it undid; for a workflow run, the changeset whose event
   started it.
 - `undo_table`: for an undo limited to one table, that table; null for a whole-changeset undo.
+- `undo_tables`: for an undo limited to several tables, a JSON array of them. `undo_table` is then
+  the first, because null in it means a whole undo to anything that does not know this column.
 - `client_id`, `mutation`: for a sync upload, the device and its own change number.
 
 A row's version number is not stored. "Version 7" is the entry's position among the row's
@@ -14733,7 +14747,7 @@ undone.
   the undo's writes as on any other write, and the admin screens say so.
 
 An entry counts as **undone** when an undo changeset has the entry's changeset as its `cause`,
-and its `undo_table` is null or names the entry's table.
+and its `undo_table` is null or names the entry's table, or its `undo_tables` does.
 
 **As built (H3).** `sc_api::undo::Reverser` does all three, writing through `write_as` (the REST
 API's create, update and delete rules) on a `SharedTx` over the primary database, inside a
@@ -14796,7 +14810,8 @@ the one built-in without one. It reaches applications as any action does: a trig
 exposed by the application, is an API endpoint and a Saltcorn UI button.
 
 Two settings, both off by default. `caller_table` lets the run name the table, as `table` in its
-payload; a configured `table` is not widened by it. It is a setting because a payload may carry a
+payload, or several as an array; a configured `table` is not widened by it. Several are one undo:
+the most recent changeset with an entry in any of them, and its entries in all of them. It is a setting because a payload may carry a
 `table` that means something else. `as_admin` makes the undo's writes at the server's authority
 (`Reverser::writing_as_server`), for tables whose users write only through an endpoint's
 `db.asAdmin()`. Only the writes: whose changeset and session it is, and the refusal of `force`, stay

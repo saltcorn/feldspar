@@ -825,3 +825,36 @@ async fn with_request_presents_a_token_to_the_ownership_formula() -> Result<()> 
     );
     Ok(())
 }
+
+/// `updateMany` as the caller: a row outside the formula refuses them all, and
+/// one written out of it does too.
+#[tokio::test]
+async fn a_delegated_update_many_is_checked_row_by_row() -> Result<()> {
+    let db = TestDb::new().await?;
+    let cat = setup(&db).await?;
+    own_books(&cat, "owner === user.email", false).await?;
+    let host = with_engine(as_reader(&cat, "ada@example.com"));
+    let id = async |owner: &str| {
+        let sql = format!("SELECT id::text FROM books WHERE owner = '{owner}' ORDER BY id LIMIT 1");
+        rows_of(&db, &sql).await[0][0].clone().unwrap()
+    };
+    let (ada, bob) = (id("ada@example.com").await, id("bob@example.com").await);
+    let many = |rows: Json| json!({ "op": "update_many", "table": "books", "authority": "user", "values": rows });
+    let changed = || rows_of(&db, "SELECT id::text FROM books WHERE title LIKE 'new%'");
+    for refused in [
+        json!([{ "id": ada, "values": { "title": "new" } }, { "id": bob, "values": { "title": "new" } }]),
+        json!([{ "id": ada, "values": { "title": "new", "owner": "bob@example.com" } }]),
+    ] {
+        ask(&host, many(refused))
+            .await
+            .expect_err("outside the formula");
+        assert!(changed().await.is_empty());
+    }
+    ask(
+        &host,
+        many(json!([{ "id": ada, "values": { "title": "new" } }])),
+    )
+    .await?;
+    assert_eq!(changed().await, vec![vec![Some(ada.clone())]]);
+    Ok(())
+}

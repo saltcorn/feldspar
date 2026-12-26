@@ -339,6 +339,17 @@ await db.tasks.where({ id: 7 }).update({ done: true });   // { updated: 1, ids: 
 await db.tasks.update({ done: true });                    // throws: add a .where()
 ```
 
+To give several rows values of their own, name each by its primary key in one `updateMany`. It
+counts as one database call, takes up to 1000 rows, and changes all of them or, if one is refused
+or not there, none:
+
+```js
+await db.tasks.updateMany([
+  { id: 7, values: { position: 1 } },
+  { id: 9, values: { position: 2 } },
+]);                                                       // { updated: 2, ids: [7, 9] }
+```
+
 **By default the body writes as the admin, like every other action.** That is what lets it
 write the audit row the caller may not. When you want the *caller's* authority instead — "show
 this person their own rows, whatever they ask for" — say so:
@@ -1086,15 +1097,18 @@ What "the last change" means:
   action that changed any, and leaves the action's other tables alone. A later undo without the
   setting takes back the rest. The table must keep history, or the trigger is refused on save.
 - **The caller may name the table** lets a run narrow itself: `runUndoLast({ table: "tasks" })`.
-  Use it when one page shows a table that did not exist when the trigger was made. With **Only in
-  table** set as well, naming any other table is refused.
+  Use it when one page shows a table that did not exist when the trigger was made. An array,
+  `{ table: ["tasks", "comments"] }`, takes back the rows of all of them that the most recent
+  action to change any of them changed. With **Only in table** set as well, naming any other table
+  is refused.
 
 It is refused with a sentence, and nothing is written, when there is nothing left to undo, when
 the caller has no session, or when someone has changed the same fields since ("this cannot be
 undone, because it has been changed since: `title` of row `7` of `tasks` has been changed
 since"). The button never overwrites someone else's later edit; an administrator can, from the
 changeset's page in the admin UI. The undo is a write as the caller, so it is held to the tables'
-write rules, and the triggers on the rows it writes fire as usual.
+write rules, and the triggers on the rows it writes fire as usual. What triggers did outside the
+database, such as an email they sent, is not undone.
 
 **Tables only your code writes.** If users may not write a table themselves, and an endpoint does it
 for them with `db.asAdmin()`, their undo is refused by the same rule. **Write as the server** makes
@@ -1104,8 +1118,7 @@ trigger's minimum role, and remember that a user who has lost access to a row si
 can still undo that change. To check more than the role, leave the trigger out of the application
 and run it from a query that checks first:
 `return await trigger("undo_last").asAdmin().run({ table })`. On a table with row-level security
-the setting does nothing. What those
-triggers did outside the database, such as an email they sent, is not undone.
+the setting does nothing.
 
 ## Things that trip people up
 

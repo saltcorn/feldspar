@@ -40,8 +40,10 @@ pub struct ChangesetRecord {
     pub description: Option<String>,
     /// What an undo undid, or the changeset that started a workflow run.
     pub cause: Option<Uuid>,
-    /// For an undo of one table's entries, that table.
+    /// For an undo of some tables' entries, the first of them.
     pub undo_table: Option<String>,
+    /// For an undo of more than one table's entries, all of them.
+    pub undo_tables: Option<Vec<String>>,
     /// For a sync upload, the device.
     pub client_id: Option<Uuid>,
     /// For a sync upload, the device's number for the change.
@@ -213,11 +215,11 @@ pub fn set_history_min_role(attributes: &mut Attrs, role: Role) {
 /// The columns every entry query selects, `c` the entry and `s` its changeset.
 const ENTRY_COLUMNS: &str = "c.seq, c.table_name, c.row_key, c.op, c.old_values, c.new_values, \
      c.at, s.id, s.at AS cs_at, s.user_id, s.source, s.application, s.description, s.cause, \
-     s.undo_table, s.client_id, s.mutation";
+     s.undo_table, s.undo_tables, s.client_id, s.mutation";
 
 /// The changeset columns, `s`.
 const CHANGESET_COLUMNS: &str = "s.id, s.at AS cs_at, s.user_id, s.source, s.application, \
-     s.description, s.cause, s.undo_table, s.client_id, s.mutation";
+     s.description, s.cause, s.undo_table, s.undo_tables, s.client_id, s.mutation";
 
 /// An entry that recorded something.
 const HAS_VALUES: &str = "(c.old_values IS NOT NULL OR c.new_values IS NOT NULL)";
@@ -268,6 +270,15 @@ fn int_of(row: &sc_db::Row, column: &str) -> Option<i64> {
     }
 }
 
+/// A JSON array of texts.
+fn texts_of(row: &sc_db::Row, column: &str) -> Option<Vec<String>> {
+    match row.get(column) {
+        Some(Value::Json(json)) => serde_json::from_value(json.clone()).ok(),
+        Some(Value::Text(text)) => serde_json::from_str(text).ok(),
+        _ => None,
+    }
+}
+
 fn time_of(row: &sc_db::Row, column: &str) -> DateTime<Utc> {
     match row.get(column) {
         Some(Value::Timestamp(at)) => *at,
@@ -296,6 +307,7 @@ fn changeset_of(row: &sc_db::Row) -> ChangesetRecord {
         description: text_of(row, "description"),
         cause: uuid_of(row, "cause"),
         undo_table: text_of(row, "undo_table"),
+        undo_tables: texts_of(row, "undo_tables"),
         client_id: uuid_of(row, "client_id"),
         mutation: int_of(row, "mutation"),
     }
@@ -601,12 +613,12 @@ pub async fn changeset_entries(
 
 /// How much of a changeset has been undone (§14.12): an undo changeset whose
 /// `cause` is it undoes the whole of it, or with `undo_table` that table's
-/// entries.
+/// entries, and those of every table in `undo_tables`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Undone {
     /// An undo of the whole changeset exists.
     pub whole: bool,
-    /// The tables whose entries an undo of one table has taken back.
+    /// The tables whose entries an undo of some tables has taken back.
     pub tables: Vec<String>,
 }
 
@@ -620,14 +632,18 @@ impl Undone {
 /// What has been undone of changeset `id`.
 pub async fn undone(catalog: &Catalog, id: Uuid) -> Result<Undone> {
     let sql = format!(
-        "SELECT s.undo_table FROM {sets} s WHERE s.cause = {p1} AND s.source = 'undo'",
+        "SELECT s.undo_table, s.undo_tables FROM {sets} s WHERE s.cause = {p1} AND s.source = 'undo'",
         sets = quote(catalog, CHANGESETS_TABLE),
         p1 = ph(catalog, 1),
     );
     let mut out = Undone::default();
     for row in query(catalog, sql, vec![Value::Uuid(id)]).await? {
         match text_of(&row, "undo_table") {
-            Some(table) => out.tables.push(table),
+            Some(table) => {
+                out.tables.push(table);
+                out.tables
+                    .extend(texts_of(&row, "undo_tables").unwrap_or_default());
+            }
             None => out.whole = true,
         }
     }
@@ -636,12 +652,12 @@ pub async fn undone(catalog: &Catalog, id: Uuid) -> Result<Undone> {
 
 /// The changeset the Undo action would take back for `session` (§14.12 "The
 /// Undo action"): its most recent one with an entry not yet undone (in
-/// `table` only, when given), that is neither an undo nor `except` (the
+/// `tables` only, when given), that is neither an undo nor `except` (the
 /// request running the action). `None` when there is nothing to undo.
 pub async fn session_undo_target(
     catalog: &Catalog,
     session: &str,
-    table: Option<&str>,
+    tables: Option<&[String]>,
     except: Option<Uuid>,
 ) -> Result<Option<Uuid>> {
     let mut binds = vec![
@@ -649,10 +665,10 @@ pub async fn session_undo_target(
         history_tables(catalog)?,
         Value::Uuid(except.unwrap_or_default()),
     ];
-    let in_table = match table {
-        Some(table) => {
-            binds.push(Value::Text(table.to_owned()));
-            format!(" AND c.table_name = {}", ph(catalog, 4))
+    let in_table = match tables {
+        Some(tables) => {
+            binds.push(Value::Json(Json::from(tables.to_vec())));
+            format!(" AND c.table_name IN ({})", in_tables(catalog, 4))
         }
         None => String::new(),
     };
@@ -665,13 +681,16 @@ pub async fn session_undo_target(
                            AND NOT EXISTS (SELECT 1 FROM {sets} u \
                                             WHERE u.cause = s.id AND u.source = 'undo' \
                                               AND (u.undo_table IS NULL \
-                                                   OR u.undo_table = c.table_name))) \
+                                                   OR u.undo_table = c.table_name \
+                                                   OR c.table_name IN ({undone_in})))) \
           ORDER BY s.at DESC, s.txid DESC LIMIT 1",
         log = quote(catalog, CHANGES_TABLE),
         sets = quote(catalog, CHANGESETS_TABLE),
         p1 = ph(catalog, 1),
         p3 = ph(catalog, 3),
         in_tables = in_tables(catalog, 2),
+        undone_in =
+            crate::change_log::json_texts_sql(catalog.primary_driver().dialect(), "u.undo_tables"),
     );
     Ok(query(catalog, sql, binds)
         .await?

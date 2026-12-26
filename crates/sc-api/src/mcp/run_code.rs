@@ -21,6 +21,13 @@
 //! A committing run needs `allow_edit`, the grant for changing what is already
 //! there. A rolled-back run needs none: it is a question, not a change.
 //!
+//! ## As somebody else
+//!
+//! `user` or `role` runs the body with that caller, its handles acting as them
+//! unless it says `asAdmin()`: what a custom query's body is run as, so its
+//! access rules can be tried. Only with `rollback`: a run that committed would
+//! record what an administrator did as that person's doing.
+//!
 //! ## Logged
 //!
 //! Every run is a line in the server log at the info level, whatever the
@@ -28,7 +35,8 @@
 //! because code that changed production data is the thing someone will later
 //! want to find. The MCP server's own audit line follows with the outcome.
 
-use sc_catalog::{Authority, Catalog};
+use sc_auth::User;
+use sc_catalog::{Authority, Catalog, Principal};
 use sc_error::{Error, Result};
 use sc_query::{Expr, Projection, Select, Source, Statement, Value};
 use sc_types::Attrs;
@@ -47,6 +55,8 @@ const ARG_ROLLBACK: &str = "rollback";
 const ARG_PAYLOAD: &str = "payload";
 const ARG_TIMEOUT: &str = "timeout_ms";
 const ARG_APPLICATION: &str = "application";
+const ARG_USER: &str = "user";
+const ARG_ROLE: &str = "role";
 
 /// The name the run carries in a cascade's chain and in an error.
 const RUN_NAME: &str = "run_code";
@@ -110,6 +120,10 @@ fn run_code_description(grants: &Grants) -> String {
          is what the body sees as `payload`; there is no `row`. With \
          `application`, `lib()` imports that application's code libraries, as its \
          queries do.\n\n\
+         To try the access rules of a query, name a `user`, or a `role` (nobody in \
+         particular, at that role), with `rollback: true`: `user` in the body is \
+         them, and `db`, `fs`, `models` and `trigger(...)` act as them unless the \
+         body says `asAdmin()`, exactly as in a query they call.\n\n\
          The body runs in one database transaction. A body that throws is rolled \
          back and changes nothing. With `rollback: true` a body that succeeds is \
          rolled back too: its writes are made and seen by its own reads, then \
@@ -153,6 +167,16 @@ fn run_code_parameters() -> Json {
                 "description": "An application, by subdomain, whose code libraries \
                                 `lib()` can import. Omit for the instance-wide ones only.",
             },
+            ARG_USER: {
+                "type": "string",
+                "description": "Run as this user (an email or an id) instead of the \
+                                admin. Needs `rollback: true`.",
+            },
+            ARG_ROLE: {
+                "type": "string",
+                "description": "Run as a caller of this role (its name or number) with \
+                                no account, `public` for a visitor. Needs `rollback: true`.",
+            },
             ARG_TIMEOUT: {
                 "type": "integer",
                 "minimum": 1,
@@ -176,6 +200,8 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
             ARG_PAYLOAD,
             ARG_TIMEOUT,
             ARG_APPLICATION,
+            ARG_USER,
+            ARG_ROLE,
         ],
     )?;
     let code = args
@@ -232,12 +258,28 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
             )));
         }
     };
+    let named = caller(
+        ctx.catalog,
+        text(&args, ARG_USER)?,
+        text(&args, ARG_ROLE)?.as_deref(),
+    )
+    .await?;
+    if named.is_some() && !rollback {
+        return Err(Error::invalid(format!(
+            "`{ARG_USER}` and `{ARG_ROLE}` are for trying code out, so they need \
+             `{ARG_ROLLBACK}: true`: committed writes would be recorded as that user's"
+        )));
+    }
+    let who = match &named {
+        Some((_, who)) => format!(" as {who}"),
+        None => String::new(),
+    };
     let dispatcher = ctx.require_triggers()?;
     let mode = match rollback {
         true => "rolled back",
         false => "committing",
     };
-    sc_log::log_info!("run_code [{}] {action}, {mode}:\n{code}", ctx.actor);
+    sc_log::log_info!("run_code [{}] {action}{who}, {mode}:\n{code}", ctx.actor);
     let run = dispatcher
         .run_snippet(
             ctx.catalog,
@@ -245,13 +287,17 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
             RUN_NAME,
             &config,
             payload,
-            Authority::Caller(admin.principal()),
+            Authority::Caller(match &named {
+                Some((principal, _)) => principal,
+                None => admin.principal(),
+            }),
             application,
             rollback,
             match rollback {
                 true => MAX_CALLS_ROLLED_BACK,
                 false => MAX_CALLS,
             },
+            named.is_some(),
         )
         .await;
     let console: Vec<Json> = run
@@ -267,6 +313,64 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
         })),
         Err(e) => Err(failure(&e, &run.console)),
     }
+}
+
+/// The text argument `name`, or `None` when it is left out. A role's number
+/// may come as one.
+fn text(args: &serde_json::Map<String, Json>, name: &str) -> Result<Option<String>> {
+    match args.get(name) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_owned())),
+        Some(Json::Number(n)) if name == ARG_ROLE => Ok(Some(n.to_string())),
+        Some(other) => Err(Error::invalid(format!(
+            "`{name}` should be a name, got {other}"
+        ))),
+    }
+}
+
+/// Whom the run is as, when it names a `user` or a `role`, and how the log
+/// says so.
+async fn caller(
+    catalog: &Catalog,
+    user: Option<String>,
+    role: Option<&str>,
+) -> Result<Option<(Principal, String)>> {
+    match (user, role) {
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => Err(Error::invalid(format!(
+            "give `{ARG_USER}` or `{ARG_ROLE}`, not both: a user has a role already"
+        ))),
+        (Some(asked), None) => {
+            let user = match asked.parse() {
+                Ok(id) => sc_auth::load_user(catalog, id).await?,
+                Err(_) => sc_auth::load_user_by_email(catalog, &asked).await?,
+            };
+            let user = user
+                .filter(|user| !user.is_disabled())
+                .ok_or_else(|| Error::invalid(format!("there is no enabled user `{asked}`")))?;
+            let who = format!("user {}", user.id());
+            Ok(Some((principal_of(&user), who)))
+        }
+        (None, Some(asked)) => {
+            let roles = sc_auth::list_roles(catalog).await?;
+            let found = roles
+                .iter()
+                .find(|r| r.name.eq_ignore_ascii_case(asked) || r.role.to_string() == asked);
+            let Some(found) = found else {
+                let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
+                return Err(Error::invalid(format!(
+                    "there is no role `{asked}`; there are {}",
+                    names.join(", ")
+                )));
+            };
+            let principal = sc_access::ownership::principal_at(found.role, None);
+            Ok(Some((principal, format!("role {}", found.name))))
+        }
+    }
+}
+
+fn principal_of(user: &User) -> Principal {
+    sc_access::ownership::principal_at(user.role(), Some(user))
 }
 
 /// The id of the application at `subdomain`. Read from its table, because

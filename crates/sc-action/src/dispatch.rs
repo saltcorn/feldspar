@@ -907,8 +907,9 @@ impl TriggerDispatcher {
     /// given). With an `application`, its `lib()` imports that application's
     /// code libraries over the instance's, as one of its queries does. The run
     /// is a level of the cascade, named `name`, and may make `max_calls`
-    /// database calls. The failure is a
-    /// value, for the reason [`test_run_trigger`](TriggerDispatcher::test_run_trigger)'s is.
+    /// database calls. With `as_caller` its handles act as `caller` unless it
+    /// says `asAdmin()`, as a custom query's do, rather than as the admin. The
+    /// failure is a value, for the reason [`test_run_trigger`](TriggerDispatcher::test_run_trigger)'s is.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_snippet(
         &self,
@@ -921,6 +922,7 @@ impl TriggerDispatcher {
         application: Option<uuid::Uuid>,
         rollback: bool,
         max_calls: u32,
+        as_caller: bool,
     ) -> TestRun {
         let console = sc_expr::console_sink();
         let result = self
@@ -934,6 +936,7 @@ impl TriggerDispatcher {
                 application,
                 rollback,
                 max_calls,
+                as_caller,
                 &console,
             )
             .await;
@@ -956,6 +959,7 @@ impl TriggerDispatcher {
         application: Option<uuid::Uuid>,
         rollback: bool,
         max_calls: u32,
+        as_caller: bool,
         console: &ConsoleSink,
     ) -> Result<Json> {
         let mut event = Event::new(EventKind::None).payload(payload);
@@ -973,6 +977,7 @@ impl TriggerDispatcher {
             .with_transaction(tx.clone())
             .with_application(application)
             .with_max_calls(max_calls)
+            .as_caller(as_caller)
             .with_console(Arc::clone(console));
         let outcome = sc_catalog::cascade::surfacing_refusals(sc_catalog::with_origin(
             event.origin(),

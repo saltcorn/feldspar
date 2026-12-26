@@ -6323,3 +6323,32 @@ mod ratelimit_tests {
         assert_eq!(ok, json!(true));
     }
 }
+
+#[tokio::test]
+async fn update_many_is_one_plan_and_takes_an_array() {
+    let host = FakeHost::new(|_| Ok(json!({ "updated": 1, "ids": [7] })));
+    let rt = CodeRuntime::new();
+    let out = rt
+        .run(with_host(
+            r#"let refused = [];
+               for (const args of [[], [7, { a: 1 }], [{ id: 7, values: {} }]]) {
+                 try { await db.books.updateMany(...args); }
+                 catch (e) { refused.push(e.message.includes("db.books.updateMany([")); }
+               }
+               const rows = [{ id: 7, values: { shelf: 3 } }];
+               const answer = await db.asImport().books.asUser().updateMany(rows);
+               return { refused, answer };"#,
+            &*host,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out["refused"], json!([true, true, true]));
+    assert_eq!(out["answer"], json!({ "updated": 1, "ids": [7] }));
+    assert_eq!(
+        host.plans(),
+        [json!({
+            "op": "update_many", "table": "books", "authority": "user", "import": true,
+            "values": [{ "id": 7, "values": { "shelf": 3 } }],
+        })]
+    );
+}

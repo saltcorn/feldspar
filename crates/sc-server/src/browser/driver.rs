@@ -22,7 +22,8 @@
 //! session for the user the request names ([`SessionStore::login`], the
 //! `sc_auth::create_session` row plus this node's cache) and puts its cookie
 //! straight into the run's context. Nothing is written to disk. Closing the
-//! context logs the session out.
+//! context logs the session out. A call for another user signs the context in
+//! as them instead, the way it switches to signed out.
 //!
 //! **Elements by ref or by locator.** `view_app` names an element by a ref of
 //! its last snapshot; a checklist step by a stable [`Locator`], resolved
@@ -174,12 +175,13 @@ impl Seen {
 struct RunPage {
     context: BrowserContextId,
     page: Page,
-    /// The caller's session, made on the first signed-in call.
-    session: Option<String>,
+    /// The session and whose it is, made on the first call for that user.
+    session: Option<(uuid::Uuid, String)>,
     /// The token the run's previews accept from this context.
     pass: String,
-    /// Whether the last call was signed out; `None` before the first.
-    signed_out: Option<bool>,
+    /// Whom the last call was for (nobody, when signed out); `None` before the
+    /// first.
+    viewer: Option<Option<uuid::Uuid>>,
     /// The origins the cookies for the current mode have been set for.
     origins: Vec<String>,
     /// The refs its snapshots have handed out.
@@ -435,7 +437,7 @@ impl ChromiumDriver {
             page,
             session: None,
             pass,
-            signed_out: None,
+            viewer: None,
             origins: Vec::new(),
             refs: Refs::default(),
             seen,
@@ -460,17 +462,20 @@ impl ChromiumDriver {
         // check mounted afresh has forgotten it.
         self.allow(request.target, &page.pass);
 
-        let signed_out = request.user.is_none();
-        let switched = page.signed_out.is_some_and(|was| was != signed_out);
-        page.signed_out = Some(signed_out);
+        let viewer = request.user.map(sc_auth::User::id);
+        let switched = page.viewer.is_some_and(|was| was != viewer);
+        page.viewer = Some(viewer);
         if switched {
             for visited in std::mem::take(&mut page.origins) {
                 forget_session(&page.page, &visited).await?;
             }
         }
         if let Some(user) = request.user
-            && page.session.is_none()
+            && page.session.as_ref().is_none_or(|(of, _)| *of != user.id())
         {
+            if let Some((_, other)) = page.session.take() {
+                self.sessions.logout(&other).await?;
+            }
             // An application's page: that application's session (#15),
             // past the second factor by a named waiver — the run acts for
             // this user (security review 2026-11, §2).
@@ -479,11 +484,12 @@ impl ChromiumDriver {
                 sc_auth::SecondFactorWaiver::BrowserDriver,
             );
             let scope = sc_auth::SessionScope::App(self.app_id(request.target)?);
-            page.session = Some(self.sessions.start(who, self.sessions.ttl(), scope).await?);
+            let token = self.sessions.start(who, self.sessions.ttl(), scope).await?;
+            page.session = Some((user.id(), token));
         }
         if !page.origins.contains(&origin) {
             let mut cookies = vec![(PREVIEW_COOKIE, page.pass.clone())];
-            if let (false, Some(session)) = (signed_out, &page.session) {
+            if let (Some(_), Some((_, session))) = (viewer, &page.session) {
                 cookies.push((SESSION_COOKIE, session.clone()));
             }
             // A checklist run's context names its run, so what its pages send
@@ -705,7 +711,7 @@ impl BrowserDriver for ChromiumDriver {
         let browser = self.browser.clone();
         runtime.spawn(async move {
             let page = page.lock().await;
-            if let Some(session) = &page.session
+            if let Some((_, session)) = &page.session
                 && let Err(e) = sessions.logout(session).await
             {
                 sc_log::log_warn!("{context}: its browser session could not be deleted: {e}");

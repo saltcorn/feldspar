@@ -389,6 +389,7 @@ mod tests {
                 description: None,
                 cause: None,
                 undo_table: None,
+                undo_tables: None,
                 client_id: None,
                 mutation: None,
             },

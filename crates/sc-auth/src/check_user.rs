@@ -8,17 +8,38 @@
 //! narrow grants from writing a checklist that deletes rows as an admin.
 
 use sc_catalog::Catalog;
+use sc_db::Row;
 use sc_error::{Error, Result};
-use sc_query::{Assignment, Expr, Statement, Update, Value};
+use sc_query::{Assignment, Expr, OrderBy, Projection, Select, Source, Statement, Update, Value};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
 use crate::lookup::load_user;
 use crate::user::User;
-use crate::users::{COL_ATTRIBUTES, COL_ID, USERS_TABLE};
+use crate::users::{COL_ATTRIBUTES, COL_EMAIL, COL_ID, USERS_TABLE};
 
 /// The key in a user's attributes that makes it a check user.
 pub const ATTR_CHECK_USER: &str = "check_user";
+
+/// Every check user that is not disabled, by email, at its base role.
+pub async fn check_users(catalog: &Catalog) -> Result<Vec<User>> {
+    let mut select = Select::from(Source::table(USERS_TABLE)).columns(vec![Projection::all()]);
+    select.order = vec![OrderBy::asc(Expr::col(COL_EMAIL))];
+    let rows: Vec<Row> = catalog
+        .primary(crate::INTERNAL_TABLES)
+        .query(&Statement::from(select))
+        .await?
+        .try_collect()
+        .await?;
+    let mut users = Vec::new();
+    for row in &rows {
+        let user = User::from_row(row)?;
+        if user.is_check_user() && !user.is_disabled() {
+            users.push(user);
+        }
+    }
+    Ok(users)
+}
 
 /// Make the user with this id a check user, or stop it being one, and return
 /// it. The caller is responsible for being an admin: this is reached from the

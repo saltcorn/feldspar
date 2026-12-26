@@ -290,11 +290,11 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 let table = match obj.get("table") {
                     None | Some(Json::Null) => None,
                     Some(Json::String(t)) if t.is_empty() => None,
-                    Some(Json::String(t)) => Some(t.as_str()),
+                    Some(Json::String(t)) => Some(vec![t.clone()]),
                     Some(_) => return Err(Error::invalid("`table` must be a table's name")),
                 };
                 let force = optional_bool(obj, "force")?;
-                let outcome = reverser.undo_changeset(id, table, force).await?;
+                let outcome = reverser.undo_changeset(id, table.as_deref(), force).await?;
                 Ok(HandlerResponse::ok(outcome.to_json()))
             }
         }

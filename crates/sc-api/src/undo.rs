@@ -276,7 +276,7 @@ impl<'a> Reverser<'a> {
         &self,
         source: ChangesetSource,
         cause: Uuid,
-        undo_table: Option<String>,
+        undo_tables: Option<&[String]>,
     ) -> Arc<Changeset> {
         let ambient = changeset::current();
         Arc::new(
@@ -284,7 +284,7 @@ impl<'a> Reverser<'a> {
                 .session(ambient.as_ref().and_then(|c| c.session.clone()))
                 .in_application(ambient.as_ref().and_then(|c| c.application()))
                 .cause(Some(cause))
-                .undoing_table(undo_table),
+                .undoing_tables(undo_tables),
         )
     }
 
@@ -437,14 +437,14 @@ impl<'a> Reverser<'a> {
     }
 
     /// `POST /changesets/{id}/undo`: apply the inverse of each of the
-    /// changeset's entries not undone yet (only `only_table`'s, when given),
+    /// changeset's entries not undone yet (only those of the tables `only`, when given),
     /// in one transaction and in an `undo` changeset caused by it.
     ///
     /// Below the admin, only the caller's own changesets, and never `force`.
     pub async fn undo_changeset(
         &self,
         id: Uuid,
-        only_table: Option<&str>,
+        only: Option<&[String]>,
         force: bool,
     ) -> Result<UndoOutcome> {
         if force && !self.is_admin() {
@@ -457,26 +457,25 @@ impl<'a> Reverser<'a> {
         {
             return Err(Error::auth("you may undo only your own changes"));
         }
-        if let Some(name) = only_table
-            && !self.catalog.require(name)?.history_enabled()
-        {
-            return Err(Error::invalid(format!(
-                "table `{name}` does not keep row history, so it has nothing to undo"
-            )));
+        for name in only.unwrap_or_default() {
+            if !self.catalog.require(name)?.history_enabled() {
+                return Err(Error::invalid(format!(
+                    "table `{name}` does not keep row history, so it has nothing to undo"
+                )));
+            }
         }
+        let wanted = |e: &HistoryEntry| only.is_none_or(|tables| tables.contains(&e.table));
         let undone = history::undone(self.catalog, id).await?;
         let pending: Vec<&HistoryEntry> = entries
             .iter()
-            .filter(|e| only_table.is_none_or(|t| t == e.table))
+            .filter(|e| wanted(e))
             .filter(|e| !undone.covers(&e.table))
             .collect();
         if pending.is_empty() {
-            let any = entries
-                .iter()
-                .any(|e| only_table.is_none_or(|t| t == e.table));
-            return Err(Error::invalid(match (any, only_table) {
+            let any = entries.iter().any(&wanted);
+            return Err(Error::invalid(match (any, only) {
                 (true, _) => "this has been undone already".to_owned(),
-                (false, Some(t)) => format!("this changed nothing in `{t}`"),
+                (false, Some(t)) => format!("this changed nothing in {}", named(t)),
                 (false, None) => "this changed nothing that keeps history".to_owned(),
             }));
         }
@@ -488,7 +487,7 @@ impl<'a> Reverser<'a> {
         }
         let depths = fk_depths(self.catalog, tables.values());
 
-        let changeset = self.changeset(ChangesetSource::Undo, id, only_table.map(str::to_owned));
+        let changeset = self.changeset(ChangesetSource::Undo, id, only);
         let undo_id = changeset.id;
         changeset::scope(changeset, async {
             let tx = SharedTx::begin_primary(self.catalog)?;
@@ -730,6 +729,12 @@ impl<'a> Reverser<'a> {
         }
         Ok(())
     }
+}
+
+/// Table names as a refusal shows them.
+pub fn named(tables: &[String]) -> String {
+    let quoted: Vec<String> = tables.iter().map(|t| format!("`{t}`")).collect();
+    quoted.join(" or ")
 }
 
 fn refused(denied: Denied) -> Error {

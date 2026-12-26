@@ -1008,7 +1008,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       if (state.offset !== null) p.offset = state.offset;
       if (state.request !== null) p.request = state.request;
       // `asImport()`: only a write is one, so a read's plan is as it was.
-      if (state.import && (op === "insert" || op === "update" || op === "delete")) {
+      if (state.import && op !== "select" && op !== "aggregate") {
         p.import = true;
       }
       return Object.assign(p, extra || {});
@@ -1232,6 +1232,17 @@ Object.defineProperty(globalThis, "__scMakeDb", {
         byWhere("update", args);
         bounded("update");
         return state.send(plan("update", { values: args[0] }));
+      },
+      // `updateMany([{ id, values }])`: many rows, each with values of its own,
+      // in one call and all or none.
+      updateMany: (...args) => {
+        if (args.length !== 1 || !Array.isArray(args[0])) {
+          throw new Error(
+            "updateMany() takes an array of rows by primary key, e.g. db." + state.table +
+            ".updateMany([{ id: 7, values: { … } }])"
+          );
+        }
+        return state.send(plan("update_many", { values: args[0] }));
       },
       delete: (...args) => { byWhere("delete", args); bounded("delete"); return state.send(plan("delete")); },
     };

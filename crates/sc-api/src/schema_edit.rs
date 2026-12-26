@@ -3218,8 +3218,21 @@ fn rename_in_change_log_tables_sql(
         .is_ok_and(|t| t.is_some())
     {
         sql.push_str(&format!(
-            "\nUPDATE {sets} SET undo_table = {to} WHERE undo_table = {from};",
+            "\nUPDATE {sets} SET undo_table = {to} WHERE undo_table = {from};\n\
+             UPDATE {sets} SET undo_tables = ({renamed}) WHERE {from} IN ({named});",
             sets = dialect.quote_ident(sc_catalog::CHANGESETS_TABLE),
+            named = sc_catalog::json_texts_sql(dialect, "undo_tables"),
+            renamed = if dialect.is_sqlite() {
+                format!(
+                    "SELECT json_group_array(CASE value WHEN {from} THEN {to} ELSE value END) \
+                     FROM json_each(undo_tables)"
+                )
+            } else {
+                format!(
+                    "SELECT jsonb_agg(CASE t.name WHEN {from} THEN {to} ELSE t.name END) \
+                     FROM jsonb_array_elements_text(undo_tables) AS t(name)"
+                )
+            },
         ));
     }
     Some(sql)

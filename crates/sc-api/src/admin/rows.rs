@@ -410,6 +410,11 @@ fn changeset_fields() -> Vec<StructField> {
         StructField::new("description", text()),
         StructField::new("cause", text()),
         StructField::new("undo_table", text()),
+        // Every table of an undo limited to more than one.
+        StructField::new(
+            "undo_tables",
+            TypeSchema::optional(TypeSchema::array(TypeSchema::text())),
+        ),
         StructField::new("client_id", text()),
         StructField::new("mutation", TypeSchema::optional(TypeSchema::int())),
     ]

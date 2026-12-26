@@ -105,7 +105,7 @@ mod tokens;
 mod user;
 mod users;
 
-pub use check_user::{ATTR_CHECK_USER, set_check_user};
+pub use check_user::{ATTR_CHECK_USER, check_users, set_check_user};
 pub use create::{CreatedUser, NewUser, create_user, create_user_with, sign_up_user};
 pub use credits::{
     COL_ACCOUNT_DEBT, COL_ACCOUNT_THRESHOLD, COL_ACCOUNT_UPDATED_AT, COL_CREDIT_AMOUNT,
@@ -181,10 +181,8 @@ pub use password_tokens::{
     INVITE_TTL_DAYS, InviteOutcome, PASSWORD_TOKEN_BYTES, PASSWORD_TOKENS_TABLE,
     PasswordTokenPurpose, RESET_TTL_MINUTES, SECOND_FACTOR_TTL_MINUTES, VERIFY_TTL_HOURS,
     create_invited_user, delete_password_tokens_for_user, invite_user, issue_password_token,
-    issue_password_token_valid_for,
-    password_token_issued_within, redeem_email_verification, redeem_password_token, user_email,
-    user_language,
-    user_has_password,
+    issue_password_token_valid_for, password_token_issued_within, redeem_email_verification,
+    redeem_password_token, user_email, user_has_password, user_language,
 };
 pub use roles::{
     COL_ATTRIBUTES as COL_ROLE_ATTRIBUTES, COL_DESCRIPTION as COL_ROLE_DESCRIPTION,

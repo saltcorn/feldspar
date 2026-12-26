@@ -278,6 +278,17 @@ await db.invoices.where({ paid: false, due: { lt: payload.today } }).update({ ov
 await db.invoices.where({ id: 7 }).delete();                           // { deleted: 1, ids: [7] }
 ```
 
+To give many rows values of their own, use `updateMany` with each row's primary key. It is one
+database call and one transaction, for up to 1000 rows, and each row is still validated, checked
+against ownership and fires the table's triggers. If any row is not there, none is changed:
+
+```js
+await db.tasks.updateMany([
+  { id: 7, values: { position: 1 } },
+  { id: 9, values: { position: 2, done: true } },
+]);                                                                   // { updated: 2, ids: [7, 9] }
+```
+
 There is **no** `db.t.update(id, values)`, `db.t.delete(id)`, `db.t.find()`,
 `db.t.findOne()`, `db.t.getRows()` or `db.t.updateRow()`. `.update()` takes exactly one
 argument (the new values) and `.delete()` takes none; without a `.where()` both throw rather
@@ -294,9 +305,9 @@ const [order] = await db.atomically((db) => {
 });
 ```
 
-Each write in it is one of the run's 200 database calls. For more rows than that, or to change many
-in one call, use one `db.sql` statement (below): it is one call, one transaction and, with the rest
-of the request, one undo step, but it fires no trigger and checks no ownership.
+Each write in it is one of the run's 200 database calls (an `insert` of an array, or an
+`updateMany`, is one). For more rows than those take, use one `db.sql` statement (below): it is one
+call and one transaction, but it fires no trigger and checks no ownership.
 
 When a write needs an earlier one's answer, or a read or `db.sql` belongs in between, use
 `db.transaction(async (tx) => { … }, options)`. It commits when the function returns, answering
@@ -368,7 +379,8 @@ const m = (await models.get("churn")).asAdmin();           // a model handle (it
 ```
 
 A `try { … } catch {}` around one of these hides a refusal completely, so test a query as a
-non-admin user with the role real users have; as admin every check passes.
+non-admin user with the role real users have; as admin every check passes. `run_code` does that
+with `user` (an email) or `role`, and `rollback: true`.
 
 **Tables with row-level security: nothing elevates.** On a table with RLS every statement runs
 with the authority of whoever caused the work: the user whose request or write started it (and
