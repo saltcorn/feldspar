@@ -1047,6 +1047,15 @@ impl Catalog {
         }
     }
 
+    /// Tell the same hook that `table` was dropped, and hand back its notes.
+    pub async fn notify_table_dropped(&self, table: &str) -> Result<Vec<String>> {
+        let hook = self.service(|services| services.rename_hook.clone())?;
+        match hook {
+            Some(hook) => hook.table_dropped(self, table).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Install what serves an application again after its stored record
     /// changed below the admin API — `sc-server`'s mount registry, once, at
     /// boot.

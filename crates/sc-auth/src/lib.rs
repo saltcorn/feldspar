@@ -139,7 +139,8 @@ pub use impersonation::{
 };
 pub use login::{authenticate, authenticate_admin};
 pub use lookup::{
-    first_user_with_role, load_base_user, load_user, load_user_by_email, users_with_base_role,
+    first_user_with_role, load_base_user, load_user, load_user_by_email, load_user_in,
+    users_with_base_role,
 };
 pub use manage::{
     UserChanged, UserUpdate, claim_unproven_account, delete_user, set_user_disabled,

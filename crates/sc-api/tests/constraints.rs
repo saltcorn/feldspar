@@ -372,6 +372,7 @@ async fn indexes_and_full_text_indexes_are_created_and_read_back() -> Result<()>
         &catalog,
         ConstraintKind::FullTextSearch {
             language: "english".into(),
+            fields: None,
         },
         "",
         "",
@@ -403,6 +404,7 @@ async fn indexes_and_full_text_indexes_are_created_and_read_back() -> Result<()>
         kind(&fts),
         Some(ConstraintKind::FullTextSearch {
             language: "english".into(),
+            fields: None,
         })
     );
 

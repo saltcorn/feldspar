@@ -290,6 +290,11 @@ impl GraphqlProvider {
         );
         let mut response = self.schema.execute(request.data(loader).data(rc)).await;
         limits::name_the_bound(&mut response.errors, self.limits);
+        if !user.is_some_and(|u| u.role().is_admin()) {
+            for error in &mut response.errors {
+                error.message = sc_error::without_sql(&error.message).to_owned();
+            }
+        }
         // The legacy `application/json` rule: 200 with the errors in the body.
         // `application/graphql-response+json` needs content negotiation, and
         // `ApiRequest` carries no headers to negotiate with.

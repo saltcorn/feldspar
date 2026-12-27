@@ -6,6 +6,7 @@ use sc_catalog::history;
 use sc_error::{Error, Result};
 use sc_types::{BasicType, FormField};
 use serde_json::{Value as Json, json};
+use uuid::Uuid;
 
 use sc_action::{Action, ActionContext, ConfigCheck};
 use sc_api::undo::{Reverser, UndoOutcome, named};
@@ -32,6 +33,13 @@ use crate::rows_scope::CFG_TABLE;
 ///   A setting, because a payload may have a `table` that means something else
 ///   (a row's column), and a configured `table` is not to be widened.
 ///
+///   Beside it the payload may say `touching`, the table (or tables) the change
+///   must have written to: "the last change to an order, with the lines and
+///   the stock it wrote", where `table` lists all three.
+/// - **[`CFG_CALLER_CHANGESET`]**: the payload may name the `changeset` to
+///   undo, when it is not the last: one of this session's, as the history of a
+///   row it wrote gives the id.
+///
 /// Changesets of other sessions, the same user's other devices included, are
 /// never picked. A refusal is an error with a sentence, because the button
 /// that ran it has someone waiting for the answer.
@@ -42,6 +50,15 @@ const CFG_AS_ADMIN: &str = "as_admin";
 
 /// The setting that lets a run name the table or tables, as `table` in its payload.
 const CFG_CALLER_TABLE: &str = "caller_table";
+
+/// The setting that lets a run name the change, as `changeset` in its payload.
+const CFG_CALLER_CHANGESET: &str = "caller_changeset";
+
+/// The payload's table or tables the change must have written to.
+const TOUCHING: &str = "touching";
+
+/// The payload's change to undo.
+const CHANGESET: &str = "changeset";
 
 /// Whether the switch `name` is on.
 fn switched_on(config: &sc_types::Attrs, name: &str) -> bool {
@@ -58,9 +75,63 @@ fn tables_of(config: &sc_types::Attrs, payload: &Json) -> Result<Option<Vec<Stri
     let Some(asked) = asked else {
         return Ok(configured.map(|only| vec![only.to_owned()]));
     };
+    let tables = names_of(CFG_TABLE, "undo in", asked)?;
+    if let Some(only) = configured
+        && let Some(name) = tables.iter().find(|name| *name != only)
+    {
+        return Err(Error::invalid(format!(
+            "this undoes changes to `{only}` only, not to `{name}`"
+        )));
+    }
+    Ok(Some(tables))
+}
+
+/// The tables the undone change must have written to, where the trigger lets the
+/// caller choose: some of those it undoes in.
+fn touching_of(
+    config: &sc_types::Attrs,
+    payload: &Json,
+    tables: Option<&[String]>,
+) -> Result<Option<Vec<String>>> {
+    let asked = payload
+        .get(TOUCHING)
+        .filter(|asked| !asked.is_null() && switched_on(config, CFG_CALLER_TABLE));
+    let Some(asked) = asked else {
+        return Ok(None);
+    };
+    let touching = names_of(TOUCHING, "look for a change in", asked)?;
+    if let Some(tables) = tables
+        && let Some(name) = touching.iter().find(|name| !tables.contains(name))
+    {
+        return Err(Error::invalid(format!(
+            "this undoes changes to {}, and `{name}` in `{TOUCHING}` is not among them",
+            named(tables)
+        )));
+    }
+    Ok(Some(touching))
+}
+
+/// The change the run names, where the trigger lets it.
+fn changeset_of(config: &sc_types::Attrs, payload: &Json) -> Result<Option<Uuid>> {
+    let asked = payload
+        .get(CHANGESET)
+        .filter(|asked| !asked.is_null() && switched_on(config, CFG_CALLER_CHANGESET));
+    let Some(asked) = asked else {
+        return Ok(None);
+    };
+    match asked.as_str().map(|id| id.trim().parse()) {
+        Some(Ok(id)) => Ok(Some(id)),
+        _ => Err(Error::invalid(format!(
+            "`{CHANGESET}` should be the id of the change to undo, got {asked}"
+        ))),
+    }
+}
+
+/// The table names `asked` gives as the payload's `key`: one, or an array.
+fn names_of(key: &str, purpose: &str, asked: &Json) -> Result<Vec<String>> {
     let odd = || {
         Error::invalid(format!(
-            "`{CFG_TABLE}` should be the name of the table to undo in, or an array of names, \
+            "`{key}` should be the name of the table to {purpose}, or an array of names, \
              got {asked}"
         ))
     };
@@ -72,11 +143,6 @@ fn tables_of(config: &sc_types::Attrs, payload: &Json) -> Result<Option<Vec<Stri
     for name in names {
         let name = name.as_str().map(str::trim).filter(|n| !n.is_empty());
         let name = name.ok_or_else(odd)?;
-        if let Some(only) = configured.filter(|only| *only != name) {
-            return Err(Error::invalid(format!(
-                "this undoes changes to `{only}` only, not to `{name}`"
-            )));
-        }
         if !tables.iter().any(|t| t == name) {
             tables.push(name.to_owned());
         }
@@ -85,7 +151,7 @@ fn tables_of(config: &sc_types::Attrs, payload: &Json) -> Result<Option<Vec<Stri
     if tables.is_empty() {
         return Err(odd());
     }
-    Ok(Some(tables))
+    Ok(tables)
 }
 
 /// The configured table, when one is.
@@ -113,6 +179,9 @@ impl Action for Undo {
             FormField::new(CFG_CALLER_TABLE, BasicType::Bool)
                 .label("The caller may name the table (or an array of them), as `table` in the payload")
                 .default_value(false),
+            FormField::new(CFG_CALLER_CHANGESET, BasicType::Bool)
+                .label("The caller may name the change to undo, as `changeset` in the payload")
+                .default_value(false),
             FormField::new(CFG_AS_ADMIN, BasicType::Bool)
                 .label(
                     "Write as the server, past the tables' write rules (still only the caller's \
@@ -139,6 +208,10 @@ impl Action for Undo {
         let event = ctx.event;
         let tables = tables_of(ctx.config, &event.payload)?;
         let tables = tables.as_deref();
+        let touching = touching_of(ctx.config, &event.payload, tables)?;
+        let changeset = changeset_of(ctx.config, &event.payload)?;
+        // Where the change must have an entry still to undo.
+        let within = touching.as_deref().or(tables);
         let caller = ctx.caller();
         let user = User::from_json(caller.role(), caller.user())?;
         let session = event.changeset.as_ref().and_then(|c| c.session.clone());
@@ -149,9 +222,14 @@ impl Action for Undo {
         };
         let running = event.changeset.as_ref().map(|c| c.id);
         let Some(target) =
-            history::session_undo_target(ctx.catalog, &session, tables, running).await?
+            history::session_undo_target(ctx.catalog, &session, within, running, changeset).await?
         else {
-            return Err(Error::invalid(match tables {
+            return Err(Error::invalid(match within {
+                _ if changeset.is_some() => {
+                    "that change is not one of yours in this session with anything here left to \
+                     undo"
+                        .to_owned()
+                }
                 Some(t) => format!("there is nothing in {} to undo", named(t)),
                 None => "there is nothing to undo".to_owned(),
             }));

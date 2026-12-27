@@ -549,3 +549,63 @@ async fn the_caller_names_several_tables() -> Result<()> {
     assert!(get(&catalog, "projects", &project).await?.is_none());
     Ok(())
 }
+
+/// Where the trigger allows it, the payload names the change itself, or a table
+/// the change must have written to; and only a change of this session.
+#[tokio::test]
+async fn the_caller_names_the_change_or_a_table_it_touched() -> Result<()> {
+    let db = TestDb::new().await?;
+    let catalog = setup(&db).await?;
+    let write = async |session: &str, tables: &[&str]| -> Result<(uuid::Uuid, Vec<String>)> {
+        let set = request(session);
+        let id = set.id;
+        changeset::scope(set, async {
+            let mut ids = Vec::new();
+            for table in tables {
+                let body = match *table {
+                    "tasks" => json!({ "title": "t" }),
+                    _ => json!({ "name": "p" }),
+                };
+                let caller = member(MEMBER);
+                let access = sc_catalog::Unchecked::vouched(&caller, "test");
+                let table = catalog.require(table)?;
+                let row = rows::create_row(&catalog, &table, &body, access).await?;
+                ids.push(row["id"].to_string());
+            }
+            Ok((id, ids))
+        })
+        .await
+    };
+    let (first, first_rows) = write("s1", &["projects"]).await?;
+    let (_, both) = write("s1", &["projects", "tasks"]).await?;
+    let (_, last) = write("s1", &["projects"]).await?;
+    let (elsewhere, _) = write("s2", &["projects"]).await?;
+
+    let config = json!({ "as_admin": true, "caller_table": true, "caller_changeset": true });
+    let undo = |payload: Json| member_undo(&catalog, MEMBER, config.clone(), payload);
+    // The last change to a task, with the project it wrote; not the later one.
+    let tables = json!({ "table": ["projects", "tasks"], "touching": "tasks" });
+    let done = undo(tables).await?;
+    assert_eq!(done["entries"], 2, "{done}");
+    assert!(get(&catalog, "projects", &both[0]).await?.is_none());
+    assert!(get(&catalog, "projects", &last[0]).await?.is_some());
+    let odd = undo(json!({ "table": "projects", "touching": "tasks" })).await;
+    assert!(refusal(odd).contains("not among them"));
+
+    // An older change by its id, once.
+    let done = undo(json!({ "changeset": first })).await?;
+    assert_eq!(done["undid"], json!(first), "{done}");
+    assert!(get(&catalog, "projects", &first_rows[0]).await?.is_none());
+    for id in [first, elsewhere] {
+        let refused = undo(json!({ "changeset": id })).await;
+        assert!(refusal(refused).contains("not one of yours in this session"));
+    }
+    assert!(refusal(undo(json!({ "changeset": "x" })).await).contains("should be the id"));
+
+    // Without the setting the payload's `changeset` means nothing: the last
+    // change is undone.
+    let plain = json!({ "as_admin": true });
+    member_undo(&catalog, MEMBER, plain, json!({ "changeset": elsewhere })).await?;
+    assert!(get(&catalog, "projects", &last[0]).await?.is_none());
+    Ok(())
+}

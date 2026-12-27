@@ -675,7 +675,7 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
     assert_ne!(first, second);
     assert_eq!(*server.browser.closed.lock().unwrap(), [first]);
 
-    // Two named sessions are two more pages, beside it; a fourth is refused.
+    // Named sessions are pages of their own, beside it; a sixth is refused.
     for session in ["a", "b", "a"] {
         let page =
             look(json!({ "application": "other", "action": "snapshot", "session": session })).await;
@@ -688,8 +688,17 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
     let (a, b) = (contexts[0], contexts[1]);
     assert_eq!(contexts, [a, b, a]);
     assert!(a != b && a != second && b != second);
-    let fourth = json!({ "application": "other", "action": "snapshot", "session": "c" });
-    let refused = look(fourth).await;
+    for session in ["c", "d"] {
+        let page =
+            look(json!({ "application": "other", "action": "snapshot", "session": session })).await;
+        assert_eq!(page["isError"], false, "{page}");
+    }
+    let more: Vec<Uuid> = server.browser.calls.lock().unwrap()[7..]
+        .iter()
+        .map(|call| call.0)
+        .collect();
+    let sixth = json!({ "application": "other", "action": "snapshot", "session": "e" });
+    let refused = look(sixth).await;
     assert_eq!(refused["isError"], true, "{refused}");
     assert_eq!(*server.browser.closed.lock().unwrap(), [first]);
 
@@ -729,7 +738,7 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
     socket.close(None).await.unwrap();
     drop(socket);
     for _ in 0..50 {
-        if server.browser.closed.lock().unwrap().len() == 4 {
+        if server.browser.closed.lock().unwrap().len() == 6 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -737,7 +746,8 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
     let mut closed = server.browser.closed.lock().unwrap().clone();
     assert_eq!(closed.remove(0), first);
     closed.sort();
-    let mut open = vec![second, a, b];
+    let (c, d) = (more[0], more[1]);
+    let mut open = vec![second, a, b, c, d];
     open.sort();
     assert_eq!(closed, open);
     Ok(())

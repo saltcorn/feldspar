@@ -286,7 +286,11 @@ pub(crate) async fn answer(
                          (browser.*, http.*, data.*, core.wait)"
                     ))
                 })?;
-            if core.mutates() && !mutates {
+            let writes = match plan.get("params").and_then(Json::as_object) {
+                Some(params) => core.mutates_with(params),
+                None => core.mutates(),
+            };
+            if writes && !mutates {
                 return Err(Error::auth(format!(
                     "`{step}` runs `{name}`, which writes data, and does not declare `mutates`; \
                      a step type that writes says so, so the production guard knows"

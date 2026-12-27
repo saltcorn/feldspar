@@ -2780,3 +2780,132 @@ async fn run_code_imports_an_applications_library_saved_from_a_file() -> sc_erro
     );
     Ok(())
 }
+
+/// What a trial run can test of an application: a user made in the run acts at
+/// once, the history of the run's own writes is there, more files are read
+/// than a committing run may, and `.search()` ranks under the caller's rule.
+#[tokio::test]
+async fn a_trial_run_acts_as_its_own_users_and_reads_its_own_history() -> sc_error::Result<()> {
+    let Harness {
+        mut client,
+        router,
+        catalog,
+        _db,
+        ..
+    } = setup().await?;
+    enable_mcp(&catalog, true).await?;
+    let full = mint(&mut client, "full", json!({ "allow_access_changes": true })).await;
+    let dir = TempDir::new("trial");
+    std::fs::write(dir.0.join("a.txt"), "a").unwrap();
+    catalog.connect_file_store(Arc::new(LocalFileStore::new("docs", &dir.0)?))?;
+    sc_catalog::bootstrap_change_log(&catalog).await?;
+    let staff = sc_types::Role::of(40);
+    sc_auth::save_role(&catalog, &sc_auth::RoleDef::new(staff, "Staff")).await?;
+    let result = edit_schema(
+        &router,
+        &full,
+        json!([
+            {
+                "op": "create_table",
+                "table": "notes",
+                "history_enabled": true,
+                "ownership_formula": "owner === user.email",
+                "fields": [
+                    { "name": "id", "type": "int", "primary_key": true },
+                    { "name": "title", "type": "text" },
+                    { "name": "owner", "type": "text" },
+                ],
+            },
+            {
+                "op": "add_constraint",
+                "table": "notes",
+                "constraint": { "type": "full_text_search", "fields": ["title"] },
+            },
+        ]),
+    )
+    .await;
+    assert_eq!(result["isError"], json!(false), "{result}");
+
+    let code = "\
+        const u = await db.users.insert({ id: payload.id, email: 'new@example.com', role: 40 });\n\
+        await db.notes.insert([\n\
+          { id: 1, title: 'mango mango mango', owner: 'new@example.com' },\n\
+          { id: 2, title: 'one mango among many other fruits', owner: 'new@example.com' },\n\
+          { id: 3, title: 'mango', owner: 'else@example.com' },\n\
+          { id: 4, title: 'pear', owner: 'new@example.com' }]);\n\
+        await db.notes.where({ id: 1 }).update({ title: 'mango mango mango!' });\n\
+        const mine = db.asUser(u.id);\n\
+        const ids = (rows) => rows.map((r) => r.id);\n\
+        const found = mine.notes.search('mango');\n\
+        let odd = null;\n\
+        try { await db.notes.orderBy('relevance').rows(); } catch (e) { odd = e.message; }\n\
+        for (let i = 0; i < 150; i++) await fs('docs').open('a.txt').text();\n\
+        return {\n\
+          mine: await mine.notes.count(),\n\
+          found: ids(await found.rows()),\n\
+          worst: ids(await found.orderBy('relevance', 'asc').rows()),\n\
+          count: await found.count(),\n\
+          all: await db.notes.search('mango').count(),\n\
+          odd: odd,\n\
+          history: (await db.notes.history(1)).map((e) => e.op),\n\
+        };";
+    let (failed, out) = call_tool(
+        &router,
+        &full,
+        "run_code",
+        json!({ "code": code, "rollback": true, "payload": { "id": uuid::Uuid::new_v4() } }),
+    )
+    .await;
+    assert!(!failed, "{out}");
+    let got = &out["result"];
+    assert_eq!(got["mine"], json!(3), "{out}");
+    assert_eq!(got["found"], json!([1, 2]), "{out}");
+    assert_eq!(got["worst"], json!([2, 1]), "{out}");
+    assert_eq!(got["count"], json!(2), "{out}");
+    assert_eq!(got["all"], json!(3), "{out}");
+    assert!(got["odd"].as_str().unwrap().contains("no `.search()`"));
+    // The run is one change, so its two writes of the row are one entry.
+    assert_eq!(got["history"], json!(["i"]), "{out}");
+    Ok(())
+}
+
+/// Dropping a table disconnects the applications from it, so they go on being
+/// served and projected.
+#[tokio::test]
+async fn a_dropped_table_leaves_the_applications_that_named_it() -> sc_error::Result<()> {
+    let Harness {
+        mut client,
+        router,
+        catalog,
+        apps,
+        _db,
+    } = setup().await?;
+    enable_mcp(&catalog, true).await?;
+    let dir = TempDir::new("drop");
+    catalog.connect_file_store(Arc::new(LocalFileStore::new("apps", &dir.0)?))?;
+    let token = mint(&mut client, "full", json!({ "allow_drop": true })).await;
+    let table = |name: &str| {
+        json!({ "op": "create_table", "table": name,
+                "fields": [{ "name": "id", "type": "int", "primary_key": true }] })
+    };
+    let made = edit_schema(&router, &token, json!([table("kept"), table("gone")])).await;
+    assert_eq!(made["isError"], json!(false), "{made}");
+    let app = mount_shop(&catalog, &apps, &["kept", "gone"]).await?;
+    let dropped = edit_schema(
+        &router,
+        &token,
+        json!([{ "op": "drop_table", "table": "gone" }]),
+    );
+    let dropped = dropped.await;
+    assert_eq!(dropped["isError"], json!(false), "{dropped}");
+    assert!(dropped.to_string().contains("no longer is"), "{dropped}");
+    let app = sc_app::load_application(&catalog, app.id).await?.unwrap();
+    assert_eq!(app.tables, ["kept"]);
+    assert_eq!(app.api_tables, ["kept"]);
+    // A later change to what is left is projected without complaint.
+    let field = json!([{ "op": "add_field", "table": "kept",
+                         "field": { "name": "title", "type": "text" } }]);
+    let edited = edit_schema(&router, &token, field).await;
+    assert!(!edited.to_string().contains("re-projecting"), "{edited}");
+    Ok(())
+}

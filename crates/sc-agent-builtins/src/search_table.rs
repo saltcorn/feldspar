@@ -17,7 +17,7 @@
 use sc_access::rows::RowQuery;
 use sc_agent::{AgentTrait, RunCaller, ToolsContext, TraitCheck, TraitContext, Turn};
 use sc_api::mcp::arguments;
-use sc_catalog::{Catalog, Table, full_text_columns};
+use sc_catalog::{Catalog, Table, searched_columns as indexed_columns};
 use sc_error::{Error, Result};
 use sc_expr::JsEvaluator;
 use sc_llm::ToolSpec;
@@ -275,11 +275,11 @@ fn phrases(value: Option<&Json>) -> Result<Vec<String>> {
     Ok(phrases)
 }
 
-/// The text columns a search over `visible` matches — `None` for every text
-/// column of the table (so the full-text index is the one used), or the text
-/// columns the allow-list keeps. Refused when it keeps none.
+/// The text columns a search over `visible` matches — `None` for every column
+/// the table's full-text index covers (so it is the one used), or those of them
+/// the allow-list keeps. Refused when it keeps none.
 pub(crate) fn searched_columns(table: &Table, visible: &[String]) -> Result<Option<Vec<String>>> {
-    let all = full_text_columns(table);
+    let all = indexed_columns(table);
     let kept: Vec<String> = all
         .iter()
         .filter(|c| visible.contains(c))

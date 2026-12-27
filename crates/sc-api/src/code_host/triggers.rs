@@ -217,7 +217,9 @@ impl<'a> TriggerRunHost<'a> {
             Authority::Public => (Principal::anonymous(), None),
             // Never more than the cause (TODO-type-hardening H8.2).
             Authority::Named(id) => {
-                let user = super::load_named_user(self.catalog, id).await?;
+                let open = self.open.current();
+                let tx = open.as_ref().or(self.tx.as_ref());
+                let user = super::load_named_user(self.catalog, tx, id).await?;
                 let caller =
                     Principal::narrowed(&self.caller, user.role(), Some(user.fields_json()))?;
                 let user = user.capped_at(caller.role());

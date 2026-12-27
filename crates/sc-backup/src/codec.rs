@@ -101,9 +101,14 @@ pub fn constraint_json(constraint: &TableConstraint) -> Json {
             None,
             None,
         ),
-        ConstraintKind::FullTextSearch { language } => {
-            (Vec::new(), None, None, Some(language.clone()), None)
-        }
+        // No fields is every text field, as in an older backup.
+        ConstraintKind::FullTextSearch { language, fields } => (
+            fields.clone().unwrap_or_default(),
+            None,
+            None,
+            Some(language.clone()),
+            None,
+        ),
         ConstraintKind::Formula { formula } => {
             (Vec::new(), None, None, None, Some(formula.clone()))
         }
@@ -204,6 +209,7 @@ pub fn constraint_from_body(obj: &Map<String, Json>) -> Result<TableConstraint> 
         },
         "full_text_search" => ConstraintKind::FullTextSearch {
             language: text("language").unwrap_or_else(|| "english".to_owned()),
+            fields: (!fields.is_empty()).then_some(fields),
         },
         "vector_index" => ConstraintKind::VectorIndex {
             field: fields

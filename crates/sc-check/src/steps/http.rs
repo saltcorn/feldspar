@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use sc_agent::AppHttpRequest;
 use sc_error::{Error, Result};
 use sc_types::{BasicType, FormField};
-use serde_json::{Value as Json, json};
+use serde_json::{Map, Value as Json, json};
 
 use crate::registry::{Needs, StepContext, StepOutcome, StepType};
 use crate::steps::data::matches;
@@ -100,6 +100,19 @@ async fn send(cx: &mut StepContext<'_>, params: &Json) -> Result<Json> {
     Ok(value)
 }
 
+/// Whether a step's request may write: any but a GET, which is an application's
+/// word that it only reads. A step with no `path` sends nothing.
+fn request_writes(params: &Map<String, Json>) -> bool {
+    let given = |key: &str| {
+        params
+            .get(key)
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    };
+    given("path").is_some() && !given("method").unwrap_or("GET").eq_ignore_ascii_case("GET")
+}
+
 /// The response a step asserts on: the one it sends when it has a `path`, or
 /// the last one this run received.
 async fn response(cx: &mut StepContext<'_>, params: &Json) -> Result<Json> {
@@ -162,6 +175,10 @@ impl StepType for Request {
         true
     }
 
+    fn mutates_with(&self, params: &Map<String, Json>) -> bool {
+        request_writes(params)
+    }
+
     async fn run(&self, cx: &mut StepContext<'_>, params: &Json) -> StepOutcome {
         match send(cx, params).await {
             Ok(response) => StepOutcome::pass(format!(
@@ -210,6 +227,10 @@ impl StepType for ExpectStatus {
 
     fn mutates(&self) -> bool {
         true
+    }
+
+    fn mutates_with(&self, params: &Map<String, Json>) -> bool {
+        request_writes(params)
     }
 
     async fn run(&self, cx: &mut StepContext<'_>, params: &Json) -> StepOutcome {

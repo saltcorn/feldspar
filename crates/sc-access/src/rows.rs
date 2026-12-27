@@ -95,7 +95,7 @@ impl Executor {
 
     /// The transaction this executor runs in, if any, whichever tables it
     /// serves.
-    pub(crate) fn shared(&self) -> Option<&SharedTx> {
+    pub fn shared(&self) -> Option<&SharedTx> {
         match self {
             Executor::Pooled => None,
             Executor::Transaction(tx) => Some(tx),
@@ -494,6 +494,9 @@ pub async fn aggregate_grouped_in(
     context: Unchecked<'_>,
     executor: &Executor,
 ) -> Result<Vec<std::collections::BTreeMap<String, Value>>> {
+    if let Some(search) = &query.search {
+        crate::search::require_answerable(catalog, table, search).await?;
+    }
     // A count or a sum over a filter the row read would refuse is refused the
     // same way, so a grid's count and its rows cannot disagree about why.
     CalcPlan::of(catalog, table)?.refuse_query(table, query.filter.as_ref(), &query.order)?;

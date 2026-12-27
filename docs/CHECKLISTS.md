@@ -133,6 +133,8 @@ session and CSRF token.
 - `http.request` — method, path, body; captures the response.
 - `http.expect_status`, `http.expect_json` (a JSON path equals / contains / matches).
 
+A step that sends anything but a GET counts as writing data (`mutates`).
+
 This is how REST, GraphQL and exposed triggers are checked without a browser.
 
 **`data.*`** — this is the answer to "how do we check actions and the data

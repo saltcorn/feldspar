@@ -369,6 +369,21 @@ pub async fn row_readable_as(
     user: Option<&User>,
     evaluator: Option<&Arc<dyn JsEvaluator>>,
 ) -> Result<bool> {
+    let pooled = rows::Executor::Pooled;
+    row_readable_as_in(cat, table, key, role, user, evaluator, &pooled).await
+}
+
+/// [`row_readable_as`] on a caller's [`Executor`](rows::Executor), so a row its
+/// transaction has written is decided as it is there.
+pub async fn row_readable_as_in(
+    cat: &Catalog,
+    table: &Table,
+    key: &str,
+    role: Role,
+    user: Option<&User>,
+    evaluator: Option<&Arc<dyn JsEvaluator>>,
+    executor: &rows::Executor,
+) -> Result<bool> {
     let pk = rows::single_pk(table)?;
     let Ok(filter) = rows::pk_filter(table, &pk, key) else {
         return Ok(false);
@@ -378,7 +393,7 @@ pub async fn row_readable_as(
         limit: Some(1),
         ..rows::RowQuery::new()
     };
-    match read_row_values_as(cat, table, &query, role, user, evaluator).await {
+    match read_row_values_as_in(cat, table, &query, role, user, evaluator, executor).await {
         Ok(found) => Ok(!found.is_empty()),
         // No floor met and no formula to extend it: nothing here is theirs.
         Err(e) if matches!(e.repr(), sc_error::Repr::Auth(_)) => Ok(false),

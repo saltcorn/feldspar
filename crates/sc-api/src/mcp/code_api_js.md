@@ -260,7 +260,8 @@ nothing**; a **terminal** executes it and returns a promise. Put `await` in fron
 whole chain.
 
 Chain methods: `.where(cond)` (repeated calls AND), `.select(...cols)`, `.orderBy(col,
-"asc"|"desc")`, `.limit(n)`, `.offset(n)`, `.groupBy(...cols)`, `.aggregate({ n: "count()",
+"asc"|"desc")`, `.search("words")` (full-text search, as REST's `?search=`: the best match first unless
+`.orderBy()` says otherwise, which may name `"relevance"`), `.limit(n)`, `.offset(n)`, `.groupBy(...cols)`, `.aggregate({ n: "count()",
 total: "sum(amount)" })`, `.having(cond)`, `.asUser()` (or `.asUser(id)`, one named user), `.asAdmin()`, `.withRequest({ token })` (values presented to the
 table's ownership formula as `_request`).
 
@@ -306,7 +307,7 @@ const [order] = await db.atomically((db) => {
 ```
 
 Each write in it is one of the run's 200 database calls (an `insert` of an array, or an
-`updateMany`, is one). For more rows than those take, use one `db.sql` statement (below): it is one
+`updateMany`, is one). On the handle of a `db.transaction` the batch is part of that transaction. For more rows than those take, use one `db.sql` statement (below): it is one
 call and one transaction, but it fires no trigger and checks no ownership.
 
 When a write needs an earlier one's answer, or a read or `db.sql` belongs in between, use
@@ -423,10 +424,13 @@ await db.sql("insert into books (title, pages) select title, pages from jsonb_to
 await db.sql("update books b set pages = r.pages from jsonb_to_recordset($1::jsonb) as r(id int, pages int) where b.id = r.id", [rows]);
 ```
 
+More than 1000 returned rows are refused, `returning` included; to count what a statement changed, use
+`with gone as (delete from t where … returning 1) select count(*) as n from gone`.
+
 A string bound to `jsonb` is read as JSON text, so a plain string goes through `JSON.stringify`.
 
 `db.sql` does not go through the row layer: no ownership formula, and **a write in it fires no
-trigger**. Prefer the chain for writes. Row history does record it, on a table that keeps one.
+trigger and reaches no `table_changes` stream**. Prefer the chain for writes. Row history does record it, on a table that keeps one.
 
 **A query is not one transaction.** Each `db` call in a query or trigger commits on its own, so
 a body that throws half way leaves what it had written, unless it was made in `db.transaction` or
@@ -772,7 +776,7 @@ const me = requireUser();
 
 1000 rows per read (walk more with `.iter()`), 200 database calls (2000 in `run_code` with `rollback: true`; each write in `db.atomically` is
 one), 50 fetches, 100 file
-operations and 20 trigger runs per run, 8 MB per fetch response and per file read or write
+operations (1000 in such a `run_code`; each read of a file is one) and 20 trigger runs per run, 8 MB per fetch response and per file read or write
 (`--code-max-file-bytes`; read larger files in pieces), 256 MB per host-side copy or `concat`
 (`--code-max-copy-bytes`), the trigger's `timeout_ms`,
 and one second of computing without awaiting. Each is a named error, never a silent

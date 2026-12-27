@@ -233,6 +233,7 @@ impl ConvertedAgents {
         if self.full_text.contains(table) {
             let kind = ConstraintKind::FullTextSearch {
                 language: SEARCH_LANGUAGE.to_owned(),
+                fields: None,
             };
             constraints.push(json!({
                 "name": TableConstraint::derived_name(table, &kind, ""),

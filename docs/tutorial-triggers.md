@@ -389,6 +389,8 @@ const [order] = await db.atomically((db) => {
 });
 ```
 
+On the handle of a `db.transaction` (below) it does the same as a part of that transaction.
+
 Each write is what it would be alone, with its checks and its triggers. The triggers fire once
 all the writes are in.
 

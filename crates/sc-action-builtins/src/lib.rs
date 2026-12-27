@@ -231,7 +231,10 @@ mod tests {
         );
         assert_eq!(names("run_js_code"), vec!["code", "timeout_ms"]);
         assert_eq!(names("publish"), vec!["stream", "topic", "value"]);
-        assert_eq!(names("undo"), vec!["table", "caller_table", "as_admin"]);
+        assert_eq!(
+            names("undo"),
+            vec!["table", "caller_table", "caller_changeset", "as_admin"]
+        );
         assert_eq!(
             names("grant_role"),
             vec![

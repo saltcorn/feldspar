@@ -51,7 +51,7 @@ A trigger run directly reads its input from `payload`, never from `row`.
 `db.<table>` is a query on a table. Chain methods build it and run nothing; a terminal
 runs it, so put `await` in front of the whole chain.
 
-- Chain: `.where(cond)`, `.select(...cols)`, `.orderBy(col, "asc" | "desc")`, `.limit(n)`,
+- Chain: `.where(cond)`, `.search("words")` (full-text, best match first), `.select(...cols)`, `.orderBy(col, "asc" | "desc")`, `.limit(n)`,
   `.offset(n)`, `.groupBy(...cols)`, `.aggregate({...})`, `.asUser()`
 - Read: `.rows()`, `.first()`, `.get(id)`, `.exists()`, `.count()`, `.sum(col)`,
   `.avg(col)`, `.min(col)`, `.max(col)`, `.iter()`

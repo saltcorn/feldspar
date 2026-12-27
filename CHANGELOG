@@ -2,6 +2,51 @@
 
 Changes in reverse chronological order.
 
+## Search in code bodies, `ClientError`, and trying out more in `run_code`
+
+- Formulas: a comparison with a value that is null for this caller (`user.role <= 80` with nobody
+  signed in) is decided as null, which grants nothing. On Postgres it was an error, so a visitor's read
+  of a table with such a rule answered 500. It now answers no rows.
+- A database error in an application's API no longer shows the SQL statement, except to an
+  administrator. The log has it, as before.
+- The full-text search constraint takes `fields`. One added without them covers the text fields that
+  have no `options`. **An existing constraint is unchanged and still covers every text field**; to
+  narrow it, drop it and add it again. A field that a constraint names cannot be dropped or renamed
+  while it does. The admin's constraint list shows the fields.
+- `db.t.search("words")` in JavaScript code bodies: the rows that match, best first, under the same
+  access rules as other reads. `.orderBy("relevance", "asc" | "desc")` orders by the match explicitly.
+- `db.atomically` works on the handle of a `db.transaction`: its writes are part of the transaction, and
+  if one of them is refused only the batch is undone.
+- `run_code`:
+  - `asUser(id)` can name a user the run itself inserted, and reads made with it see the run's writes.
+  - `db.t.history(key)`, `deleted()` and `asOf()` include what the run wrote. This also holds in a workflow
+    step and in `db.transaction`.
+  - With `rollback: true` it may make 1000 file operations instead of 100.
+- The `undo` action: a new setting, "The caller may name the change", takes `changeset` (an id) in the
+  payload. It must be a change the caller made in this session. With "The caller may name the
+  table" on, `touching` picks the last change that wrote to that table, and undoes it in all the tables
+  that `table` lists.
+- The generated client throws a `ClientError` with `status` and `body`, the server's whole answer. It
+  is an `Error` with the same message as before.
+- Dropping a table disconnects the applications from it. Before, they could not be projected again
+  until someone edited them. Renaming one now also renames it where an application lists the tables
+  it serves over its API.
+- A checklist's `http.*` steps count as writing only when they send something other than a GET. A saved
+  checklist is classified again when its steps next change.
+- `view_app` answers a page's dialogs and says so: leaving a page with unsaved changes is allowed,
+  `confirm` and `prompt` are cancelled. They used to hang the call. A terminal may have five pages
+  open instead of three, and `--browser-contexts` defaults to 6 instead of 4.
+- Documented: `db.sql` writes do not reach `table_changes` streams, an answer of `db.sql` over 1000 rows is
+  refused, and `user_email` in row history is for administrators only.
+- Code: `translate.rs` and `code.rs` in `crates/sc-expr/src`, `constraint.rs`, `history.rs` and
+  `observer.rs` in `crates/sc-catalog/src`, `code_host/`, `history.rs`, `schema_edit.rs`, `typescript.rs` and
+  `mcp/run_code.rs` in `crates/sc-api/src`, `undo.rs` and `code_body.rs` in
+  `crates/sc-action-builtins/src`, `RunBudget` in `crates/sc-action/src/action.rs`, `load_user_in` in
+  `crates/sc-auth/src/lookup.rs`, `router.rs`, `table_rename.rs`, `terminal_view.rs` and
+  `browser/driver.rs` in `crates/sc-server/src`, `steps/http.rs` in `crates/sc-check/src`. Tests in
+  `full_text_search.rs`, `default_values.rs`, `code_transaction.rs`, `undo_action.rs`, `mcp_server.rs`, `checklists.rs` and
+  `view_app.rs`. What is left is AF1.12 to AF1.16 of `TODO-app-building-feedback.md`.
+
 ## Looking and running as another user, `updateMany`, and undo over several tables
 
 - The terminal's `view_app` takes `user`: a check user's email, or a role's name for that role's

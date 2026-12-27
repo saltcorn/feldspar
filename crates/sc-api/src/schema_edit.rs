@@ -784,6 +784,21 @@ pub async fn apply(
         }
     }
 
+    // An application connected to a dropped table is disconnected from it, so
+    // that it can still be projected.
+    for table in &plan.applied.tables_dropped {
+        // Dropped and created again in one batch is a table that is still there.
+        if catalog.get(table)?.is_some() {
+            continue;
+        }
+        match catalog.notify_table_dropped(table).await {
+            Ok(notes) => plan.applied.notes.extend(notes),
+            Err(e) => plan.applied.notes.push(format!(
+                "`{table}` was dropped, but disconnecting the applications from it failed: {e}"
+            )),
+        }
+    }
+
     // Every table the batch created or changed was edited now (the entities
     // list's "recently edited"); a dropped one forgot its time with its overlay.
     let edited: Vec<&str> = plan
@@ -2533,6 +2548,31 @@ impl Plan {
             .map(|m| m.trim().to_owned())
             .filter(|m| !m.is_empty());
 
+        if let ConstraintKind::FullTextSearch { fields, .. } = &mut constraint.kind
+            && let Some(named) = fields
+        {
+            if named.is_empty() {
+                *fields = sc_catalog::default_full_text_fields(&projected);
+            } else {
+                for name in named.iter() {
+                    if let Some(field) = projected.field(name)
+                        && !field.is_calc()
+                        && !field.is_secret()
+                        && !sc_catalog::is_full_text_field(field)
+                    {
+                        return Err(Error::invalid(format!(
+                            "`{table}.{name}` is not a text field, so it cannot be searched"
+                        )));
+                    }
+                }
+                // In the table's own order, once each, as the index is built.
+                let order =
+                    |name: &String| projected.fields.iter().position(|f| f.base.name == *name);
+                named.sort_by_key(order);
+                named.dedup();
+            }
+        }
+
         // Every field a constraint names must be a real, stored column: an index
         // on a calculated field is an index on nothing, and Postgres's error for
         // it names a column the admin never created.
@@ -2636,8 +2676,10 @@ impl Plan {
 
     /// Rebuild a table's full-text index when its text fields change.
     ///
-    /// A full-text index is over **every** text field of the table (decision 8),
-    /// so a field added to or dropped from it changes what the index should be.
+    /// Unless it names its fields, a full-text index is over **every** text field
+    /// of the table (decision 8), so a field added to or dropped from it changes
+    /// what the index should be. One that names them is built again too: SQLite
+    /// loses its triggers when a column change rebuilds the table.
     /// Postgres would drop the index along with a column it names — silently,
     /// leaving a table that says it has a full-text index and does not — and a
     /// *new* text column would simply never be searchable. Both are the same

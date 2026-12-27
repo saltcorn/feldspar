@@ -236,6 +236,7 @@ async fn index_books(env: &Env) -> Result<()> {
                 "",
                 ConstraintKind::FullTextSearch {
                     language: "english".into(),
+                    fields: None,
                 },
             ),
         }],

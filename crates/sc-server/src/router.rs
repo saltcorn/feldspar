@@ -4277,7 +4277,8 @@ fn error_response(err: &Error, audience: Audience) -> Response {
         // outermost message is the part deliberately written to be shown; the
         // causes below it are internals — SQL, paths, driver text — and belong
         // in the log, which already has them.
-        Audience::App => err.to_string(),
+        Audience::App => sc_error::without_sql(&err.to_string()).to_owned(),
+        Audience::AppAdmin => err.to_string(),
     };
     json_error(status, message)
 }
@@ -4308,6 +4309,10 @@ async fn error_out(
             sc_action::Event::error(err.kind(), err.to_string(), method, path).caused_by(&caller);
         triggers.fire(catalog, &event).await;
     }
+    let audience = match audience {
+        Audience::App if user.is_some_and(|u| u.role().is_admin()) => Audience::AppAdmin,
+        other => other,
+    };
     error_response(err, audience)
 }
 
@@ -4369,8 +4374,11 @@ fn login_payload(guest_session: Option<&str>, identity: Option<Value>) -> Option
 enum Audience {
     /// The admin API — an operator, who needs the whole causal chain.
     Admin,
-    /// An application's own API — its end users, who get the top-level message.
+    /// An application's own API — its end users, who get the top-level message,
+    /// without the SQL a database error quotes.
     App,
+    /// The same, called by an administrator, who gets that SQL too.
+    AppAdmin,
 }
 
 /// Log a discarded lower-level failure at a call site that only knows "it broke"
@@ -4463,6 +4471,20 @@ mod tests {
             Value::String(err.to_string()),
             "client body carries the error's Display"
         );
+    }
+
+    /// A database error quotes the statement: an application's visitors are not
+    /// shown it, an administrator is.
+    #[tokio::test]
+    async fn an_app_user_is_not_shown_the_sql() {
+        let err = Error::database(
+            "query failed: operator does not exist\n  sql: SELECT 1\n  (0 bind parameter(s))",
+        );
+        let app = body_json(error_response(&err, Audience::App)).await;
+        let text = app["error"].as_str().unwrap();
+        assert!(text.ends_with("operator does not exist"), "{text}");
+        let admin = body_json(error_response(&err, Audience::AppAdmin)).await;
+        assert!(admin["error"].as_str().unwrap().contains("SELECT 1"));
     }
 
     /// The audience split. An admin gets the cause; an application's users get

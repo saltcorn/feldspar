@@ -858,9 +858,10 @@ async fn check_application(catalog: &Catalog, application: Option<Uuid>) -> Resu
 /// server no longer has counts as mutating: not knowing is not a reason to
 /// let it run on production.
 pub async fn refresh_mutates(catalog: &Catalog, registry: &StepRegistry, id: Uuid) -> Result<()> {
-    let mutates = store::current_steps(catalog, id)
-        .await?
-        .iter()
-        .any(|s| registry.get(&s.draft.type_).is_none_or(|t| t.mutates()));
+    let mutates = store::current_steps(catalog, id).await?.iter().any(|s| {
+        registry
+            .get(&s.draft.type_)
+            .is_none_or(|t| t.mutates_with(&s.draft.params))
+    });
     store::set_mutates(catalog, id, mutates).await
 }

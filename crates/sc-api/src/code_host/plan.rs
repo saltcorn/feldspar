@@ -33,7 +33,8 @@ use sc_expr::{
     join_path_expr, translate, translate_value,
 };
 use sc_query::{
-    BinOp, Expr, Nulls, OrderBy, OrderDir, Projection, Statement, UnOp, Value, rewrite_named_params,
+    BinOp, Expr, Nulls, OrderBy, OrderDir, Projection, Statement, TextSearch, UnOp, Value,
+    rewrite_named_params,
 };
 use sc_types::value_from_json;
 use serde::Deserialize;
@@ -42,6 +43,7 @@ use serde_json::Value as Json;
 use sc_access::filter::{self, FilterKey, JoinedColumn};
 use sc_access::ownership::{self, AggregateGuard, JoinAccess};
 use sc_access::rows::{self, RowQuery};
+use sc_access::search::{self, RELEVANCE, relevance};
 use sc_access::user_rows;
 use sc_types::value_to_json;
 
@@ -78,6 +80,10 @@ pub struct Plan {
     /// The filter: the object DSL, or `{ "formula": "…" }`.
     #[serde(default, rename = "where")]
     pub filter: Option<Json>,
+    /// A full-text search phrase, as REST's `?search=`: only the rows that match
+    /// it, best match first unless `order` says otherwise.
+    #[serde(default)]
+    pub search: Option<String>,
     /// The projections. Empty is the whole row.
     #[serde(default)]
     pub select: Vec<Selection>,
@@ -504,7 +510,9 @@ pub(crate) struct Aggregate {
 /// Resolve a `select` plan against the catalog.
 pub(crate) fn read(cat: &Catalog, plan: &Plan, limits: &HostLimits, role: Role) -> Result<Read> {
     let table = cat.require(&plan.table)?;
-    let low = Lowering::new(cat, &table, role)?;
+    let search = text_search(plan, &table)?;
+    let mut low = Lowering::new(cat, &table, role)?;
+    low.search = search.clone();
     let mut filter = low.filter(plan.filter.as_ref())?;
     if let Some(pk) = &plan.pk {
         let expr = pk_expr(&table, pk)?;
@@ -544,11 +552,16 @@ pub(crate) fn read(cat: &Catalog, plan: &Plan, limits: &HostLimits, role: Role) 
         false => {
             let mut order = Vec::with_capacity(plan.order.len());
             for key in &plan.order {
-                let expr = low.value_expr(&key.field)?;
+                let expr = low.order_expr(&key.field)?;
                 order.push(match key.dir {
                     Dir::Asc => OrderBy::asc(expr),
                     Dir::Desc => OrderBy::desc(expr),
                 });
+            }
+            if let Some(search) = &search
+                && plan.order.is_empty()
+            {
+                order.push(relevance(search));
             }
             (order, None)
         }
@@ -593,6 +606,9 @@ pub(crate) fn read(cat: &Catalog, plan: &Plan, limits: &HostLimits, role: Role) 
     if !extra.is_empty() {
         query = query.projecting(extra);
     }
+    if let Some(search) = search {
+        query = query.searching(search);
+    }
     query = query.limit(match &cursor {
         Some(cursor) => cursor.batch,
         None => bounded_limit(plan, limits, &table)?,
@@ -607,6 +623,14 @@ pub(crate) fn read(cat: &Catalog, plan: &Plan, limits: &HostLimits, role: Role) 
         keys: (!plan.select.is_empty()).then_some(keys),
         cursor,
     })
+}
+
+/// The search a plan's `.search(phrase)` asks for.
+fn text_search(plan: &Plan, table: &Table) -> Result<Option<TextSearch>> {
+    plan.search
+        .as_deref()
+        .map(|phrase| search::text_search(table, phrase, None))
+        .transpose()
 }
 
 /// The prefix the sort values of a streamed read are projected under. Reserved:
@@ -847,6 +871,9 @@ pub(crate) fn aggregate(
         .where_(filter)
         .group_by(group)
         .having(low.having(plan.having.as_ref(), &aggregates)?);
+    if let Some(search) = text_search(plan, &table)? {
+        query = query.searching(search);
+    }
     // An ordering and a bound belong to a **grouped** aggregate, which answers
     // many rows; over the single row of a scalar aggregate they say nothing, and
     // an `ORDER BY` on a column that is in no `GROUP BY` is not even a statement.
@@ -1085,6 +1112,7 @@ fn writable_values(table: &Table, row: &Json, op: &str) -> Result<()> {
 /// are meaningful there ("the oldest ten") and meaningless on an insert.
 fn refuse_read_shaping(plan: &Plan, op: &str, matches_rows: bool) -> Result<()> {
     let unwanted = [
+        (plan.search.is_some(), ".search()"),
         (!plan.select.is_empty(), ".select()"),
         (!plan.aggregate.is_empty(), "an aggregate"),
         (plan.pk.is_some(), ".get()"),
@@ -1275,6 +1303,8 @@ struct Lowering<'a> {
     user_env: UserEnv,
     role: Role,
     in_caller_context: Cell<bool>,
+    /// The read's search, which `.orderBy("relevance", …)` orders by.
+    search: Option<TextSearch>,
 }
 
 impl<'a> Lowering<'a> {
@@ -1296,6 +1326,7 @@ impl<'a> Lowering<'a> {
             user_env: UserEnv::Inline(None),
             role,
             in_caller_context: Cell::new(false),
+            search: None,
         })
     }
 
@@ -1371,6 +1402,23 @@ impl<'a> Lowering<'a> {
                 self.table.name
             ))),
             None => self.formula_value(source),
+        }
+    }
+
+    /// What an `.orderBy()` of a row read sorts by: a value of the row, or
+    /// `relevance`, how well it matches the read's search, unless the table has
+    /// a field of that name.
+    fn order_expr(&self, source: &str) -> Result<Expr> {
+        if source != RELEVANCE || user_rows::visible_field(&self.table, source).is_some() {
+            return self.value_expr(source);
+        }
+        match &self.search {
+            Some(search) => Ok(relevance(search).expr),
+            None => Err(Error::invalid(format!(
+                "`.orderBy(\"{RELEVANCE}\")` is how well a row matches a search, and this read of \
+                 `{}` has no `.search()`",
+                self.table.name
+            ))),
         }
     }
 

@@ -2905,18 +2905,33 @@ export interface ClientOptions {
   live?: LiveOptions;
 }
 
+/** What a failed request throws. `body` is the server's whole answer: for a query's
+ * `httpError(status, message, { ... })`, the fields it gave, beside `error`. */
+export class ClientError<B = any> extends Error {
+  /** The HTTP status. */
+  readonly status: number;
+  /** The answer's JSON, or undefined when it was not JSON. */
+  readonly body: B;
+  constructor(message: string, status: number, body: B) {
+    super(message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
 /** A failed request, as the error a caller sees: status, and what the server said. */
-export async function clientError(op: string, res: Response): Promise<Error> {
+export async function clientError(op: string, res: Response): Promise<ClientError> {
   let detail = "";
+  let body: unknown;
   try {
-    const body: unknown = await res.json();
+    body = await res.json();
     if (body && typeof body === "object" && "error" in body && typeof (body as { error: unknown }).error === "string") {
       detail = `: ${(body as { error: string }).error}`;
     }
   } catch {
     // Non-JSON body: the status alone will have to describe the failure.
   }
-  return new Error(`${op} failed: ${res.status}${detail}`);
+  return new ClientError(`${op} failed: ${res.status}${detail}`, res.status, body);
 }
 
 "#;

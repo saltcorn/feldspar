@@ -67,8 +67,8 @@ pub(crate) const SCAN_COUNT: sc_catalog::Unchecked<'static> =
 pub use api_row::ApiRow;
 pub use ownership::{
     RowImage, delete_row_as, insert_row_as, principal_at, principal_of, read_row_values_as,
-    read_rows_as, row_deletable_as, row_insertable_as, row_readable_as, row_updatable_as,
-    update_row_as,
+    read_rows_as, row_deletable_as, row_insertable_as, row_readable_as, row_readable_as_in,
+    row_updatable_as, update_row_as,
 };
 pub use scoped::Scoped;
 

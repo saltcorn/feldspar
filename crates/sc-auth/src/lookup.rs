@@ -17,7 +17,7 @@
 //! signed in as a different user on Tuesday is a bug that looks like a flake.
 
 use chrono::{DateTime, Utc};
-use sc_catalog::Catalog;
+use sc_catalog::{Catalog, SharedTx};
 use sc_db::Row;
 use sc_error::Result;
 use sc_query::{Expr, OrderBy, Select, Source, Statement, UnOp};
@@ -34,6 +34,28 @@ pub async fn load_user(catalog: &Catalog, id: Uuid) -> Result<Option<User>> {
         .filter(Expr::col(COL_ID).eq(Expr::lit(id)))
         .limit(1);
     one(catalog, select).await
+}
+
+/// [`load_user`] as a transaction sees it, so a user it has added (and not
+/// committed) is found. The grants are the committed ones.
+pub async fn load_user_in(
+    catalog: &Catalog,
+    tx: Option<&SharedTx>,
+    id: Uuid,
+) -> Result<Option<User>> {
+    let Some(tx) = tx else {
+        return load_user(catalog, id).await;
+    };
+    let select = Select::from(Source::table(USERS_TABLE))
+        .filter(Expr::col(COL_ID).eq(Expr::lit(id)))
+        .limit(1);
+    let rows = tx
+        .run(crate::INTERNAL_TABLES, &Statement::from(select))
+        .await?;
+    match rows.first().map(User::from_row).transpose()? {
+        Some(user) => Ok(Some(crate::grants::with_grants(catalog, user).await?.0)),
+        None => Ok(None),
+    }
 }
 
 /// The user with this email identifier, if any. Matched exactly, as

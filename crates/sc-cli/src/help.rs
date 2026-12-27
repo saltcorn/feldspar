@@ -539,7 +539,7 @@ pub(crate) fn usage() -> String {
         "    --browser PATH           the headless Chromium view_app drives (default: chromium,
                              chromium-browser or google-chrome on PATH, not a snap)
     --no-browser-sandbox     start that browser with --no-sandbox
-    --browser-contexts N     view_app runs that may hold a browser context at once (default 4)
+    --browser-contexts N     view_app runs that may hold a browser context at once (default 6)
     --language-server PATH   the typescript-language-server the IDE runs (default: the one
                              this release ships, else on PATH)
     --claude-cli PATH        the Claude Code the IDE's terminal runs (default: claude on PATH)

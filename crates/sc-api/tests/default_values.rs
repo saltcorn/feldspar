@@ -483,3 +483,68 @@ async fn a_boolean_literal_is_a_default_for_a_bool_field() -> Result<()> {
     assert_eq!(row["archived"], json!(true));
     Ok(())
 }
+
+/// A visitor's read of a table whose rule compares `user.role`: Postgres takes
+/// the statement, and it finds only what the rest of the rule grants.
+#[tokio::test]
+async fn a_rule_on_the_users_role_grants_a_visitor_nothing() -> Result<()> {
+    let db = TestDb::new().await?;
+    db.client()
+        .await?
+        .batch_execute(
+            "CREATE TABLE posts (id int primary key, live boolean);
+             INSERT INTO posts VALUES (1, false), (2, true);",
+        )
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    let driver = Arc::new(PgDriver::from_pool(db.pool().clone()));
+    let catalog = Arc::new(Catalog::init(driver as Arc<dyn DatabaseDriver>).await?);
+    db.on_teardown(catalog.teardown_hook());
+    bootstrap_table_meta(&catalog).await?;
+    let mut meta = sc_catalog::TableMeta::new("posts");
+    sc_catalog::save_table_meta(&catalog, &meta).await?;
+    let member = User::from_json(
+        Role::of(80),
+        Some(&json!({
+            "id": "00000000-0000-4000-8000-00000000000a", "role": 80, "email": "a@example.com",
+        })),
+    )?;
+    for (formula, visitor) in [
+        ("user.role <= 80 && live === false", 0),
+        ("user.role <= 80 || live === true", 1),
+        ("user.role + 1 <= 80 || live === true", 1),
+        ("live === true ? true : user.role <= 80", 1),
+        ("user.role === 80 || live === true", 1),
+    ] {
+        meta.set_ownership_formula(Some(formula));
+        sc_catalog::save_table_meta(&catalog, &meta).await?;
+        catalog.reload().await?;
+        let table = catalog.require("posts")?;
+        // A write is decided by the evaluator rather than in SQL, and agrees.
+        let hidden = json!({ "id": 3, "live": false });
+        let evaluator: Arc<dyn JsEvaluator> = Arc::new(DenoEvaluator::new());
+        let public = Role::PUBLIC;
+        let may = sc_access::ownership::row_insertable_as(
+            &catalog,
+            &table,
+            &hidden,
+            public,
+            None,
+            Some(&evaluator),
+        );
+        assert!(!may.await?, "{formula}");
+        let query = sc_access::rows::RowQuery::new();
+        for (user, role, expected) in [
+            (None, Role::PUBLIC, Some(visitor)),
+            (member.as_ref(), Role::of(80), None),
+        ] {
+            let rows = sc_access::read_rows_as(&catalog, &table, &query, role, user, None).await?;
+            let found = rows.as_array().map_or(0, Vec::len);
+            match expected {
+                Some(expected) => assert_eq!(found, expected, "{formula}"),
+                None => assert!(found >= 1, "{formula}: a member reads some"),
+            }
+        }
+    }
+    Ok(())
+}

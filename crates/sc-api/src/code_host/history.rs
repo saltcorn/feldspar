@@ -124,6 +124,8 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
             Reverser::of(host.catalog, principal, user.as_ref(), evaluator)?,
         ),
     };
+    // In the run's transaction, so it reads the history of its own writes.
+    let reader = reader.in_transaction(host.executor.shared());
     let table = plan.table.as_str();
     let key = || -> Result<String> {
         match &plan.key {
@@ -267,8 +269,16 @@ async fn versions(
     if !reader.may_see_row(&table, key).await? {
         return Ok((table, Vec::new()));
     }
-    let entries = history::row_history(reader.catalog(), &table, key).await?;
-    let now = history::row_as_of(reader.catalog(), &table, key, AsOf::Seq(i64::MAX)).await?;
+    let entries =
+        history::row_history_in(reader.catalog(), reader.transaction(), &table, key).await?;
+    let now = history::row_as_of_in(
+        reader.catalog(),
+        reader.transaction(),
+        &table,
+        key,
+        AsOf::Seq(i64::MAX),
+    )
+    .await?;
     let current = now.row.map(|mut row| {
         row.extend(now.removed.into_map());
         row

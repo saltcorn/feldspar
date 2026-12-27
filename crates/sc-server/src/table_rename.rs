@@ -174,6 +174,63 @@ impl TableRenameHook for AppMounts {
         }
         Ok(notes)
     }
+
+    async fn table_dropped(&self, catalog: &Catalog, table: &str) -> Result<Vec<String>> {
+        let mut notes = Vec::new();
+        for app in disconnect(catalog, table).await? {
+            let name = app.name.clone();
+            notes.push(format!(
+                "application `{name}` was connected to `{table}`, and no longer is"
+            ));
+            if self.get(&app.subdomain).is_some()
+                && let Err(e) = crate::apps::mount_from_disk(self, app).await
+            {
+                notes.push(format!(
+                    "application `{name}` could not be mounted again after `{table}` was \
+                     dropped: {e}"
+                ));
+            }
+        }
+        Ok(notes)
+    }
+}
+
+/// Take `table` out of every application's table subsets; the applications that
+/// named it, as they now are.
+async fn disconnect(catalog: &Catalog, table: &str) -> Result<Vec<Application>> {
+    if catalog.get(sc_app::APPLICATIONS_TABLE)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let connected: Vec<_> = sc_app::list_applications(catalog)
+        .await?
+        .into_iter()
+        .filter(|app| app.tables.iter().any(|t| t == table))
+        .map(|app| app.id)
+        .collect();
+    if connected.is_empty() {
+        return Ok(Vec::new());
+    }
+    for row in all_rows(catalog, sc_app::APPLICATIONS_TABLE).await? {
+        let mut assignments = Vec::new();
+        for column in [sc_app::COL_TABLES, sc_app::COL_API_TABLES] {
+            if let Some(Json::Array(mut names)) = json_of(&row, column) {
+                let before = names.len();
+                names.retain(|name| name.as_str() != Some(table));
+                if names.len() != before {
+                    assignments.push(json_assignment(column, Json::Array(names)));
+                }
+            }
+        }
+        if !assignments.is_empty() {
+            update_row(catalog, sc_app::APPLICATIONS_TABLE, &row, assignments).await?;
+        }
+    }
+    // Read back through the store, so what is mounted is what is stored.
+    Ok(sc_app::list_applications(catalog)
+        .await?
+        .into_iter()
+        .filter(|app| connected.contains(&app.id))
+        .collect())
 }
 
 /// The names of `app`'s SQL custom queries whose text names `table` as a whole
@@ -221,7 +278,10 @@ impl Rename<'_> {
         }
         for row in all_rows(catalog, sc_app::APPLICATIONS_TABLE).await? {
             let mut assignments = Vec::new();
-            if let Some(mut tables) = json_of(&row, sc_app::COL_TABLES) {
+            for column in [sc_app::COL_TABLES, sc_app::COL_API_TABLES] {
+                let Some(mut tables) = json_of(&row, column) else {
+                    continue;
+                };
                 let mut hit = false;
                 if let Json::Array(items) = &mut tables {
                     for item in items.iter_mut() {
@@ -232,7 +292,7 @@ impl Rename<'_> {
                     }
                 }
                 if hit {
-                    assignments.push(json_assignment(sc_app::COL_TABLES, tables));
+                    assignments.push(json_assignment(column, tables));
                 }
             }
             if let Some(mut framework) = json_of(&row, sc_app::COL_FRAMEWORK) {

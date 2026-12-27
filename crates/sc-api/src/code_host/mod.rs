@@ -548,7 +548,7 @@ impl<'a> TableHost<'a> {
             // Never more than the cause (TODO-type-hardening H8.2, §7.3a):
             // only the system or an administrator may name somebody else.
             Authority::Named(id) => {
-                let user = load_named_user(self.catalog, &id).await?;
+                let user = load_named_user(self.catalog, self.executor.shared(), &id).await?;
                 let principal =
                     Principal::narrowed(&self.caller, user.role(), Some(user.fields_json()))?;
                 // Held to the role the narrowing settled on: naming oneself in
@@ -1131,8 +1131,9 @@ impl<'a> TableHost<'a> {
     /// made together, in one transaction — every one of them, or none. Each is
     /// what it would be alone: its authority, its checks, its events, which
     /// fire once the batch has committed. Inside a transaction already (a
-    /// workflow step's) the batch joins it, and lands or is rolled back with
-    /// it. A batch holds writes only: a read in one would read before the
+    /// workflow step's, a `db.transaction()`) the batch joins it as a savepoint:
+    /// it lands or is rolled back with it, and one that is refused leaves
+    /// nothing, so a body that catches the refusal can go on. A batch holds writes only: a read in one would read before the
     /// writes it sits between had happened.
     async fn batch(&self, request: Json) -> Result<Json> {
         let Some(Json::Array(plans)) = request.get("plans") else {
@@ -1172,7 +1173,13 @@ impl<'a> TableHost<'a> {
             outcome.map(|()| Json::Array(answers))
         };
         if let rows::Executor::Transaction(tx) = &self.executor {
-            return run(self.joined(tx.clone())).await;
+            tx.savepoint(BATCH_SAVEPOINT).await?;
+            let outcome = run(self.joined(tx.clone())).await;
+            if outcome.is_err() {
+                tx.rollback_to_savepoint(BATCH_SAVEPOINT).await?;
+            }
+            tx.release_savepoint(BATCH_SAVEPOINT).await?;
+            return outcome;
         }
         let tx = sc_catalog::SharedTx::begin_primary(self.catalog)?;
         let outcome = run(self.joined(tx.clone())).await;
@@ -1229,7 +1236,14 @@ pub(crate) fn refuse_admin_on_rls(catalog: &Catalog, table: &str) -> Result<()> 
 /// with an empty answer. And a uuid that names nobody is an error, never an
 /// unowned read: the request was to be treated as somebody smaller, and
 /// answering it as admin would be the one wrong answer that matters.
-pub(crate) async fn load_named_user(catalog: &Catalog, id: &Json) -> Result<User> {
+///
+/// Read in `tx`, the run's transaction, when it has one: a test makes its users
+/// in the run that then acts as them.
+pub(crate) async fn load_named_user(
+    catalog: &Catalog,
+    tx: Option<&SharedTx>,
+    id: &Json,
+) -> Result<User> {
     let Json::String(text) = id else {
         return Err(Error::invalid(format!(
             "`{id}` is not a user id: a user is identified by a uuid on this server, so \
@@ -1241,11 +1255,13 @@ pub(crate) async fn load_named_user(catalog: &Catalog, id: &Json) -> Result<User
             "`{text}` is not a user id: a user is identified by a uuid on this server"
         ))
     })?;
-    sc_auth::load_user(catalog, uuid).await?.ok_or_else(|| {
-        Error::invalid(format!(
-            "there is no user with id `{text}`, so there is nobody to run as"
-        ))
-    })
+    sc_auth::load_user_in(catalog, tx, uuid)
+        .await?
+        .ok_or_else(|| {
+            Error::invalid(format!(
+                "there is no user with id `{text}`, so there is nobody to run as"
+            ))
+        })
 }
 
 /// Whose authority one plan runs under, resolved (§5).
@@ -1286,6 +1302,9 @@ impl Actor {
 /// wrote, and runs as admin in its event's user's name unless it narrows
 /// (§10.3). Listed in the system-authority inventory.
 pub(crate) const CODE_ADMIN_RULE: &str = "a code body's admin actor (admin-authored configuration)";
+
+/// What a refused `atomically()` in a run's own transaction is rolled back to.
+const BATCH_SAVEPOINT: &str = "sc_code_batch";
 
 /// What a failed `updateMany` in a run's own transaction is rolled back to.
 const UPDATE_MANY_SAVEPOINT: &str = "sc_update_many";

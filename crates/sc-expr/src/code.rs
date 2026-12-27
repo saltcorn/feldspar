@@ -853,12 +853,9 @@ Object.defineProperty(globalThis, "__scMakeDb", {
         "atomically() takes a function that makes the writes, e.g. db.atomically((db) => { db.a.insert({ x: 1 }); })"
       );
     }
-    if (sender.transaction) {
-      throw new Error(
-        "atomically() is not needed inside transaction(): everything made on its handle is one transaction already"
-      );
-    }
-    if (recording || sender !== send) {
+    // Inside `transaction()` the batch is part of it: made in order, undone
+    // with it, and undone alone when one of its writes is refused.
+    if (recording || (sender !== send && !sender.transaction)) {
       throw new Error("atomically() cannot be called inside atomically()");
     }
     const plans = [];
@@ -887,7 +884,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
         "atomically()'s function must not be async: it lists the writes, which are made together once it returns"
       );
     }
-    return __scDbCall(__scTok, { op: "batch", plans: plans });
+    return sender({ op: "batch", plans: plans });
   };
   // `db.transaction(async (tx) => { … }, options)`: a transaction the function
   // works in, awaiting what it likes, committed when it returns and rolled back
@@ -916,6 +913,10 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       let open = true;
       let running = 0;
       const within = (plan) => {
+        if (recording) {
+          recording.push(plan);
+          return Promise.resolve(undefined);
+        }
         if (!open) {
           return Promise.reject(new Error(
             "this call was made on the handle of a transaction() that has finished: await every call inside its function"
@@ -1006,6 +1007,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       if (state.aggregate.length) p.aggregate = state.aggregate;
       if (state.limit !== null) p.limit = state.limit;
       if (state.offset !== null) p.offset = state.offset;
+      if (state.search !== null) p.search = state.search;
       if (state.request !== null) p.request = state.request;
       // `asImport()`: only a write is one, so a read's plan is as it was.
       if (state.import && op !== "select" && op !== "aggregate") {
@@ -1153,6 +1155,18 @@ Object.defineProperty(globalThis, "__scMakeDb", {
     };
     return {
       where: (c) => derive({ where: state.where.concat([condition(c)]) }),
+      // `.search("words")`: full-text search, as REST's `?search=`. The best
+      // match comes first unless `.orderBy()` says otherwise, which may name
+      // `relevance` itself.
+      search: (text) => {
+        if (typeof text !== "string") {
+          throw new Error('search() takes the words to look for, e.g. db.' + state.table + '.search("mango")');
+        }
+        if (state.search !== null) {
+          throw new Error("search() can be called once in a query; put all the words in one text");
+        }
+        return derive({ search: text });
+      },
       select: (...cols) =>
         derive({ select: cols.reduce((acc, c) => acc.concat(projections(c)), state.select) }),
       orderBy: (field, dir) =>
@@ -1251,7 +1265,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
     query({
       send: sender, table: name, authority: authority,
       where: [], select: [], order: [], group: [], having: [], aggregate: [],
-      limit: null, offset: null, request: null, import: !!imp,
+      limit: null, offset: null, search: null, request: null, import: !!imp,
     });
   // `db.sql(text, params, options)`: the body's own SQL. The authority is the
   // handle's, unless the options object says otherwise — `{ asUser: true }` is

@@ -18,7 +18,9 @@
 //!   table of at most [`SCAN_LIMIT`] rows. A bigger one is refused with what to
 //!   do about it: add the full-text constraint.
 
-use sc_catalog::{Catalog, Table, full_text_columns, full_text_constraint, indexed_text_search};
+use sc_catalog::{
+    Catalog, Table, full_text_columns, full_text_constraint, indexed_text_search, searched_columns,
+};
 use sc_error::{Error, Result};
 use sc_query::{Expr, OrderBy, Projection, Select, Source, TextSearch, Value};
 
@@ -36,8 +38,8 @@ const SCAN_LANGUAGE: &str = "simple";
 /// The word an `order` names relevance by, on a read with a search.
 pub const RELEVANCE: &str = "relevance";
 
-/// The search for `phrase` over `fields` of `table` (every readable text field
-/// when `None`), ready for [`RowQuery::searching`](crate::rows::RowQuery::searching).
+/// The search for `phrase` over `fields` of `table` (when `None`, those its
+/// full-text constraint covers, or every readable text field without one), ready for [`RowQuery::searching`](crate::rows::RowQuery::searching).
 ///
 /// Refused when there is nothing to look for, when a named field is not a text
 /// field the caller can read, or when the table has no text field at all.
@@ -52,8 +54,11 @@ pub fn text_search(table: &Table, phrase: &str, fields: Option<&[String]>) -> Re
         .into_iter()
         .filter(|c| visible_field(table, c).is_some())
         .collect();
-    let columns = match fields {
-        None => searchable,
+    let columns: Vec<String> = match fields {
+        None => searched_columns(table)
+            .into_iter()
+            .filter(|c| searchable.contains(c))
+            .collect(),
         Some(fields) => {
             for name in fields {
                 let Some(field) = visible_field(table, name) else {
@@ -81,7 +86,7 @@ pub fn text_search(table: &Table, phrase: &str, fields: Option<&[String]>) -> Re
                 }
             }
             // In the table's own order, once each: the document a search over
-            // every field builds has to be the indexed one, character for
+            // the indexed fields builds has to be the indexed one, character for
             // character, and that one is in field order.
             searchable
                 .into_iter()
@@ -120,7 +125,7 @@ pub(crate) fn is_indexed(table: &Table, search: &TextSearch, sqlite: bool) -> bo
     if sqlite {
         search.fts5.is_some()
     } else {
-        search.columns == full_text_columns(table)
+        search.columns == searched_columns(table)
     }
 }
 
@@ -167,9 +172,9 @@ pub(crate) async fn require_answerable(
     let why = match full_text_constraint(table) {
         None => format!("`{}` has no full-text search index", table.name),
         Some(_) => format!(
-            "the full-text search index of `{}` covers every text field together, and this \
-             search is over only some of them ({})",
+            "the full-text search index of `{}` covers {} together, and this search is over {}",
             table.name,
+            list(&searched_columns(table)),
             list(&search.columns)
         ),
     };

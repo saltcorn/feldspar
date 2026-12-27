@@ -2,8 +2,8 @@
 
 What is left of the problems a coding agent ran into while building an application with the IDE's
 Claude Code (feedback of 2026-12-26). What was fixed at once is in [CHANGELOG](./CHANGELOG),
-"Fixes from building an application with Claude Code" and "More fixes from building an application
-with Claude Code". Each item below is a design decision or a
+"Fixes from building an application with Claude Code", "More fixes from building an application
+with Claude Code" and the entries above them. Each item below is a design decision or a
 feature of its own.
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
@@ -42,3 +42,21 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
       the bound is 1000 rows a call.
 - [x] **AF1.11** `undo` narrowed to several tables at once: its payload's `table` may be an array. The
       undo changeset records them in a new column, `undo_tables`.
+- [ ] **AF1.12** Writes of many rows as one statement. `updateMany` and an `insert` of an array
+      write one row at a time (about 4 ms a row on the reporter's machine, against under 1 ms in
+      SQL). A set-based path needs the row layer to validate, check ownership, fill defaults and
+      collect the old rows for a whole batch, and must fall back to one at a time for a table with
+      row-level security, provided rows or a trigger that runs before the write.
+- [ ] **AF1.13** Writes of `db.sql` on `table_changes` streams. A stream is fed by the row layer,
+      which `db.sql` does not go through; the change log records such a write on a table that keeps
+      history. Sending from the log needs a reader of it after each commit that skips what the row
+      layer already sent. Until then it is documented.
+- [ ] **AF1.14** CSS made per page (a theme a user edits) under the default content security policy,
+      which refuses an inline `<style>`: a nonce a page's own server gives it, or a custom query that
+      answers a stylesheet from the application's own origin.
+- [ ] **AF1.15** Checklist `http.*` steps that POST to a query which only reads still count as
+      writing. A step marked read-only by whoever writes it (an agent, often) would undo the guard
+      that only a person may lift on production; a custom query declared read-only, and run so by
+      the database, would not.
+- [ ] **AF1.16** The fields a custom query's refusals carry, declared beside its `returns`, so that
+      the generated client types `ClientError.body`. Today it is `any`.

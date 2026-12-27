@@ -67,7 +67,7 @@ use sc_types::Attrs;
 use sc_types::value_from_json;
 use serde_json::Value as Json;
 
-use crate::action::ActionContext;
+use crate::action::{ActionContext, RunBudget};
 use crate::event::{Event, EventKind};
 use crate::registry::ActionRegistry;
 use crate::scope::typed_value;
@@ -906,8 +906,7 @@ impl TriggerDispatcher {
     /// `config` is the action's configuration (`code`, and `timeout_ms` if
     /// given). With an `application`, its `lib()` imports that application's
     /// code libraries over the instance's, as one of its queries does. The run
-    /// is a level of the cascade, named `name`, and may make `max_calls`
-    /// database calls. With `as_caller` its handles act as `caller` unless it
+    /// is a level of the cascade, named `name`, bounded by `budget`. With `as_caller` its handles act as `caller` unless it
     /// says `asAdmin()`, as a custom query's do, rather than as the admin. The
     /// failure is a value, for the reason [`test_run_trigger`](TriggerDispatcher::test_run_trigger)'s is.
     #[allow(clippy::too_many_arguments)]
@@ -921,7 +920,7 @@ impl TriggerDispatcher {
         caller: Authority<'_>,
         application: Option<uuid::Uuid>,
         rollback: bool,
-        max_calls: u32,
+        budget: RunBudget,
         as_caller: bool,
     ) -> TestRun {
         let console = sc_expr::console_sink();
@@ -935,7 +934,7 @@ impl TriggerDispatcher {
                 caller,
                 application,
                 rollback,
-                max_calls,
+                budget,
                 as_caller,
                 &console,
             )
@@ -958,7 +957,7 @@ impl TriggerDispatcher {
         caller: Authority<'_>,
         application: Option<uuid::Uuid>,
         rollback: bool,
-        max_calls: u32,
+        budget: RunBudget,
         as_caller: bool,
         console: &ConsoleSink,
     ) -> Result<Json> {
@@ -976,7 +975,8 @@ impl TriggerDispatcher {
             .with_chain(chain)
             .with_transaction(tx.clone())
             .with_application(application)
-            .with_max_calls(max_calls)
+            .with_budget(budget)
+            .joining_reads()
             .as_caller(as_caller)
             .with_console(Arc::clone(console));
         let outcome = sc_catalog::cascade::surfacing_refusals(sc_catalog::with_origin(

@@ -327,6 +327,15 @@ impl std::error::Error for Error {
     }
 }
 
+/// A message without the SQL a database driver puts under it (on a `sql:` line of
+/// its own), for a reader who is not to see how a request became a statement.
+pub fn without_sql(message: &str) -> &str {
+    match message.find("\n  sql:") {
+        Some(at) => &message[..at],
+        None => message,
+    }
+}
+
 /// Render an error together with its full [`source`](std::error::Error::source)
 /// chain into a single human-readable string.
 ///

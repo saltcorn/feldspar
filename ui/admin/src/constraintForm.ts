@@ -171,7 +171,7 @@ export function constraintSummary(constraint: ConstraintItem): string {
       // columns; it is still an index, and showing it as it is beats hiding it.
       return constraint.expression ?? constraint.fields.join(", ");
     case "full_text_search":
-      return `every text field (${constraint.language ?? "unknown"})`;
+      return `${constraint.fields.join(", ") || "every text field"} (${constraint.language ?? "unknown"})`;
     case "vector_index":
       return `${constraint.fields[0] ?? ""} (nearest by cosine distance)`;
     case "formula":

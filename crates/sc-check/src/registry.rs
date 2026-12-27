@@ -473,6 +473,12 @@ pub trait StepType: Send + Sync {
     /// Whether it writes data. Feeds `Checklist::mutates`.
     fn mutates(&self) -> bool;
 
+    /// Whether a step of this type with `params` writes data, where that depends
+    /// on them. A parameter may be a template not rendered yet.
+    fn mutates_with(&self, _params: &serde_json::Map<String, Json>) -> bool {
+        self.mutates()
+    }
+
     /// The framework whose applications alone it checks (TODO C3.1), or
     /// `None` for a core type every application may use. A framework's type
     /// is offered only for its applications, refused on save for any other,

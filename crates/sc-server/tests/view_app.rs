@@ -128,6 +128,7 @@ const KEYS_HTML: &str = r#"<!doctype html>
 <div id="card" draggable="true" role="button">Card</div>
 <div id="bin" role="button">Bin</div>
 <div id="knob" role="button">Knob</div>
+<button id="unsaved">Edit</button>
 <div id="log"></div>
 <script src="/keys.js"></script>
 </body></html>
@@ -159,6 +160,10 @@ at('bin').addEventListener('dragover', (e) => e.preventDefault());
 at('bin').addEventListener('drop', (e) => {
   e.preventDefault();
   log('dropped ' + e.dataTransfer.getData('text/plain'));
+});
+at('unsaved').addEventListener('click', () => {
+  log('sure ' + confirm('Sure?'));
+  window.addEventListener('beforeunload', (e) => e.preventDefault());
 });
 let held = false;
 at('knob').addEventListener('pointerdown', () => { held = true; });
@@ -662,6 +667,16 @@ async fn a_page_is_worked_by_keys_pastes_and_drags() -> Result<()> {
     let bad = json!({"action": "press", "key": "Hyper+z"});
     let err = run.call("view_app", bad).await.0.unwrap_err().to_string();
     assert!(err.contains("not a key name"), "{err}");
+
+    // A dialog is answered and told of, rather than left to hang the page.
+    let page = run
+        .view(json!({"action": "click", "element": "button \"Edit\""}))
+        .await;
+    assert!(page.contains("[sure false]"), "{page}");
+    assert!(page.contains("answered Cancel"), "{page}");
+    let page = run.view(json!({"action": "goto", "path": "/"})).await;
+    assert!(page.contains("button \"Add\""), "{page}");
+    assert!(page.contains("beforeunload"), "{page}");
 
     run.end();
     env.driver.shutdown();

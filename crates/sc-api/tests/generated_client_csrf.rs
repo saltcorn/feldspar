@@ -311,3 +311,47 @@ console.log(JSON.stringify({ sent, failed }));
     assert_eq!(out["failed"], serde_json::json!(true), "{out}");
     Ok(())
 }
+
+/// A refused request throws a `ClientError` with the server's whole answer.
+#[test]
+fn a_refusal_keeps_its_body() -> std::io::Result<()> {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipping: no `node` on PATH to run the generated client");
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("sc-api-refusal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join(sc_api::CLIENT_HELPER_FILE),
+        sc_api::client_helper(),
+    )?;
+    let driver = r#"
+import { ClientError, clientError } from "./helper.ts";
+const answer = (text: string) => clientError("save", new Response(text, { status: 422 }));
+const e = await answer('{"error":"no such field","field":"x"}');
+const plain = await answer("nope");
+console.log(JSON.stringify([e instanceof ClientError && e instanceof Error, e.message, e.status,
+  e.body.field, plain.message, plain.body === undefined]));
+"#;
+    std::fs::write(dir.join("driver.ts"), driver)?;
+    let output = Command::new("node").arg(dir.join("driver.ts")).output()?;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let got: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(
+        got,
+        serde_json::json!([
+            true,
+            "save failed: 422: no such field",
+            422,
+            "x",
+            "save failed: 422",
+            true
+        ])
+    );
+    Ok(())
+}

@@ -214,6 +214,29 @@ pub const TRIGGER_ACTION_RULE: &str = "a trigger's action (admin-authored config
 pub const NO_HUMAN_CAUSE: &str =
     "an event with no human cause (scheduled, startup, stream, system)";
 
+/// How much one run of a code body may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunBudget {
+    /// How many database calls it may make.
+    pub max_calls: u32,
+    /// How many file operations it may make.
+    pub max_file_ops: u32,
+}
+
+impl RunBudget {
+    /// What a code body may do unless its caller says otherwise.
+    pub const DEFAULT: RunBudget = RunBudget {
+        max_calls: sc_expr::DEFAULT_MAX_HOST_CALLS,
+        max_file_ops: sc_expr::DEFAULT_MAX_FILE_OPS,
+    };
+}
+
+impl Default for RunBudget {
+    fn default() -> RunBudget {
+        RunBudget::DEFAULT
+    }
+}
+
 /// Everything one action run has access to.
 ///
 /// Borrowed rather than owned (hence the lifetime): a run is a single `await` on
@@ -299,7 +322,9 @@ pub struct ActionContext<'a> {
     console: Option<ConsoleSink>,
     /// How many database calls this action's code body may make, in place of
     /// [`sc_expr::DEFAULT_MAX_HOST_CALLS`].
-    max_calls: Option<u32>,
+    budget: RunBudget,
+    /// See [`joining_reads`](ActionContext::joining_reads).
+    joins_reads: bool,
     /// Where this run's code body records what it touched — the tables it
     /// named and whether it wrote — when somebody wants to reuse its answer (a
     /// server-rendered site's render cache). `None` for every ordinary firing.
@@ -369,7 +394,8 @@ impl<'a> ActionContext<'a> {
             triggers: None,
             tx: None,
             console: None,
-            max_calls: None,
+            budget: RunBudget::default(),
+            joins_reads: false,
             trace: None,
             context: Attrs::new(),
             in_run: false,
@@ -495,15 +521,28 @@ impl<'a> ActionContext<'a> {
         self.console.as_ref()
     }
 
-    /// Let this action's code body make `max` database calls.
-    pub fn with_max_calls(mut self, max: u32) -> ActionContext<'a> {
-        self.max_calls = Some(max);
+    /// Bound what this action's code body may do by `budget`.
+    pub fn with_budget(mut self, budget: RunBudget) -> ActionContext<'a> {
+        self.budget = budget;
         self
     }
 
-    /// How many database calls this action's code body may make.
-    pub fn max_calls(&self) -> u32 {
-        self.max_calls.unwrap_or(sc_expr::DEFAULT_MAX_HOST_CALLS)
+    /// What this action's code body may do.
+    pub fn budget(&self) -> RunBudget {
+        self.budget
+    }
+
+    /// Let the reads this action's code body makes as somebody (`asUser()`)
+    /// join its transaction, so they see what it has written, as they would
+    /// once it had committed.
+    pub fn joining_reads(mut self) -> ActionContext<'a> {
+        self.joins_reads = true;
+        self
+    }
+
+    /// Whether those reads join it.
+    pub fn joins_reads(&self) -> bool {
+        self.joins_reads
     }
 
     /// Record what this action's code body touches into `trace`.

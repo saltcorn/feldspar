@@ -122,9 +122,9 @@ pub use application::{
     allow_admin_framing, follow_admin_host,
 };
 pub use applications::{
-    APPLICATIONS_TABLE, COL_AGENTS, COL_APIS, COL_ATTRIBUTES, COL_CSP, COL_DESCRIPTION,
-    COL_EXTRA_FRAMEWORKS, COL_FILE_STORES, COL_FRAMEWORK, COL_ID, COL_NAME, COL_STATIC_DIRS,
-    COL_STREAMS, COL_SUBDOMAIN, COL_TABLES, COL_TRIGGERS, COL_UPLOADS, bootstrap,
+    APPLICATIONS_TABLE, COL_AGENTS, COL_API_TABLES, COL_APIS, COL_ATTRIBUTES, COL_CSP,
+    COL_DESCRIPTION, COL_EXTRA_FRAMEWORKS, COL_FILE_STORES, COL_FRAMEWORK, COL_ID, COL_NAME,
+    COL_STATIC_DIRS, COL_STREAMS, COL_SUBDOMAIN, COL_TABLES, COL_TRIGGERS, COL_UPLOADS, bootstrap,
 };
 pub use build::{
     APP_BUILD, AppSource, BuildReport, InstallScripts, TargetInfo, TargetReadiness, TargetReport,
@@ -213,6 +213,7 @@ pub use scaffold::{
 pub use server_render::{
     ServerRendered, check_server_entry, mount_code_framework, prerender as prerender_site,
 };
+pub use settings_check::framework_settings_warnings;
 pub use settings_tabs::{
     GROUP_ACCESS, GROUP_AGENTS, GROUP_API_TOKENS, GROUP_APIS, GROUP_CHECKLISTS, GROUP_CODING_AGENT,
     GROUP_CSP, GROUP_FILE_STORES, GROUP_FRAMEWORK, GROUP_GUEST_SESSIONS, GROUP_IDENTITY,
@@ -230,7 +231,6 @@ pub use streams::{
     ExposedStream, app_streams, app_streams_with, catalog_stream_registry, element_value_schema,
     install_stream_registry, is_live_path, live_socket_path, stream_exports, stream_registry,
 };
-pub use settings_check::framework_settings_warnings;
 pub use target_ops::{OperationOutcome, run_target_operation};
 pub use uploads::{
     DEFAULT_SLOT_MIN_ROLE, DEFAULT_SLOT_READ_ROLE, UPLOAD_SEGMENT, UPLOADS_TABLE, UploadRecord,

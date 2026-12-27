@@ -121,6 +121,18 @@ pub trait TableRenameHook: Send + Sync {
         from: &str,
         to: &str,
     ) -> sc_error::Result<Vec<String>>;
+
+    /// Take a dropped table out of the applications connected to it. Called as
+    /// [`table_renamed`](TableRenameHook::table_renamed) is, and with the same
+    /// answer. Other references (a view's table, an action's) are left: what
+    /// they name is gone, and each says so where it is used.
+    async fn table_dropped(
+        &self,
+        _catalog: &Catalog,
+        _table: &str,
+    ) -> sc_error::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 /// An application's stored record was changed below the admin API — a

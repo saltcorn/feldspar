@@ -278,8 +278,11 @@ fn describe_constraint(constraint: &TableConstraint) -> Json {
                 out.insert("expression".to_owned(), json!(expression));
             }
         }
-        ConstraintKind::FullTextSearch { language } => {
+        ConstraintKind::FullTextSearch { language, fields } => {
             out.insert("language".to_owned(), json!(language));
+            if let Some(fields) = fields {
+                out.insert("fields".to_owned(), json!(fields));
+            }
         }
         ConstraintKind::Formula { formula } => {
             out.insert("formula".to_owned(), json!(formula));
@@ -741,7 +744,10 @@ fn add_constraint_property(parameters: &mut Json) {
              repeat a combination), `index` with `fields` (one field: faster \
              searching and joining), `formula` with `formula` (a JavaScript \
              expression every row must satisfy, e.g. `end_date >= start_date`) and a \
-             short `name`, or `full_text_search` with an optional `language`. \
+             short `name`, or `full_text_search` with an optional `language` and \
+             `fields` (the text fields to search; without it, every text field \
+             except those with `options`, whose few values would match nearly every \
+             row). A table has one full-text index: drop it to add another. \
              `error_message` is shown when a write breaks it. For \
              `drop_constraint`: `name`, as `describe_schema` lists it.",
         "properties": {
@@ -1266,6 +1272,11 @@ fn parse_constraint(spec: &Map<String, Json>) -> Result<(String, TableConstraint
                 .map(|l| l.trim().to_owned())
                 .filter(|l| !l.is_empty())
                 .unwrap_or_else(|| "english".to_owned()),
+            // None named is the schema editor's choice.
+            fields: Some(match spec.get("fields") {
+                None | Some(Json::Null) => Vec::new(),
+                Some(_) => fields()?,
+            }),
         },
         "" => {
             return Err(Error::invalid(

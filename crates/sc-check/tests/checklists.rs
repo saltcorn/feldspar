@@ -754,6 +754,28 @@ async fn a_step_the_host_cannot_run_makes_the_run_incomplete() -> Result<()> {
     assert_eq!(run.steps[1].outcome, Outcome::Skipped);
     assert_eq!(run.steps[1].skip, Some(SkipReason::Unavailable));
 
+    // Neither step writes: a request that is a GET only reads. Any other does.
+    assert!(!checklist.mutates);
+    for (method, writes) in [("GET", false), ("POST", true)] {
+        let mut input = ChecklistInput::new(format!("Shop takes a {method}"));
+        input.application = Some(app.id.0);
+        let request = StepDraft::new("http.request")
+            .param("path", "/api/orders")
+            .param("method", method);
+        let asks = edit::create_checklist(
+            &env.catalog,
+            &env.registry,
+            &env.human(),
+            input,
+            vec![
+                request,
+                StepDraft::new("http.expect_status").param("status", 200),
+            ],
+        )
+        .await?;
+        assert_eq!(asks.mutates, writes, "{method}");
+    }
+
     // And an HTTP step on a checklist with no application is refused on save.
     let err = edit::create_checklist(
         &env.catalog,

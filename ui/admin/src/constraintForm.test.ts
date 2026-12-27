@@ -151,6 +151,11 @@ describe("constraintSummary", () => {
       constraintSummary(listed({ type: "full_text_search", fields: [], language: "english" })),
     ).toBe("every text field (english)");
     expect(
+      constraintSummary(
+        listed({ type: "full_text_search", fields: ["title", "body"], language: "simple" }),
+      ),
+    ).toBe("title, body (simple)");
+    expect(
       constraintSummary(listed({ type: "formula", fields: [], formula: "pages > 0" })),
     ).toBe("pages > 0");
   });

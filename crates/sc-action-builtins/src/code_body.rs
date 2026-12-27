@@ -28,7 +28,7 @@ use sc_expr::{
 use sc_types::{Attrs, BasicType, FormField};
 use serde_json::Value as Json;
 
-use sc_action::{ActionContext, Event};
+use sc_action::{ActionContext, Event, RunBudget};
 
 use crate::code_fetch::CodeFetchHost;
 
@@ -251,8 +251,8 @@ pub struct Hosts<'a> {
     /// Where this run's `ratelimit` counts (TODO F4.5): its application, or
     /// the instance for a trigger.
     ratelimit_scope: Option<String>,
-    /// How many database calls the run may make.
-    max_calls: u32,
+    /// What the run may do.
+    budget: RunBudget,
 }
 
 impl<'a> Hosts<'a> {
@@ -304,7 +304,7 @@ impl<'a> Hosts<'a> {
             table: table
                 .defaulting_to(default.clone())
                 .with_limits(HostLimits {
-                    max_calls: ctx.max_calls(),
+                    max_calls: ctx.budget().max_calls,
                     ..HostLimits::default()
                 })
                 // The step's transaction, when this body is a workflow step:
@@ -312,10 +312,9 @@ impl<'a> Hosts<'a> {
                 // it, and what it reads sees what the step has already written
                 // (§10.3, decision 6).
                 .in_transaction(ctx.transaction())
-                // A body that acts as its caller by default and has a
-                // transaction is a trial run as somebody (`run_code`), whose
-                // reads must see its writes as a committed query's would.
-                .joining_reads(ctx.acts_as_caller() && ctx.transaction().is_some())
+                // A `run_code` body's reads as somebody see its writes, as a
+                // committed query's would.
+                .joining_reads(ctx.joins_reads() && ctx.transaction().is_some())
                 .with_evaluator(evaluator.map(Arc::clone))
                 // `mail.send`'s transport: the one a `send_email` action in
                 // this context is handed, so a checklist's outbox holds both.
@@ -331,7 +330,8 @@ impl<'a> Hosts<'a> {
                 .defaulting_to(default.clone())
                 // Where the custom query's application serves files, so
                 // `file.url()` can say (TODO F2.8); none for a trigger.
-                .with_urls(ctx.file_urls().cloned()),
+                .with_urls(ctx.file_urls().cloned())
+                .in_transaction(ctx.transaction(), transaction.clone()),
             // The other triggers, when this context has a dispatcher — and
             // nothing at all when it does not, so a body that names `trigger`
             // outside a server says so by name. It carries the caller *and* the
@@ -379,7 +379,7 @@ impl<'a> Hosts<'a> {
             libraries: ctx.catalog.code_libraries_for(ctx.application()),
             // Keys a body counts with `ratelimit` are its application's own.
             ratelimit_scope: ctx.application().map(|id| format!("app:{id}")),
-            max_calls: ctx.max_calls(),
+            budget: ctx.budget(),
         }
     }
 
@@ -425,7 +425,8 @@ impl<'a> Hosts<'a> {
             console: self.console.clone(),
             trace: self.trace.clone(),
             timeout,
-            max_calls: self.max_calls,
+            max_calls: self.budget.max_calls,
+            max_file_ops: self.budget.max_file_ops,
             libraries: self.libraries.clone(),
             ratelimit_scope: self.ratelimit_scope.clone(),
             ..CodeCall::default()

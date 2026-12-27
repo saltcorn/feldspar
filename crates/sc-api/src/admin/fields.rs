@@ -246,7 +246,9 @@ fn constraint_schema() -> TypeSchema {
 fn create_constraint_schema() -> TypeSchema {
     TypeSchema::struct_of([
         StructField::new("type", TypeSchema::text()),
-        // Jointly-unique: the fields that are unique *together*.
+        // Jointly-unique: the fields that are unique *together*. Full-text
+        // search: the fields to search; without any, every text field that has
+        // no `options`.
         StructField::new(
             "fields",
             TypeSchema::optional(TypeSchema::array(TypeSchema::text())),

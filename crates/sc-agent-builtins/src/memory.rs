@@ -116,6 +116,7 @@ pub async fn bootstrap_agent_memory(catalog: &Catalog) -> Result<Table> {
     }
     let kind = ConstraintKind::FullTextSearch {
         language: MEMORY_LANGUAGE.to_owned(),
+        fields: None,
     };
     let constraint =
         TableConstraint::new(TableConstraint::derived_name(MEMORY_TABLE, &kind, ""), kind);

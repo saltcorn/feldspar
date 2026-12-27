@@ -71,7 +71,9 @@ use chromiumoxide::cdp::browser_protocol::network::{
     CookieParam, CookieSameSite, DeleteCookiesParams, EventLoadingFailed, EventLoadingFinished,
     EventRequestWillBeSent, EventResponseReceived, ResourceType,
 };
-use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
+use chromiumoxide::cdp::browser_protocol::page::{
+    CaptureScreenshotFormat, DialogType, EventJavascriptDialogOpening, HandleJavaScriptDialogParams,
+};
 use chromiumoxide::cdp::browser_protocol::storage::ClearDataForOriginParams;
 use chromiumoxide::cdp::browser_protocol::target::{
     CreateBrowserContextParams, CreateTargetParams,
@@ -159,6 +161,8 @@ struct Seen {
     /// The requests sent and not yet finished or failed, by id — not those
     /// that stay open by design (an event source, a socket).
     in_flight: HashSet<String>,
+    /// The dialogs the page opened, and how each was answered.
+    dialogs: Vec<String>,
 }
 
 impl Seen {
@@ -678,6 +682,12 @@ impl ChromiumDriver {
             }
         }
         let mut seen = page.seen.lock().unwrap_or_else(|e| e.into_inner());
+        for line in std::mem::take(&mut seen.dialogs) {
+            report.note = Some(match report.note.take() {
+                Some(note) => format!("{note}; {line}"),
+                None => line,
+            });
+        }
         report.console_errors = std::mem::take(&mut seen.console_errors);
         report.failed_requests = std::mem::take(&mut seen.failed_requests);
         report.status = seen.document.as_ref().map(|(_, status)| *status);
@@ -1524,6 +1534,27 @@ async fn listen(
         }
     }));
 
+    // A page with a dialog open does nothing else, a navigation included, so
+    // each is answered at once: leaving is allowed, a question is declined.
+    let mut dialogs = page
+        .event_listener::<EventJavascriptDialogOpening>()
+        .await
+        .map_err(cdp)?;
+    let with = lock(seen);
+    let answering = page.clone();
+    tasks.push(tokio::spawn(async move {
+        while let Some(event) = dialogs.next().await {
+            let (accept, line) = answer_dialog(&event.r#type, &event.message);
+            with(&mut |s| Seen::push(&mut s.dialogs, line.clone()));
+            if let Err(e) = answering
+                .execute(HandleJavaScriptDialogParams::new(accept))
+                .await
+            {
+                sc_log::log_verbose!("answering a page's dialog failed: {e}");
+            }
+        }
+    }));
+
     let mut thrown = page
         .event_listener::<EventExceptionThrown>()
         .await
@@ -1651,6 +1682,27 @@ async fn listen(
         }
     }));
     Ok(tasks)
+}
+
+/// Whether to accept a dialog, and what to tell whoever is looking at the page.
+fn answer_dialog(kind: &DialogType, message: &str) -> (bool, String) {
+    match kind {
+        DialogType::Beforeunload => (
+            true,
+            "the page asked whether to leave it (`beforeunload`), and was left: what was not \
+             saved is gone"
+                .to_owned(),
+        ),
+        DialogType::Alert => (true, format!("the page showed alert({message:?})")),
+        DialogType::Confirm => (
+            false,
+            format!("the page asked confirm({message:?}), answered Cancel"),
+        ),
+        DialogType::Prompt => (
+            false,
+            format!("the page asked prompt({message:?}), answered Cancel"),
+        ),
+    }
 }
 
 /// A console argument as text.

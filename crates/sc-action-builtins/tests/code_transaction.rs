@@ -356,10 +356,6 @@ async fn a_misused_transaction_is_refused_and_leaves_nothing() -> Result<()> {
             "await db.transaction(async (tx) => { await db.transaction(async () => {}); });",
             "already open",
         ),
-        (
-            "await db.transaction(async (tx) => { await tx.atomically(() => {}); });",
-            "not needed inside transaction()",
-        ),
         // Not awaited: it may not have run yet when the function returns.
         (
             "await db.transaction(async (tx) => { tx.orders.insert({ state: 'x' }); });",
@@ -539,5 +535,50 @@ async fn inside_a_transaction_it_is_a_savepoint() -> Result<()> {
     let kept = "SELECT count(*) FROM orders WHERE customer IN ('kept', 'also kept')";
     assert_eq!(w.count(kept).await, 2);
     assert_eq!(w.new_orders().await, 2);
+    Ok(())
+}
+
+/// `atomically` on a transaction's handle is part of it: its writes are made in
+/// order and land with the rest, and a batch that is refused takes back its own
+/// writes and leaves the transaction usable.
+#[tokio::test]
+async fn atomically_joins_the_transaction_it_is_called_in() -> Result<()> {
+    let w = world().await?;
+    let out = w
+        .run(
+            "return await db.transaction(async (tx) => {
+               const [order] = await tx.atomically((b) => {
+                 b.orders.insert({ customer: 'new', state: 'open' });
+                 b.orders.where({ id: 100 }).update({ state: 'moved' });
+               });
+               let refused = null;
+               try {
+                 await tx.atomically((b) => {
+                   b.orders.insert({ customer: 'new', state: 'lost' });
+                   b.lines.insert({ order_id: 999999, item: 'x' });
+                 });
+               } catch (e) { refused = e.message; }
+               await tx.lines.insert({ order_id: order.id, item: 'after' });
+               return [refused !== null, await tx.orders.where({ customer: 'new' }).count()];
+             });",
+        )
+        .await?;
+    assert_eq!(out, json!([true, 1]));
+    assert_eq!(w.new_orders().await, 1);
+    let moved = "SELECT count(*) FROM orders WHERE state = 'moved'";
+    assert_eq!(w.count(moved).await, 1);
+    assert_eq!(w.count("SELECT count(*) FROM lines").await, 1);
+
+    // And is undone with it.
+    let failed = w
+        .run(
+            "await db.transaction(async (tx) => {
+               await tx.atomically((b) => { b.orders.insert({ customer: 'new' }); });
+               throw new Error('no');
+             });",
+        )
+        .await;
+    assert!(failed.is_err());
+    assert_eq!(w.new_orders().await, 1);
     Ok(())
 }

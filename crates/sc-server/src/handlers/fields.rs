@@ -333,6 +333,11 @@ fn constraint_from_body(obj: &Map<String, Json>) -> Result<(String, TableConstra
                 "" => "english".to_owned(),
                 given => given.to_owned(),
             },
+            // None named is the schema editor's choice.
+            fields: Some(match obj.get("fields") {
+                None | Some(Json::Null) => Vec::new(),
+                Some(_) => string_array(obj, "fields")?,
+            }),
         },
         "formula" => ConstraintKind::Formula {
             formula: obj.non_empty_str_field("formula")?.trim().to_owned(),

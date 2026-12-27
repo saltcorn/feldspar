@@ -14809,9 +14809,12 @@ On success the result is `{ undid, changeset, entries }`. The action has no requ
 the one built-in without one. It reaches applications as any action does: a trigger with it,
 exposed by the application, is an API endpoint and a Saltcorn UI button.
 
-Two settings, both off by default. `caller_table` lets the run name the table, as `table` in its
+Three settings, all off by default. `caller_changeset` lets the run name the change itself, as
+`changeset` in its payload: any one of the caller's own in this session, not only the last.
+`caller_table` lets the run name the table, as `table` in its
 payload, or several as an array; a configured `table` is not widened by it. Several are one undo:
-the most recent changeset with an entry in any of them, and its entries in all of them. It is a setting because a payload may carry a
+the most recent changeset with an entry in any of them, and its entries in all of them. With `touching` beside it, a table or several of those, it is the most recent
+changeset with an entry in one of *them* that is picked. It is a setting because a payload may carry a
 `table` that means something else. `as_admin` makes the undo's writes at the server's authority
 (`Reverser::writing_as_server`), for tables whose users write only through an endpoint's
 `db.asAdmin()`. Only the writes: whose changeset and session it is, and the refusal of `force`, stay

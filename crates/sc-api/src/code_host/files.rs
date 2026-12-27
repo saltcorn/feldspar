@@ -87,7 +87,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use sc_action::FileUrls;
-use sc_catalog::{AdminPrincipal, Catalog, Principal};
+use sc_catalog::{AdminPrincipal, Catalog, Principal, SharedTx};
 use sc_error::{Error, Result};
 use sc_expr::FileHost;
 use sc_files::{
@@ -99,7 +99,7 @@ use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::Authority;
+use super::{Authority, RunTransaction};
 
 /// How many bytes one read or one write may carry **across the seam**.
 ///
@@ -172,6 +172,10 @@ pub struct FileStoreHost<'a> {
     /// The admin authority to act at in place of elevating over the caller
     /// (TODO-type-hardening H8.10; see `TableHost::acting_as`).
     admin: Option<AdminPrincipal>,
+    /// The run's transaction, and the `db.transaction()` it has open: where the
+    /// user of an `asUser(id)` is looked up. The files are in neither.
+    tx: Option<SharedTx>,
+    open: RunTransaction,
 }
 
 impl<'a> FileStoreHost<'a> {
@@ -188,7 +192,22 @@ impl<'a> FileStoreHost<'a> {
             urls: None,
             default_authority: Authority::Admin,
             admin: None,
+            tx: None,
+            open: RunTransaction::default(),
         }
+    }
+
+    /// Look users up in the run's transaction (`tx`), or in the
+    /// `db.transaction()` it has open.
+    #[must_use]
+    pub fn in_transaction(
+        mut self,
+        tx: Option<SharedTx>,
+        open: RunTransaction,
+    ) -> FileStoreHost<'a> {
+        self.tx = tx;
+        self.open = open;
+        self
     }
 
     /// Act at `admin`'s authority where an operation is the admin's (see
@@ -528,7 +547,9 @@ impl FileHost for FileStoreHost<'_> {
         // whoever caused the run — and then exactly a delegated operation, as
         // that user, on a host of its own for this one request.
         if let Authority::Named(id) = &req.authority {
-            let user = super::load_named_user(self.catalog, id).await?;
+            let open = self.open.current();
+            let tx = open.as_ref().or(self.tx.as_ref());
+            let user = super::load_named_user(self.catalog, tx, id).await?;
             let named =
                 Principal::narrowed(&self.principal, user.role(), Some(user.fields_json()))?;
             let host = FileStoreHost {
@@ -541,6 +562,8 @@ impl FileHost for FileStoreHost<'_> {
                 urls: self.urls.clone(),
                 default_authority: Authority::User,
                 admin: None,
+                tx: None,
+                open: RunTransaction::default(),
             };
             req.authority = Authority::User;
             return host.files_resolved(req).await;

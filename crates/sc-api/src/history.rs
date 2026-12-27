@@ -18,14 +18,15 @@ use sc_auth::User;
 use sc_catalog::history::{
     self, AsOf, ChangesetFilter, ChangesetRecord, ChangesetSummary, HistoryEntry,
 };
-use sc_catalog::{Catalog, Table};
+use sc_catalog::{Catalog, SharedTx, Table};
 use sc_error::{Error, Result};
 use sc_expr::JsEvaluator;
 use sc_query::{Statement, Value};
 use serde_json::{Map, Value as Json, json};
 use uuid::Uuid;
 
-use sc_access::ownership::{RowImage, row_readable_as};
+use sc_access::ownership::{RowImage, row_readable_as_in};
+use sc_access::rows::Executor;
 
 /// Who is reading history: their role and user, and the evaluator a reified
 /// read rule needs.
@@ -44,6 +45,8 @@ pub struct HistoryReader<'a> {
     user: Option<&'a User>,
     /// For a read rule that needs JavaScript.
     evaluator: Option<&'a Arc<dyn JsEvaluator>>,
+    /// The transaction it reads in, when it has one.
+    tx: Option<&'a SharedTx>,
 }
 
 /// Refused unless `user` is `principal`'s own user (or both have none).
@@ -73,6 +76,7 @@ impl<'a> HistoryReader<'a> {
             role: sc_auth::role_of(user),
             user,
             evaluator,
+            tx: None,
         }
     }
 
@@ -89,6 +93,7 @@ impl<'a> HistoryReader<'a> {
             role: principal.role(),
             user,
             evaluator,
+            tx: None,
         })
     }
 
@@ -116,7 +121,20 @@ impl<'a> HistoryReader<'a> {
             role,
             user,
             evaluator,
+            tx: None,
         }
+    }
+
+    /// Read in `tx`, so what it has written is part of the history.
+    #[must_use]
+    pub fn in_transaction(mut self, tx: Option<&'a SharedTx>) -> HistoryReader<'a> {
+        self.tx = tx;
+        self
+    }
+
+    /// The transaction it reads in, when it has one.
+    pub(crate) fn transaction(&self) -> Option<&'a SharedTx> {
+        self.tx
     }
 
     /// The role this reader reads at.
@@ -157,16 +175,17 @@ impl<'a> HistoryReader<'a> {
         if self.is_admin() {
             return Ok(true);
         }
-        if let Some(image) = history::deleted_image(self.catalog, table, key).await? {
+        if let Some(image) = history::deleted_image_in(self.catalog, self.tx, table, key).await? {
             return self.may_see_image(table, &image).await;
         }
-        row_readable_as(
+        row_readable_as_in(
             self.catalog,
             table,
             key,
             self.role,
             self.user,
             self.evaluator,
+            &Executor::of(self.tx.cloned()),
         )
         .await
     }
@@ -207,7 +226,7 @@ impl<'a> HistoryReader<'a> {
     }
 
     async fn entries_of(&self, table: &Table, key: &str) -> Result<Json> {
-        let entries = history::row_history(self.catalog, table, key).await?;
+        let entries = history::row_history_in(self.catalog, self.tx, table, key).await?;
         let emails = self.emails(entries.iter().map(|e| &e.changeset)).await?;
         Ok(Json::Array(
             entries
@@ -225,10 +244,10 @@ impl<'a> HistoryReader<'a> {
         // A bound counted over rows the caller may not see would answer
         // "10 rows" with three, so below the admin it waits for the check.
         let found = if self.is_admin() {
-            history::deleted_rows(self.catalog, &table, Some(limit), offset).await?
+            history::deleted_rows_in(self.catalog, self.tx, &table, Some(limit), offset).await?
         } else {
             let mut granted = Vec::new();
-            for entry in history::deleted_rows(self.catalog, &table, None, 0).await? {
+            for entry in history::deleted_rows_in(self.catalog, self.tx, &table, None, 0).await? {
                 let image = entry.old_values.clone().unwrap_or_default();
                 if self.may_see_image(&table, &image).await? {
                     granted.push(entry);
@@ -290,7 +309,7 @@ impl<'a> HistoryReader<'a> {
             }
             return Err(not_found(&table, key));
         }
-        let rebuilt = history::row_as_of(self.catalog, &table, key, point).await?;
+        let rebuilt = history::row_as_of_in(self.catalog, self.tx, &table, key, point).await?;
         Ok(json!({
             "row": rebuilt.row.map(|row| redacted(&table, row)),
             "removed": redacted(&table, rebuilt.removed),
@@ -367,6 +386,9 @@ impl<'a> HistoryReader<'a> {
     /// The email of each user among `changesets`, for the admin. Below the
     /// admin a reader is shown who by id only: opening a table's history is
     /// not opening the user list.
+    ///
+    /// The admin's alone: a table's history can be opened to other roles, and
+    /// that is not opening the list of who the users are.
     async fn emails<'c>(
         &self,
         changesets: impl Iterator<Item = &'c ChangesetRecord>,

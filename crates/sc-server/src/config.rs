@@ -322,7 +322,7 @@ pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 256 * 1024 * 1024;
 pub const DEFAULT_HTTPS_PORT: u16 = 443;
 
 /// How many runs may hold a browser context at once, by default.
-pub const DEFAULT_BROWSER_CONTEXTS: usize = 4;
+pub const DEFAULT_BROWSER_CONTEXTS: usize = 6;
 
 /// How long a preview may go unused before it is swept, by default.
 pub const DEFAULT_PREVIEW_IDLE_MINUTES: u64 = 60;

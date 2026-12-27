@@ -125,10 +125,15 @@ pub enum ConstraintKind {
         /// The access method (`btree`, `gin`, …).
         method: String,
     },
-    /// A full-text search index over every text field of the table.
+    /// A full-text search index over text fields of the table.
     FullTextSearch {
         /// The Postgres text-search configuration (`english`, `simple`, …).
         language: String,
+        /// The fields it covers, in the table's own order; `None` for every
+        /// text field the table has or is given later. An **empty** list is
+        /// only ever an unanswered question, on a constraint being added: the
+        /// schema editor answers it ([`default_full_text_fields`]).
+        fields: Option<Vec<String>>,
     },
     /// A row constraint: a formula over the row that must be true of every row.
     Formula {
@@ -163,9 +168,11 @@ impl ConstraintKind {
             ConstraintKind::Unique { fields } => fields.clone(),
             ConstraintKind::Index { fields, .. } => fields.clone(),
             ConstraintKind::VectorIndex { field } => vec![field.clone()],
-            // A full-text index is over *every* text field, and a formula's
-            // fields are the formula's business (the schema editor asks it).
-            ConstraintKind::FullTextSearch { .. } | ConstraintKind::Formula { .. } => Vec::new(),
+            // Over *every* text field unless it names some.
+            ConstraintKind::FullTextSearch { fields, .. } => fields.clone().unwrap_or_default(),
+            // A formula's fields are the formula's business (the schema editor
+            // asks it).
+            ConstraintKind::Formula { .. } => Vec::new(),
         }
     }
 }
@@ -181,6 +188,8 @@ struct ConstraintMeta {
     formula: Option<String>,
     /// The text-search configuration, for a full-text index.
     language: Option<String>,
+    /// The fields a full-text index names, when it names some.
+    fields: Option<Vec<String>>,
     /// The admin's error message.
     error_message: Option<String>,
 }
@@ -200,6 +209,9 @@ impl ConstraintMeta {
                 obj.insert(key.to_owned(), Json::String(value.clone()));
             }
         }
+        if let Some(fields) = &self.fields {
+            body["fields"] = json!(fields);
+        }
         json!({ META_KEY: body }).to_string()
     }
 
@@ -218,6 +230,9 @@ impl ConstraintMeta {
             kind: text("kind")?,
             formula: text("formula"),
             language: text("language"),
+            fields: body
+                .get("fields")
+                .and_then(|fields| serde_json::from_value(fields.clone()).ok()),
             error_message: text("error_message"),
         })
     }
@@ -297,12 +312,12 @@ impl TableConstraint {
                 columns,
                 expression,
                 method,
-            } => match meta.as_ref().and_then(|m| m.language.clone()) {
+            } => match meta.and_then(|m| Some((m.language?, m.fields))) {
                 // A full-text index is one Saltcorn made and said so: the
                 // expression alone would not say which language it used, and
                 // guessing would be guessing at the one thing that decides
                 // whether the index answers a search at all.
-                Some(language) => ConstraintKind::FullTextSearch { language },
+                Some((language, fields)) => ConstraintKind::FullTextSearch { language, fields },
                 // An HNSW index is over a vector by construction: it is the
                 // only thing pgvector's method indexes.
                 None if method == VECTOR_INDEX_METHOD && columns.len() == 1 => {
@@ -331,10 +346,12 @@ impl TableConstraint {
     /// nothing to store — an ordinary index with no message needs no comment,
     /// and an empty comment is a comment somebody has to wonder about.
     fn meta(&self) -> Option<ConstraintMeta> {
-        let (formula, language) = match &self.kind {
-            ConstraintKind::Formula { formula } => (Some(formula.clone()), None),
-            ConstraintKind::FullTextSearch { language } => (None, Some(language.clone())),
-            _ => (None, None),
+        let (formula, language, fields) = match &self.kind {
+            ConstraintKind::Formula { formula } => (Some(formula.clone()), None, None),
+            ConstraintKind::FullTextSearch { language, fields } => {
+                (None, Some(language.clone()), fields.clone())
+            }
+            _ => (None, None, None),
         };
         if formula.is_none() && language.is_none() && self.error_message.is_none() {
             return None;
@@ -343,6 +360,7 @@ impl TableConstraint {
             kind: self.kind.type_name().to_owned(),
             formula,
             language,
+            fields,
             error_message: self.error_message.clone(),
         })
     }
@@ -397,16 +415,18 @@ pub fn create_constraint_steps(
                 method: None,
             })]
         }
-        ConstraintKind::FullTextSearch { language } if dialect.is_sqlite() => {
+        ConstraintKind::FullTextSearch { language, fields } if dialect.is_sqlite() => {
+            let columns = index_columns(table, fields.as_deref())?;
             vec![SchemaStep::Sql(sc_query::TrustedSql::composed(
-                fts5_create_sql(dialect, table, &constraint.name, language)?,
+                fts5_create_sql(dialect, table, &constraint.name, language, &columns)?,
             ))]
         }
-        ConstraintKind::FullTextSearch { language } => {
+        ConstraintKind::FullTextSearch { language, fields } => {
+            let columns = index_columns(table, fields.as_deref())?;
             vec![SchemaStep::Change(SchemaChange::CreateIndex {
                 table: table.name.clone(),
                 name: constraint.name.clone(),
-                on: IndexOn::Expression(full_text_expression(dialect, table, language)?),
+                on: IndexOn::Expression(full_text_expression(dialect, &columns, language)?),
                 method: Some("gin".to_owned()),
             })]
         }
@@ -532,12 +552,9 @@ pub fn vector_index<'t>(table: &'t Table, field: &str) -> Option<&'t TableConstr
         .find(|c| matches!(&c.kind, ConstraintKind::VectorIndex { field: f } if f == field))
 }
 
-/// The columns a full-text index covers: every stored text field of the table,
+/// The columns full-text search can read: every stored text field of the table,
 /// in field order, except a secret — its column holds ciphertext, and a search
 /// that matched it would be matching nothing anybody wrote.
-///
-/// One definition, read by the index's DDL and by every search that hopes to
-/// use the index: the two must name the same columns in the same order.
 pub fn full_text_columns(table: &Table) -> Vec<String> {
     table
         .fields
@@ -545,6 +562,78 @@ pub fn full_text_columns(table: &Table) -> Vec<String> {
         .filter(|f| is_full_text_field(f))
         .map(|f| f.base.name.clone())
         .collect()
+}
+
+/// The columns a search that names none reads: those the table's full-text
+/// constraint covers, or every one of [`full_text_columns`] without one.
+///
+/// Read by the index's DDL and by every search that hopes to use the index: the
+/// two must name the same columns in the same order.
+pub fn searched_columns(table: &Table) -> Vec<String> {
+    let named = table.constraints.iter().find_map(|c| match &c.kind {
+        ConstraintKind::FullTextSearch { fields, .. } => fields.as_deref(),
+        _ => None,
+    });
+    named_columns(table, named)
+}
+
+/// Those of [`full_text_columns`] in `named`, or all of them for `None`.
+fn named_columns(table: &Table, named: Option<&[String]>) -> Vec<String> {
+    let mut columns = full_text_columns(table);
+    if let Some(named) = named {
+        columns.retain(|c| named.contains(c));
+    }
+    columns
+}
+
+/// The columns to index for a constraint over `named`. Refused when one of them
+/// is not a text field, or no longer is.
+fn index_columns(table: &Table, named: Option<&[String]>) -> Result<Vec<String>> {
+    let columns = named_columns(table, named);
+    if let Some(odd) = named
+        .unwrap_or_default()
+        .iter()
+        .find(|name| !columns.contains(name))
+    {
+        return Err(Error::invalid(format!(
+            "the full-text search index of `{}` covers `{odd}`, which is not a text field it can \
+             search",
+            table.name
+        )));
+    }
+    if columns.is_empty() {
+        return Err(Error::invalid(format!(
+            "table `{}` has no text fields to index for full-text search",
+            table.name
+        )));
+    }
+    Ok(columns)
+}
+
+/// The fields a new full-text constraint covers when it names none: the text
+/// fields without `options`, whose values are a fixed list of words that would
+/// match nearly every row. `None`, for every text field, when that leaves out
+/// none of them or all of them.
+pub fn default_full_text_fields(table: &Table) -> Option<Vec<String>> {
+    let has_options = |field: &DataField| {
+        field
+            .base
+            .attributes
+            .get("options")
+            .is_some_and(|options| match options {
+                Json::Null => false,
+                Json::String(text) => !text.trim().is_empty(),
+                Json::Array(items) => !items.is_empty(),
+                _ => true,
+            })
+    };
+    let all = full_text_columns(table);
+    let prose: Vec<String> = all
+        .iter()
+        .filter(|c| !table.field(c).is_some_and(has_options))
+        .cloned()
+        .collect();
+    (prose.len() < all.len() && !prose.is_empty()).then_some(prose)
 }
 
 /// Whether full-text search reads `field`: a stored text column — `text`, or
@@ -562,28 +651,17 @@ pub fn is_full_text_field(field: &DataField) -> bool {
 /// used.
 pub(crate) fn full_text_expression(
     dialect: &dyn SqlDialect,
-    table: &Table,
+    columns: &[String],
     language: &str,
 ) -> Result<String> {
-    let columns = full_text_columns(table);
-    if columns.is_empty() {
-        return Err(no_text_fields(table));
-    }
     check_language(language)?;
-    sc_query::text_search_document(dialect, None, &columns, language)
-}
-
-fn no_text_fields(table: &Table) -> Error {
-    Error::invalid(format!(
-        "table `{}` has no text fields to index for full-text search",
-        table.name
-    ))
+    sc_query::text_search_document(dialect, None, columns, language)
 }
 
 /// The table's full-text constraint, if it has one.
 pub fn full_text_constraint(table: &Table) -> Option<(&TableConstraint, &str)> {
     table.constraints.iter().find_map(|c| match &c.kind {
-        ConstraintKind::FullTextSearch { language } => Some((c, language.as_str())),
+        ConstraintKind::FullTextSearch { language, .. } => Some((c, language.as_str())),
         _ => None,
     })
 }
@@ -592,19 +670,21 @@ pub fn full_text_constraint(table: &Table) -> Option<(&TableConstraint, &str)> {
 /// answers, or `None` when it has none (TODO-agent-skills AS1.1).
 ///
 /// The value is the same on both backends: Postgres reads the document from the
-/// columns (and uses the index when they are all of [`full_text_columns`]),
-/// SQLite reads the FTS5 table the constraint keeps under its own name.
+/// columns (and uses the index when they are all of [`searched_columns`]),
+/// SQLite reads the FTS5 table the constraint keeps under its own name, unless
+/// `columns` has one that table does not.
 pub fn indexed_text_search(
     table: &Table,
     columns: Vec<String>,
     phrase: &str,
 ) -> Option<sc_query::TextSearch> {
     let (constraint, language) = full_text_constraint(table)?;
+    let indexed = searched_columns(table);
     let fts5 = match table.primary_key.as_slice() {
-        [key] => Some(sc_query::Fts5Index {
+        [key] if columns.iter().all(|c| indexed.contains(c)) => Some(sc_query::Fts5Index {
             name: constraint.name.clone(),
             key: key.clone(),
-            columns: full_text_columns(table),
+            columns: indexed,
         }),
         _ => None,
     };
@@ -634,11 +714,8 @@ fn fts5_create_sql(
     table: &Table,
     name: &str,
     language: &str,
+    columns: &[String],
 ) -> Result<String> {
-    let columns = full_text_columns(table);
-    if columns.is_empty() {
-        return Err(no_text_fields(table));
-    }
     check_language(language)?;
     let key = match table.primary_key.as_slice() {
         [key]
@@ -1003,6 +1080,7 @@ mod tests {
                 "member",
                 &ConstraintKind::FullTextSearch {
                     language: "english".into(),
+                    fields: None,
                 },
                 "",
             ),
@@ -1187,7 +1265,8 @@ mod tests {
     #[test]
     fn the_full_text_expression_is_every_text_field_coalesced() {
         let table = employees();
-        let sql = full_text_expression(&Pg, &table, "english").expect("expression");
+        let sql =
+            full_text_expression(&Pg, &full_text_columns(&table), "english").expect("expression");
         assert_eq!(
             sql,
             "to_tsvector('english'::regconfig, coalesce(\"name\", '') || ' ' || \
@@ -1195,7 +1274,10 @@ mod tests {
         );
         // A configuration name is an identifier inlined into DDL, so anything
         // that is not one is refused rather than escaped.
-        assert!(full_text_expression(&Pg, &table, "english'; drop table x --").is_err());
+        assert!(
+            full_text_expression(&Pg, &full_text_columns(&table), "english'; drop table x --")
+                .is_err()
+        );
         // …and a table with nothing to index says so instead of creating an
         // index over the empty string.
         let no_text = Table::projected(
@@ -1204,7 +1286,16 @@ mod tests {
             vec![DataField::plain("value", TypeRef::Basic(BasicType::Int))],
             Vec::new(),
         );
-        assert!(full_text_expression(&Pg, &no_text, "english").is_err());
+        assert!(index_columns(&no_text, None).is_err());
+        // Named, it covers those, in the table's order; one that is no text
+        // field is refused.
+        let named =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+        assert_eq!(
+            index_columns(&table, Some(&named(&["note"]))).expect("columns"),
+            ["note"]
+        );
+        assert!(index_columns(&table, Some(&named(&["note", "salary"]))).is_err());
     }
 
     #[test]

@@ -69,6 +69,7 @@ async fn posts(driver: Arc<dyn DatabaseDriver>, indexed: bool) -> Result<Arc<Cat
                     "",
                     ConstraintKind::FullTextSearch {
                         language: "english".into(),
+                        fields: None,
                     },
                 ),
             },
@@ -182,6 +183,89 @@ async fn the_common_contract(catalog: &Catalog) -> Result<()> {
     Ok(())
 }
 
+/// A constraint that names no fields when it is added covers the text fields
+/// without options, and one that names some covers those: what a search of the
+/// table then matches, whatever text field is added later.
+async fn the_fields_of_an_index(driver: Arc<dyn DatabaseDriver>) -> Result<()> {
+    let catalog = posts(driver, false).await?;
+    let field = |name: &str, options: &[&str]| Operation::AddField {
+        table: "posts".into(),
+        field: FieldSpec {
+            name: name.into(),
+            type_name: "text".into(),
+            attributes: match options {
+                [] => Default::default(),
+                some => [("options".to_owned(), json!(some))].into_iter().collect(),
+            },
+            ..FieldSpec::default()
+        },
+    };
+    let index = |fields: Vec<String>| Operation::AddConstraint {
+        table: "posts".into(),
+        given_name: String::new(),
+        constraint: TableConstraint::new(
+            "",
+            ConstraintKind::FullTextSearch {
+                language: "english".into(),
+                fields: Some(fields),
+            },
+        ),
+    };
+    let covered = |catalog: &Catalog| -> Result<Vec<String>> {
+        Ok(sc_catalog::searched_columns(&catalog.require("posts")?))
+    };
+    apply(&catalog, field("status", &["draft", "live"])).await?;
+    let table = catalog.require("posts")?;
+    rows::update_row(
+        &catalog,
+        &table,
+        "4",
+        &json!({ "status": "draft" }),
+        sc_catalog::Unchecked::system("test"),
+    )
+    .await?;
+    apply(&catalog, index(Vec::new())).await?;
+    assert_eq!(covered(&catalog)?, ["title", "body"]);
+    assert!(titles(&catalog, &[("search", "draft")]).await?.is_empty());
+    assert_eq!(
+        titles(&catalog, &[("search", "kitchen")]).await?,
+        ["Cooking"]
+    );
+    // Read back from the database, it still says which.
+    catalog.reload().await?;
+    assert_eq!(covered(&catalog)?, ["title", "body"]);
+    // One of them is not dropped from under the index.
+    let dropped = Operation::DropField {
+        table: "posts".into(),
+        field: "body".into(),
+    };
+    assert!(apply(&catalog, dropped).await.is_err());
+
+    apply(
+        &catalog,
+        Operation::DropConstraint {
+            table: "posts".into(),
+            name: "sc_fts_posts".into(),
+        },
+    )
+    .await?;
+    let odd = apply(&catalog, index(vec!["id".into()])).await;
+    assert!(odd.is_err(), "`id` is no text field");
+    apply(&catalog, index(vec!["title".into(), "status".into()])).await?;
+    apply(&catalog, field("summary", &[])).await?;
+    assert_eq!(covered(&catalog)?, ["title", "status"]);
+    assert_eq!(titles(&catalog, &[("search", "draft")]).await?, ["Cooking"]);
+    assert!(titles(&catalog, &[("search", "kitchen")]).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_index_covers_the_fields_it_names() -> Result<()> {
+    let db = TestDb::new().await?;
+    the_fields_of_an_index(pg_driver(&db).await).await?;
+    the_fields_of_an_index(Arc::new(SqliteDriver::open_in_memory()?)).await
+}
+
 async fn pg_driver(db: &TestDb) -> Arc<dyn DatabaseDriver> {
     Arc::new(PgDriver::from_pool(db.pool().clone()))
 }
@@ -237,7 +321,8 @@ async fn sqlite_searches_through_an_fts5_table_that_follows_the_rows() -> Result
     assert!(table.constraints.iter().any(|c| c.name == "sc_fts_posts"
         && c.kind
             == ConstraintKind::FullTextSearch {
-                language: "english".into()
+                language: "english".into(),
+                fields: None,
             }));
 
     // Writes reach the index.

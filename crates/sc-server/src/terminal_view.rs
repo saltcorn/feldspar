@@ -56,9 +56,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a page is kept open without a call.
 const IDLE: Duration = Duration::from_secs(5 * 60);
 
-/// How many pages one terminal may have open at once: two people and somebody
-/// watching, which leaves a context of the default four to everybody else.
-const MAX_SESSIONS: usize = 3;
+/// How many pages one terminal may have open at once, which leaves a context
+/// of the default [six](crate::config::DEFAULT_BROWSER_CONTEXTS) to everybody
+/// else.
+const MAX_SESSIONS: usize = 5;
 
 /// The session of a call that names none.
 const DEFAULT_SESSION: &str = "";

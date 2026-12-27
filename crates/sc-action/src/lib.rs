@@ -70,7 +70,7 @@ mod trigger;
 mod triggers;
 mod validate;
 
-pub use action::{Action, ActionContext, ConfigCheck, FileUrls};
+pub use action::{Action, ActionContext, ConfigCheck, FileUrls, RunBudget};
 pub use dispatch::{
     ActionServices, TestRun, TriggerDispatcher, TriggerRun, fire_trigger, fire_trigger_in,
     fire_trigger_with,

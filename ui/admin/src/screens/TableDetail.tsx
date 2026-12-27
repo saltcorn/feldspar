@@ -711,7 +711,7 @@ function UploadTile({
  *     the whole point of it — a single field's uniqueness is a property of the
  *     field and is set on the field.
  *   - **Index** picks one field.
- *   - **Full-text search** picks a language and covers every text field there is.
+ *   - **Full-text search** picks a language and covers the text fields without options.
  *   - **Row constraint** takes a formula and a short name.
  *
  * The two that a row can *violate* also take a message, which is what whoever
@@ -963,7 +963,7 @@ function Constraints({
                     ))}
                   </Form.Select>
                   <Form.Text muted>
-                    <T text="Indexes all text fields for search (`?search=` in REST, `search:` in GraphQL). The language sets stemming. On SQLite, only English is stemmed and an integer key is needed." />
+                    <T text="Indexes the text fields for search, except those with a fixed list of options (`?search=` in REST, `search:` in GraphQL). The language sets stemming. On SQLite, only English is stemmed and an integer key is needed." />
                   </Form.Text>
                 </Form.Group>
               )}

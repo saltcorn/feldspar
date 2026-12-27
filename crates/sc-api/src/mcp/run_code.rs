@@ -35,6 +35,7 @@
 //! because code that changed production data is the thing someone will later
 //! want to find. The MCP server's own audit line follows with the outcome.
 
+use sc_action::RunBudget;
 use sc_auth::User;
 use sc_catalog::{Authority, Catalog, Principal};
 use sc_error::{Error, Result};
@@ -67,12 +68,15 @@ const APPLICATIONS_TABLE: &str = "_fd_applications";
 /// The longest a body may run, as the code actions bound it.
 const MAX_TIMEOUT_MS: u64 = sc_expr::MAX_CODE_TIMEOUT.as_secs() * 1000;
 
-/// How many database calls a run that commits may make: any code body's.
-const MAX_CALLS: u32 = sc_expr::DEFAULT_MAX_HOST_CALLS;
+/// What a run that commits may do: what any code body may.
+const COMMITTING: RunBudget = RunBudget::DEFAULT;
 
-/// How many a run with `rollback` may make. It can only test, and a file of
-/// tests makes more calls than the code it tests; its clock bounds it still.
-const MAX_CALLS_ROLLED_BACK: u32 = 2_000;
+/// What a run with `rollback` may do. It can only test, and a file of tests
+/// makes more calls than the code it tests; its clock bounds it still.
+const ROLLED_BACK: RunBudget = RunBudget {
+    max_calls: 2_000,
+    max_file_ops: 1_000,
+};
 
 /// Run a code body once.
 pub(super) struct RunCode;
@@ -128,7 +132,8 @@ fn run_code_description(grants: &Grants) -> String {
          back and changes nothing. With `rollback: true` a body that succeeds is \
          rolled back too: its writes are made and seen by its own reads, then \
          undone — the way to test code — and it may make \
-         {MAX_CALLS_ROLLED_BACK} database calls instead of {MAX_CALLS}. {commit}\n\n\
+         {} database calls instead of {}, and {} file operations instead of {}. A user it \
+         inserts can be acted as at once, with `db.asUser(id)`. {commit}\n\n\
          A transaction cannot take back what left the database: a `fetch`, a file \
          written through `fs`, an email or a request sent by a trigger that a write \
          fired, rows of a table on another database or provided by a module, and a \
@@ -136,7 +141,11 @@ fn run_code_description(grants: &Grants) -> String {
          Those happen even with `rollback`. Every run is written to the server log \
          with its code.\n\n\
          Answers `result` (what the body returned), `committed`, and `console` \
-         (what it printed). A failure is an error carrying the printed lines."
+         (what it printed). A failure is an error carrying the printed lines.",
+        ROLLED_BACK.max_calls,
+        COMMITTING.max_calls,
+        ROLLED_BACK.max_file_ops,
+        COMMITTING.max_file_ops,
     )
 }
 
@@ -294,8 +303,8 @@ async fn run_code(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result
             application,
             rollback,
             match rollback {
-                true => MAX_CALLS_ROLLED_BACK,
-                false => MAX_CALLS,
+                true => ROLLED_BACK,
+                false => COMMITTING,
             },
             named.is_some(),
         )

@@ -647,14 +647,25 @@ impl<'a> Translator<'a> {
                 }
                 BinaryOp::Nullish => untranslatable("`??` as a condition"),
             },
-            Ast::Cond { test, cons, alt } => Ok(QExpr::Case {
-                operand: None,
-                arms: vec![sc_query::CaseArm {
-                    when: self.predicate(test)?,
-                    then: self.predicate(cons)?,
-                }],
-                else_result: Some(Box::new(self.predicate(alt)?)),
-            }),
+            Ast::Cond { test, cons, alt } => {
+                // A branch decided here is a lone parameter, which Postgres
+                // would read as text in a `CASE`; say what it is.
+                let typed = |branch: QExpr| match branch {
+                    QExpr::Lit(value) => QExpr::Cast {
+                        expr: Box::new(QExpr::Lit(value)),
+                        type_name: "boolean".into(),
+                    },
+                    branch => branch,
+                };
+                Ok(QExpr::Case {
+                    operand: None,
+                    arms: vec![sc_query::CaseArm {
+                        when: self.predicate(test)?,
+                        then: typed(self.predicate(cons)?),
+                    }],
+                    else_result: Some(Box::new(typed(self.predicate(alt)?))),
+                })
+            }
             Ast::Ident(name) if self.ambient_named(name).is_some() => {
                 Ok(self.ambient_truthy(self.ambient_named(name).unwrap_or(Ambient::User)))
             }
@@ -706,7 +717,12 @@ impl<'a> Translator<'a> {
                         is_null
                     });
                 }
-                Ok(QExpr::unary(null_op, self.value(other)?))
+                // `user.x === null`, inlined: `$1 IS NULL` is a parameter
+                // Postgres cannot type.
+                Ok(match self.value(other)? {
+                    QExpr::Lit(value) => QExpr::lit((value == Value::Null) != negated),
+                    value => QExpr::unary(null_op, value),
+                })
             }
             // `column === _request.key`: equal to a value the caller presented,
             // so an absent one (NULL) equals nothing — not even a null column,
@@ -744,7 +760,16 @@ impl<'a> Translator<'a> {
                 self.instant(r)?,
             )),
             _ => {
-                let compared = QExpr::binary(distinct_op, self.value(l)?, self.value(r)?);
+                let (left, right) = (self.value(l)?, self.value(r)?);
+                // Two values known now are compared now, for the reason
+                // [`fold_comparison`] gives.
+                let compared = match (&left, &right) {
+                    (QExpr::Lit(a), QExpr::Lit(b)) => {
+                        fold_equality(a, b).map(|equal| QExpr::lit(equal != negated))
+                    }
+                    _ => None,
+                }
+                .unwrap_or_else(|| QExpr::binary(distinct_op, left, right));
                 Ok(self.caller_guarded(&[l, r], compared, negated))
             }
         }
@@ -811,10 +836,19 @@ impl<'a> Translator<'a> {
             return Ok(QExpr::binary(op, self.instant(l)?, self.instant(r)?));
         }
         let (l, r) = (self.value(l)?, self.value(r)?);
-        if let (QExpr::Lit(a), QExpr::Lit(b)) = (&l, &r)
-            && let Some(verdict) = fold_comparison(op, a, b)
-        {
-            return Ok(QExpr::lit(verdict));
+        if let (QExpr::Lit(a), QExpr::Lit(b)) = (&l, &r) {
+            // `user.role <= 80` with no user: SQL's unknown, which grants
+            // nothing, and typed, because `$1 <= $2` is two parameters with
+            // nothing to type them by.
+            if *a == Value::Null || *b == Value::Null {
+                return Ok(QExpr::Cast {
+                    expr: Box::new(QExpr::Lit(Value::Null)),
+                    type_name: "boolean".into(),
+                });
+            }
+            if let Some(verdict) = fold_comparison(op, a, b) {
+                return Ok(QExpr::lit(verdict));
+            }
         }
         Ok(QExpr::binary(op, l, r))
     }
@@ -1814,9 +1848,12 @@ fn guc_text(name: &str) -> QExpr {
 }
 
 /// Arithmetic on two numeric literals, decided here as JavaScript decides it
-/// (on doubles), or `None` when that is not a finite number SQL would agree
+/// (on doubles; a null operand is null, as in SQL), or `None` when that is not a finite number SQL would agree
 /// with (a division by zero, which JavaScript answers `Infinity`).
 fn fold_arithmetic(op: QBinOp, a: &Value, b: &Value) -> Option<Value> {
+    if *a == Value::Null || *b == Value::Null {
+        return Some(Value::Null);
+    }
     #[allow(
         clippy::cast_precision_loss,
         reason = "JavaScript numbers are doubles; the fold computes as the formula would"
@@ -1872,8 +1909,8 @@ fn not_pred(p: QExpr) -> QExpr {
 /// to (TODO-payments P3.1).
 ///
 /// Only two non-null values of one kind (numbers with numbers, text with text):
-/// a null compares as SQL's unknown, which is the database's to decide, and a
-/// mixed pair is JavaScript coercion this translation does not attempt.
+/// the caller answers a null itself, and a mixed pair is JavaScript coercion
+/// this translation does not attempt.
 fn fold_comparison(op: QBinOp, a: &Value, b: &Value) -> Option<bool> {
     use std::cmp::Ordering;
     let ordering = match (a, b) {
@@ -1891,6 +1928,18 @@ fn fold_comparison(op: QBinOp, a: &Value, b: &Value) -> Option<bool> {
         QBinOp::Ge => ordering != Ordering::Less,
         _ => return None,
     })
+}
+
+/// [`fold_comparison`] for `===`: whether two literals are equal, null equal
+/// only to null. `None` for a mixed pair, which stays the database's.
+fn fold_equality(a: &Value, b: &Value) -> Option<bool> {
+    match (a, b) {
+        (Value::Null, Value::Null) => Some(true),
+        (Value::Null, _) | (_, Value::Null) => Some(false),
+        (Value::Bool(x), Value::Bool(y)) => Some(x == y),
+        (Value::Uuid(x), Value::Uuid(y)) => Some(x == y),
+        _ => Some(fold_comparison(QBinOp::Le, a, b)? && fold_comparison(QBinOp::Ge, a, b)?),
+    }
 }
 
 #[allow(
@@ -2358,10 +2407,32 @@ mod tests {
         // A column on either side is still the database's to compare.
         let (sql, _) = where_sql("pages > user.role", Operation::Read, &env);
         assert!(sql.contains("\"books\".\"pages\" >"), "{sql}");
-        // And a null user field is SQL's unknown, not a verdict made here.
-        let env = inline_user(&[("role", Value::Null)]);
-        let (sql, _) = where_sql("user.role <= 60", Operation::Read, &env);
-        assert!(sql.contains("<="), "{sql}");
+        // A null user field, or no user, is SQL's unknown, and typed.
+        for env in [inline_user(&[("role", Value::Null)]), UserEnv::Inline(None)] {
+            let (sql, binds) = where_sql("user.role <= 60", Operation::Read, &env);
+            assert_eq!(sql, "CAST($1 AS boolean)");
+            assert_eq!(binds, vec![Value::Null]);
+            let (sql, _) = where_sql("user.role + 1 <= 60", Operation::Read, &env);
+            assert_eq!(sql, "CAST($1 AS boolean)");
+        }
+        // Equality is decided here too: `$1 IS NOT DISTINCT FROM $2` has the
+        // same two untyped parameters.
+        for (src, role, expected) in [
+            ("user.role === 60", Value::Int(60), true),
+            ("user.role === 40", Value::Int(60), false),
+            ("user.role !== 40", Value::Int(60), true),
+            ("user.role === 60", Value::Null, false),
+            ("user.role === null", Value::Null, true),
+            ("user.role !== null", Value::Null, false),
+        ] {
+            let env = inline_user(&[("role", role)]);
+            let (sql, binds) = where_sql(src, Operation::Read, &env);
+            assert_eq!(
+                (sql.as_str(), binds),
+                ("$1", vec![Value::Bool(expected)]),
+                "{src}"
+            );
+        }
     }
 
     #[test]
@@ -2510,7 +2581,7 @@ mod tests {
         // A literal-null comparison is a question about the field, not a claim
         // of ownership, and keeps its meaning.
         let (sql, binds) = where_sql("user.id === null", Operation::Read, &anon);
-        assert_eq!((sql.as_str(), binds), ("($1 IS NULL)", vec![Value::Null]));
+        assert_eq!((sql.as_str(), binds), ("$1", vec![Value::Bool(true)]));
         // Logged in, nothing changes: plain null-safe equality.
         let user = UserEnv::Inline(Some(BTreeMap::from([(
             "id".to_owned(),
@@ -2592,7 +2663,7 @@ mod tests {
         );
         assert_eq!(
             sql,
-            "CASE WHEN (\"books\".\"title\" IS NOT DISTINCT FROM $1) THEN $2 \
+            "CASE WHEN (\"books\".\"title\" IS NOT DISTINCT FROM $1) THEN CAST($2 AS boolean) \
              ELSE (\"books\".\"owner\" IS NOT DISTINCT FROM $3) END"
         );
     }

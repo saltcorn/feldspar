@@ -16,10 +16,12 @@ use sc_types::Role;
 use serde_json::{Map, Value as Json};
 use uuid::Uuid;
 
+use crate::caller::Authority;
 use crate::catalog::Catalog;
 use crate::change_log::{ATTR_HISTORY, CHANGES_TABLE};
 use crate::changeset::CHANGESETS_TABLE;
 use crate::table::Table;
+use crate::tx::SharedTx;
 use sc_types::Attrs;
 
 /// A changeset as the log keeps it, without the session key, which is for
@@ -240,6 +242,22 @@ fn in_tables(catalog: &Catalog, n: usize) -> String {
 }
 
 async fn query(catalog: &Catalog, sql: String, binds: Vec<Value>) -> Result<Vec<sc_db::Row>> {
+    query_in(catalog, None, sql, binds).await
+}
+
+/// [`query`] in a transaction, when given one, so it sees what that has written.
+async fn query_in(
+    catalog: &Catalog,
+    tx: Option<&SharedTx>,
+    sql: String,
+    binds: Vec<Value>,
+) -> Result<Vec<sc_db::Row>> {
+    if let Some(tx) = tx {
+        let stmt = Statement::raw(sc_query::TrustedSql::composed(sql), binds);
+        return tx
+            .run_as(Authority::system("row history: the change log"), &stmt)
+            .await;
+    }
     catalog
         .primary_driver()
         .query(&Statement::raw(sc_query::TrustedSql::composed(sql), binds))
@@ -353,6 +371,16 @@ fn key_column(table: &Table) -> Result<&str> {
 /// The entries of `table`'s row `key`, **newest first**, each with its
 /// version number.
 pub async fn row_history(catalog: &Catalog, table: &Table, key: &str) -> Result<Vec<HistoryEntry>> {
+    row_history_in(catalog, None, table, key).await
+}
+
+/// [`row_history`] as a transaction sees it.
+pub async fn row_history_in(
+    catalog: &Catalog,
+    tx: Option<&SharedTx>,
+    table: &Table,
+    key: &str,
+) -> Result<Vec<HistoryEntry>> {
     let sql = format!(
         "SELECT {ENTRY_COLUMNS} FROM {log} c JOIN {sets} s ON s.id = c.changeset \
          WHERE c.table_name = {p1} AND c.row_key = {p2} AND {HAS_VALUES} ORDER BY c.seq",
@@ -361,8 +389,9 @@ pub async fn row_history(catalog: &Catalog, table: &Table, key: &str) -> Result<
         p1 = ph(catalog, 1),
         p2 = ph(catalog, 2),
     );
-    let rows = query(
+    let rows = query_in(
         catalog,
+        tx,
         sql,
         vec![Value::Text(table.name.clone()), Value::Text(key.to_owned())],
     )
@@ -380,6 +409,17 @@ pub async fn row_history(catalog: &Catalog, table: &Table, key: &str) -> Result<
 /// the deleted row. `limit` bounds the answer, when given.
 pub async fn deleted_rows(
     catalog: &Catalog,
+    table: &Table,
+    limit: Option<u64>,
+    offset: u64,
+) -> Result<Vec<HistoryEntry>> {
+    deleted_rows_in(catalog, None, table, limit, offset).await
+}
+
+/// [`deleted_rows`] as a transaction sees it.
+pub async fn deleted_rows_in(
+    catalog: &Catalog,
+    tx: Option<&SharedTx>,
     table: &Table,
     limit: Option<u64>,
     offset: u64,
@@ -407,13 +447,18 @@ pub async fn deleted_rows(
         key = crate::change_log::as_text_sql(&format!("t.{}", quote(catalog, pk))),
         p1 = ph(catalog, 1),
     );
-    let rows = query(catalog, sql, vec![Value::Text(table.name.clone())]).await?;
+    let rows = query_in(catalog, tx, sql, vec![Value::Text(table.name.clone())]).await?;
     Ok(rows.iter().map(entry_of).collect())
 }
 
 /// The row `key` of `table` as it is now, every stored column, or `None` when
 /// there is no such row. The same JSON the log records rows in.
-async fn current_row(catalog: &Catalog, table: &Table, key: &str) -> Result<Option<RawRow>> {
+async fn current_row(
+    catalog: &Catalog,
+    tx: Option<&SharedTx>,
+    table: &Table,
+    key: &str,
+) -> Result<Option<RawRow>> {
     let dialect = catalog.primary_driver().dialect();
     let sql = format!(
         "SELECT {row} AS row FROM {table} t WHERE {key} = {p1}",
@@ -422,17 +467,30 @@ async fn current_row(catalog: &Catalog, table: &Table, key: &str) -> Result<Opti
         key = crate::change_log::as_text_sql(&format!("t.{}", quote(catalog, key_column(table)?))),
         p1 = ph(catalog, 1),
     );
-    let rows = query(catalog, sql, vec![Value::Text(key.to_owned())]).await?;
+    let rows = query_in(catalog, tx, sql, vec![Value::Text(key.to_owned())]).await?;
     Ok(rows.first().and_then(|row| object_of(row, "row")))
 }
 
 /// The last image of a row that is gone: its newest entry, when that is a
 /// delete and there is no row with the key now. `None` otherwise.
 pub async fn deleted_image(catalog: &Catalog, table: &Table, key: &str) -> Result<Option<RawRow>> {
-    if current_row(catalog, table, key).await?.is_some() {
+    deleted_image_in(catalog, None, table, key).await
+}
+
+/// [`deleted_image`] as a transaction sees it.
+pub async fn deleted_image_in(
+    catalog: &Catalog,
+    tx: Option<&SharedTx>,
+    table: &Table,
+    key: &str,
+) -> Result<Option<RawRow>> {
+    if current_row(catalog, tx, table, key).await?.is_some() {
         return Ok(None);
     }
-    let latest = row_history(catalog, table, key).await?.into_iter().next();
+    let latest = row_history_in(catalog, tx, table, key)
+        .await?
+        .into_iter()
+        .next();
     Ok(latest
         .filter(|entry| entry.op == "d")
         .and_then(|entry| entry.old_values))
@@ -448,7 +506,18 @@ pub async fn row_as_of(
     key: &str,
     point: AsOf,
 ) -> Result<RowAsOf> {
-    let mut state = current_row(catalog, table, key).await?;
+    row_as_of_in(catalog, None, table, key, point).await
+}
+
+/// [`row_as_of`] as a transaction sees it.
+pub async fn row_as_of_in(
+    catalog: &Catalog,
+    tx: Option<&SharedTx>,
+    table: &Table,
+    key: &str,
+    point: AsOf,
+) -> Result<RowAsOf> {
+    let mut state = current_row(catalog, tx, table, key).await?;
     let (after, bind) = match point {
         AsOf::Seq(seq) => ("c.seq", Value::Int(seq)),
         AsOf::Time(at) => ("c.at", Value::Timestamp(at)),
@@ -462,8 +531,9 @@ pub async fn row_as_of(
         p2 = ph(catalog, 2),
         p3 = ph(catalog, 3),
     );
-    let later = query(
+    let later = query_in(
         catalog,
+        tx,
         sql,
         vec![
             Value::Text(table.name.clone()),
@@ -654,11 +724,15 @@ pub async fn undone(catalog: &Catalog, id: Uuid) -> Result<Undone> {
 /// Undo action"): its most recent one with an entry not yet undone (in
 /// `tables` only, when given), that is neither an undo nor `except` (the
 /// request running the action). `None` when there is nothing to undo.
+///
+/// With `only`, that changeset or nothing: whether an undo of it would take
+/// anything back, and whether it is this session's.
 pub async fn session_undo_target(
     catalog: &Catalog,
     session: &str,
     tables: Option<&[String]>,
     except: Option<Uuid>,
+    only: Option<Uuid>,
 ) -> Result<Option<Uuid>> {
     let mut binds = vec![
         Value::Text(session.to_owned()),
@@ -672,9 +746,16 @@ pub async fn session_undo_target(
         }
         None => String::new(),
     };
+    let named = match only {
+        Some(id) => {
+            binds.push(Value::Uuid(id));
+            format!(" AND s.id = {}", ph(catalog, binds.len()))
+        }
+        None => String::new(),
+    };
     let sql = format!(
         "SELECT s.id FROM {sets} s \
-          WHERE s.session = {p1} AND s.source <> 'undo' AND s.id <> {p3} \
+          WHERE s.session = {p1} AND s.source <> 'undo' AND s.id <> {p3}{named} \
             AND EXISTS (SELECT 1 FROM {log} c \
                          WHERE c.changeset = s.id AND {HAS_VALUES}{in_table} \
                            AND c.table_name IN ({in_tables}) \
