@@ -46,6 +46,8 @@ Changes in reverse chronological order.
   `browser/driver.rs` in `crates/sc-server/src`, `steps/http.rs` in `crates/sc-check/src`. Tests in
   `full_text_search.rs`, `default_values.rs`, `code_transaction.rs`, `undo_action.rs`, `mcp_server.rs`, `checklists.rs` and
   `view_app.rs`. What is left is AF1.12 to AF1.16 of `TODO-app-building-feedback.md`.
+- `raw_routes.rs` lists `/api/settings/email/test/live` (an administrator's session), which had been missing
+  from the test's list since the route was added.
 
 ## Looking and running as another user, `updateMany`, and undo over several tables
 

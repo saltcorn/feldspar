@@ -47,6 +47,7 @@ const EXPECTED: &[(&str, &[&str], RouteAuth)] = &[
     ("/api/model-instances/{id}/progress", &["GET"], AdminSession),
     ("/api/checklists/{id}/run/live", &["GET"], AdminSession),
     ("/api/checklist-runs/live", &["GET"], AdminSession),
+    ("/api/settings/email/test/live", &["GET"], AdminSession),
     ("/mcp", &["POST"], McpToken),
     ("/ide/mcp-proxy/{server}", &["*"], TerminalToken),
     ("/build-agent/heartbeat", &["POST"], BuildHostToken),
