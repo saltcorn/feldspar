@@ -99,7 +99,7 @@ feldspar/
 │  ├─ sc-repomap/                 # 1. the coding agent's repo map: tree-sitter tags, personalised
 │  │                              #    PageRank, rendering to a token budget. No store, no deps
 │  │                              #    in the tree; its C grammars behind the `grammars` feature
-│  ├─ sc-bus/                     # 1. message bus trait + drivers (pg NOTIFY, in-proc, redis…)
+│  ├─ sc-bus/                     # 1. message bus: hints between processes (in-proc, pg NOTIFY, polled table)
 │  ├─ sc-db/                      # 2. DatabaseDriver trait, connection, tx
 │  ├─ sc-migrate/                 # 2. migrations of the primary database: registry, runner (§5.3)
 │  │   ├─ sc-db-postgres/         #    Postgres driver (MVP)
@@ -322,6 +322,9 @@ graph TD
   catalog --> db["sc-db"]
   catalog --> pg
   catalog --> sqlite["sc-db-sqlite"]
+  catalog --> bus["sc-bus"]
+  cli --> bus
+  bus --> db
   cli --> sqlite
   catalog --> expr["sc-expr"]
   catalog --> files["sc-files"]
@@ -370,11 +373,12 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-types` | `sc-error` `sc-i18n` `sc-query` |
 | `sc-db` | `sc-error` `sc-log` `sc-query` |
 | `sc-db-postgres` | `sc-db` `sc-error` `sc-events` `sc-log` `sc-query` |
+| `sc-bus` | `sc-db` `sc-error` `sc-events` `sc-log` `sc-query` |
 | `sc-db-sqlite` | `sc-db` `sc-error` `sc-events` `sc-log` `sc-query` |
 | `sc-migrate` | `sc-db` `sc-error` `sc-query` |
 | `sc-expr` | `sc-error` `sc-query` `sc-ratelimit` `sc-types` |
 | `sc-files` | `sc-error` `sc-proc` `sc-types` |
-| `sc-catalog` | `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-log` `sc-proc` `sc-query` `sc-types` |
+| `sc-catalog` | `sc-bus` `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-log` `sc-proc` `sc-query` `sc-types` |
 | `sc-config` | `sc-catalog` `sc-db` `sc-error` `sc-events` `sc-i18n` `sc-log` `sc-query` `sc-types` |
 | `sc-email` | `sc-catalog` `sc-config` `sc-error` `sc-net` |
 | `sc-auth` | `sc-catalog` `sc-db` `sc-error` `sc-events` `sc-expr` `sc-http` `sc-log` `sc-query` `sc-types` |
@@ -402,7 +406,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-backup` | `sc-access` `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-model` `sc-module` `sc-net` `sc-query` `sc-stream` `sc-types` `sc-viewpattern` `sc-workflow` |
 | `sc-sync` | `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-error` `sc-files` `sc-i18n` `sc-llm` `sc-mcp` `sc-model` `sc-module` `sc-query` `sc-stream` `sc-types` `sc-viewpattern` `sc-workflow` |
 | `sc-server` | `sc-access` `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-db-postgres` `sc-docs` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-live` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-model` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-ratelimit` `sc-stan` `sc-stream` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
-| `sc-cli` | `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-catalog` `sc-check` `sc-config` `sc-config-file` `sc-dataset` `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-dns` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-server` `sc-stan` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
+| `sc-cli` | `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-bus` `sc-catalog` `sc-check` `sc-config` `sc-config-file` `sc-dataset` `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-dns` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-server` `sc-stan` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
 
 Four things the graph is worth reading for:
 
@@ -428,7 +432,7 @@ Four things the graph is worth reading for:
   `sc-error`). That is the deliberate cut described below: the formula language knows the query
   AST it compiles into and nothing about tables.
 
-Crates planned in the tree above but **not yet created**: `sc-bus`,
+Crates planned in the tree above but **not yet created**:
 `sc-fieldview`, `sc-copilot`. `sc-test-harness`
 (under `tests/`) is a dev-dependency of most crates and depends only on `sc-config-file` and
 `sc-error`; it is left out of the graph because a dev-only edge is not part of the layering.
@@ -2490,7 +2494,7 @@ pub struct Catalog {
     primary: Arc<dyn DatabaseDriver>,          // hosts _fd_* and users
     databases: HashMap<DbId, Arc<dyn DatabaseDriver>>,
     cache: RwLock<CatalogCache>,               // tables, fields, config, triggers, apps…
-    bus: Arc<dyn BusDriver>,
+    services: Services,                        // …including `bus: Option<sc_bus::Bus>` (see below)
     code: CodeAdapters,
 }
 
@@ -2510,6 +2514,19 @@ performance. When a transaction mutates a cached entity, it publishes a cache-in
 message on the bus; every process (including the mutating one, after commit) reloads the
 changed entity. Users, runs, and files are read through on each access because they are
 high-cardinality and/or change constantly.
+
+**As built (TODO-bus).** The bus is `sc_bus::Bus`, installed by `serve` with
+`Catalog::install_bus` as a field of `Services` (so `Catalog::teardown` drops it), and chosen by
+`bus = "auto" | "notify" | "poll" | "off"` in `feldspar.toml`: `NOTIFY` on channel
+`feldspar_bus` plus the `_fd_bus` table on PostgreSQL, the table alone on SQLite or behind a
+pooler. A message is a **hint**: published after commit, at most 1 KiB, ids only (topic,
+version, origin, payload), delivered at most once. The database holds the state; a subscriber
+that may have missed something gets a `Resync` and re-reads everything, and also re-reads on a
+backstop timer, so a lost message costs latency and never correctness. Topics: `sessions`,
+`config`, `catalog` (`{kind: table|trigger|app, id}`), `wakeups`. `Catalog::announce`
+publishes; `sc_server::BusListener` subscribes and applies. A schema hint is sent by
+`notify_schema_changed`, which every catalog write path calls; a raw `create_table` below it
+sends none. The CLI publishes through a short-lived bus and flushes it before exiting.
 
 ### 8.2 Table
 
@@ -3420,6 +3437,12 @@ erDiagram
   CONFIG["_fd_config"] {
     text key PK "declared as a FormField in sc-config"
     json value
+  }
+  BUS["_fd_bus"] {
+    int seq PK "identity (AUTOINCREMENT on SQLite); the poll driver's cursor"
+    text topic "sessions | config | catalog | wakeups"
+    text payload "the hint as JSON, at most 1 KiB; ids only"
+    int created_at "ms since the epoch; rows past the retention are deleted"
   }
   ACME["_fd_acme_cache"] {
     text key PK "digest of domains + CA directory URL"
@@ -5128,7 +5151,8 @@ trace row **per item** — the durability granularity of a loop is the item.
 
 #### The queue is the runs table, claimed with a lease
 
-The plan said the engine is driven by "a durable queue on the bus", and `sc-bus` does not exist.
+The plan said the engine is driven by "a durable queue on the bus". `sc-bus` now exists, but
+carries hints only (§8.1), so it is not the queue.
 Building one to hold the queue would be building the wrong thing first: a durable queue's
 authority has to be the database anyway, or a crashed node loses the runs it was holding. So the
 runnable set is a query —
@@ -5155,8 +5179,10 @@ the same call that writes it — and its invariant is deliberately one-sided: **
 truth**. Too early costs one query that finds nothing and rescans; too late would be a run that
 never wakes, so a note only ever moves the instant earlier and only the database's own answer may
 move it later. A run another process started is invisible until the scan's **trust window** (five
-minutes) ends, which is the floor under how wrong a quiet process can be with no bus to tell it;
-when `sc-bus` exists a `NOTIFY` calls `note_wakeup` and the window can grow.
+minutes) ends, which is the floor under how wrong a quiet process can be with no bus to tell it.
+With the bus (TODO-bus B2.2) a run row written anywhere publishes `wakeups`, and every other
+server notes it at once; the window has not been grown yet, because a server with `bus = "off"`
+still relies on it.
 
 `WorkQueue` — *claim what is due*, *renew a lease*, *wake me when something might be* — is the
 seam `sc-bus` will implement (a `NOTIFY`, a Redis subscription). Behind it today is a poll and a
@@ -12292,8 +12318,8 @@ the "since this server started" label on the replay.
 #### The one limitation, said out loud
 
 **One process, one subscription.** Two servers against one database both subscribe, so a stream
-trigger fires twice. That is real and it is not a bug to be discovered later: `sc-bus` does not
-exist, and until it does a flow is process-local. MQTT's own shared subscriptions
+trigger fires twice. That is real and it is not a bug to be discovered later: `sc-bus` carries
+cache hints only (§8.1), not stream messages, so a flow is process-local. MQTT's own shared subscriptions
 (`$share/feldspar/house/+/temp`) are the escape hatch an admin has today, and Saltcorn accepts such
 a filter as it stands.
 
@@ -17471,6 +17497,12 @@ request middleware checks one relaxed atomic and does nothing.
 Postgres LISTEN/NOTIFY (simple, reuses the primary DB), and redis/kafka (scale-out). The bus
 carries cache invalidation, the durable-workflow queue, real-time chat, real-time
 collaboration, and server-driven UI pushes.
+
+*As built (TODO-bus B0–B2):* the in-process, `NOTIFY`, polled-table (`_fd_bus`) and
+`notify+poll` drivers, carrying cache invalidation only — sessions, config (including the
+operator's application switches), catalog and workflow wakeups — as described in §8.1. The
+workflow queue, chat, collaboration and UI pushes between nodes, and a Redis driver, are
+TODO-bus B3.
 
 **Testing (principle 4).** Integration tests run against a **real Postgres** that is
 reinitialised before each test. MVP test targets: table creation, field creation,

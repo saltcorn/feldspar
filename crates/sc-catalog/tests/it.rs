@@ -15,6 +15,8 @@
 mod access_records;
 #[path = "bootstrap_table.rs"]
 mod bootstrap_table;
+#[path = "bus.rs"]
+mod bus;
 #[path = "catalog.rs"]
 mod catalog;
 #[path = "db_connections.rs"]

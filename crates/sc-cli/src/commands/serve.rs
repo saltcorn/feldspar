@@ -99,7 +99,8 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
     // Saltcorn UI's view runtime, when this binary was built with it. Unlike the
     // IDE there is no fallback to the checkout: a build with `SC_BUILD_ADMIN=0`
     // records no directory, and an application that needs one says so on mount.
-    config.saltcorn_ui_dir = option_env!("SC_SALTCORN_UI_BUNDLE_DIR").map(sc_cli::release::relocated);
+    config.saltcorn_ui_dir =
+        option_env!("SC_SALTCORN_UI_BUNDLE_DIR").map(sc_cli::release::relocated);
     // The bundled modules, from wherever this binary was packaged to look for
     // them. `build.rs` always records a path; whether the directory is there is
     // a property of the artifact, and a missing one is an empty catalog rather
@@ -139,6 +140,13 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
     // with a clear message rather than a server that boots then 500s.
     service.notify_status("connecting to the database");
     let catalog = connect_catalog(&db).await?;
+    if let Some(bus) = catalog.bus() {
+        eprintln!(
+            "feldspar: message bus: {} (bus = \"{}\")",
+            bus.driver_name(),
+            db.serving().bus()?.as_str()
+        );
+    }
 
     // How this process serves TLS is a **stored setting**, not a flag (§13.5):
     // the certificate an admin pastes and the ACME account it renews through
@@ -253,6 +261,9 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
         }
         Err(e) => eprintln!("feldspar: the session lifetime setting is ignored: {e}"),
     }
+    // The applications and routes an operator switched off (SM7.5), before
+    // the first request can reach one.
+    load_app_switches(&catalog, &apps).await;
 
     service.notify_status("mounting applications");
     if config.base_domain.is_some() {
@@ -724,12 +735,7 @@ pub(crate) fn hello_fields(access_log: bool) -> serde_json::Map<String, serde_js
 mod hello_tests {
     #[test]
     fn hello_names_the_version_and_every_signal() {
-        let line = sc_events::line(
-            "hello",
-            super::hello_fields(true),
-            chrono::Utc::now(),
-            None,
-        );
+        let line = sc_events::line("hello", super::hello_fields(true), chrono::Utc::now(), None);
         let event: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(event["type"], "hello");
         assert_eq!(event["access_log"], true);
@@ -742,5 +748,14 @@ mod hello_tests {
             event["schema"].as_str(),
             sc_migrate::MIGRATIONS.last().map(|m| m.id)
         );
+    }
+}
+
+/// Load the stored application switches into the mounts; a bad value is
+/// reported and serving goes on, as the bus listener's backstop will retry.
+async fn load_app_switches(catalog: &sc_catalog::Catalog, apps: &sc_server::AppMounts) {
+    match sc_config::app_switches(catalog).await {
+        Ok(switches) => apps.set_switches(switches),
+        Err(e) => eprintln!("feldspar: the application switches are ignored: {e}"),
     }
 }

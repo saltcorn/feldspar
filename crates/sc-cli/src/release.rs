@@ -123,7 +123,11 @@ mod tests {
     fn a_recorded_path_follows_the_tree() {
         let root = Path::new("/opt/feldspar-0.3.0");
         assert_eq!(
-            relocate("/opt/feldspar/ui/admin/dist", Some("/opt/feldspar"), Some(root)),
+            relocate(
+                "/opt/feldspar/ui/admin/dist",
+                Some("/opt/feldspar"),
+                Some(root)
+            ),
             Path::new("/opt/feldspar-0.3.0/ui/admin/dist")
         );
         // Not under the prefix (a checkout's bundle), or no tree: unchanged.

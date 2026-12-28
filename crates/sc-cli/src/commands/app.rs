@@ -17,14 +17,52 @@ pub(crate) async fn app_command(args: &[String]) -> Result<()> {
         Some("triggers") => app_triggers_command(&args[1..]).await,
         Some("tables") => app_tables_command(&args[1..], false).await,
         Some("api-tables") => app_tables_command(&args[1..], true).await,
+        Some(sub @ ("disable" | "enable" | "read-only")) => {
+            let (db, rest) = DbConfig::extract(&args[1..])?;
+            let command = sc_cli::respond::parse_app_switch(sub, &rest)?;
+            switch_command(&db, &command).await
+        }
         Some(other) => Err(sc_error::Error::config(format!(
-            "unknown app subcommand `{other}`; there are `list`, `tables`, `api-tables` \
-             and `triggers`"
+            "unknown app subcommand `{other}`; there are `list`, `tables`, `api-tables`, \
+             `triggers`, `disable`, `enable` and `read-only`"
         ))),
         None => Err(sc_error::Error::config(
-            "app needs a subcommand: list, tables, api-tables or triggers",
+            "app needs a subcommand: list, tables, api-tables, triggers, disable, enable or \
+             read-only",
         )),
     }
+}
+
+/// `feldspar route disable|enable APP ROUTE [--reason TEXT] [--json]`: one
+/// route of an application, and everything below it, answered 503 (SM7.5).
+pub(crate) async fn route_command(args: &[String]) -> Result<()> {
+    let (db, rest) = DbConfig::extract(args)?;
+    let command = sc_cli::respond::parse_route_switch(&rest)?;
+    switch_command(&db, &command).await
+}
+
+/// Store a switch (`sc_config::set_app_switch`) and say where the application
+/// stands. Every server against the database applies it from the bus, or
+/// within a minute without one: no `SIGHUP` is needed.
+async fn switch_command(db: &DbConfig, command: &sc_cli::respond::SwitchCommand) -> Result<()> {
+    let catalog = connect_catalog(db).await?;
+    sc_log::set_log_sql(false);
+    let app = sc_app::load_application_by_subdomain(&catalog, &command.app)
+        .await?
+        .ok_or_else(|| sc_error::Error::not_found(format!("no application `{}`", command.app)))?;
+    let (changed, state) = sc_cli::respond::apply_switch(&catalog, app.id.0, command).await?;
+    match command.json {
+        true => println!(
+            "{}",
+            serde_json::json!({ "app": command.app, "id": app.id.0, "changed": changed, "switches": state })
+        ),
+        false => println!(
+            "{}",
+            sc_cli::respond::describe(&command.app, changed, &state)
+        ),
+    }
+    // `main` waits for the announcement to leave before the process exits.
+    Ok(())
 }
 
 /// `feldspar app tables (add|remove|list) --app SUBDOMAIN [TABLE…] [--json]`:

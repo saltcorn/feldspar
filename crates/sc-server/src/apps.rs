@@ -322,6 +322,9 @@ pub struct AppMounts {
     /// Whether the visitor id is kept in a cookie scoped to the base domain
     /// (Settings → Authentication; TODO-web-analytics WA1.8): live.
     shared_visitor_cookie: AtomicBool,
+    /// The applications and routes switched off (SM7.5): read at boot, and
+    /// again whenever the configuration says they changed (`crate::bus`).
+    switches: std::sync::RwLock<Arc<sc_config::AppSwitches>>,
     /// Where a visitor's country and region come from (Settings → Visitors;
     /// TODO-web-analytics WA1.9): live.
     visitor_location: crate::location::VisitorLocator,
@@ -402,6 +405,7 @@ impl AppMounts {
             admin: crate::admin_host::AdminHost::default(),
             shared_session_cookie: AtomicBool::new(false),
             shared_visitor_cookie: AtomicBool::new(false),
+            switches: std::sync::RwLock::new(Arc::new(sc_config::AppSwitches::default())),
             visitor_location: crate::location::VisitorLocator::default(),
             session_ttl_hours: SessionTtlHours::default(),
             persistent_session_cookie: PersistentSessionCookie::default(),
@@ -439,6 +443,23 @@ impl AppMounts {
     /// caller ends every session when this changes.
     pub fn set_shared_session_cookie(&self, shared: bool) {
         self.shared_session_cookie.store(shared, Ordering::Relaxed);
+    }
+
+    /// The applications and routes switched off now (SM7.5).
+    pub fn switches(&self) -> Arc<sc_config::AppSwitches> {
+        match self.switches.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Replace the switches this process enforces, from the next request on.
+    pub fn set_switches(&self, switches: sc_config::AppSwitches) {
+        let switches = Arc::new(switches);
+        match self.switches.write() {
+            Ok(mut guard) => *guard = switches,
+            Err(poisoned) => *poisoned.into_inner() = switches,
+        }
     }
 
     /// Whether a visitor cookie set from the next response on is the shared

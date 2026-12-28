@@ -58,6 +58,9 @@ pub struct Services {
     pub(crate) formula_evaluator: Option<Arc<dyn sc_expr::JsEvaluator>>,
     /// What supplies table providers (§8.3): `sc-module`'s worker pool.
     pub(crate) table_providers: Option<Arc<dyn crate::provider::TableProviderHost>>,
+    /// The message bus (TODO-bus): how this process tells the others on its
+    /// database that something changed, and hears that they did.
+    pub(crate) bus: Option<Arc<sc_bus::Bus>>,
     /// Values of crates above this one, keyed by their type.
     pub(crate) extensions: Extensions,
 }

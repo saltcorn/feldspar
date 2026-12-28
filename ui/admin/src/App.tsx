@@ -27,6 +27,7 @@ import { api } from "./api";
 import { setServedBaseDomain } from "./adminAddress";
 import { splitRoute, stepParam } from "./builder";
 import { AdminNotices } from "./AdminNotices";
+import { AppSwitchNotices } from "./AppSwitchNotices";
 import { PoppedChats } from "./PoppedChats";
 import { useChatWindows } from "./chatWindows";
 import type { AuthStatusResponse } from "./client";
@@ -682,6 +683,7 @@ function Shell({
 
       <div className="page-wrapper">
         <AdminNotices />
+        <AppSwitchNotices />
         <Screen route={route} user={user} />
         <footer className="footer footer-transparent d-print-none">
           <div className="container-xl">

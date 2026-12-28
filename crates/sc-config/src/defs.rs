@@ -242,6 +242,12 @@ pub fn internal_defs() -> &'static [ConfigDef] {
                 FormField::new(ADMIN_NOTICES, sc_types::BasicType::Json)
                     .label("Notices for the administrators"),
             ),
+            // Written by `feldspar app disable` and its kin, and the admin
+            // interface's undo (SM7.5).
+            ConfigDef::new(
+                FormField::new(crate::switches::APP_SWITCHES, sc_types::BasicType::Json)
+                    .label("Applications and routes switched off"),
+            ),
             ConfigDef::new(
                 FormField::new(RLS_BOUNDARY_REPORTED, sc_types::BasicType::Bool)
                     .label("Row-level security upgrade report made"),

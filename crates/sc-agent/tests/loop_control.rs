@@ -320,8 +320,14 @@ async fn a_call_cut_off_at_the_output_limit_is_called_so() -> Result<()> {
     let Conclusion::Stuck { reason } = &conclusion else {
         panic!("expected stuck, got {conclusion:?}");
     };
-    assert!(reason.starts_with("3 malformed tool calls in a row"), "{reason}");
-    assert!(reason.contains("cut off at the 5-token output limit"), "{reason}");
+    assert!(
+        reason.starts_with("3 malformed tool calls in a row"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("cut off at the 5-token output limit"),
+        "{reason}"
+    );
     Ok(())
 }
 

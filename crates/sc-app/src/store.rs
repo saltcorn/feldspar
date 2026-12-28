@@ -209,7 +209,17 @@ pub async fn save_application(catalog: &Catalog, app: &Application) -> Result<Ap
         run(catalog, Statement::from(insert)).await?;
     }
     application_events(stored.as_ref(), app);
+    announce_application(catalog, app.id);
     Ok(described)
+}
+
+/// Tell the other processes on this database that application `id` changed
+/// (TODO-bus B2.1), so each serves it again from its row.
+fn announce_application(catalog: &Catalog, id: AppId) {
+    catalog.announce(
+        sc_catalog::sc_bus::topics::CATALOG,
+        serde_json::json!({ "kind": "app", "id": id.0 }),
+    );
 }
 
 /// The security events of an application saved (SM6.1, SM6.2): one
@@ -308,6 +318,7 @@ pub async fn delete_application(catalog: &Catalog, id: AppId) -> Result<bool> {
     crate::i18n::delete_application_translations(catalog, id).await?;
     // Its code libraries go with it, for the same reason (TODO F3.1).
     sc_catalog::delete_application_code_libraries(catalog, id.0).await?;
+    announce_application(catalog, id);
     Ok(existed)
 }
 

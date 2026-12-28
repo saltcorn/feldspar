@@ -60,7 +60,16 @@ pub struct PgDriver {
     /// ([`label`](Self::label)), by its pool id. A connection not here has
     /// the one it connected with.
     labels: Arc<std::sync::Mutex<HashMap<deadpool_postgres::ObjectId, String>>>,
+    /// How to open a connection of its own, outside the pool: what
+    /// [`listen`](sc_db::DatabaseDriver::listen) needs, since a pooled
+    /// connection stops listening when it goes back (TODO-bus §2). `None` for a
+    /// driver wrapped around a pool it was handed, which cannot listen.
+    listen_config: Option<Config>,
 }
+
+/// The `application_name` of the connection a [`PgDriver`] listens on: what
+/// tells it apart in `pg_stat_activity` (TODO-bus B0.3).
+pub const LISTEN_APPLICATION_NAME: &str = "feldspar-bus";
 
 /// How long [`PgDriver`] waits for a pooled connection before giving up.
 ///
@@ -117,7 +126,15 @@ impl PgDriver {
             })),
             checkout_timeout: DEFAULT_CHECKOUT_TIMEOUT,
             labels: Arc::default(),
+            listen_config: None,
         }
+    }
+
+    /// The same driver, able to [`listen`](sc_db::DatabaseDriver::listen) by
+    /// opening connections of its own with `config`.
+    pub fn with_listen_config(mut self, config: Config) -> Self {
+        self.listen_config = Some(config);
+        self
     }
 
     /// The same driver, waiting at most `timeout` for a free pooled connection
@@ -206,7 +223,58 @@ impl PgDriver {
             .max_size(8)
             .build()
             .map_err(|e| Error::database(format!("build pool: {e}")))?;
-        Ok(Self::from_pool(pool))
+        Ok(Self::from_pool(pool).with_listen_config(config.clone()))
+    }
+
+    /// `LISTEN` on `channel` over a connection of its own: see
+    /// [`sc_db::DatabaseDriver::listen`].
+    pub async fn listen(
+        &self,
+        channel: &str,
+    ) -> Result<Option<futures::stream::BoxStream<'static, String>>> {
+        use futures::StreamExt;
+        let Some(config) = &self.listen_config else {
+            return Ok(None);
+        };
+        let mut config = config.clone();
+        config.application_name(LISTEN_APPLICATION_NAME);
+        let (client, mut connection) = config
+            .connect(NoTls)
+            .await
+            .map_err(|e| Error::database(format!("open the listening connection: {e}")))?;
+        let (send, receive) = futures::channel::mpsc::unbounded::<String>();
+        // The connection's messages: a notification is passed on, and the task
+        // ends with the connection, which ends the stream. A bare spawn: the
+        // task only reads the socket, and writes nothing a scope would claim.
+        #[allow(clippy::disallowed_methods)]
+        tokio::spawn(async move {
+            let mut messages = futures::stream::poll_fn(move |cx| connection.poll_message(cx));
+            while let Some(message) = messages.next().await {
+                match message {
+                    Ok(tokio_postgres::AsyncMessage::Notification(note)) => {
+                        if send.unbounded_send(note.payload().to_owned()).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        let quoted = format!("\"{}\"", channel.replace('"', "\"\""));
+        client
+            .batch_execute(&format!("LISTEN {quoted}"))
+            .await
+            .map_err(|e| Error::database(format!("listen on {channel}: {e}")))?;
+        // The stream holds the client: dropping it closes the connection.
+        Ok(Some(
+            receive
+                .map(move |payload| {
+                    let _ = &client;
+                    payload
+                })
+                .boxed(),
+        ))
     }
 
     /// The underlying connection pool.
@@ -473,6 +541,13 @@ impl DatabaseDriver for PgDriver {
 
     fn capabilities(&self) -> DbCapabilities {
         PgDriver::capabilities(self)
+    }
+
+    async fn listen(
+        &self,
+        channel: &str,
+    ) -> Result<Option<futures::stream::BoxStream<'static, String>>> {
+        PgDriver::listen(self, channel).await
     }
 
     fn dialect(&self) -> &dyn SqlDialect {

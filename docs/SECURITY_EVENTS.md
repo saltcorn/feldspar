@@ -408,3 +408,42 @@ An admin deleted access records explicitly (retention's pruning is not reported)
 - `table` and/or `account` (a pseudonym): whose records.
 - `records`: how many went.
 - `by`.
+
+### `sessions_revoked`
+
+An operator ended an account's sessions with `feldspar user end-sessions` (SM7.4): every
+signed-in browser and open live connection of the account, on every server against the
+database, at once. Fields:
+
+- `account`: whose sessions.
+- `sessions`: how many sessions were ended.
+- `tokens`: how many API tokens were revoked with them (`--revoke-tokens`), `0` otherwise.
+- `surface`: `cli`.
+
+### `app_switch_changed`
+
+An application, its writes or one of its routes was switched off or on again (SM7.5), by
+`feldspar app disable|enable|read-only`, `feldspar route disable|enable` or the admin
+interface. Only a change is reported: switching off what is already off writes nothing.
+Fields:
+
+- `app`: the application's id.
+- `switch`: `disabled` (every request is answered 503), `read_only` (every request that
+  could write is answered 503) or `route` (one path and everything below it).
+- `route`: the path, for `route`.
+- `on`: `true` when it was switched off (the switch is on), `false` when it was undone.
+- `reason`: what the operator gave with `--reason`, when they gave one.
+- `by`: the administrator, for a change made in the admin interface; `cli` for the command line.
+
+### `bus_resync`
+
+How often a process re-read everything because the message bus (TODO-bus) may have lost
+messages: a gap in the poll driver's sequence, a `LISTEN` connection that dropped and came
+back, a subscriber that fell behind. One event per driver per hour in which any happened. It is
+written when the hour ends. A few a day are normal (a database restart, a network blip); a
+steady count means the bus is not doing its job and every node is falling back to its backstop
+timers. Fields:
+
+- `driver`: `notify`, `poll` or `notify+poll`.
+- `count`: how many resyncs.
+- `since`: the start of the hour counted.

@@ -20,6 +20,7 @@ sc-error.workspace = true
 sc-log.workspace = true
 sc-query.workspace = true
 sc-db.workspace = true
+sc-bus.workspace = true
 # The concrete Postgres backend, for one reason: a *database connection* an
 # admin adds in the UI (`db_connections`) is a row here, and turning that row
 # into a driver needs the backend that can dial it. `sc-files::connect_from_def`

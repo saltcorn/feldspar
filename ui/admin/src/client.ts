@@ -335,6 +335,9 @@ export type CreateBuildHostResponse = { host: { id: string; name: string; target
 export type UpdateBuildHostRequest = { name: string; targets: Array<string> };
 export type UpdateBuildHostResponse = { id: string; name: string; targets: Array<string>; created_at: string; last_seen_at?: string | null; online: boolean; report?: unknown | null };
 export type DeleteBuildHostResponse = { deleted: boolean };
+export type ListAppSwitchesResponse = Array<{ app: string; subdomain?: string | null; name?: string | null; switch: string; route?: string | null; reason?: string | null; at: string; by?: string | null }>;
+export type SetAppSwitchRequest = { app: string; switch: string; route?: string | null; on: boolean; reason?: string | null };
+export type SetAppSwitchResponse = { changed: boolean };
 export type ListMarketingLinksResponse = Array<{ id: string; name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; report_params?: Array<string> | null; state: string; created_at: string; expires_at: string; last_used_at?: string | null }>;
 export type CreateMarketingLinkRequest = { name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; report_params?: Array<string> | null; days: number };
 export type CreateMarketingLinkResponse = { link: { id: string; name: string; permissions: Array<string>; applications: Array<string>; auto_build: boolean; publish_dir?: string | null; min_group: number; report_params?: Array<string> | null; state: string; created_at: string; expires_at: string; last_used_at?: string | null }; token: string };
@@ -894,6 +897,8 @@ export interface ApiClient {
   createBuildHost(body: CreateBuildHostRequest): Promise<CreateBuildHostResponse>;
   updateBuildHost(id: string, body: UpdateBuildHostRequest): Promise<UpdateBuildHostResponse>;
   deleteBuildHost(id: string): Promise<DeleteBuildHostResponse>;
+  listAppSwitches(): Promise<ListAppSwitchesResponse>;
+  setAppSwitch(body: SetAppSwitchRequest): Promise<SetAppSwitchResponse>;
   listMarketingLinks(): Promise<ListMarketingLinksResponse>;
   createMarketingLink(body: CreateMarketingLinkRequest): Promise<CreateMarketingLinkResponse>;
   updateMarketingLink(id: string, body: UpdateMarketingLinkRequest): Promise<UpdateMarketingLinkResponse>;
@@ -3097,6 +3102,23 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("deleteBuildHost", res);
       return (await res.json()) as DeleteBuildHostResponse;
+    },
+    async listAppSwitches() {
+      const res = await doFetch(`${baseUrl}/api/app-switches`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listAppSwitches", res);
+      return (await res.json()) as ListAppSwitchesResponse;
+    },
+    async setAppSwitch(body) {
+      const res = await doFetch(`${baseUrl}/api/app-switches`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("setAppSwitch", res);
+      return (await res.json()) as SetAppSwitchResponse;
     },
     async listMarketingLinks() {
       const res = await doFetch(`${baseUrl}/api/marketing/links`, {

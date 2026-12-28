@@ -84,6 +84,9 @@ pub const EVENT_TYPES: &[&str] = &[
     "access_records_changed",
     "access_records_read",
     "access_records_deleted",
+    "sessions_revoked",
+    "app_switch_changed",
+    "bus_resync",
 ];
 
 /// How many lines may wait for the writer thread. Past it a line is dropped

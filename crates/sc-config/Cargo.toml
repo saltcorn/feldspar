@@ -30,6 +30,8 @@ sc-catalog.workspace = true
 sc-query.workspace = true
 sc-db.workspace = true
 serde_json.workspace = true
+# The application switches' stored shape (SM7.5).
+serde.workspace = true
 # The ACME cache stores opaque bytes (an account key, a certificate chain) in a
 # text column, and base64 is what makes "opaque bytes" and "text column" the
 # same thing.

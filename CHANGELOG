@@ -2,6 +2,78 @@
 
 Changes in reverse chronological order.
 
+## A message bus between servers on one database
+
+TODO-bus.md, B0–B2 (design in docs/TECHNICAL_DESIGN.md §8.1 and §16; operations in
+docs/OPERATIONS.md §8.7).
+
+- **What it does:** several `feldspar serve` processes on one database now tell each other what
+  changed, so a change made on one is in effect on the others within a second instead of at a
+  cache's expiry or a restart. The database still holds the state; a message is a hint (ids
+  only, at most 1 KiB, published after commit), and every server re-reads on a backstop timer
+  and on a resync, so a lost message costs latency, not correctness.
+- **The new crate `sc-bus`:** the `Bus`, its topics and four drivers: in-process, PostgreSQL
+  `LISTEN`/`NOTIFY` on channel `feldspar_bus` (its connection is named `feldspar-bus` in
+  `pg_stat_activity`), the polled table `_fd_bus` (made by the bootstrap; a new table, nothing
+  migrated), and the two together. `sc-db` gains `listen`. Every process runs the table's
+  bootstrap at start; once the table is there it sends no DDL and takes no lock, so a
+  command-line process does not queue behind a server's publish in flight (PostgreSQL's
+  `CREATE INDEX IF NOT EXISTS` locks the table before it looks).
+- **The setting:** `bus = "auto" | "notify" | "poll" | "off"` per environment in
+  `feldspar.toml`. The default `auto` is `NOTIFY` plus the table on PostgreSQL, the table on
+  SQLite. The startup log names the driver, and `/health/ready`'s admin details show it, whether
+  it is connected and the last message seen. **A single server behaves as before.**
+- **What travels:**
+  - `sessions`: logout, ended sessions, a password change and a disabled user. Every server
+    evicts its cached entries and closes the live sockets holding them, which closes the logout
+    window of `CACHE_TTL_SECONDS`.
+  - `config`: every config write (admin API, CLI, MCP). The keys that apply live are applied.
+  - `catalog`: a table (through `notify_schema_changed`), a trigger or an application changed.
+    A burst is coalesced into one reload.
+  - `wakeups`: a workflow run written anywhere. Other servers note it at once, instead of at
+    the end of the five-minute trust window. The window has not grown yet.
+- **`SIGHUP`** now also does the bus's "resync everything": sessions re-read, configuration,
+  switches and wakeups re-read, and the trigger set reloaded (OPERATIONS §6.2 used to list the
+  trigger set as not reloaded).
+- **The CLI** publishes through a short-lived bus and waits for it before exiting, so
+  `feldspar set-cfg` and the commands below reach a running server.
+- **New commands (SM7.4, SM7.5):**
+  - `feldspar user end-sessions USER|h:PSEUDONYM [--revoke-tokens] [--json]` ends a user's
+    sessions everywhere and can revoke their API tokens (new `sc_auth::revoke_user_api_tokens`).
+  - `feldspar app disable|enable APP`: every request to that application gets a 503 with
+    `Retry-After: 60`.
+  - `feldspar app read-only APP --on|--off`: writes are refused.
+  - `feldspar route disable|enable APP ROUTE`: one route is refused.
+  - They are stored in the internal config key `app_switches`, survive a restart, are
+    idempotent, take `--reason` and `--json`, and cannot reach the admin interface.
+- **Admin interface:** the switches that are on are listed above every screen, with their reason
+  and who set them, and an **Undo** button. New admin endpoints `GET /api/app-switches` and
+  `POST /api/app-switches`. The four `client.ts` copies are regenerated.
+- **Fixed on the way:** switches were stored but always read back empty, because `all_config`
+  leaves out internal keys. `sc_config::app_switches` now reads the stored key.
+- **For monitoring:** three new security events (docs/SECURITY_EVENTS.md):
+  - `sessions_revoked`, from `user end-sessions`;
+  - `app_switch_changed`, from every switch change, CLI or admin;
+  - `bus_resync`, each time a server had to resync.
+  The commands above are the incident-response tools SM7 asked for.
+- **Tests:**
+  - `crates/sc-bus/tests` covers the drivers, including a killed `NOTIFY` connection and
+    duplicates.
+  - `crates/sc-cli/tests/bus_nodes.rs` runs two servers on one database with `notify`, `poll`
+    and the bus off: logout and `end-sessions`, an app switch and its undo, a setting, a table
+    and an application, a lost message made good by a resync, and a run noted at once.
+  - It lives in sc-cli's `it` binary, not sc-server's as B2.4 said, because it drives
+    `sc_cli::respond`.
+  - `crates/sc-server/tests/catalog_teardown.rs` checks that a torn-down catalog closes its bus
+    connection and that its listener ends.
+  - An sc-server test covers the admin endpoints, and a vitest covers the notice text.
+- **Not done:**
+  - TODO-bus B3: the workflow queue, chat, collaboration and UI pushes between nodes, Redis, and
+    the multi-node work outside the bus.
+  - Disabling an application does not close its open live sockets; new requests are refused.
+  - An open live socket ending on `end-sessions` is not tested, only the session being refused.
+  - A raw `catalog.create_table` that bypasses `notify_schema_changed` sends no hint.
+
 ## Access records: who saw which row
 
 TODO-security-monitoring.md, SM10 (design in docs/TECHNICAL_DESIGN.md §14.13).

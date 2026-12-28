@@ -477,7 +477,18 @@ pub async fn revoke_app_api_token(
     revoke_where(catalog, filter).await
 }
 
+/// Revoke every live token of `user`: administration and application tokens
+/// alike, returning how many were live. What `feldspar user end-sessions
+/// --revoke-tokens` does to an account believed taken over (SM7.4).
+pub async fn revoke_user_api_tokens(catalog: &Catalog, user: Uuid) -> Result<usize> {
+    revoke_count(catalog, Expr::col(COL_USER).eq(Expr::lit(user))).await
+}
+
 async fn revoke_where(catalog: &Catalog, filter: Expr) -> Result<bool> {
+    Ok(revoke_count(catalog, filter).await? > 0)
+}
+
+async fn revoke_count(catalog: &Catalog, filter: Expr) -> Result<usize> {
     let update = Update {
         returning: vec![Projection::expr(Expr::col(COL_ID))],
         ..Update::new(
@@ -489,7 +500,7 @@ async fn revoke_where(catalog: &Catalog, filter: Expr) -> Result<bool> {
         )
         .filter(filter.and(Expr::unary(UnOp::IsNull, Expr::col(COL_REVOKED_AT))))
     };
-    Ok(!rows(catalog, Statement::from(update)).await?.is_empty())
+    Ok(rows(catalog, Statement::from(update)).await?.len())
 }
 
 /// Delete every token that has lapsed, returning how many went.

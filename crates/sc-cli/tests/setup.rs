@@ -257,7 +257,10 @@ fn server_on_debian_installs_postgres_and_a_systemd_unit() {
     assert_eq!(env.runner.as_deref(), Some("/run/feldspar/runner.sock"));
     assert!(unit.contains("\nWants=feldspar-runner.service\n"), "{unit}");
     assert!(unit.contains("\nAfter=feldspar-runner.service\n"), "{unit}");
-    let runner = contents(written(&steps, "/etc/systemd/system/feldspar-runner.service"));
+    let runner = contents(written(
+        &steps,
+        "/etc/systemd/system/feldspar-runner.service",
+    ));
     for line in [
         "ExecStart=/opt/feldspar/bin/feldspar runner --socket /run/feldspar/runner.sock",
         "User=feldspar",
@@ -269,14 +272,20 @@ fn server_on_debian_installs_postgres_and_a_systemd_unit() {
         "PrivateTmp=true",
         "ReadWritePaths=/var/lib/feldspar",
     ] {
-        assert!(runner.lines().any(|l| l == line), "no `{line}` in\n{runner}");
+        assert!(
+            runner.lines().any(|l| l == line),
+            "no `{line}` in\n{runner}"
+        );
     }
     assert!(!runner.contains("CAP_NET_BIND_SERVICE"), "{runner}");
     // Everything a server unit sandboxes, the runner's sandboxes too.
     for line in unit.lines().filter(|l| {
         l.starts_with("Protect") || l.starts_with("Restrict") || l.starts_with("NoNewPrivileges")
     }) {
-        assert!(runner.lines().any(|r| r == line), "the runner lacks `{line}`");
+        assert!(
+            runner.lines().any(|r| r == line),
+            "the runner lacks `{line}`"
+        );
     }
 
     // Not root: the dry run shows each root command under sudo.
@@ -357,7 +366,10 @@ fn server_on_alpine_uses_apk_busybox_accounts_and_openrc() {
     assert!(runner.starts_with("#!/sbin/openrc-run\n"));
     assert!(runner.contains("command_args=\"runner --socket /run/feldspar/runner.sock\""));
     assert!(runner.contains("command_user=\"feldspar:feldspar\""));
-    assert!(runner.contains("checkpath --directory --owner feldspar:feldspar --mode 0700 /run/feldspar"));
+    assert!(
+        runner
+            .contains("checkpath --directory --owner feldspar:feldspar --mode 0700 /run/feldspar")
+    );
     assert!(!runner.contains("capabilities="), "{runner}");
 }
 
@@ -1260,7 +1272,10 @@ fn setup_warns_about_an_untrusted_reverse_proxy() {
                  0: 00000000:01BB 00000000:0000 0A 00000000:00000000\n   \
                  1: 0100007F:0BB8 0100007F:D431 01 00000000:00000000\n";
     assert!(listens_on(table, 443));
-    assert!(!listens_on(table, 3000), "an established connection is no listener");
+    assert!(
+        !listens_on(table, 3000),
+        "an established connection is no listener"
+    );
 
     let choices = server_choices(&[], &debian());
     let warning = proxy_warning(&choices, None, true).expect("a warning");
@@ -1268,7 +1283,8 @@ fn setup_warns_about_an_untrusted_reverse_proxy() {
     assert!(proxy_warning(&choices, None, false).is_none());
 
     let env = &choices.environment;
-    let trusted = format!("[environments.{env}]\ndatabase = \"x\"\ntrusted_proxies = [\"127.0.0.1\"]\n");
+    let trusted =
+        format!("[environments.{env}]\ndatabase = \"x\"\ntrusted_proxies = [\"127.0.0.1\"]\n");
     assert!(proxy_warning(&choices, Some(&trusted), true).is_none());
 
     let on_443 = server_choices(&["--bind", "0.0.0.0:443"], &debian());

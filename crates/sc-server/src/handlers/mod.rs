@@ -98,6 +98,7 @@ use crate::handler::{Admin, HandlerCtx, HandlerRegistry, HandlerResponse, typed}
 
 mod account_emails;
 mod agents;
+mod app_switches;
 pub(crate) mod applications;
 mod auth;
 mod backup;
@@ -216,6 +217,7 @@ pub fn admin_handlers_with(
     registry::register(&mut reg, &state);
     source_control::register(&mut reg, &state);
     applications::register(&mut reg, &state);
+    app_switches::register(&mut reg, &state);
     identity_provider::register(&mut reg, &state);
     marketing::register(&mut reg, &state);
     views::register(&mut reg, &state);

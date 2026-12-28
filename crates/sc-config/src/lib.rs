@@ -62,6 +62,7 @@ pub mod maps;
 pub mod security_events;
 pub mod ssl;
 pub mod store;
+pub mod switches;
 pub mod visitors;
 
 pub use account_emails::{
@@ -96,14 +97,14 @@ pub use defs::{
 };
 pub use development::{
     ACCESS_RECORDS_ENABLED, ACCESS_RECORDS_RETENTION_DAYS, ADMIN_SUBDOMAIN, CLAUDE_CODE_PATH,
-    DEFAULT_ACCESS_RECORDS_RETENTION_DAYS, access_records_on, access_records_retention_days, DEFAULT_LLM_USAGE_RETENTION_DAYS, DevelopmentSettings,
+    DEFAULT_ACCESS_RECORDS_RETENTION_DAYS, DEFAULT_LLM_USAGE_RETENTION_DAYS, DevelopmentSettings,
     IDE_TERMINAL_ENABLED, LLM_USAGE_RETENTION_DAYS, LOG_SQL, LOG_SQL_LIFETIME_SECS, LOG_SQL_SINCE,
     LOG_SQL_VALUES, LOG_VERBOSITY, MCP_ENABLED, MCP_LOOPBACK_ONLY, McpSettings, ROOT_SUBDOMAIN,
-    admin_subdomain, admin_subdomain_from, apply_development_settings, check_admin_subdomain,
-    check_claude_code_path, claude_code_path, claude_code_path_from, development_section,
-    development_settings, development_settings_from, ide_terminal_enabled,
-    ide_terminal_enabled_from, install_scripts_on_save, install_scripts_on_save_from, mcp_settings,
-    mcp_settings_from, unix_now,
+    access_records_on, access_records_retention_days, admin_subdomain, admin_subdomain_from,
+    apply_development_settings, check_admin_subdomain, check_claude_code_path, claude_code_path,
+    claude_code_path_from, development_section, development_settings, development_settings_from,
+    ide_terminal_enabled, ide_terminal_enabled_from, install_scripts_on_save,
+    install_scripts_on_save_from, mcp_settings, mcp_settings_from, unix_now,
 };
 pub use email::{
     AUTH_MICROSOFT_GRAPH, AUTH_OAUTH2, AUTH_PASSWORD, CERTIFICATE_ACCEPT_ANY, CERTIFICATE_VERIFY,
@@ -132,6 +133,10 @@ pub use ssl::{
 pub use store::{
     CONFIG_TABLE, all_config, bootstrap_config, config_value, delete_config, host_config_keys,
     set_config, set_config_many, set_host_config, stored_config, stored_configs, stray_config_keys,
+};
+pub use switches::{
+    APP_SWITCHES, AppSwitch, AppSwitches, Refusal, Switch, SwitchKind, app_switches,
+    normalise_route, set_app_switch,
 };
 pub use visitors::{
     LocationSource, VISITOR_COUNTRY_HEADER, VISITOR_GEOIP_FILE, VISITOR_LOCATION,

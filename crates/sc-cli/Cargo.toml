@@ -46,6 +46,7 @@ sc-app.workspace = true
 # `_fd_views` and `_fd_pages`, bootstrapped beside `_fd_applications`.
 sc-viewpattern.workspace = true
 sc-catalog.workspace = true
+sc-bus.workspace = true
 sc-files.workspace = true
 # `_fd_llm_providers` is bootstrapped alongside the other stored-metadata tables
 # at connect time (§9): an overlay may be created lazily, but a table whose rows
@@ -143,6 +144,8 @@ libc.workspace = true
 # token — least of all the test of the thing whose job is to spend them.
 sc-agent = { workspace = true, features = ["testing"] }
 sc-test-harness.workspace = true
+# The two-node bus tests sign a user in on one node (`SessionStore::login`).
+sc-auth = { workspace = true, features = ["testing"] }
 # The status report's tests build a `CmdStan` and a `Toolchain` by hand.
 sc-stan.workspace = true
 # The file's `trusted_proxies` judged as the server judges a request (SM3.1).

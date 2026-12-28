@@ -107,6 +107,22 @@ pub trait DatabaseDriver: Send + Sync {
     /// branch on these flags rather than assuming a Postgres feature set.
     fn capabilities(&self) -> DbCapabilities;
 
+    /// Listen on a notification `channel` (PostgreSQL `LISTEN`) over a
+    /// connection of its own, outside any pool: a pooled connection goes back
+    /// to the pool and stops listening (TODO-bus §2).
+    ///
+    /// Each item is one notification's payload. The stream ends when the
+    /// connection does; the caller decides whether and when to listen again.
+    /// `Ok(None)` is a backend, or a driver built without the parameters to
+    /// open a connection of its own, that cannot listen: the default.
+    async fn listen(
+        &self,
+        channel: &str,
+    ) -> Result<Option<futures::stream::BoxStream<'static, String>>> {
+        let _ = channel;
+        Ok(None)
+    }
+
     /// The SQL dialect used to render a [`Statement`] for this backend. A
     /// Postgres-dialect migration is translated to the driver's own dialect
     /// through this.

@@ -1101,6 +1101,11 @@ impl Catalog {
                 },
             },
         );
+        // And the other processes on this database reload it (TODO-bus B2.1).
+        self.announce(
+            sc_bus::topics::CATALOG,
+            serde_json::json!({ "kind": "table", "id": change.table() }),
+        );
         let observer = self.service(|services| services.schema_observer.clone())?;
         match observer {
             Some(observer) => observer.schema_changed(self, change),
@@ -1826,7 +1831,7 @@ impl Catalog {
 
     /// Change the installed [`Services`]. A poisoned lock installs nothing,
     /// for the setters that have no error to report.
-    fn install(&self, change: impl FnOnce(&mut Services)) {
+    pub(crate) fn install(&self, change: impl FnOnce(&mut Services)) {
         if let Ok(mut services) = self.services.write() {
             change(&mut services);
         }
@@ -1843,7 +1848,7 @@ impl Catalog {
     }
 
     /// Read something out of the installed [`Services`].
-    fn service<T>(&self, read: impl FnOnce(&Services) -> T) -> Result<T> {
+    pub(crate) fn service<T>(&self, read: impl FnOnce(&Services) -> T) -> Result<T> {
         let services = self
             .services
             .read()

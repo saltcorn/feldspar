@@ -144,7 +144,7 @@ async fn a_hangup_reloads_the_bundle_a_build_left_on_disk() -> sc_error::Result<
     );
 
     // What `serve` does at boot, and the whole point of this test.
-    spawn_sighup_reload(apps.clone());
+    spawn_sighup_reload(apps.clone(), None);
 
     // The developer builds. Nothing changes yet — and `SIGHUP`'s default
     // disposition is to *terminate*, so if the listener above were not installed

@@ -486,7 +486,7 @@ Limits (SM7.1–SM7.3) need nothing. The row budget's reporting needs SM6.7.
       application's request, and back to `feldspar` afterwards. It sends `set_config` only when
       the connection's label changes, and remembers each pooled connection's label by its
       deadpool id. Secondary connections' drivers do the same._
-- [ ] SM7.4 `feldspar user end-sessions USER [--revoke-tokens]`: ends sessions and live
+- [x] SM7.4 `feldspar user end-sessions USER [--revoke-tokens]`: ends sessions and live
       connections at once, not after `CACHE_TTL_SECONDS` (`crates/sc-auth/src/session.rs`): the
       CLI signals the running server through the channel the server already uses to see
       configuration changes from other nodes or the CLI (check which one before building), and
@@ -499,7 +499,11 @@ Limits (SM7.1–SM7.3) need nothing. The row budget's reporting needs SM6.7.
       `LISTEN`/`NOTIFY` (Postgres only, multi-node), a small table polled every few seconds,
       or a signal (one host only)._
       _Decided 2026-12-28: built on the message bus, TODO-bus.md B1 (B1.2 is this task)._
-- [ ] SM7.5 `feldspar app disable|enable APP` (503 for that app only), `feldspar app read-only APP
+      _Done 2026-12-28 (TODO-bus B1.2): `feldspar user end-sessions USER|h:PSEUDONYM
+      [--revoke-tokens] [--json]` ends the sessions in the database, publishes `sessions` on the
+      bus (every server evicts the entries and closes the live sockets holding them), and emits
+      `sessions_revoked`._
+- [x] SM7.5 `feldspar app disable|enable APP` (503 for that app only), `feldspar app read-only APP
       --on|--off` (writes refused), `feldspar route disable|enable APP ROUTE` (one route or custom
       query), under the existing `app` command (`crates/sc-cli/src/commands/app.rs`). Each takes
       effect in the running server within 5 s, survives a restart (stored in config), is
@@ -507,11 +511,19 @@ Limits (SM7.1–SM7.3) need nothing. The row budget's reporting needs SM6.7.
       in the admin interface with its reason and a button to undo it. Nothing here can lock out
       the admin interface or the last administrator.
       _Built as TODO-bus.md B1.4, over the bus's `config` topic._
+      _Done 2026-12-28 (TODO-bus B1.4): stored in the internal config key `app_switches`,
+      applied by every server from the bus's `config` topic and a 60 s backstop; the admin
+      interface lists them above every screen with an Undo button (`/api/app-switches`); events
+      `app_switch_changed`. The admin interface is never routed through an application, so no
+      switch can lock it out._
 - [ ] SM7.6 `feldspar query block APP ROUTE FINGERPRINT` (needs SM6.5). `feldspar report
       access` moved to SM10.6, now that D8 is decided.
-- [ ] SM7.7 Tests: each of SM7.4–SM7.5 against a running test server (within 5 s), and its
+- [x] SM7.7 Tests: each of SM7.4–SM7.5 against a running test server (within 5 s), and its
       opposite restores the previous state.
       _Built as TODO-bus.md B1.5._
+      _Done 2026-12-28 (TODO-bus B1.5): `crates/sc-cli/tests/bus_nodes.rs`, two servers on one
+      database with `notify`, `poll` and the bus off. Not tested: an open live socket ending,
+      only the session being refused._
 - [ ] SM7.8 Freezing: check that `systemctl freeze feldspar.service` with `WatchdogSec=30s` does
       not lead systemd to kill the unit on thaw or during the freeze (BoxKeeper's containment and
       feldspar-hosted's hold both freeze). If it does, document and fix (e.g. the server pings

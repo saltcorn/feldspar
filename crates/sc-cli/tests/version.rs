@@ -37,5 +37,9 @@ fn version_json_is_the_release_record() {
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one JSON object");
     assert_eq!(value, sc_cli::release::version_json());
     assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
-    assert!(value["schema"].as_str().is_some_and(|s| s.starts_with("20")));
+    assert!(
+        value["schema"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("20"))
+    );
 }

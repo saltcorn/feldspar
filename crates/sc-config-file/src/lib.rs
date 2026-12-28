@@ -293,6 +293,12 @@ pub struct Environment {
     /// `--runner` (TODO-security-monitoring SM5). `feldspar setup` writes
     /// `runner = "/run/feldspar/runner.sock"` with the service it installs.
     pub runner: Option<String>,
+    /// `bus`: how this process hears of changes another one made on the same
+    /// database (TODO-bus B0.4) — `"auto"` (the default: `NOTIFY` with the
+    /// polled table behind it on PostgreSQL, the polled table on SQLite),
+    /// `"notify"`, `"poll"` (PostgreSQL behind a pooler that cannot `LISTEN`)
+    /// or `"off"` (a change made elsewhere arrives at the next re-read).
+    pub bus: Option<String>,
     /// The CmdStan Stan models use — `--cmdstan` (Stan TODO §20). Unset, the
     /// server takes `$CMDSTAN`, else the newest `~/.cmdstan/cmdstan-*`.
     ///
@@ -1015,6 +1021,13 @@ test_template = "saltcorn_template"
             Some(&["127.0.0.1".to_owned(), "10.0.0.0/8".to_owned()][..])
         );
         assert_eq!(prod.proxy_protocol.as_deref(), Some("required"));
+    }
+
+    #[test]
+    fn an_environment_may_choose_its_bus() {
+        let file =
+            parse("[environments.production]\ndatabase = \"a\"\nbus = \"poll\"\n").expect("parse");
+        assert_eq!(file.environments["production"].bus.as_deref(), Some("poll"));
     }
 
     #[test]

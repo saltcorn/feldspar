@@ -53,10 +53,12 @@
 //! the row and evicts the local cache entry, so the node that handled it is
 //! consistent immediately — but another node holding a cached entry keeps
 //! honouring that cookie until the entry goes stale. So the window is
-//! [`CACHE_TTL_SECONDS`], deliberately short, and it closes entirely once the
-//! message bus (§16) can carry an eviction to every node; [`invalidate`] is the
-//! seam that will hook to. A deployment that will not accept the window sets the
-//! cache TTL to zero, which turns every lookup into a database read.
+//! [`CACHE_TTL_SECONDS`], deliberately short. With the message bus (TODO-bus
+//! B1.1) the logout is also published on topic `sessions`, and every other node
+//! evicts the entry on arrival — within a second; the TTL remains the bound
+//! with `bus = "off"` or a lost message. A deployment that will not accept even
+//! that sets the cache TTL to zero, which turns every lookup into a database
+//! read.
 //!
 //! # Who else is told a session ended
 //!
@@ -404,6 +406,17 @@ pub enum SessionEnded<'a> {
     },
     /// Every session there is.
     All,
+    /// The session whose token hashes to this ([`token_hash`]): a sign-out on
+    /// another node, told by the bus, which never carries a token.
+    TokenHash(&'a str),
+    /// [`UserExcept`](SessionEnded::UserExcept) from another node: the kept
+    /// session named by its token's hash.
+    UserExceptHash {
+        /// The account.
+        user: Uuid,
+        /// The hash of the session that goes on.
+        keep_hash: &'a str,
+    },
 }
 
 impl SessionEnded<'_> {
@@ -414,6 +427,10 @@ impl SessionEnded<'_> {
             SessionEnded::User(u) => user == Some(*u),
             SessionEnded::UserExcept { user: u, keep } => user == Some(*u) && token != Some(*keep),
             SessionEnded::All => token.is_some(),
+            SessionEnded::TokenHash(hash) => token.is_some_and(|t| token_hash(t) == *hash),
+            SessionEnded::UserExceptHash { user: u, keep_hash } => {
+                user == Some(*u) && !token.is_some_and(|t| token_hash(t) == *keep_hash)
+            }
         }
     }
 }
@@ -763,7 +780,10 @@ impl SessionStore {
             Backend::Memory(sessions) => write(sessions).entries.remove(token).is_some(),
             Backend::Database { catalog, .. } => {
                 self.invalidate(token)?;
-                delete_session(catalog, &token_hash(token)).await?
+                let hash = token_hash(token);
+                let ended = delete_session(catalog, &hash).await?;
+                self.announce(serde_json::json!({ "token_hash": hash }));
+                ended
             }
         };
         self.ended(SessionEnded::Token(token));
@@ -783,6 +803,7 @@ impl SessionStore {
     /// stale ([`CACHE_TTL_SECONDS`]).
     pub async fn end_user_sessions(&self, user_id: Uuid) -> Result<usize> {
         let ended = self.end_user_rows(user_id).await?;
+        self.announce(serde_json::json!({ "user": user_id }));
         self.ended(SessionEnded::User(user_id));
         Ok(ended)
     }
@@ -854,7 +875,11 @@ impl SessionStore {
                         )),
                     )
                 };
-                rows(catalog, Statement::from(delete)).await?.len()
+                let ended = rows(catalog, Statement::from(delete)).await?.len();
+                self.announce(serde_json::json!({
+                    "user": user_id, "except_token_hash": token_hash(keep),
+                }));
+                ended
             }
         };
         self.ended(SessionEnded::UserExcept {
@@ -933,6 +958,12 @@ impl SessionStore {
                 for token in &cached {
                     self.invalidate(token)?;
                 }
+                self.announce(match keep {
+                    Some(keep) => serde_json::json!({
+                        "user": user_id, "except_token_hash": token_hash(keep),
+                    }),
+                    None => serde_json::json!({ "user": user_id }),
+                });
                 ended
             }
         };
@@ -957,10 +988,64 @@ impl SessionStore {
             Backend::Database { catalog, .. } => {
                 self.invalidate_all()?;
                 run(catalog, Statement::from(Delete::from(SESSIONS_TABLE))).await?;
+                self.announce(serde_json::json!({ "all": true }));
             }
         }
         self.ended(SessionEnded::All);
         Ok(())
+    }
+
+    /// Tell the other processes on this database that sessions ended
+    /// (TODO-bus B1.1): a hint on the `sessions` topic, after the rows are
+    /// gone. Ids and hashes only, never a token. Nothing for the memory
+    /// backend, which no other process shares, or without a bus.
+    fn announce(&self, payload: serde_json::Value) {
+        if let Backend::Database { catalog, .. } = &self.backend {
+            catalog.announce(sc_catalog::sc_bus::topics::SESSIONS, payload);
+        }
+    }
+
+    /// Apply a `sessions` hint from the bus (TODO-bus B1.1): forget this node's
+    /// cached copies of the sessions it names and tell the listeners, which
+    /// close the live sockets holding one. The rows are already gone; this is
+    /// only about the copies in front of them. Idempotent, so the hint this
+    /// node published itself does no harm. A payload it does not read is
+    /// ignored (the cache's freshness is the backstop).
+    pub fn ended_elsewhere(&self, payload: &serde_json::Value) {
+        let text = |key: &str| payload.get(key).and_then(serde_json::Value::as_str);
+        let user = text("user").and_then(|u| Uuid::parse_str(u).ok());
+        let ended = if payload.get("all").and_then(serde_json::Value::as_bool) == Some(true) {
+            SessionEnded::All
+        } else if let (Some(user), Some(keep_hash)) = (user, text("except_token_hash")) {
+            SessionEnded::UserExceptHash { user, keep_hash }
+        } else if let Some(user) = user {
+            SessionEnded::User(user)
+        } else if let Some(hash) = text("token_hash") {
+            SessionEnded::TokenHash(hash)
+        } else {
+            return;
+        };
+        self.forget_cached(&ended);
+        self.ended(ended);
+    }
+
+    /// Re-read every session at its next use: what a bus resync does, when
+    /// hints may have been lost. Nobody is signed out by it.
+    pub fn resync(&self) {
+        self.cache().clear();
+    }
+
+    /// Drop the cached copies `ended` covers.
+    fn forget_cached(&self, ended: &SessionEnded<'_>) {
+        let mut cache = self.cache();
+        let stale: Vec<String> = cache
+            .iter()
+            .filter(|(token, cached)| ended.covers(Some(token), Some(cached.user.id())))
+            .map(|(token, _)| token.clone())
+            .collect();
+        for token in stale {
+            cache.pop(&token);
+        }
     }
 
     /// Drop this node's cached answer for `token`, without touching the
@@ -1428,6 +1513,10 @@ mod tests {
                 SessionEnded::User(user) => format!("user {user}"),
                 SessionEnded::UserExcept { user, keep } => format!("user {user} but {keep}"),
                 SessionEnded::All => "all".to_owned(),
+                SessionEnded::TokenHash(hash) => format!("hash {hash}"),
+                SessionEnded::UserExceptHash { user, keep_hash } => {
+                    format!("user {user} but hash {keep_hash}")
+                }
             };
             self.0.lock().unwrap().push(line);
         }

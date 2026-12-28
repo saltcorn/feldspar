@@ -31,6 +31,7 @@
 
 pub mod access_records;
 mod admin_host;
+mod bus;
 mod calc;
 mod caller;
 pub mod cascade;
@@ -143,6 +144,7 @@ pub use rls::{
     Access, ROLE_GUC, clear_caller_context, disable_rls, disable_rls_sql, enable_rls,
     enable_rls_sql, run_in_context, run_in_context_read_only, set_caller_context,
 };
+pub use sc_bus;
 pub use secrets::SecretKey;
 pub use services::{Extensions, Services};
 pub use spatial::bootstrap_spatial;

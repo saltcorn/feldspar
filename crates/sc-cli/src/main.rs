@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use commands::agent::{agent_command, build_agent_command};
 use commands::api::{api_command, build_app_command};
 use commands::api_token::api_token_command;
-use commands::app::app_command;
+use commands::app::{app_command, route_command};
 use commands::auth::auth_command;
 use commands::backup::{backup_command, restore_command};
 use commands::check::check_command;
@@ -68,7 +68,18 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let code = runtime.block_on(main_async());
+    let code = runtime.block_on(async {
+        let code = main_async().await;
+        // A hint a command published after its commit (a session ended, a
+        // setting written) goes out before the process does (TODO-bus B0.5).
+        if !sc_bus::flush(std::time::Duration::from_secs(2)).await {
+            eprintln!(
+                "feldspar: a message to running servers was not sent in time; \
+                 they pick the change up at their next re-read"
+            );
+        }
+        code
+    });
     // The security events a command raised (a user made an administrator, a
     // module installed) are written by a thread of their own: give it a moment
     // to finish before the process goes.
@@ -138,6 +149,7 @@ async fn run(args: &[String]) -> Result<()> {
         Some("report") => report_command(&args[1..]).await,
         Some("sync") => sync_command(&args[1..]).await,
         Some("app") => app_command(&args[1..]).await,
+        Some("route") => route_command(&args[1..]).await,
         Some("check") => check_command(&args[1..]).await,
         Some("module") => module_command(&args[1..]).await,
         Some("send-email") => send_email_command(&args[1..]).await,

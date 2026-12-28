@@ -110,9 +110,28 @@ pub async fn bootstrap_runs(catalog: &Catalog) -> Result<Table> {
 pub async fn save_run(catalog: &Catalog, run: &Run) -> Result<()> {
     note_wakeup(catalog, run);
     if load_run(catalog, run.id).await?.is_some() {
-        exec(catalog, Statement::from(run_update(run))).await
+        exec(catalog, Statement::from(run_update(run))).await?;
     } else {
-        exec(catalog, Statement::from(run_insert(run))).await
+        exec(catalog, Statement::from(run_insert(run))).await?;
+    }
+    announce_wakeup(catalog, run);
+    Ok(())
+}
+
+/// Tell the other processes on this database that `run` wants the engine
+/// (TODO-bus B2.2): a hint on the `wakeups` topic, **after** the row is
+/// written, so a node that scans on hearing it finds the row. A node that
+/// hears it calls [`RunWakeups::note`](sc_catalog::RunWakeups::note), so a run
+/// started by `feldspar` on the command line is picked up by a running server
+/// at once rather than at the end of its trust window. Nothing without a bus.
+fn announce_wakeup(catalog: &Catalog, run: &Run) {
+    if run.kind == RunKind::Workflow
+        && let Some(at) = run.wake_at
+    {
+        catalog.announce(
+            sc_catalog::sc_bus::topics::WAKEUPS,
+            serde_json::json!({ "at": at.to_rfc3339() }),
+        );
     }
 }
 

@@ -49,7 +49,8 @@ fn socket_of(args: &[String]) -> Result<PathBuf> {
     }
 }
 
-const USAGE: &str = "usage: feldspar runner --socket PATH (the socket `runner` in feldspar.toml names)";
+const USAGE: &str =
+    "usage: feldspar runner --socket PATH (the socket `runner` in feldspar.toml names)";
 
 #[cfg(test)]
 mod tests {

@@ -51,6 +51,7 @@ use crate::schema::{StructField, TypeSchema, ValueType};
 mod account_emails;
 mod agent_memory;
 mod agents;
+mod app_switches;
 mod applications;
 mod auth;
 mod backup;
@@ -106,6 +107,7 @@ pub fn admin_endpoints() -> EndpointSet {
     settings::register(&mut set);
     account_emails::register(&mut set);
     applications::register(&mut set);
+    app_switches::register(&mut set);
     marketing::register(&mut set);
     views::register(&mut set);
     translations::register(&mut set);

@@ -9471,6 +9471,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-bus"
+version = "0.2.9-dev"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "sc-db",
+ "sc-db-postgres",
+ "sc-db-sqlite",
+ "sc-error",
+ "sc-events",
+ "sc-log",
+ "sc-query",
+ "sc-test-harness",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "sc-catalog"
 version = "0.2.9-dev"
 dependencies = [
@@ -9479,6 +9500,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "getrandom 0.3.4",
+ "sc-bus",
  "sc-db",
  "sc-db-postgres",
  "sc-db-sqlite",
@@ -9548,6 +9570,7 @@ dependencies = [
  "sc-auth",
  "sc-backup",
  "sc-bayesreg",
+ "sc-bus",
  "sc-catalog",
  "sc-check",
  "sc-config",
@@ -9605,6 +9628,7 @@ dependencies = [
  "sc-query",
  "sc-test-harness",
  "sc-types",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
@@ -9665,6 +9689,7 @@ dependencies = [
  "bytes",
  "chrono",
  "deadpool-postgres",
+ "futures",
  "half",
  "rust_decimal",
  "sc-db",

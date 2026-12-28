@@ -1552,25 +1552,25 @@ pub fn plan(c: &Choices, host: &Host, existing_config: Option<&str>) -> Result<V
                             path: &str,
                             contents: String,
                             mode: u32| match have {
-                Some(have) if *have == contents => {
-                    steps.push(Step::Note(format!("{path} is already this; leaving it")));
-                    Ok(())
-                }
-                Some(_) if !c.force => Err(Error::config(format!(
-                    "{path} is already there and says something else (edited by hand?); \
+            Some(have) if *have == contents => {
+                steps.push(Step::Note(format!("{path} is already this; leaving it")));
+                Ok(())
+            }
+            Some(_) if !c.force => Err(Error::config(format!(
+                "{path} is already there and says something else (edited by hand?); \
                      --force replaces it"
-                ))),
-                _ => {
-                    steps.push(Step::Write {
-                        path: path.into(),
-                        contents,
-                        mode,
-                        owner: None,
-                        root: true,
-                    });
-                    Ok(())
-                }
-            };
+            ))),
+            _ => {
+                steps.push(Step::Write {
+                    path: path.into(),
+                    contents,
+                    mode,
+                    owner: None,
+                    root: true,
+                });
+                Ok(())
+            }
+        };
         match host.services {
             ServiceManager::Systemd => {
                 // The runner first: the server's unit wants it.
@@ -2562,7 +2562,11 @@ pub fn listens_on(table: &str, port: u16) -> bool {
 /// names no `trusted_proxies`. Every visitor would then share the proxy's
 /// address — one throttle budget for all of them, and security events that
 /// name the proxy.
-pub fn proxy_warning(c: &Choices, existing: Option<&str>, listening_on_443: bool) -> Option<String> {
+pub fn proxy_warning(
+    c: &Choices,
+    existing: Option<&str>,
+    listening_on_443: bool,
+) -> Option<String> {
     if c.mode != Mode::Production || !listening_on_443 {
         return None;
     }
@@ -2722,7 +2726,8 @@ pub fn run_setup(args: &[String]) -> Result<()> {
     }
     execute(&steps, &host, &mut stdout)?;
     print!("{}", next_steps(&choices, &host, default_is_ours));
-    if let Some(warning) = proxy_warning(&choices, existing.as_deref(), something_listens_on_443()) {
+    if let Some(warning) = proxy_warning(&choices, existing.as_deref(), something_listens_on_443())
+    {
         print!("\n{warning}");
     }
     Ok(())

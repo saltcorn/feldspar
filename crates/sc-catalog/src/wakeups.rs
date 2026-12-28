@@ -33,12 +33,13 @@
 //! ## What it does not know
 //!
 //! Another process that starts a run — a second node, a command-line trigger
-//! against the same database — writes a row this cache never hears about, so the
-//! trust window ([`due_by`](RunWakeups::due_by)'s `trust_for`) puts a floor under
-//! how long a quiet process can stay wrong: one query per window instead of one
-//! per poll. Cross-process invalidation is the bus's job, and it is the same seam
-//! as `WorkQueue::wake` — when it exists, a `NOTIFY` calls [`note`] and the
-//! window can grow.
+//! against the same database — writes a row this cache does not see. With the
+//! message bus it publishes `wakeups` and this process's bus listener calls
+//! [`note`] at once (TODO-bus B2.2); without one (`bus = "off"`, a lost
+//! message), the trust window ([`due_by`](RunWakeups::due_by)'s `trust_for`)
+//! puts a floor under how long a quiet process can stay wrong: one query per
+//! window instead of one per poll. The window has not grown with the bus,
+//! because `bus = "off"` still leans on it.
 //!
 //! [`queue`]: https://docs.rs/sc-workflow
 //! [`note`]: RunWakeups::note

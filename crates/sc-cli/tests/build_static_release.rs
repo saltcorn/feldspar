@@ -122,7 +122,10 @@ fn fixture(name: &str, npx_status: i32) -> Fixture {
         .unwrap_or_else(|e| panic!("copy {lib}: {e}"));
     }
     // What RELEASE.json is made of: the migrations and the oldest direct upgrade.
-    for file in ["crates/sc-migrate/src/registry.rs", "crates/sc-cli/src/release.rs"] {
+    for file in [
+        "crates/sc-migrate/src/registry.rs",
+        "crates/sc-cli/src/release.rs",
+    ] {
         fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
         fs::copy(root.join(file), repo.join(file)).unwrap_or_else(|e| panic!("copy {file}: {e}"));
     }
@@ -2017,7 +2020,10 @@ fn revoking_the_newest_release_puts_the_one_before_back() {
     assert!(output.status.success(), "{stdout}\n{stderr}");
     assert_eq!(f.bucket("versions.txt"), "0.4.0\n");
     let list = f.bucket("releases.txt");
-    assert!(list.ends_with("\nwithdrawn 0.4.1 loses uploads\n"), "{list}");
+    assert!(
+        list.ends_with("\nwithdrawn 0.4.1 loses uploads\n"),
+        "{list}"
+    );
     assert_eq!(list.matches("withdrawn").count(), 1, "{list}");
 
     // Published again, from the branch, at its tag.
@@ -2187,7 +2193,11 @@ fn release_key(dir: &Path) -> (PathBuf, String) {
 /// Does openssl say FILE.sig is FILE signed by the PEM public key PUBLIC?
 fn signature_verifies(dir: &Path, file: &Path, sig: &Path, public: &str) -> bool {
     let pem = dir.join("public.pem");
-    fs::write(&pem, format!("-----BEGIN PUBLIC KEY-----\n{public}\n-----END PUBLIC KEY-----\n")).unwrap();
+    fs::write(
+        &pem,
+        format!("-----BEGIN PUBLIC KEY-----\n{public}\n-----END PUBLIC KEY-----\n"),
+    )
+    .unwrap();
     Command::new("openssl")
         .args(["pkeyutl", "-verify", "-pubin", "-rawin", "-inkey"])
         .arg(&pem)
@@ -2208,32 +2218,52 @@ fn a_signed_release_publishes_its_manifest_and_the_list_signed() {
     let f = fixture("signed", 0);
     f.fake_python_build_standalone(true);
     let (key, public) = release_key(&f.dir);
-    let (output, stdout, stderr) =
-        f.release_with("0.4.0", &["--security"], &[("FELDSPAR_RELEASE_SIGNING_KEY", &key)]);
-    assert!(output.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let (output, stdout, stderr) = f.release_with(
+        "0.4.0",
+        &["--security"],
+        &[("FELDSPAR_RELEASE_SIGNING_KEY", &key)],
+    );
+    assert!(
+        output.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     let objects = f.objects();
     for signed in [
         "feldspar-0.4.0-linux-x86_64.release.json.sig",
         "feldspar-linux-x86_64.release.json.sig",
         "releases.txt.sig",
     ] {
-        assert!(objects.contains(&format!("feldspar-latest-static/{signed}")), "{objects:?}");
+        assert!(
+            objects.contains(&format!("feldspar-latest-static/{signed}")),
+            "{objects:?}"
+        );
     }
     let manifest = f.uploads.join("feldspar-0.4.0-linux-x86_64.release.json");
     assert!(signature_verifies(
         &f.dir,
         &manifest,
-        &f.uploads.join("feldspar-0.4.0-linux-x86_64.release.json.sig"),
+        &f.uploads
+            .join("feldspar-0.4.0-linux-x86_64.release.json.sig"),
         &public
     ));
     let list = f.uploads.join("releases.txt");
-    assert!(signature_verifies(&f.dir, &list, &f.uploads.join("releases.txt.sig"), &public));
+    assert!(signature_verifies(
+        &f.dir,
+        &list,
+        &f.uploads.join("releases.txt.sig"),
+        &public
+    ));
     // Another key does not verify it.
     let (_, other) = release_key(&f.dir.join("other"));
-    assert!(!signature_verifies(&f.dir, &list, &f.uploads.join("releases.txt.sig"), &other));
+    assert!(!signature_verifies(
+        &f.dir,
+        &list,
+        &f.uploads.join("releases.txt.sig"),
+        &other
+    ));
 
-    let parsed: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).expect("the manifest is JSON");
+    let parsed: serde_json::Value = serde_json::from_str(&fs::read_to_string(&manifest).unwrap())
+        .expect("the manifest is JSON");
     let sum = fs::read_to_string(format!("{}.sha256", f.tarball().display())).unwrap();
     assert_eq!(
         parsed["artifacts"]["feldspar-0.4.0-linux-x86_64.tar.gz"],
@@ -2245,7 +2275,14 @@ fn a_signed_release_publishes_its_manifest_and_the_list_signed() {
     // The fields the binary itself reports, generated from sc-migrate's list
     // and not written by hand, so the two cannot drift.
     let binary = sc_cli::release::version_json();
-    for field in ["schema", "migrations", "oldest_direct_upgrade", "os", "arch", "feldspar_release"] {
+    for field in [
+        "schema",
+        "migrations",
+        "oldest_direct_upgrade",
+        "os",
+        "arch",
+        "feldspar_release",
+    ] {
         assert_eq!(parsed[field], binary[field], "{field}");
     }
     // And the tree carries it too, as /opt/feldspar/RELEASE.json.
@@ -2255,7 +2292,8 @@ fn a_signed_release_publishes_its_manifest_and_the_list_signed() {
         .args(["--wildcards", "*/RELEASE.json"])
         .output()
         .unwrap();
-    let tree: serde_json::Value = serde_json::from_slice(&tree.stdout).expect("RELEASE.json in the tree");
+    let tree: serde_json::Value =
+        serde_json::from_slice(&tree.stdout).expect("RELEASE.json in the tree");
     assert_eq!(tree["migrations"], binary["migrations"]);
     assert!(tree.get("artifacts").is_none());
 
@@ -2273,15 +2311,26 @@ fn a_signed_release_publishes_its_manifest_and_the_list_signed() {
         .collect();
     // The registry crate from Cargo.lock, not the workspace's own...
     assert!(purls.contains(&"pkg:cargo/tinyreg@0.4.0"), "{purls:?}");
-    assert!(!purls.iter().any(|p| p.starts_with("pkg:cargo/sc-")), "{purls:?}");
+    assert!(
+        !purls.iter().any(|p| p.starts_with("pkg:cargo/sc-")),
+        "{purls:?}"
+    );
     // ...and the bundled interpreter.
-    assert!(purls.iter().any(|p| p.starts_with("pkg:generic/cpython@3.")), "{purls:?}");
+    assert!(
+        purls
+            .iter()
+            .any(|p| p.starts_with("pkg:generic/cpython@3.")),
+        "{purls:?}"
+    );
     let bytes = fs::read(&sbom).unwrap();
     let sum = Command::new("sha256sum").arg(&sbom).output().unwrap();
     assert!(!bytes.is_empty());
     assert_eq!(
         parsed["artifacts"]["feldspar-0.4.0-linux-x86_64.cdx.json"],
-        String::from_utf8_lossy(&sum.stdout).split_whitespace().next().unwrap()
+        String::from_utf8_lossy(&sum.stdout)
+            .split_whitespace()
+            .next()
+            .unwrap()
     );
 
     let list = fs::read_to_string(&list).unwrap();
@@ -2301,7 +2350,14 @@ fn a_release_is_refused_unsigned_once_the_installer_checks_signatures() {
     f.fake_python_build_standalone(true);
     let installer = f.repo.join("scripts/install.sh");
     let script = fs::read_to_string(&installer).unwrap();
-    fs::write(&installer, script.replace("\nRELEASE_KEYS=\"\"\n", "\nRELEASE_KEYS=\"MCowBQYDK2VwAyEA\"\n")).unwrap();
+    fs::write(
+        &installer,
+        script.replace(
+            "\nRELEASE_KEYS=\"\"\n",
+            "\nRELEASE_KEYS=\"MCowBQYDK2VwAyEA\"\n",
+        ),
+    )
+    .unwrap();
     let (output, stdout, stderr) = f.release(&[]);
     assert!(!output.status.success(), "stdout:\n{stdout}");
     assert!(stderr.contains("FELDSPAR_RELEASE_SIGNING_KEY"), "{stderr}");

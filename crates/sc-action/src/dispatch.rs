@@ -337,6 +337,19 @@ impl TriggerDispatcher {
     /// admin's save, a restore, and an agent's `save_trigger` all arrive here,
     /// and none of them has to remember to re-project anything.
     pub async fn reload(&self, catalog: &Catalog) -> Result<()> {
+        self.reload_from_elsewhere(catalog).await?;
+        // The other processes on this database load the set again too
+        // (TODO-bus B2.1).
+        catalog.announce(
+            sc_catalog::sc_bus::topics::CATALOG,
+            serde_json::json!({ "kind": "trigger" }),
+        );
+        Ok(())
+    }
+
+    /// [`reload`](TriggerDispatcher::reload), without telling the other
+    /// processes: what a node does on hearing that another one changed the set.
+    pub async fn reload_from_elsewhere(&self, catalog: &Catalog) -> Result<()> {
         let triggers = Triggers::load(catalog, &self.registry()).await?;
         self.set_triggers(triggers)?;
         self.notify(catalog);

@@ -2479,6 +2479,89 @@ async fn the_upgrade_report_lists_what_elevated_over_an_rls_table_once() -> sc_e
     Ok(())
 }
 
+// --- the operator's switches (TODO-bus B1.4) ---------------------------------
+
+/// An admin switches an application to read-only from the API, with a reason:
+/// it is applied on this server at once, listed with the reason and who, and
+/// undone. Switching on an application that does not exist is a 404; undoing
+/// one left over by a deleted application is not.
+#[tokio::test]
+async fn an_admin_lists_and_undoes_a_switch_over_the_api() -> sc_error::Result<()> {
+    let Harness {
+        mut client,
+        catalog,
+        apps,
+        _db,
+        ..
+    } = setup().await?;
+    let shop = mount_shop(&catalog, &apps, &[]).await?;
+    let id = shop.id.0.to_string();
+    let on = json!({ "app": id, "switch": "read_only", "on": true, "reason": "incident 7" });
+
+    let (status, body) = client
+        .send("POST", "/api/app-switches", Some(on.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "changed": true }));
+    assert!(
+        apps.switches()
+            .get(&id)
+            .is_some_and(|s| s.read_only.is_some()),
+        "applied here at once"
+    );
+    let (_, again) = client.send("POST", "/api/app-switches", Some(on)).await;
+    assert_eq!(again, json!({ "changed": false }), "idempotent");
+
+    let (status, listed) = client.send("GET", "/api/app-switches", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let listed = listed.as_array().unwrap().clone();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["subdomain"], json!("shop"));
+    assert_eq!(listed[0]["switch"], json!("read_only"));
+    assert_eq!(listed[0]["reason"], json!("incident 7"));
+    assert!(listed[0]["by"].is_string(), "{listed:?}");
+
+    let off = json!({ "app": id, "switch": "read_only", "on": false });
+    let (status, body) = client.send("POST", "/api/app-switches", Some(off)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        apps.switches()
+            .get(&id)
+            .is_none_or(|s| s.read_only.is_none())
+    );
+    let (_, after) = client.send("GET", "/api/app-switches", None).await;
+    assert_eq!(after, json!([]));
+
+    let gone = uuid::Uuid::new_v4().to_string();
+    let (status, _) = client
+        .send(
+            "POST",
+            "/api/app-switches",
+            Some(json!({ "app": gone, "switch": "disabled", "on": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    sc_config::set_app_switch(
+        &catalog,
+        &gone,
+        &sc_config::SwitchKind::Disabled,
+        true,
+        None,
+        None,
+    )
+    .await?;
+    let (status, body) = client
+        .send(
+            "POST",
+            "/api/app-switches",
+            Some(json!({ "app": gone, "switch": "disabled", "on": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "changed": true }));
+    Ok(())
+}
+
 /// `run_code` runs a body once, in one transaction: committed when it succeeds,
 /// rolled back when it fails or when the caller asked for a trial run; and
 /// committing needs `allow_edit` where a trial run needs nothing.

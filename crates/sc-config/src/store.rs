@@ -263,7 +263,24 @@ pub async fn set_config_many(catalog: &Catalog, values: &Attrs) -> Result<()> {
         Ok::<(), Error>(())
     }
     .await;
-    tx.finish(written).await
+    tx.finish(written).await?;
+    for key in values.keys() {
+        if !skip.contains(&key.as_str()) {
+            announce(catalog, key);
+        }
+    }
+    Ok(())
+}
+
+/// Tell the other processes on this database that `key` changed (TODO-bus
+/// B1.3): a hint on the `config` topic, after the write. A node re-reads the
+/// key and applies it, for the keys that are applied live. Nothing without a
+/// bus, and a hint that cannot be sent is only a warning: the backstop re-reads.
+fn announce(catalog: &Catalog, key: &str) {
+    catalog.announce(
+        sc_catalog::sc_bus::topics::CONFIG,
+        serde_json::json!({ "key": key }),
+    );
 }
 
 /// `values` plus the time SQL logging was turned on, when they turn it on
@@ -351,6 +368,7 @@ pub async fn delete_config(catalog: &Catalog, key: &str) -> Result<bool> {
     let existed = raw_stored(catalog, key).await?.is_some();
     let delete = Delete::from(CONFIG_TABLE).filter(Expr::col(COL_KEY).eq(Expr::lit(key)));
     run(catalog, Statement::from(delete)).await?;
+    announce(catalog, key);
     Ok(existed)
 }
 
@@ -384,15 +402,17 @@ async fn write_value(catalog: &Catalog, key: &str, value: &Json) -> Result<()> {
             vec![Assignment::new(COL_VALUE, Expr::Lit(stored))],
         )
         .filter(Expr::col(COL_KEY).eq(Expr::lit(key)));
-        run(catalog, Statement::from(update)).await
+        run(catalog, Statement::from(update)).await?;
     } else {
         let insert = Insert::row(
             CONFIG_TABLE,
             vec![COL_KEY.to_owned(), COL_VALUE.to_owned()],
             vec![Expr::lit(key), Expr::Lit(stored)],
         );
-        run(catalog, Statement::from(insert)).await
+        run(catalog, Statement::from(insert)).await?;
     }
+    announce(catalog, key);
+    Ok(())
 }
 
 /// The stored value for `key` without consulting any declaration — what the

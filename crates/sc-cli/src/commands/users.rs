@@ -204,11 +204,15 @@ pub(crate) async fn role_command(args: &[String]) -> Result<()> {
 /// database: the pseudonym is reversed by computing every user's.
 pub(crate) async fn user_command(args: &[String]) -> Result<()> {
     let (db, rest) = DbConfig::extract(args)?;
+    if rest.first().map(String::as_str) == Some("end-sessions") {
+        return end_sessions_command(&db, &rest[1..]).await;
+    }
     let pseudonym = match rest.as_slice() {
         [sub, pseudonym] if sub == "find" => pseudonym.clone(),
         _ => {
             return Err(sc_error::Error::invalid(
-                "usage: feldspar user find PSEUDONYM (an `h:…` value from a security event)",
+                "usage: feldspar user find PSEUDONYM (an `h:…` value from a security event), \
+                 or feldspar user end-sessions USER [--revoke-tokens] [--json]",
             ));
         }
     };
@@ -235,6 +239,54 @@ pub(crate) async fn user_command(args: &[String]) -> Result<()> {
     }
     for (id, email, how) in found {
         println!("{id}\t{email}\t({how})");
+    }
+    Ok(())
+}
+
+/// `feldspar user end-sessions USER [--revoke-tokens] [--json]` (SM7.4): sign
+/// the account named by an id, an email or a pseudonym out everywhere — every
+/// server against the database drops its cached sessions and closes its live
+/// connections from the bus — and with `--revoke-tokens` revoke its API tokens.
+async fn end_sessions_command(db: &DbConfig, args: &[String]) -> Result<()> {
+    let mut revoke_tokens = false;
+    let mut json = false;
+    let mut positional = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--revoke-tokens" => revoke_tokens = true,
+            "--json" => json = true,
+            other if other.starts_with("--") => {
+                return Err(sc_error::Error::invalid(format!(
+                    "unknown option `{other}`"
+                )));
+            }
+            other => positional.push(other),
+        }
+    }
+    let [spec] = positional.as_slice() else {
+        return Err(sc_error::Error::invalid(
+            "usage: feldspar user end-sessions USER [--revoke-tokens] [--json] (USER: an id, \
+             an email or an `h:…` pseudonym)",
+        ));
+    };
+    let catalog = connect_catalog(db).await?;
+    sc_log::set_log_sql(false);
+    let (id, email) = sc_cli::report::resolve_user(&catalog, spec).await?;
+    let ended = sc_cli::respond::end_sessions(&catalog, id, revoke_tokens).await?;
+    match json {
+        true => println!(
+            "{}",
+            serde_json::json!({ "user": id, "sessions": ended.sessions, "tokens": ended.tokens })
+        ),
+        false => println!(
+            "{}: ended {} session(s){}",
+            email.unwrap_or_else(|| id.to_string()),
+            ended.sessions,
+            match revoke_tokens {
+                true => format!(", revoked {} API token(s)", ended.tokens),
+                false => String::new(),
+            }
+        ),
     }
     Ok(())
 }

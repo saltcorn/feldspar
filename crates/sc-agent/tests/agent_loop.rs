@@ -136,7 +136,10 @@ async fn a_tool_call_runs_and_the_conversation_continues() -> Result<()> {
     let stats = &state.call_stats()[&tool_calls[0].id];
     assert_eq!(stats.step, 1);
     assert!(stats.elapsed_ms.is_some());
-    assert!(stats.args_tokens > 0 && stats.result_tokens > 0, "{stats:?}");
+    assert!(
+        stats.args_tokens > 0 && stats.result_tokens > 0,
+        "{stats:?}"
+    );
     assert_eq!(stats.reads, 1);
     assert_eq!(stats.read_tokens(), stats.result_tokens);
     assert_eq!(state.call_stats().len(), 1);

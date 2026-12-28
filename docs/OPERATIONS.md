@@ -737,6 +737,7 @@ bind           = "0.0.0.0:80"
 https_port     = 8443                 # only when TLS is not on the default 443
 secure_cookies = true
 browser        = "/usr/bin/chromium"  # view_app's browser; unset searches PATH
+bus            = "auto"               # how servers on one database hear of each other's changes (§8.7)
 
 # This host's CmdStan and the Stan ceilings (§9) — each mirrors a `serve` flag.
 cmdstan            = "/var/lib/feldspar/.cmdstan/cmdstan-2.40.0"
@@ -1063,6 +1064,12 @@ usually a few milliseconds.
 invalidates every one of them; `SIGHUP` leaves them alone, which is exactly what
 makes a build → reload → screenshot loop worth having (§7.5).
 
+**It is also "resync everything" for the message bus (§8.7).** The same code
+path a lost bus message triggers runs after the reload: sessions are dropped
+from the cache and re-read, the settings and the application switches re-read,
+the trigger set and the workflow wakeups re-read. A signal therefore makes
+good anything this server missed from another one, whichever bus it runs.
+
 ### 6.2 What it does not reload
 
 These are assembled once at boot and shared into the scheduler and the catalog's
@@ -1070,7 +1077,8 @@ write path, so swapping them is a larger change than a reload. Each already has 
 admin API that updates the live set in place, so the restart is rarely what you
 want:
 
-- the **trigger set** and the **agents**,
+- the **agents** (the trigger set *is* re-read, since the message bus needs it
+  to be: §8.7),
 - the **LLM providers** — and the one in `feldspar.toml` (§4.4) is not re-read at
   all: change it with a restart,
 - **file-store connections** — a store's *contents* are read live, but a store
@@ -2258,6 +2266,50 @@ the table is back), and the demo's datasets are kept as they are. Run it on a sc
 not on one whose `houses` table is yours.
 
 ---
+
+### 8.7 Several servers on one database: the message bus
+
+Two or more `feldspar serve` processes against the same database — several
+machines behind a load balancer, or a second process on one — each keep caches:
+sessions, settings, the catalog, the triggers. The **database holds the state**;
+the message bus only tells the others *that* something changed, after commit, so
+they re-read it. A message lost is never a wrong answer for long: every server
+also re-reads on a backstop timer, and on `SIGHUP` (§6.1).
+
+Choose it per environment with `bus` in `feldspar.toml`:
+
+| `bus` | What it does |
+|---|---|
+| `auto` (the default) | `notify+poll` on PostgreSQL, `poll` on SQLite |
+| `notify` | PostgreSQL `LISTEN`/`NOTIFY` on channel `feldspar_bus` — delivery in milliseconds; one extra connection per server, named `feldspar-bus` in `pg_stat_activity` |
+| `poll` | the `_fd_bus` table, read once a second — for a pooler in transaction mode (PgBouncer) that cannot `LISTEN` |
+| `off` | nothing between servers: each sees another's change on its backstop timer, as a single server always did |
+
+A single server behaves the same with any setting. The startup log names the
+driver (`feldspar: message bus: notify+poll (bus = "auto")`), and the admin
+details of `/health/ready` give the driver, whether it is connected and the last
+message seen. Each time a server had to resync — a reconnect, a gap — is a
+`bus_resync` security event (docs/SECURITY_EVENTS.md).
+
+What travels: a logout or ended sessions (refused on every server within a
+second), a setting written by the admin UI, the CLI or MCP, a table, trigger or
+application changed, a workflow run started, and the switches below.
+
+**Switching an application off during an incident.** Stored in the database,
+applied by every server within seconds, kept across a restart, and shown above
+every admin screen with its reason and an **Undo** button:
+
+```bash
+feldspar app disable shop --reason "incident 42"   # every request: 503, Retry-After
+feldspar app read-only shop --on                    # reads served, writes refused
+feldspar route disable shop /api/export             # one route
+feldspar app enable shop                            # and back; --json shows the state
+feldspar user end-sessions alice@example.com --revoke-tokens
+```
+
+Each is idempotent and emits a security event (`app_switch_changed`,
+`sessions_revoked`). None of them reaches the admin interface, so an operator
+cannot lock themselves out with one.
 
 ## 9. Bayesian models with Stan
 

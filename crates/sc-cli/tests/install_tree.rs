@@ -670,9 +670,19 @@ fn a_tree_installs_beside_the_running_one_with_prefix() {
             .contains("# 2.0\n")
     );
     assert!(beside.join("MANIFEST").is_file());
-    assert!(f.installed("bin/feldspar").contains("# 1.0\n"), "the running tree is left alone");
-    assert!(f.units().is_empty(), "another tree's units were touched: {:?}", f.units());
-    assert_eq!(fs::read_link(f.link()).unwrap(), f.prefix.join("bin/feldspar"));
+    assert!(
+        f.installed("bin/feldspar").contains("# 1.0\n"),
+        "the running tree is left alone"
+    );
+    assert!(
+        f.units().is_empty(),
+        "another tree's units were touched: {:?}",
+        f.units()
+    );
+    assert_eq!(
+        fs::read_link(f.link()).unwrap(),
+        f.prefix.join("bin/feldspar")
+    );
     assert!(!stdout.contains("on PATH"), "{stdout}");
 
     // Asked for, it links and restarts as an install at the build prefix does.
@@ -681,7 +691,10 @@ fn a_tree_installs_beside_the_running_one_with_prefix() {
         &["--prefix", &beside.display().to_string(), "--link"],
         None,
     ));
-    assert_eq!(fs::read_link(f.link()).unwrap(), beside.join("bin/feldspar"));
+    assert_eq!(
+        fs::read_link(f.link()).unwrap(),
+        beside.join("bin/feldspar")
+    );
     assert!(stdout.contains("on PATH"), "{stdout}");
     assert!(f.units().is_empty(), "{:?}", f.units());
     assert!(f.dir.join("opt/feldspar-2.0.old/bin/feldspar").is_file());

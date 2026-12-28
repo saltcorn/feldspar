@@ -209,6 +209,11 @@ pub(crate) fn usage() -> String {
     let _ = writeln!(out, "  feldspar user find PSEUDONYM [database flags]");
     let _ = writeln!(
         out,
+        "  feldspar user end-sessions USER|PSEUDONYM [--revoke-tokens] [--json] [database flags]
+      sign the account out of every server against the database at once"
+    );
+    let _ = writeln!(
+        out,
         "  feldspar report access --user USER|PSEUDONYM --since TIME [--until TIME] \
          [--table T] [--limit N] [--json] [database flags]"
     );
@@ -235,6 +240,21 @@ pub(crate) fn usage() -> String {
     let _ = writeln!(
         out,
         "  feldspar app api-tables (add|remove|list) --app SUBDOMAIN [TABLE...] [--json] [database flags]"
+    );
+    let _ = writeln!(
+        out,
+        "  feldspar app disable|enable SUBDOMAIN [--reason TEXT] [--json] [database flags]
+      answer every request to the application with 503, or serve it again"
+    );
+    let _ = writeln!(
+        out,
+        "  feldspar app read-only SUBDOMAIN --on|--off [--reason TEXT] [--json] [database flags]
+      answer every request that could write (not GET, HEAD or OPTIONS) with 503"
+    );
+    let _ = writeln!(
+        out,
+        "  feldspar route disable|enable SUBDOMAIN ROUTE [--reason TEXT] [--json] [database flags]
+      answer one path of the application, and every path below it, with 503"
     );
     let _ = writeln!(
         out,

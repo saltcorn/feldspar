@@ -224,7 +224,7 @@ pub use tokens::{
     NewApiToken, NewAppApiToken, TOKEN_BYTES, TOKEN_PREFIX, authenticate_api_token,
     authenticate_app_token, authenticate_route_token, bearer_secret_hash, list_api_tokens,
     list_app_api_tokens, load_api_token, mint_api_token, mint_app_api_token, new_bearer_secret,
-    revoke_api_token, revoke_app_api_token,
+    revoke_api_token, revoke_app_api_token, revoke_user_api_tokens,
 };
 pub use user::{AuthenticatedUser, User, role_of};
 

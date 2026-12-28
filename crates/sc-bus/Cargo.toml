@@ -1,0 +1,31 @@
+[package]
+name = "sc-bus"
+description = "The message bus: small hints between processes on one database, after commit (layer 2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sc-error.workspace = true
+sc-log.workspace = true
+sc-events.workspace = true
+sc-db.workspace = true
+sc-query.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+sc-db-postgres.workspace = true
+sc-db-sqlite.workspace = true
+sc-test-harness.workspace = true
+
+[lints]
+workspace = true

@@ -49,7 +49,12 @@
 //! change a running server's modules from a shell, and a signal after a mere
 //! build restarts no module's services.
 //!
-//! What it does *not* reload, and still wants a restart: the trigger set, the
+//! The **trigger set**, the **configuration** that is applied live, this
+//! node's **cached sessions** and the workflow engine's **wakeups** are re-read
+//! too: `SIGHUP` is the message bus's resync (`crate::bus`, TODO-bus B2.3), the
+//! same code a node runs when it may have missed a hint.
+//!
+//! What it does *not* reload, and still wants a restart: the
 //! agents, the LLM providers, the file-store *connections* (a store's contents
 //! are read live, but a store definition added since boot is not connected
 //! here), and the **database connections** (a connected database is
@@ -336,7 +341,7 @@ async fn reload_applications(
 /// the listener starts again on the same handler, so the next `SIGHUP` still
 /// reloads rather than being swallowed by a handler nobody reads.
 #[cfg(unix)]
-pub fn spawn_sighup_reload(apps: Arc<AppMounts>) {
+pub fn spawn_sighup_reload(apps: Arc<AppMounts>, sessions: Option<Arc<sc_auth::SessionStore>>) {
     use tokio::signal::unix::{SignalKind, signal};
 
     // Registered here and **not** inside the spawned task, which is not a
@@ -366,11 +371,15 @@ pub fn spawn_sighup_reload(apps: Arc<AppMounts>) {
     sc_catalog::supervise("the SIGHUP reload listener", move || {
         let hangup = Arc::clone(&hangup);
         let apps = Arc::clone(&apps);
+        let sessions = sessions.clone();
         async move {
             let mut hangup = hangup.lock().await;
             while hangup.recv().await.is_some() {
+                // The bus's resync, which is a reload and a little more: the
+                // configuration, the trigger set, the cached sessions and the
+                // workflow wakeups are re-read too (TODO-bus B2.3).
                 eprintln!("feldspar: SIGHUP — reloading the catalog and the applications");
-                reload_all(&apps).await.log();
+                crate::bus::resync(&apps, sessions.as_deref()).await.log();
             }
         }
     });
@@ -378,7 +387,7 @@ pub fn spawn_sighup_reload(apps: Arc<AppMounts>) {
 
 /// No `SIGHUP` off Unix; the admin UI's Build button is the whole story there.
 #[cfg(not(unix))]
-pub fn spawn_sighup_reload(_apps: Arc<AppMounts>) {}
+pub fn spawn_sighup_reload(_apps: Arc<AppMounts>, _sessions: Option<Arc<sc_auth::SessionStore>>) {}
 
 #[cfg(test)]
 mod tests {

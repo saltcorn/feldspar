@@ -60,6 +60,7 @@ mod browser;
 mod build_agent;
 mod build_archive;
 mod builder;
+mod bus;
 mod change_log_cleanup;
 mod chat;
 mod check_steps;
@@ -233,6 +234,7 @@ pub use build_agent::{
 };
 pub use build_archive::{pack_project, remove_signing_keys, unpack_project};
 pub use builder::{BUILDER_BOOT_ID, BUILDER_PAGE_MODE, BUILDER_PREFIX, BUILDER_VIEW_MODES};
+pub use bus::{BusListener, CATALOG_DEBOUNCE, CONFIG_BACKSTOP};
 pub use checklist_live::{CHECKLIST_RUN_LIVE_ROUTE, CHECKLISTS_RUN_LIVE_ROUTE};
 pub use config::{
     DEFAULT_BIND, DEFAULT_HTTPS_PORT, DEFAULT_MAX_UPLOAD_BYTES, LOOPBACK_BASE_DOMAIN, PythonMode,

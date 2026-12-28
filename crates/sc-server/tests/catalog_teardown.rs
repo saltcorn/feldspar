@@ -120,3 +120,71 @@ fn without_the_teardown_the_catalog_and_its_evaluator_survive_the_test() {
         "(catalog, evaluator) alive"
     );
 }
+
+/// How many `LISTEN` connections the bus holds open on the test's database.
+async fn bus_connections(db: &TestDb) -> i64 {
+    let client = db.client().await.unwrap();
+    let row = client
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND application_name = $1",
+            &[&sc_db_postgres::LISTEN_APPLICATION_NAME],
+        )
+        .await
+        .unwrap();
+    row.get(0)
+}
+
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !done().await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// TODO-bus B0.5: the bus is a service on the catalog, and the listener
+/// `serve` starts holds the mounts (so the catalog) only through its
+/// subscription. Teardown drops the bus: its `LISTEN` connection closes, the
+/// subscription ends, the listener's task ends, and the catalog is freed.
+#[test]
+fn a_torn_down_catalog_closes_its_bus_and_its_listener_ends() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let db = TestDb::new().await.unwrap();
+        let driver: Arc<dyn DatabaseDriver> = Arc::new(PgDriver::connect(&db.url()).await.unwrap());
+        let catalog = Arc::new(Catalog::init(driver).await.unwrap());
+        db.on_teardown(catalog.teardown_hook());
+        sc_auth::bootstrap(&catalog).await.unwrap();
+        sc_app::bootstrap(&catalog).await.unwrap();
+        sc_config::bootstrap(&catalog).await.unwrap();
+        catalog
+            .install_bus(sc_catalog::sc_bus::BusSetting::Notify)
+            .await
+            .unwrap();
+        let apps = Arc::new(AppMounts::new(catalog.clone()));
+        let sessions = Arc::new(SessionStore::database(catalog.clone()));
+        sc_server::BusListener::new(apps, sessions).spawn();
+        until("the bus to listen", async || {
+            bus_connections(&db).await == 1
+        })
+        .await;
+
+        catalog.teardown();
+        let weak = Arc::downgrade(&catalog);
+        drop(catalog);
+        until("the LISTEN connection to close", async || {
+            bus_connections(&db).await == 0
+        })
+        .await;
+        // The test's end: the teardown hook, the one other holder, goes.
+        drop(db);
+        until("the listener to let the catalog go", async || {
+            weak.upgrade().is_none()
+        })
+        .await;
+    });
+}

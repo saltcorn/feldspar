@@ -55,6 +55,9 @@ members = [
     "crates/sc-db-postgres",
     "crates/sc-db-sqlite",
     "crates/sc-migrate",
+    # The message bus (TODO-bus): hints between processes on one database,
+    # over an in-process channel, LISTEN/NOTIFY or a polled table.
+    "crates/sc-bus",
     # Layer 3 — types
     "crates/sc-types",
     # The in-memory token-bucket limiter and the client-IP rule (TODO F4.2):
@@ -216,6 +219,7 @@ sc-db = { path = "crates/sc-db" }
 sc-db-postgres = { path = "crates/sc-db-postgres" }
 sc-db-sqlite = { path = "crates/sc-db-sqlite" }
 sc-migrate = { path = "crates/sc-migrate" }
+sc-bus = { path = "crates/sc-bus" }
 sc-types = { path = "crates/sc-types" }
 sc-catalog = { path = "crates/sc-catalog" }
 sc-auth = { path = "crates/sc-auth" }

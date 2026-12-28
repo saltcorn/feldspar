@@ -647,6 +647,11 @@ pub(crate) async fn health_ready(
             Ok(None) => serde_json::json!({ "status": "none" }),
             Err(e) => serde_json::json!({ "status": "unreachable", "error": e }),
         };
+        // The message bus (TODO-bus B0.4): which driver, whether it is
+        // connected, when it last delivered.
+        if let Some(bus) = state.apps.catalog().and_then(|c| c.bus()) {
+            body["bus"] = serde_json::to_value(bus.status()).unwrap_or_default();
+        }
     }
     if let Err(e) = &database {
         sc_log::log_warn!("/health/ready: the database is unreachable: {e}");
@@ -1847,6 +1852,26 @@ async fn dispatch_app(
         );
     };
     let path = uri.path();
+
+    // Switched off by an operator (SM7.5): the whole app, its writes or one
+    // route. First, so nothing below answers for an app that is off. Only
+    // applications are switched: the admin interface never comes here.
+    let writes = !matches!(
+        method,
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    );
+    if let Some(refusal) = state
+        .apps
+        .switches()
+        .refusal(&app.app.id.0.to_string(), writes, path)
+    {
+        let mut response = json_error(StatusCode::SERVICE_UNAVAILABLE, refusal.message());
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("60"),
+        );
+        return with_csp(response, &csp);
+    }
 
     // The live socket, before the API providers: the path sits *beside* the
     // endpoint set (`{mount}/live`), so on an app whose API is at `/api` it is

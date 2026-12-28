@@ -21,6 +21,7 @@ sc-db.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
+futures.workspace = true
 deadpool-postgres.workspace = true
 # Backing types for the wire-level `Value` ⇆ Postgres mapping.
 uuid.workspace = true

@@ -51,7 +51,10 @@ pub async fn serve(
     // nothing (see `crate::reload`). Installed here beside the shutdown signals
     // because this is the function that owns the process's signal behaviour, and
     // it holds the registry a reload mutates.
-    crate::reload::spawn_sighup_reload(apps.clone());
+    crate::reload::spawn_sighup_reload(apps.clone(), Some(sessions.clone()));
+    // What the other processes on this database say changed (TODO-bus B1–B2):
+    // sessions ended, configuration, the catalog, workflow wakeups.
+    crate::bus::BusListener::new(apps.clone(), sessions.clone()).spawn();
     // Where administrators' sessions run (TODO-security-monitoring SM5). A
     // runner that is not up yet is not a reason to refuse to start: each
     // session says so when it is opened.

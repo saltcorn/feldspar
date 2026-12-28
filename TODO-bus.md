@@ -98,7 +98,7 @@ The seams already exist and say they wait for the bus:
 
 ## B0 — The crate and its drivers
 
-- [ ] B0.1 Create `crates/sc-bus`:
+- [x] B0.1 Create `crates/sc-bus`:
       - **`BusDriver` trait:** `publish(topic, payload)` and `subscribe(topics)`, which returns
         a stream of `Message`s and `Resync`s.
       - **`Message`:** id, topic, version, origin process id, time, payload.
@@ -108,7 +108,7 @@ The seams already exist and say they wait for the bus:
       - **Docs:** the crate docs state §1's rules.
       Test: the in-process driver delivers to every subscriber, including the publisher's own,
       and a rolled-back transaction publishes nothing.
-- [ ] B0.2 The polled-table driver:
+- [x] B0.2 The polled-table driver:
       - **Table:** `_fd_bus` (sequence, topic, payload, created_at), made by the bootstrap on
         both databases.
       - **Reading:** a poll every second, reading rows past the last sequence seen.
@@ -118,7 +118,7 @@ The seams already exist and say they wait for the bus:
       Tests: on SQLite and on PostgreSQL, two catalogs on one database each see the other's
       message within 2 s. Sequences that arrive out of order cause a resync, not a lost
       message.
-- [ ] B0.3 The PostgreSQL `NOTIFY` driver:
+- [x] B0.3 The PostgreSQL `NOTIFY` driver:
       - **Connection:** its own connection from the primary's connection string, never from the
         pool. Reconnects with backoff; a resync after each reconnect.
       - **Channel:** one, `feldspar_bus`, with the topic inside the payload.
@@ -128,7 +128,7 @@ The seams already exist and say they wait for the bus:
       - after the driver's connection is killed (`pg_terminate_backend`), a resync, and
         delivery again;
       - with `NOTIFY` down, delivery through the table.
-- [ ] B0.4 Configuration and visibility:
+- [x] B0.4 Configuration and visibility:
       - **`feldspar.toml`:** `bus = "auto" | "notify" | "poll"`.
       - **At start:** one log line naming the driver.
       - **`/health/ready` admin details:** the driver, whether it is connected, and the last
@@ -136,7 +136,7 @@ The seams already exist and say they wait for the bus:
       - **Security events:** a `bus_resync` count, tallied hourly, in
         `docs/SECURITY_EVENTS.md`.
       Test: `auto` picks the poll driver on SQLite and `NOTIFY` on PostgreSQL.
-- [ ] B0.5 Wire the bus into the server and the CLI:
+- [x] B0.5 Wire the bus into the server and the CLI:
       - **The server:** `serve` builds one `Bus` and puts it on the catalog as a field of
         `sc_catalog::Services`, so `Catalog::teardown` clears it; see CLAUDE.md's teardown
         rule and extend `crates/sc-server/tests/catalog_teardown.rs`.
@@ -146,7 +146,7 @@ The seams already exist and say they wait for the bus:
 
 ## B1 — First users: the response commands (TODO-security-monitoring SM7.4, SM7.5, SM7.7)
 
-- [ ] B1.1 Sessions: topic `sessions`, `{ "user": id }` or `{ "token_hash": … }`. Every place that
+- [x] B1.1 Sessions: topic `sessions`, `{ "user": id }` or `{ "token_hash": … }`. Every place that
       ends sessions (logout, `end_all_sessions`, password change through `SessionStore::bump_epoch`,
       disabling a user) publishes after commit, and every node calls
       `SessionStore::invalidate` or drops that user's entries. This closes the logout window that
@@ -154,44 +154,49 @@ The seams already exist and say they wait for the bus:
       servers on one database; a logout on one is refused on the other within 1 s with
       `NOTIFY` and within 2 s with the poll driver; with the bus off, within the freshness TTL
       as today.
-- [ ] B1.2 `feldspar user end-sessions USER|PSEUDONYM [--revoke-tokens]` (SM7.4): ends sessions in
+- [x] B1.2 `feldspar user end-sessions USER|PSEUDONYM [--revoke-tokens]` (SM7.4): ends sessions in
       the database, revokes API tokens if asked, publishes `sessions`, emits a security event.
       Test against a running test server: a signed-in browser session and an open live
       connection end within 5 s.
-- [ ] B1.3 Config keys: topic `config`, `{ "key": name }`, published by every config write
+- [x] B1.3 Config keys: topic `config`, `{ "key": name }`, published by every config write
       (admin API, CLI, MCP). A node re-reads that key and runs the key's own reload, for the
       keys that have one. Test: a setting changed through the CLI is in effect on a running
       server within 5 s, with no `SIGHUP`.
-- [ ] B1.4 App and route switches (SM7.5): `feldspar app disable|enable APP`,
+- [x] B1.4 App and route switches (SM7.5): `feldspar app disable|enable APP`,
       `feldspar app read-only APP --on|--off` and `feldspar route disable|enable APP ROUTE`.
       They are stored in config (`app_switches`), take effect through B1.3, survive a restart,
       are idempotent, show their state with `--json`, take `--reason`, emit an event, and are
       shown in the admin interface with the reason and an undo button. Nothing here can lock out
       the admin interface or the last administrator. Their design is SM7.5's; this task is
       where it is built.
-- [ ] B1.5 SM7.7's tests: each of B1.2 and B1.4 against a running test server, within 5 s, and
+- [x] B1.5 SM7.7's tests: each of B1.2 and B1.4 against a running test server, within 5 s, and
       its opposite restores the previous state. Run each with `NOTIFY`, with the poll driver,
       and with the bus off (state arrives on the backstop timer).
-- [ ] B1.6 Mark SM7.4, SM7.5 and SM7.7 in TODO-security-monitoring.md done or partly done, and
+      _Not tested: an open live socket ending; the session being refused is._
+- [x] B1.6 Mark SM7.4, SM7.5 and SM7.7 in TODO-security-monitoring.md done or partly done, and
       note the new commands in the changelog under "For monitoring" (SM9).
 
 ## B2 — The catalog cache on every node
 
-- [ ] B2.1 Topic `catalog`, `{ "kind": "table" | "trigger" | "app" | …, "id": … }`, published
+- [x] B2.1 Topic `catalog`, `{ "kind": "table" | "trigger" | "app" | …, "id": … }`, published
       after commit by every catalog write. A node reloads that entity (§8.1: "every process,
       including the mutating one, after commit, reloads the changed entity"). On a resync, a
       full `Catalog::reload`. Test: a table, field, trigger and application changed on one
       catalog are seen by a second catalog on the same database within 2 s, and a lost message
       is made good by the resync.
-- [ ] B2.2 Workflow wakeups: a run started on one node publishes `wakeups`. Other nodes call
+- [x] B2.2 Workflow wakeups: a run started on one node publishes `wakeups`. Other nodes call
       `RunWakeups::note`, and the trust window can grow (TECHNICAL_DESIGN, workflow engine).
       Test: a run started by the CLI is picked up by a running server at once, not at the end
       of the trust window.
-- [ ] B2.3 `SIGHUP` becomes "resync everything" through the same code path, and stays for
+      _Done, except that the trust window has not grown: with `bus = "off"` it is still the
+      only bound._
+- [x] B2.3 `SIGHUP` becomes "resync everything" through the same code path, and stays for
       operators. Documented in OPERATIONS.md together with the bus setting.
-- [ ] B2.4 A two-node test, in the sc-server `it` binary as a module, not a new binary: two
+- [x] B2.4 A two-node test, in the sc-server `it` binary as a module, not a new binary: two
       servers, one database. Schema change, config change, logout and app switch each seen by
       the other.
+      _Done in `crates/sc-cli/tests/bus_nodes.rs` (sc-cli's `it` binary), not sc-server's: the
+      tests drive `sc_cli::respond`, and sc-server cannot depend on sc-cli._
 
 ## B3 — Later: the rest of §16, and what multi-node needs besides the bus
 

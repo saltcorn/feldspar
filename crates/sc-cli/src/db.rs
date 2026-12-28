@@ -198,6 +198,12 @@ impl Serving<'_> {
         self.section.and_then(|s| s.runner.as_deref())
     }
 
+    /// The file's `bus` setting (TODO-bus B0.4); unset is `auto`.
+    pub fn bus(&self) -> Result<sc_bus::BusSetting> {
+        sc_bus::BusSetting::parse(self.section.and_then(|s| s.bus.as_deref()))
+            .map_err(|e| Error::config(format!("reading `bus` in the configuration file: {e}")))
+    }
+
     /// Whether the file says the browser runs with its sandbox.
     pub fn browser_sandbox(&self) -> Option<bool> {
         self.section.and_then(|s| s.browser_sandbox)
@@ -798,7 +804,10 @@ mod tests {
         let serving = Serving {
             section: Some(&section),
         };
-        let flags = ["--trusted-proxies".to_owned(), serving.trusted_proxies().unwrap()];
+        let flags = [
+            "--trusted-proxies".to_owned(),
+            serving.trusted_proxies().unwrap(),
+        ];
         let cfg = sc_server::ServerConfig::from_args(flags.iter()).expect("parse");
         let behind = sc_ratelimit::client_ip(
             Some("10.1.2.3".parse().unwrap()),
@@ -822,7 +831,11 @@ mod tests {
                 .chain(&["--trusted-proxies".to_owned(), "192.0.2.1".to_owned()]),
         )
         .unwrap();
-        assert!(!overridden.trusted_proxies.contains("10.1.2.3".parse().unwrap()));
+        assert!(
+            !overridden
+                .trusted_proxies
+                .contains("10.1.2.3".parse().unwrap())
+        );
     }
 
     /// The file's `max_upload_bytes` reaches the server as `--max-upload-bytes`,

@@ -29,6 +29,8 @@ mod build_app;
 mod build_script;
 #[path = "build_static_release.rs"]
 mod build_static_release;
+#[path = "bus_nodes.rs"]
+mod bus_nodes;
 #[path = "check.rs"]
 mod check;
 #[path = "cmdstan.rs"]

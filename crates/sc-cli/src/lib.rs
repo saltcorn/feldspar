@@ -33,6 +33,7 @@ pub mod module;
 pub mod python;
 pub mod release;
 pub mod report;
+pub mod respond;
 pub mod runner;
 pub mod setup;
 pub mod users;
@@ -109,6 +110,17 @@ async fn report_extensions(catalog: &Catalog) -> Result<()> {
             eprintln!("feldspar: vector fields are unavailable: {reason}");
         }
     }
+    Ok(())
+}
+
+/// The message bus (TODO-bus B0.5): the table the polled driver reads, and the
+/// bus every command publishes its hints on. A command only publishes, so its
+/// bus opens nothing until something subscribes — `serve` does.
+async fn install_bus(catalog: &Catalog, db: &DbConfig) -> Result<()> {
+    catalog
+        .install_bus(db.serving().bus()?)
+        .await
+        .context("ensuring the bus table exists")?;
     Ok(())
 }
 
@@ -218,6 +230,7 @@ pub async fn connect_catalog(db: &DbConfig) -> Result<Arc<Catalog>> {
     sc_sync::bootstrap(&catalog)
         .await
         .context("ensuring the source control tables exist")?;
+    install_bus(&catalog, db).await?;
     report_extensions(&catalog).await?;
     // The TLS settings the selected environment pins (§13.5), before anything
     // reads a setting: from here every read of them — the boot's, the settings
@@ -285,10 +298,15 @@ pub async fn connect_catalog(db: &DbConfig) -> Result<Arc<Catalog>> {
     // be written to yet leaves events without an `account`, not the start
     // failed.
     if let Err(e) = sc_config::security_events::apply_pseudonym_key(&catalog).await {
-        eprintln!("feldspar: security events will not name accounts: {}", e.causes());
+        eprintln!(
+            "feldspar: security events will not name accounts: {}",
+            e.causes()
+        );
     }
     let superuser = catalog
-        .primary(sc_catalog::Unchecked::system("the superuser check at start"))
+        .primary(sc_catalog::Unchecked::system(
+            "the superuser check at start",
+        ))
         .connects_as_superuser()
         .await
         .unwrap_or(None);
