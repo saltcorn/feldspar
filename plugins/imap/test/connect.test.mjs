@@ -4,7 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -220,6 +221,26 @@ async function verifyAgainst(server, extra) {
     transport.close();
   }
 }
+
+test("the test certificates are kept while valid and renewed before they expire", () => {
+  const dir = mkdtempSync(join(tmpdir(), "imap-certs-"));
+  const make = () => execFileSync(join(here, "servers", "certs.sh"), [dir]);
+  const read = () => ["ca", "server", "name", "self"].map((n) => readFileSync(join(dir, `${n}.crt`), "utf8"));
+  const openssl = (...args) => execFileSync("openssl", args, { cwd: dir, stdio: "pipe" });
+  try {
+    make();
+    const first = read();
+    make();
+    assert.deepEqual(read(), first, "valid certificates are kept");
+    openssl("req", "-x509", "-key", "server.key", "-days", "1", "-subj", "/CN=localhost", "-out", "server.crt");
+    make();
+    read().forEach((pem, i) => assert.notEqual(pem, first[i]));
+    // The name certificate follows the CA it is checked against.
+    openssl("verify", "-CAfile", "ca.crt", "server.crt", "name.crt");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("a server dialled by IP with a certificate for a name: refused, then checked against the name", async () => {
   execFileSync(join(here, "servers", "certs.sh"), [certs]);

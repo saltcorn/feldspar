@@ -1287,7 +1287,7 @@ pub struct User {
   `PasswordVerified`, so `apply_session`'s second-factor decision is the only way it becomes a
   session. The sessions started for somebody who did not sign in are named
   `SecondFactorWaiver`s — `BecomeUser`, `ImpersonationLink`, `FirstUser`, `AdminHandoff`, `CallApi`, `BrowserDriver`,
-  `Cli` — and a workspace test lists the files that use one.
+  `Cli`, `CheckUserForAgent` — and a workspace test lists the files that use one.
 - **Credential changes raise an auth epoch** (H2.3). `_fd_auth_epochs` (`user_id` PK, `epoch`;
   no row is epoch 0) goes up on a new password (set by an admin, through `update_user`, or a
   reset link), the second factor turned on or off, the account disabled, and its role made to

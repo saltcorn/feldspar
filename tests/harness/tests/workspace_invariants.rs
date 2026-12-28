@@ -543,6 +543,9 @@ fn second_factor_waivers_are_used_only_where_listed() {
         "crates/sc-server/src/browser/driver.rs",
         "crates/sc-server/src/handlers/auth.rs",
         "crates/sc-server/src/handlers/users.rs",
+        // `session_for_check_user`: only a check user, on one application, for
+        // an administrator's token with the checklists grant.
+        "crates/sc-server/src/mcp.rs",
         "crates/sc-server/src/requests.rs",
         "crates/sc-server/src/router.rs",
     ];

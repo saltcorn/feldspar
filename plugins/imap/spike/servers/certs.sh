@@ -5,7 +5,9 @@ set -euo pipefail
 dir="$1"
 mkdir -p "$dir"
 cd "$dir"
-[ -f server.crt ] && exit 0
+# Whether a certificate is there and good for another two days.
+fresh() { [ -f "$1" ] && openssl x509 -checkend 172800 -noout -in "$1" >/dev/null 2>&1; }
+if fresh ca.crt && fresh server.crt; then exit 0; fi
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=feldspar spike CA" \
   -keyout ca.key -out ca.crt 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout server.key -out server.csr 2>/dev/null

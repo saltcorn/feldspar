@@ -2,6 +2,18 @@
 
 Changes in reverse chronological order.
 
+## Test fixes
+
+- **`feldspar report access`** is in the system-authority inventory
+  (docs/SECURITY_REVIEW_2026-10.md), which `admin_proofs_are_in_the_inventory` checks.
+- **The MCP tool `session_for_check_user`** is in the list of places that may start a session past
+  the second factor (`second_factor_waivers_are_used_only_where_listed`).
+- **The IMAP module's test certificates** last 30 days and were made only once, so its tests
+  failed from the 31st day on. `certs.sh` now renews a set that has expired or is about to; a test
+  covers it.
+- **The event budget test** (`raising_an_event_stays_within_the_request_budget`) judges the best of
+  40 short batches, not one long one, so a busy machine no longer fails it. The budget is the same.
+
 ## Releases are signed from now on
 
 - **The keys exist:** `scripts/install.sh` embeds the public halves of the release key and its

@@ -11,6 +11,7 @@ use sc_db::DatabaseDriver;
 use sc_db_postgres::PgDriver;
 use sc_error::{Error, Result};
 use sc_test_harness::TestDb;
+use sc_types::Role;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -326,8 +327,8 @@ async fn each_read_path_records_the_rows_it_read() -> Result<()> {
 const ANN: &str = "00000000-0000-4000-8000-0000000000a1";
 const BOB: &str = "00000000-0000-4000-8000-0000000000b0";
 
-fn as_user(id: &str, role: u8) -> sc_auth::User {
-    sc_auth::User::new(id.parse().unwrap(), sc_types::Role::new(role).unwrap())
+fn as_user(id: &str, role: Role) -> sc_auth::User {
+    sc_auth::User::new(id.parse().unwrap(), role)
 }
 
 fn rows_of(answer: &Value) -> Vec<(String, String)> {
@@ -375,7 +376,7 @@ async fn reading_the_records_is_gated_by_role_and_by_row() -> Result<()> {
     ar::record(&catalog, &notes, Some(bob), Way::View, ["3"]);
     ar::flush_access_records(&catalog).await;
 
-    let (ann_user, admin_user) = (as_user(ANN, 80), as_user(BOB, 1));
+    let (ann_user, admin_user) = (as_user(ANN, Role::of(80)), as_user(BOB, Role::of(1)));
     let as_ann = AccessReader::new(&catalog, Some(&ann_user), None);
     let as_admin = AccessReader::new(&catalog, Some(&admin_user), None);
     let window = Window::default();
@@ -451,7 +452,7 @@ async fn reading_the_records_is_gated_by_role_and_by_row() -> Result<()> {
     assert_eq!(rows_of(&theirs).len(), 2);
 
     // A role below `min_role` is refused, and so is nobody at all.
-    let guest = as_user(BOB, 90);
+    let guest = as_user(BOB, Role::of(90));
     let refused = AccessReader::new(&catalog, Some(&guest), None)
         .seen_by("notes", "3", &window, Surface::Rest)
         .await
@@ -550,7 +551,7 @@ async fn an_apps_rest_api_serves_the_records_to_the_role_that_may_read_them() ->
     let rest = RestProvider::project("/api", &[catalog.require("notes")?]);
     let client = sc_api::generate_client(ApiProvider::endpoints(&rest));
     assert!(!client.contains("seenBy"), "{client}");
-    let ann_user = as_user(ANN, 80);
+    let ann_user = as_user(ANN, Role::of(80));
     let resp = rest
         .handle(
             ApiRequest::get("/api/notes/3/seen-by"),
@@ -601,7 +602,7 @@ async fn an_apps_rest_api_serves_the_records_to_the_role_that_may_read_them() ->
     // A row she may not read, a role below `min_role`, and nobody.
     let resp = get("/api/notes/1/seen-by", Some(&ann_user)).await?;
     assert_eq!(resp.status, 403, "{}", resp.body);
-    let guest = as_user(BOB, 90);
+    let guest = as_user(BOB, Role::of(90));
     let resp = get("/api/notes/3/seen-by", Some(&guest)).await?;
     assert_eq!(resp.status, 403, "{}", resp.body);
     let resp = get("/api/notes/3/seen-by", None).await?;

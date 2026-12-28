@@ -7,8 +7,11 @@ set -euo pipefail
 dir="$1"
 mkdir -p "$dir"
 cd "$dir"
-# Each set only once: a running test server may hold the earlier ones.
-if [ ! -f server.crt ]; then
+# Whether a certificate is there and good for another two days.
+fresh() { [ -f "$1" ] && openssl x509 -checkend 172800 -noout -in "$1" >/dev/null 2>&1; }
+# Each set only once while it is valid: a running test server may hold it.
+if ! fresh ca.crt || ! fresh server.crt; then
+rm -f self.crt name.crt # name.crt is from the CA replaced here
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=feldspar imap test CA" \
   -keyout ca.key -out ca.crt 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout server.key -out server.csr 2>/dev/null
@@ -17,7 +20,7 @@ openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 
   -extfile ext.cnf -out server.crt 2>/dev/null
 chmod 600 ca.key server.key
 fi
-[ -f self.crt ] && exit 0
+if fresh self.crt && fresh name.crt; then exit 0; fi
 openssl req -newkey rsa:2048 -nodes -subj "/CN=mail.test" -keyout name.key -out name.csr 2>/dev/null
 printf 'subjectAltName=DNS:mail.test\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' >name.cnf
 openssl x509 -req -in name.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 \
