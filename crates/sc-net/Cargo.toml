@@ -10,6 +10,9 @@ rust-version.workspace = true
 
 [dependencies]
 sc-error.workspace = true
+# Outbound requests and the bytes they answer, counted per host and hour
+# (TODO-security-monitoring SM6.9).
+sc-events.workspace = true
 # The outbound HTTP client this crate wraps: its resolver hook is where a name
 # becomes the addresses a connection is made to, and its redirect hook where a
 # hop's address literal is checked.
@@ -38,6 +41,9 @@ test-tls-server = ["dep:rcgen", "dep:rustls", "dep:tokio-rustls", "tokio/rt", "t
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
 sc-net = { path = ".", features = ["test-tls-server"] }
+sc-events.workspace = true
+sc-log = { workspace = true, features = ["capture"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

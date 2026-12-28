@@ -18,8 +18,9 @@ use std::process::Command;
 use sc_cli::setup::{
     Choices, Database, DbKind, Family, Host, Merged, Mode, NODE_MAJOR, OPENRC_CONF, Prompter,
     RemotePostgres, SYSTEMD_TLS_DROPIN, ServiceManager, SetupArgs, Step, browser_check_argv,
-    describe, environment_section, execute, merge_config, next_steps, npm_new_enough,
-    parse_os_release, plan, python_check_argv, resolve, systemd_unit, tls_setting, ubuntu_like,
+    describe, environment_section, execute, listens_on, merge_config, next_steps, npm_new_enough,
+    parse_os_release, plan, proxy_warning, python_check_argv, resolve, systemd_runner_unit,
+    systemd_unit, tls_setting, ubuntu_like,
 };
 use sc_config_file::ConfigFile;
 
@@ -44,6 +45,7 @@ fn host(family: Family, services: ServiceManager) -> Host {
         ubuntu: false,
         arch: "x86_64".into(),
         service_file: None,
+        runner_service_file: None,
     }
 }
 
@@ -250,6 +252,33 @@ fn server_on_debian_installs_postgres_and_a_systemd_unit() {
     assert!(unit.contains("ExecStart=/opt/feldspar/bin/feldspar serve --environment production"));
     assert!(unit.contains("Environment=FELDSPAR_CONFIG=/etc/feldspar/feldspar.toml"));
 
+    // The session runner (SM5): its own unit, which the server's wants and
+    // which goes down with it, on the socket the configuration names.
+    assert_eq!(env.runner.as_deref(), Some("/run/feldspar/runner.sock"));
+    assert!(unit.contains("\nWants=feldspar-runner.service\n"), "{unit}");
+    assert!(unit.contains("\nAfter=feldspar-runner.service\n"), "{unit}");
+    let runner = contents(written(&steps, "/etc/systemd/system/feldspar-runner.service"));
+    for line in [
+        "ExecStart=/opt/feldspar/bin/feldspar runner --socket /run/feldspar/runner.sock",
+        "User=feldspar",
+        "PartOf=feldspar.service",
+        "JoinsNamespaceOf=feldspar.service",
+        "RuntimeDirectory=feldspar",
+        "CapabilityBoundingSet=",
+        "MemoryMax=50%",
+        "PrivateTmp=true",
+        "ReadWritePaths=/var/lib/feldspar",
+    ] {
+        assert!(runner.lines().any(|l| l == line), "no `{line}` in\n{runner}");
+    }
+    assert!(!runner.contains("CAP_NET_BIND_SERVICE"), "{runner}");
+    // Everything a server unit sandboxes, the runner's sandboxes too.
+    for line in unit.lines().filter(|l| {
+        l.starts_with("Protect") || l.starts_with("Restrict") || l.starts_with("NoNewPrivileges")
+    }) {
+        assert!(runner.lines().any(|r| r == line), "the runner lacks `{line}`");
+    }
+
     // Not root: the dry run shows each root command under sudo.
     let mut shown = Vec::new();
     describe(&steps, &host, &mut shown);
@@ -265,9 +294,10 @@ fn an_existing_service_file_is_kept_or_refused_unless_forced() {
     let mut host = debian();
     let c = server_choices(&[], &host);
     host.service_file = Some(systemd_unit(&c));
+    host.runner_service_file = Some(systemd_runner_unit(&c));
     let steps = plan(&c, &host, None).unwrap();
     assert!(!steps.iter().any(|s| matches!(s, Step::Write { path, .. }
-        if path == Path::new("/etc/systemd/system/feldspar.service"))));
+        if path.starts_with("/etc/systemd/system/"))));
     assert!(commands(&steps).contains(&"systemctl restart feldspar".to_owned()));
 
     host.service_file = Some("[Service]\nExecStart=/custom\n".into());
@@ -303,6 +333,7 @@ fn server_on_alpine_uses_apk_busybox_accounts_and_openrc() {
         "addgroup -S feldspar",
         "adduser -S -D -H -h /var/lib/feldspar -s /sbin/nologin -G feldspar feldspar",
         "rc-update add feldspar default",
+        "rc-service feldspar-runner restart",
         "rc-service feldspar restart",
     ] {
         assert!(
@@ -321,6 +352,13 @@ fn server_on_alpine_uses_apk_busybox_accounts_and_openrc() {
     assert!(script.contains("command_args=\"serve --environment production\""));
     assert!(script.contains("command_user=\"feldspar:feldspar\""));
     assert!(script.contains("export FELDSPAR_CONFIG=\"/etc/feldspar/feldspar.toml\""));
+    assert!(script.contains("\tneed net feldspar-runner\n"), "{script}");
+    let runner = contents(written(&steps, "/etc/init.d/feldspar-runner"));
+    assert!(runner.starts_with("#!/sbin/openrc-run\n"));
+    assert!(runner.contains("command_args=\"runner --socket /run/feldspar/runner.sock\""));
+    assert!(runner.contains("command_user=\"feldspar:feldspar\""));
+    assert!(runner.contains("checkpath --directory --owner feldspar:feldspar --mode 0700 /run/feldspar"));
+    assert!(!runner.contains("capabilities="), "{runner}");
 }
 
 /// A remote PostgreSQL: nothing installed, no role created, the connection in
@@ -1211,4 +1249,30 @@ fn the_bundled_python_has_its_certificates_checked_before_the_service_starts() {
         shown.contains("python check") && shown.contains(SYSTEMD_TLS_DROPIN),
         "{shown}"
     );
+}
+
+/// SM3.6: a production setup on a machine where something already listens on
+/// 443 warns that a reverse proxy there needs `trusted_proxies` — and stops
+/// warning once the environment has them, or when Feldspar is on 443 itself.
+#[test]
+fn setup_warns_about_an_untrusted_reverse_proxy() {
+    let table = "  sl  local_address rem_address   st tx_queue rx_queue\n   \
+                 0: 00000000:01BB 00000000:0000 0A 00000000:00000000\n   \
+                 1: 0100007F:0BB8 0100007F:D431 01 00000000:00000000\n";
+    assert!(listens_on(table, 443));
+    assert!(!listens_on(table, 3000), "an established connection is no listener");
+
+    let choices = server_choices(&[], &debian());
+    let warning = proxy_warning(&choices, None, true).expect("a warning");
+    assert!(warning.contains("trusted_proxies"), "{warning}");
+    assert!(proxy_warning(&choices, None, false).is_none());
+
+    let env = &choices.environment;
+    let trusted = format!("[environments.{env}]\ndatabase = \"x\"\ntrusted_proxies = [\"127.0.0.1\"]\n");
+    assert!(proxy_warning(&choices, Some(&trusted), true).is_none());
+
+    let on_443 = server_choices(&["--bind", "0.0.0.0:443"], &debian());
+    assert!(proxy_warning(&on_443, None, true).is_none());
+    let development = resolve(&args(&["--dev"]), &debian(), None).expect("resolve");
+    assert!(proxy_warning(&development, None, true).is_none());
 }

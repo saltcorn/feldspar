@@ -31,6 +31,8 @@ pub mod i18n;
 pub mod mcp_token;
 pub mod module;
 pub mod python;
+pub mod release;
+pub mod runner;
 pub mod setup;
 pub mod users;
 
@@ -274,6 +276,24 @@ pub async fn connect_catalog(db: &DbConfig) -> Result<Arc<Catalog>> {
             localisation.default_locale().as_str(),
         );
     }
+    // Both before the development settings switch the SQL echo on, so a
+    // command whose stdout is a value (`get-cfg`) prints only the value.
+    //
+    // The key security events name people under (SM1.2): made on first use,
+    // so the first start after an upgrade makes it. A database that cannot
+    // be written to yet leaves events without an `account`, not the start
+    // failed.
+    if let Err(e) = sc_config::security_events::apply_pseudonym_key(&catalog).await {
+        eprintln!("feldspar: security events will not name accounts: {}", e.causes());
+    }
+    let superuser = catalog
+        .primary(sc_catalog::Unchecked::system("the superuser check at start"))
+        .connects_as_superuser()
+        .await
+        .unwrap_or(None);
+    if let Some(warning) = superuser_warning(superuser) {
+        eprintln!("{warning}");
+    }
     // The stored Development settings become this process's logging switches as
     // soon as there is a database to read them from — here rather than in
     // `serve_command`, so a `feldspar` *command* run against an installation
@@ -287,18 +307,31 @@ pub async fn connect_catalog(db: &DbConfig) -> Result<Arc<Catalog>> {
     // somebody turns on to debug an afternoon and then forgets: a log full of
     // every statement, six weeks later, should name the checkbox that is doing
     // it.
-    if development.log_sql || development.verbosity != sc_log::DEFAULT_VERBOSITY {
+    let sql_on = development.log_sql_active_at(sc_config::unix_now());
+    if sql_on || development.verbosity != sc_log::DEFAULT_VERBOSITY {
         eprintln!(
             "feldspar: log verbosity {}{} (Settings → Development)",
             development.verbosity.as_str(),
-            if development.log_sql {
-                ", logging every SQL statement to stdout"
-            } else {
-                ""
+            match (sql_on, development.log_sql_values) {
+                (true, true) => ", logging every SQL statement WITH ITS VALUES to stdout",
+                (true, false) => ", logging every SQL statement (without values) to stdout",
+                _ => "",
             }
         );
     }
     Ok(catalog)
+}
+
+/// What `serve` and every command say at start when the database role is a
+/// superuser (TODO-security-monitoring SM0.1): nothing otherwise, and nothing
+/// when the backend cannot tell.
+pub fn superuser_warning(superuser: Option<bool>) -> Option<&'static str> {
+    (superuser == Some(true)).then_some(
+        "feldspar: WARNING: the database role is a superuser. A SQL injection in a custom \
+         query could then run commands on the database host. Connect as a role that owns the \
+         database and nothing else (OPERATIONS.md, \"Least privilege for the database role\"); `feldspar \
+         security-check` counts this.",
+    )
 }
 
 /// Connect to a database a server already keeps, **changing nothing about it**:
@@ -461,4 +494,20 @@ pub fn connect_file_stores(catalog: &Catalog, specs: &[String]) -> Result<()> {
         catalog.connect_file_store(store)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod superuser_tests {
+    use super::superuser_warning;
+
+    /// SM0.1: a superuser role is warned about at start; a role that is not, or
+    /// a backend that cannot say, is not.
+    #[test]
+    fn only_a_superuser_role_is_warned_about() {
+        let warning = superuser_warning(Some(true)).unwrap_or_default();
+        assert!(warning.contains("superuser"), "{warning}");
+        assert!(warning.contains("least privilege") || warning.contains("Least privilege"));
+        assert_eq!(superuser_warning(Some(false)), None);
+        assert_eq!(superuser_warning(None), None);
+    }
 }

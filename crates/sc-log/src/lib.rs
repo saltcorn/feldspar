@@ -36,7 +36,7 @@
 //! ```
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 
 use sc_error::{Error, Result};
 
@@ -131,6 +131,13 @@ impl Verbosity {
 /// Whether every statement sent to the database is echoed to stdout.
 static LOG_SQL: AtomicBool = AtomicBool::new(false);
 
+/// Whether the SQL echo prints the values bound to each statement, rather than
+/// only how many there are (TODO-security-monitoring SM0.2).
+static LOG_SQL_VALUES: AtomicBool = AtomicBool::new(false);
+
+/// When the SQL echo switches itself off, in Unix seconds; 0 for never.
+static LOG_SQL_UNTIL: AtomicI64 = AtomicI64::new(0);
+
 /// The current [`Verbosity`], as its discriminant.
 static VERBOSITY: AtomicU8 = AtomicU8::new(DEFAULT_VERBOSITY as u8);
 
@@ -153,18 +160,53 @@ pub fn enabled(level: Verbosity) -> bool {
     level <= verbosity()
 }
 
-/// Turn the SQL echo on or off. Takes effect on the next statement.
+/// Turn the SQL echo on or off, with no end time and without values. Takes
+/// effect on the next statement.
+///
+/// The stored setting goes through [`set_log_sql_window`] instead, which is how
+/// the echo switches itself off an hour after an admin turned it on.
 pub fn set_log_sql(on: bool) {
+    set_log_sql_window(on, false, None);
+}
+
+/// Turn the SQL echo on or off: whether it prints the bound values, and the
+/// Unix second at which it stops by itself (`None` for never).
+pub fn set_log_sql_window(on: bool, values: bool, until: Option<i64>) {
+    LOG_SQL_VALUES.store(values, Ordering::Relaxed);
+    LOG_SQL_UNTIL.store(until.unwrap_or(0), Ordering::Relaxed);
     LOG_SQL.store(on, Ordering::Relaxed);
+}
+
+/// Print the bound values with each echoed statement, or stop. Only meaningful
+/// while the echo is on.
+pub fn set_log_sql_values(on: bool) {
+    LOG_SQL_VALUES.store(on, Ordering::Relaxed);
 }
 
 /// Whether the SQL echo is on.
 ///
 /// Independent of the verbosity on purpose: SQL is a firehose that an admin
 /// turns on to debug one thing, not a rung of the same ladder that decides
-/// whether requests are logged.
+/// whether requests are logged. Off once its end time has passed.
 pub fn log_sql_enabled() -> bool {
-    LOG_SQL.load(Ordering::Relaxed)
+    if !LOG_SQL.load(Ordering::Relaxed) {
+        return false;
+    }
+    let until = LOG_SQL_UNTIL.load(Ordering::Relaxed);
+    until == 0 || unix_now() < until
+}
+
+/// Whether the SQL echo prints bound values (see [`set_log_sql_window`]).
+pub fn log_sql_values_enabled() -> bool {
+    LOG_SQL_VALUES.load(Ordering::Relaxed)
+}
+
+/// The current time in Unix seconds.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 /// Print a message at `level`, if the configured verbosity includes it.
@@ -180,6 +222,26 @@ pub fn log(level: Verbosity, args: fmt::Arguments<'_>) {
         return;
     }
     emit(Stream::Err, args.to_string());
+}
+
+/// Write one finished line to stderr whatever the verbosity: the security
+/// events of `sc-events`, which the verbosity must not be able to switch off.
+/// Captured like every other line under [`capture`].
+pub fn write_unconditional(line: String) {
+    emit(Stream::Err, line);
+}
+
+/// Whether this thread's lines are being captured by a test (the `capture`
+/// feature); always `false` in a build without it.
+pub fn capturing() -> bool {
+    #[cfg(any(test, feature = "capture"))]
+    {
+        capture::active()
+    }
+    #[cfg(not(any(test, feature = "capture")))]
+    {
+        false
+    }
 }
 
 /// What a panic's payload says: the message of `panic!("…")` or of a failed
@@ -230,17 +292,31 @@ pub fn install_panic_hook() {
 
 /// Echo one statement, if the SQL log is on.
 ///
-/// `binds` are the values that will be sent with it. They are printed —
-/// unlike in an error message, which is *returned to a client* and so carries
-/// only their count — because a statement without its parameters does not tell
-/// you what ran, and the person who ticked this box is reading their own
-/// server's stdout. That includes password hashes and session tokens, which is
-/// why the setting says so.
+/// `binds` are the values that will be sent with it. By default only their
+/// count is printed (TODO-security-monitoring SM0.2): the values include
+/// password hashes, session tokens and people's data, and a log is copied to
+/// places a database is not. A second setting, "Log SQL values", prints them,
+/// for the case where a statement without its parameters does not say enough.
 pub fn log_sql<T: fmt::Debug>(sql: &str, binds: &[T]) {
     if !log_sql_enabled() {
         return;
     }
-    emit(Stream::Out, sql_line(sql, binds));
+    let line = if log_sql_values_enabled() {
+        sql_line(sql, binds)
+    } else {
+        sql_line_without_values(sql, binds.len())
+    };
+    emit(Stream::Out, line);
+}
+
+/// One line of SQL log with only the number of bound values, not the values.
+pub fn sql_line_without_values(sql: &str, binds: usize) -> String {
+    let sql = collapse_whitespace(sql);
+    match binds {
+        0 => sql,
+        1 => format!("{sql} -- 1 bound value"),
+        n => format!("{sql} -- {n} bound values"),
+    }
 }
 
 /// A duration as an operator reads one: milliseconds up to a second, then
@@ -414,12 +490,14 @@ pub mod capture {
         verbosity: Verbosity,
         /// The SQL echo to put back.
         log_sql: bool,
+        /// Whether the echo printed values, to put back.
+        log_sql_values: bool,
     }
 
     impl Drop for Guard {
         fn drop(&mut self) {
             super::set_verbosity(self.verbosity);
-            super::set_log_sql(self.log_sql);
+            super::set_log_sql_window(self.log_sql, self.log_sql_values, None);
             stop();
         }
     }
@@ -436,6 +514,7 @@ pub mod capture {
             _lock: lock(),
             verbosity: super::verbosity(),
             log_sql: super::log_sql_enabled(),
+            log_sql_values: super::log_sql_values_enabled(),
         };
         super::set_verbosity(level);
         super::set_log_sql(false);
@@ -477,6 +556,13 @@ pub mod capture {
             Some(held) => std::mem::take(held),
             None => Vec::new(),
         })
+    }
+
+    /// Whether this thread is capturing: a writer that would hand its line to
+    /// another thread (`sc-events`' queue) writes it here instead, so the
+    /// test that asked sees it.
+    pub fn active() -> bool {
+        LINES.with(|lines| lines.borrow().is_some())
     }
 
     /// Record `line` if this thread is capturing, answering whether it was
@@ -593,7 +679,26 @@ mod tests {
         let logged = capture::take_stdout();
         assert_eq!(logged.len(), 1);
         assert!(logged[0].contains("SELECT * FROM \"books\""));
+        // Without the second switch, the count and not the value.
+        assert!(!logged[0].contains("Int(3)"), "{}", logged[0]);
+        assert!(logged[0].ends_with("-- 1 bound value"), "{}", logged[0]);
+
+        set_log_sql_values(true);
+        log_sql("SELECT * FROM \"books\" WHERE \"id\" = $1", &["Int(3)"]);
+        let logged = capture::take_stdout();
         assert!(logged[0].contains("Int(3)"), "{}", logged[0]);
+    }
+
+    /// The echo stops by itself once its end time has passed.
+    #[test]
+    fn sql_logging_with_an_end_time_in_the_past_is_off() {
+        let _guard = switches();
+        set_log_sql_window(true, false, Some(unix_now() - 1));
+        assert!(!log_sql_enabled());
+        log_sql("SELECT 1", &[] as &[String]);
+        assert!(capture::take().is_empty());
+        set_log_sql_window(true, false, Some(unix_now() + 3600));
+        assert!(log_sql_enabled());
     }
 
     #[test]

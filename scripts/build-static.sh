@@ -256,6 +256,13 @@ Publishing
                         No Docker image is pushed: it would install from the
                         public bucket, not this one.
       --no-docker-image Publish without building or pushing the Docker image.
+      --security        Mark the release as one that fixes a security problem
+                        (RELEASE.json's "security", and releases.txt).
+  The manifest beside each tarball (feldspar-X.Y.Z-linux-<arch>.release.json)
+  and releases.txt are signed with the Ed25519 key in the file
+  \$FELDSPAR_RELEASE_SIGNING_KEY (docs/RELEASING.md). Without it a release is
+  refused once scripts/install.sh embeds release keys, and is published with
+  an unsigned manifest until then.
   -h, --help            This message.
 EOF
 }
@@ -293,6 +300,7 @@ while [[ $# -gt 0 ]]; do
             RELEASE=1; RELEASE_VERSION="$2"; shift 2 ;;
         --bucket)          need_value "$@"; R2_BUCKET="$2"; shift 2 ;;
         --no-docker-image) DOCKER_IMAGE=0; shift ;;
+        --security)        RELEASE_SECURITY=1; shift ;;
         -h|--help)         usage; exit 0 ;;
         *)                 echo "error: unknown option $1" >&2; echo >&2; usage >&2; exit 2 ;;
     esac
@@ -361,6 +369,7 @@ VERSIONED_OBJECT="feldspar-${RELEASE_VERSION}-linux-${TARGET_ARCH}.tar.gz"
 # what is built below carries it.
 if [[ ${RELEASE} -eq 1 ]]; then
     release_preflight
+    release_signing_preflight
     # The image installs the x86_64 tarball from the public bucket, so only that
     # build to that bucket pushes one (scripts/lib/docker-release.sh).
     if [[ ${DOCKER_IMAGE} -eq 1 && "${TARGET_ARCH}" == x86_64 ]] && release_is_public; then
@@ -838,6 +847,12 @@ package_tree() {
 # retired; older trees say `static` or `debian13-python`.
 echo "linux" > "${STAGE}/VARIANT"
 
+# What this build is, as `feldspar version --json` prints it, readable without
+# running the binary (TODO-security-monitoring SM4.5): ${PREFIX}/RELEASE.json.
+# The published manifest is this with the tarball's SHA-256 (release_publish).
+release_tree_json "${VERSION}" "${TARGET_ARCH}" "glibc-${BUILD_GLIBC}" \
+    > "${STAGE}/RELEASE.json"
+
 # The tree's installer (scripts/lib/install-tree.sh): it swaps the whole prefix
 # in by rename rather than copying over a running server's files, chooses the
 # libc, and stops and starts running feldspar units around the swap. The prefix
@@ -894,6 +909,9 @@ What is in the tarball
   python/               CPython ${PBS_PYTHON}: what bin/feldspar embeds and pip runs
   glibc/                Debian 12's glibc, used only by the .glibc copies
   install.sh            the installer above
+  RELEASE.json          this release as data: version, commit, the database
+                        schema it brings, and from which releases an upgrade
+                        migrates (\`feldspar version --json\` prints the same)
   plugins/              the modules this release ships with. They are not
                         loaded until somebody installs one from Settings ->
                         Modules, which is one click; what each depends on is
@@ -920,9 +938,11 @@ cat <<INNER
 INNER
 fi)
 
-The bundle paths are compiled into the binary as ${PREFIX}/ui/<name>/dist, which
-is why the tree has to be installed at ${PREFIX}. --static-dir overrides the admin
-bundle at run time; the IDE's and Saltcorn UI's paths have no flag.
+The binary finds ui/ and plugins/ beside its own bin/, so the tree also runs from
+another directory: \`./install.sh --prefix /opt/feldspar-<version>\` puts it beside
+the installed one without touching that. A host that needs the bundled glibc is
+the exception: that loader's path is ${PREFIX}/glibc, so it installs at ${PREFIX}.
+--static-dir overrides the admin bundle at run time.
 
 Limits
   Hostnames are resolved by the binary's own resolver (/etc/resolv.conf and
@@ -940,6 +960,24 @@ mkdir -p "${OUTPUT_DIR}"
 tar -czf "${TARBALL}" -C "${STAGE}" --owner=0 --group=0 --numeric-owner \
     --transform "s,^\.,${NAME}," .
 release_checksum "${TARBALL}"
+cp "${STAGE}/RELEASE.json" "${TARBALL%.tar.gz}.RELEASE.json"
+
+# The software bill of materials (CycloneDX, docs/RELEASING.md §6), beside the
+# tarball: release_publish uploads it and lists its SHA-256 in the manifest.
+# Node is there for any build with the UI and for any release (npx); a --no-ui
+# build on a machine without it goes without one.
+SBOM="${TARBALL%.tar.gz}.cdx.json"
+if command -v node >/dev/null; then
+    node "${REPO_ROOT}/scripts/lib/sbom.mjs" --repo "${REPO_ROOT}" --version "${VERSION}" \
+        --tree "${STAGE}" --python "${PBS_PYTHON}" > "${SBOM}.tmp"
+    mv "${SBOM}.tmp" "${SBOM}"
+elif [[ ${RELEASE} -eq 1 ]]; then
+    echo "error: a release needs node on PATH for its SBOM" >&2
+    exit 1
+else
+    rm -f "${SBOM}"
+    echo "warning: no node on PATH: no SBOM written" >&2
+fi
 
 log "wrote ${TARBALL} ($(du -h "${TARBALL}" | cut -f1))"
 }

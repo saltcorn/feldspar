@@ -11,6 +11,7 @@
 
 use async_trait::async_trait;
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod};
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -55,6 +56,10 @@ pub struct PgDriver {
     /// How long a checkout waits for a free connection before it fails
     /// ([`DEFAULT_CHECKOUT_TIMEOUT`]).
     checkout_timeout: Duration,
+    /// The `application_name` each pooled connection was last given
+    /// ([`label`](Self::label)), by its pool id. A connection not here has
+    /// the one it connected with.
+    labels: Arc<std::sync::Mutex<HashMap<deadpool_postgres::ObjectId, String>>>,
 }
 
 /// How long [`PgDriver`] waits for a pooled connection before giving up.
@@ -67,6 +72,10 @@ pub struct PgDriver {
 /// will not let go, or a task waiting on a second connection while holding the
 /// first) becomes an error naming the pool's state rather than a silent hang.
 pub const DEFAULT_CHECKOUT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The `application_name` a connection carries when it is not working for an
+/// application (SM7.3).
+pub const DEFAULT_APPLICATION_NAME: &str = "feldspar";
 
 /// What an admin types to reach another Postgres database (§9's Connections
 /// screen): the parts of a connection rather than a URL.
@@ -107,6 +116,7 @@ impl PgDriver {
                 reason: "pgvector has not been looked for in this database yet".to_owned(),
             })),
             checkout_timeout: DEFAULT_CHECKOUT_TIMEOUT,
+            labels: Arc::default(),
         }
     }
 
@@ -344,6 +354,70 @@ impl PgDriver {
     /// ([`DEFAULT_CHECKOUT_TIMEOUT`]) rather than waiting for ever on a pool
     /// whose connections are all held.
     async fn client(&self) -> Result<Object> {
+        let client = self.checkout().await?;
+        // Boxed: every query awaits `client()`, so an unboxed label future would
+        // grow every database future (and deep debug-build stacks with them).
+        Box::pin(self.label(&client)).await;
+        Ok(client)
+    }
+
+    /// Name the application a checked-out connection now works for
+    /// (TODO-security-monitoring SM7.3): `application_name` is
+    /// `feldspar:<subdomain>` while an application's request is served, so the
+    /// database's own logs and `pg_stat_activity` show which application a
+    /// statement is for, and `feldspar` once a connection that had one is
+    /// used for anything else. A connection is relabelled only when its label
+    /// changes, so a pool serving one application pays one statement per
+    /// connection. Failing to set it is no reason to fail the request.
+    async fn label(&self, client: &Object) {
+        let wanted = match sc_events::request_app() {
+            Some(app) => {
+                let mut name = format!("feldspar:{app}");
+                // Postgres keeps 63 bytes of it.
+                while name.len() > 63 {
+                    name.pop();
+                }
+                name
+            }
+            None => DEFAULT_APPLICATION_NAME.to_owned(),
+        };
+        let id = Object::id(client);
+        let current = self
+            .labels
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&id)
+            .cloned();
+        let unchanged = match &current {
+            Some(current) => *current == wanted,
+            // A connection never labelled has its own; it needs one only for
+            // an application.
+            None => wanted == DEFAULT_APPLICATION_NAME,
+        };
+        if unchanged {
+            return;
+        }
+        if client
+            .execute(
+                "select set_config('application_name', $1, false)",
+                &[&wanted.as_str()],
+            )
+            .await
+            .is_ok()
+        {
+            let mut labels = self.labels.lock().unwrap_or_else(|p| p.into_inner());
+            // Ids of connections the pool has since closed are never used
+            // again; past this many, start over (a forgotten connection is
+            // relabelled for its next application, and keeps a stale label
+            // only until then).
+            if labels.len() >= 4096 {
+                labels.clear();
+            }
+            labels.insert(id, wanted);
+        }
+    }
+
+    async fn checkout(&self) -> Result<Object> {
         match tokio::time::timeout(self.checkout_timeout, self.pool.get()).await {
             Ok(got) => got.map_err(|e| Error::database(format!("checkout connection: {e}"))),
             Err(_) => {
@@ -417,6 +491,18 @@ impl DatabaseDriver for PgDriver {
             product: "PostgreSQL",
             version: row.get::<_, String>(0),
         })
+    }
+
+    async fn connects_as_superuser(&self) -> Result<Option<bool>> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+                &[],
+            )
+            .await
+            .map_err(|e| Error::database(format!("read whether the role is a superuser: {e}")))?;
+        Ok(row.map(|row| row.get::<_, bool>(0)))
     }
 
     fn spatial(&self) -> SpatialSupport {

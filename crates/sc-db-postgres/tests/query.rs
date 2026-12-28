@@ -40,6 +40,41 @@ async fn query_error_reports_cause_and_sql() -> sc_error::Result<()> {
     Ok(())
 }
 
+/// A statement Postgres refuses as malformed is counted for the security log
+/// (SM6.3): one `db_error` per route and SQLSTATE per minute, written when the
+/// minute ends or the process flushes — and only for a request's statements.
+#[tokio::test]
+async fn a_malformed_statement_in_a_request_is_counted() -> sc_error::Result<()> {
+    let db = TestDb::new().await?;
+    let driver = PgDriver::from_pool(db.pool().clone());
+    let _log = sc_log::capture::guard(sc_log::Verbosity::Error);
+    let select = || {
+        Statement::from(
+            Select::from(Source::table("no_such_table"))
+                .columns(vec![Projection::expr(Expr::col("id"))]),
+        )
+    };
+    sc_events::with_request("pg1".into(), "/api/pg-probe", None, async {
+        for _ in 0..2 {
+            assert!(driver.query(&select()).await.is_err());
+        }
+    })
+    .await;
+    // The same failure outside a request is a boot step's, not a probe's.
+    assert!(driver.query(&select()).await.is_err());
+    sc_events::flush(std::time::Duration::from_secs(1));
+    let counted: Vec<serde_json::Value> = sc_log::capture::take()
+        .iter()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|l| l["type"] == "db_error" && l["route"] == "/api/pg-probe")
+        .collect();
+    assert_eq!(counted.len(), 1, "{counted:?}");
+    assert_eq!(counted[0]["sqlstate"], "42P01");
+    assert_eq!(counted[0]["count"], 2);
+    assert_eq!(counted[0]["route"], "/api/pg-probe");
+    Ok(())
+}
+
 #[tokio::test]
 async fn runs_statements_and_decodes_rows() -> sc_error::Result<()> {
     let db = TestDb::new().await?;
@@ -176,8 +211,11 @@ async fn the_sql_echo_prints_every_statement_with_its_binds() -> sc_error::Resul
     let silent = sc_log::capture::take();
     assert!(silent.is_empty(), "{silent:?}");
 
-    // On: the SQL, its bind values, and stdout — the stream somebody redirects.
+    // On, with values: the SQL, its bind values, and stdout — the stream
+    // somebody redirects. (Without the second switch only their count is
+    // printed, SM0.2.)
     sc_log::set_log_sql(true);
+    sc_log::set_log_sql_values(true);
     let select = Select::from(Source::table("sc_log_book"))
         .columns(vec![Projection::expr(Expr::col("title"))])
         .filter(Expr::col("id").eq(Expr::lit(Value::Int(1))));
@@ -189,5 +227,113 @@ async fn the_sql_echo_prints_every_statement_with_its_binds() -> sc_error::Resul
     // The values, not just their count: a statement without its parameters does
     // not say what ran.
     assert!(echoed.contains("Int(1)"), "{echoed}");
+    Ok(())
+}
+
+/// SM0.1: the driver says whether its role is a superuser, and agrees with
+/// PostgreSQL's own answer for the role the test connects as.
+#[tokio::test]
+async fn the_driver_says_whether_it_connects_as_a_superuser() -> sc_error::Result<()> {
+    use sc_db::DatabaseDriver;
+    let db = TestDb::new().await?;
+    let driver = PgDriver::from_pool(db.pool().clone());
+    let reported = driver.connects_as_superuser().await?;
+    let client = db.client().await?;
+    let row = client
+        .query_one(
+            "SELECT usesuper FROM pg_user WHERE usename = current_user",
+            &[],
+        )
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    assert_eq!(reported, Some(row.get::<_, bool>(0)));
+    Ok(())
+}
+
+/// SM7.1, release 1: a statement run for an application's request that takes
+/// longer than the limit is reported as `statement_slow` (not stopped), and
+/// the same statement with no application (admin work, a background task) is
+/// not reported.
+#[tokio::test]
+async fn a_slow_statement_for_an_application_is_reported_and_not_stopped() -> sc_error::Result<()> {
+    let db = TestDb::new().await?;
+    let driver = PgDriver::from_pool(db.pool().clone());
+    let _log = sc_log::capture::guard(sc_log::Verbosity::Error);
+    sc_events::set_pseudonym_key(b"sc-db-postgres tests".to_vec());
+    sc_events::set_slow_statement(std::time::Duration::from_millis(100));
+    let sleep = || {
+        Statement::raw(
+            sc_query::TrustedSql::admin_authored("select pg_sleep(0.3) as slept"),
+            vec![],
+        )
+    };
+    sc_events::with_request("pg-slow".into(), "/api/pg-slow", None, async {
+        sc_events::set_request_app("slow-app");
+        let rows = driver
+            .query(&sleep())
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+    })
+    .await;
+    sc_events::with_request("pg-slow-admin".into(), "/api/pg-slow-admin", None, async {
+        assert!(driver.query(&sleep()).await.is_ok());
+    })
+    .await;
+    sc_events::set_slow_statement(sc_events::DEFAULT_SLOW_STATEMENT);
+    sc_events::flush(std::time::Duration::from_secs(1));
+    let slow: Vec<serde_json::Value> = sc_log::capture::take()
+        .iter()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|l| l["type"] == "statement_slow")
+        .collect();
+    assert_eq!(slow.len(), 1, "{slow:?}");
+    assert_eq!(slow[0]["app"], "slow-app");
+    assert_eq!(slow[0]["route"], "/api/pg-slow");
+    assert_eq!(slow[0]["limit_ms"], 100);
+    assert_eq!(slow[0]["enforced"], false);
+    assert!(slow[0]["elapsed_ms"].as_u64().unwrap() >= 300);
+    assert!(slow[0]["fingerprint"].as_str().unwrap().starts_with("q:"));
+    Ok(())
+}
+
+/// SM7.3: a connection used for an application's request shows the
+/// application in `pg_stat_activity`, and goes back to `feldspar` when it is
+/// next used for anything else.
+#[tokio::test]
+async fn pg_stat_activity_names_the_application_a_connection_works_for() -> sc_error::Result<()> {
+    let db = TestDb::new().await?;
+    // One connection, so both reads are of the same one.
+    db.pool().resize(1);
+    let driver = PgDriver::from_pool(db.pool().clone());
+    let shown = || async {
+        let rows = driver
+            .query(&Statement::raw(
+                sc_query::TrustedSql::admin_authored(
+                    "select application_name::text as name from pg_stat_activity \
+                     where pid = pg_backend_pid()",
+                ),
+                vec![],
+            ))
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        rows[0].get("name").cloned()
+    };
+    let in_app = sc_events::with_request("pg-label".into(), "/api/label", None, async {
+        sc_events::set_request_app("label-app");
+        shown().await
+    })
+    .await;
+    assert_eq!(in_app, Some(Value::Text("feldspar:label-app".into())));
+    assert_eq!(
+        shown().await,
+        Some(Value::Text(sc_db_postgres::DEFAULT_APPLICATION_NAME.into()))
+    );
     Ok(())
 }

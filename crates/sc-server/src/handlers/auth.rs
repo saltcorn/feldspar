@@ -133,7 +133,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                         ))
                     }
                     None => {
-                        sc_api::throttle::login_failed(&email);
+                        sc_api::throttle::login_failed(ctx.client_ip, &email);
                         Err(Error::auth(t!(ctx.locale, "invalid credentials")))
                     }
                 }

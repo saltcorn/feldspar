@@ -113,6 +113,38 @@ async fn a_trigger_the_agent_wrote_fires_on_the_next_insert() -> Result<()> {
     Ok(())
 }
 
+/// A `run_js_code` body whose `db.sql()` statement is built from a value is
+/// saved, with a note naming the line and the `$1` form
+/// (TODO-security-monitoring SM6.6); the bound form saves with no such note.
+#[tokio::test]
+async fn a_statement_built_from_a_value_is_saved_with_a_note() -> Result<()> {
+    let env = env().await?;
+    let body = |code: &str| {
+        json!({
+            "name": "count_by_owner",
+            "when": "insert",
+            "table": "books",
+            "action": "run_js_code",
+            "configuration": { "code": code },
+        })
+    };
+    let built =
+        "const t = row.title;\nreturn db.sql(`select count(*) from books where title = '${t}'`);";
+    let result = call(&env, &default_grants(), "save_trigger", body(built)).await?;
+    assert_eq!(result["saved"], json!("count_by_owner"));
+    let notes = result["notes"].to_string();
+    assert!(notes.contains("line 2:") && notes.contains("$1"), "{notes}");
+
+    let bound = "return db.sql(\"select count(*) from books where title = $1\", [row.title]);";
+    let result = call(&env, &default_grants(), "save_trigger", body(bound)).await?;
+    assert!(
+        !result["notes"].to_string().contains("db.sql"),
+        "{}",
+        result["notes"]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_action_hands_over_its_settings_when_it_is_asked_for_them() -> Result<()> {
     let env = env().await?;

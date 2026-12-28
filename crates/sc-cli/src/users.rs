@@ -612,3 +612,49 @@ mod tests {
         assert!(parse_role(&args(&["rename"])).is_err());
     }
 }
+
+/// Which of `users` (id, email) a security event's pseudonym names, under
+/// `key` (TODO-security-monitoring SM1.2): an account's own pseudonym, or the
+/// one of its email as typed into a sign-in. Every match, though a 128-bit
+/// HMAC makes more than one a mistake in what was pasted rather than a
+/// collision.
+pub fn users_named_by<'a>(
+    key: &[u8],
+    pseudonym: &str,
+    users: &'a [(String, String)],
+) -> Vec<(&'a str, &'a str, &'static str)> {
+    let mut out = Vec::new();
+    for (id, email) in users {
+        if sc_events::pseudonym_with(key, &sc_events::Subject::User(id)) == pseudonym {
+            out.push((id.as_str(), email.as_str(), "account"));
+        } else if sc_events::pseudonym_with(key, &sc_events::Subject::Typed(email)) == pseudonym {
+            out.push((id.as_str(), email.as_str(), "email typed at sign-in"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod pseudonym_tests {
+    use super::users_named_by;
+
+    #[test]
+    fn a_pseudonym_finds_its_user_by_id_or_by_typed_email() {
+        let key = sc_events::new_pseudonym_key();
+        let users = vec![
+            ("11".to_owned(), "ann@example.com".to_owned()),
+            ("22".to_owned(), "bob@example.com".to_owned()),
+        ];
+        let by_id = sc_events::pseudonym_with(&key, &sc_events::Subject::User("22"));
+        assert_eq!(
+            users_named_by(&key, &by_id, &users),
+            vec![("22", "bob@example.com", "account")]
+        );
+        let typed = sc_events::pseudonym_with(&key, &sc_events::Subject::Typed("ANN@example.com"));
+        assert_eq!(users_named_by(&key, &typed, &users)[0].0, "11");
+        // Another installation's key names nobody here.
+        let other = sc_events::new_pseudonym_key();
+        let foreign = sc_events::pseudonym_with(&other, &sc_events::Subject::User("22"));
+        assert!(users_named_by(&key, &foreign, &users).is_empty());
+    }
+}

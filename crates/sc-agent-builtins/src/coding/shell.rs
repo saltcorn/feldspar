@@ -65,7 +65,7 @@ use super::{CFG_MAY_USE_SHELL, may};
 use crate::files::{FileScope, config_count};
 use crate::table::config_str;
 use sc_api::mcp::arguments;
-use sc_proc::{AdminProof, EnvName, HostCommand, Operand, SystemTask, Timeout};
+use sc_proc::{AdminProof, EnvName, HostCommand, Operand, SessionKind, SystemTask, Timeout};
 
 /// The default timeout of one shell command, in seconds.
 pub const CFG_SHELL_TIMEOUT: &str = "shell_timeout";
@@ -507,7 +507,8 @@ pub async fn run_command(
     let cmd = match sandbox {
         Sandbox::None => {
             let mut bash = HostCommand::new("bash", who, limit);
-            bash.flag_value("-c", command);
+            bash.flag_value("-c", command)
+                .session(SessionKind::Agent, who);
             bash
         }
         Sandbox::Container {
@@ -516,6 +517,7 @@ pub async fn run_command(
             network,
         } => {
             let mut run = HostCommand::new(runtime.program(), who, limit);
+            run.session(SessionKind::Agent, who);
             container_run(&mut run, *runtime, dir, &container, *network)?;
             run.positional(Operand::new(image.as_str())?)
                 .arg("bash")

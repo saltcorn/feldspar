@@ -156,6 +156,8 @@ mod geo_import;
 mod geometry;
 #[path = "graphql_serving.rs"]
 mod graphql_serving;
+#[path = "health_ready.rs"]
+mod health_ready;
 #[path = "ide_language_server.rs"]
 mod ide_language_server;
 #[path = "ide_route.rs"]
@@ -244,6 +246,8 @@ mod role_grants;
 mod router;
 #[path = "second_factor_sign_in.rs"]
 mod second_factor_sign_in;
+#[path = "security_events.rs"]
+mod security_events;
 /// The process-wide registries `ModuleServices` installs into on boot and on
 /// every module change — the view runtime, the view pattern registry, a
 /// plugin's headers and public files, the frameworks — held against the tests

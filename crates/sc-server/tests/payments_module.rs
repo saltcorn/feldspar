@@ -1222,9 +1222,28 @@ async fn a_guest_pays_for_their_own_order_and_the_apps_trigger_marks_it_paid()
 /// payment the provider's webhook reports later inherits it. A trigger on `pay_objects` when a
 /// payment succeeds runs Record conversion — the amount in cents, the provider's reference as the
 /// order — attributing it to her click; the refund's trigger runs Retract conversion.
-#[tokio::test]
+///
+/// A payment's insert fires the conversion trigger, which writes in turn, all on one stack,
+/// so it runs on a worker with the stack the server gives its workers (`sc-cli`'s
+/// `WORKER_STACK_BYTES`, 8 MiB): a debug build needs a little more than the test thread's
+/// 2 MiB.
+#[test]
+fn a_paid_checkout_is_a_conversion_of_the_visitor_who_started_it() -> sc_error::Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_stack_size(8 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(async {
+            tokio::spawn(paid_checkout_conversion())
+                .await
+                .expect("joined")
+        })
+}
+
 #[allow(clippy::too_many_lines)]
-async fn a_paid_checkout_is_a_conversion_of_the_visitor_who_started_it() -> sc_error::Result<()> {
+async fn paid_checkout_conversion() -> sc_error::Result<()> {
     if !have_npm() {
         eprintln!("skipping: npm is not on the PATH");
         return Ok(());

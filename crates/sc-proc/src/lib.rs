@@ -57,14 +57,20 @@ mod env;
 mod git;
 #[cfg(feature = "pty")]
 mod pty;
+#[cfg(unix)]
+pub mod runner;
+mod session;
 mod words;
 
 pub use authority::{AdminProof, OperatorCli, SpawnAuthority, SystemTask};
-pub use command::{Child, HostCommand, ProcError};
+pub use command::{Child, HostCommand, ProcError, Redirect};
 pub use env::{BASE_ENV, BASE_ENV_PREFIXES};
 pub use git::{Git, HARDENING_FLAGS, RepoRoot};
 #[cfg(feature = "pty")]
 pub use pty::spawn_on_pty;
+#[cfg(unix)]
+pub use session::{end_session, session_members, signal_all};
+pub use session::{Runner, SessionKind, parse_stat, runner, set_runner};
 pub use words::{EnvName, Operand, Program, Timeout};
 
 /// An [`EnvName`] checked at compile time: `env_name!("TERM")`. A name

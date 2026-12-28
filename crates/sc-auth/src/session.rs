@@ -550,6 +550,8 @@ impl SessionStore {
     ) -> Result<String> {
         let token = new_token(scope)?;
         let expires_at = Utc::now() + ttl;
+        // Made before `who` is spent, written once the session is stored.
+        let event = crate::events::login(&who, scope);
         match &self.backend {
             Backend::Memory(sessions) => {
                 // No database here, so no epoch to hold the sign-in to: the
@@ -592,6 +594,7 @@ impl SessionStore {
                 }
             }
         }
+        sc_events::emit("login", event);
         Ok(token)
     }
 

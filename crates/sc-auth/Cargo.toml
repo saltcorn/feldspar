@@ -24,6 +24,8 @@ sc-http.workspace = true
 # it as. The workspace dep defaults `sc-expr`'s features off, so no engine is
 # linked here — the parser and the two value conversions are all that is used.
 sc-expr.workspace = true
+# Security events for administration and sign-ins (TODO-security-monitoring SM6.1).
+sc-events.workspace = true
 argon2.workspace = true
 bcrypt.workspace = true
 sha2.workspace = true
@@ -66,6 +68,9 @@ sc-auth = { path = ".", features = ["testing"] }
 sc-db-postgres.workspace = true
 sc-test-harness = { workspace = true, features = ["catalog"] }
 tokio = { workspace = true }
+# The security events are asserted from the capture sink.
+sc-log = { workspace = true, features = ["capture"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

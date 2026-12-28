@@ -392,6 +392,7 @@ async fn insert_token(
     );
     run(catalog, Statement::from(insert)).await?;
     sweep_expired_api_tokens(catalog).await?;
+    crate::events::token_created(&token);
 
     Ok(MintedApiToken { token, secret })
 }

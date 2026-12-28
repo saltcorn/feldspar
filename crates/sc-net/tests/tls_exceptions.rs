@@ -169,3 +169,55 @@ async fn a_request_that_skips_verification_keeps_the_redirect_limit() {
         .unwrap_err();
     assert!(e.is_redirect(), "{}", sc_error::format_causes(&e));
 }
+
+/// TODO-security-monitoring SM6.9: every request through the crate's clients
+/// is counted per application and host per hour, with the bytes of the
+/// answers read through `read_body`.
+#[tokio::test]
+async fn outbound_requests_and_the_bytes_they_answer_are_counted_per_host() {
+    let body = "twelve bytes";
+    let port = self_signed_server(format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    ))
+    .await;
+    let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
+    let client = Outbound::with_exceptions(
+        plain,
+        Redirects::None,
+        TlsExceptions::parse(&["127.0.0.0/8"]).unwrap(),
+    )
+    .unwrap();
+    let _log = sc_log::capture::guard(sc_log::Verbosity::Error);
+    let app = "outbound-counted";
+    sc_events::with_request_id("out".into(), async {
+        sc_events::set_request_app(app);
+        for _ in 0..2 {
+            let response = client
+                .request(Method::GET, url.clone())
+                .unwrap()
+                .send()
+                .await
+                .unwrap();
+            let read = sc_net::read_body(response, sc_net::ByteLimit::bytes(1024)).await;
+            assert_eq!(read.unwrap(), body.as_bytes());
+        }
+        client
+            .request(Method::GET, url.clone())
+            .unwrap()
+            .send()
+            .await
+            .unwrap();
+    })
+    .await;
+    sc_events::flush(std::time::Duration::from_secs(2));
+    let lines: Vec<serde_json::Value> = sc_log::capture::take()
+        .iter()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|l| l["type"] == "outbound" && l["app"] == app)
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["host"], "127.0.0.1");
+    assert_eq!(lines[0]["requests"], 3);
+    assert_eq!(lines[0]["bytes_received"], 2 * body.len());
+}

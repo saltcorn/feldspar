@@ -13,6 +13,7 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
+sc-events.workspace = true
 sc-error.workspace = true
 # `FormField` for an action's declared configuration and `Attrs` for the values
 # — the one vocabulary every configurable extension point speaks (§6.2).

@@ -33,12 +33,15 @@
 //   "return outside a function" is a false report, and the sandbox is not the
 //   browser, so half of what a type-checker would flag is not knowable here
 //   anyway. Completions, hovers and signature help are what the types are for;
-//   errors come from the Run button, which really runs it.
+//   errors come from the Run button, which really runs it. The one mark is
+//   advice of the server's own: a `db.sql()` statement built from values
+//   (`sqlBuiltFromValues.ts`), which a save points out too.
 
 import { useEffect, useRef, useState } from "react";
 import Form from "react-bootstrap/Form";
 
 import { catalog, codeLibrary, libraryNames, moduleFunctions, type CodeScope } from "./codeTypes";
+import { sqlBuiltFromValues, sqlBuiltMessage } from "./sqlBuiltFromValues";
 
 /** The subset of Monaco this file uses, named so the dynamic import has a type
  * without pulling the package into the main bundle's type graph. */
@@ -262,8 +265,28 @@ export function CodeEditor({
         });
         editor.current = instance;
         if (settings.typed) warmLanguageService(monaco, instance);
+        // A `db.sql()` statement built from values is marked as it is
+        // written, in the words a save answers with (SM6.6).
+        const markSql = () => {
+          const current = instance.getModel();
+          if (!current || settings.id !== "javascript") return;
+          monaco.editor.setModelMarkers(
+            current,
+            "sql-built-from-values",
+            sqlBuiltFromValues(current.getValue()).map((f) => ({
+              severity: monaco.MarkerSeverity.Warning,
+              message: sqlBuiltMessage(f.form),
+              startLineNumber: f.line,
+              startColumn: f.column,
+              endLineNumber: f.line,
+              endColumn: f.column + 3,
+            })),
+          );
+        };
+        markSql();
         instance.onDidChangeModelContent(() => {
           change.current(instance.getValue());
+          markSql();
         });
         // The theme toggle sets `data-bs-theme` on the root element (`useTheme`),
         // which nothing tells this editor about — so it watches for it.

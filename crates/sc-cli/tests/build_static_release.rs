@@ -113,12 +113,18 @@ fn fixture(name: &str, npx_status: i32) -> Fixture {
         "install-tree.sh",
         "release.sh",
         "docker-release.sh",
+        "sbom.mjs",
     ] {
         fs::copy(
             root.join("scripts/lib").join(lib),
             repo.join("scripts/lib").join(lib),
         )
         .unwrap_or_else(|e| panic!("copy {lib}: {e}"));
+    }
+    // What RELEASE.json is made of: the migrations and the oldest direct upgrade.
+    for file in ["crates/sc-migrate/src/registry.rs", "crates/sc-cli/src/release.rs"] {
+        fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+        fs::copy(root.join(file), repo.join(file)).unwrap_or_else(|e| panic!("copy {file}: {e}"));
     }
     let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
     let real = manifest
@@ -474,6 +480,15 @@ impl Fixture {
 
     /// Run the script with `--release version`, committing the checkout first.
     fn release_as(&self, version: &str, extra: &[&str]) -> (std::process::Output, String, String) {
+        self.release_with(version, extra, &[])
+    }
+
+    fn release_with(
+        &self,
+        version: &str,
+        extra: &[&str],
+        env: &[(&str, &Path)],
+    ) -> (std::process::Output, String, String) {
         self.commit();
         let path = format!(
             "{}:{}",
@@ -496,6 +511,7 @@ impl Fixture {
             .env("PATH", &path)
             // Retried uploads, at once.
             .env("RELEASE_RETRY_DELAY", "0")
+            .envs(env.iter().copied())
             .output()
             .expect("run build-static.sh");
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -591,12 +607,17 @@ fn release_uploads_the_tarball_and_checksum_under_versioned_and_version_less_nam
         f.objects(),
         [
             "feldspar-latest-static/feldspar-0.4.0-linux-x86_64.tar.gz",
+            "feldspar-latest-static/feldspar-0.4.0-linux-x86_64.release.json",
+            "feldspar-latest-static/feldspar-0.4.0-linux-x86_64.cdx.json",
             "feldspar-latest-static/feldspar-linux-x86_64.tar.gz",
             "feldspar-latest-static/feldspar-linux-x86_64.tar.gz.sha256",
+            "feldspar-latest-static/feldspar-linux-x86_64.release.json",
             "feldspar-latest-static/feldspar.tar.gz",
             "feldspar-latest-static/feldspar.tar.gz.sha256",
+            "feldspar-latest-static/feldspar.release.json",
             "feldspar-latest-static/versions.txt",
             "feldspar-latest-static/latest.txt",
+            "feldspar-latest-static/releases.txt",
             // Last but the installer: what marks 0.4.0 for x86_64 as finished.
             "feldspar-latest-static/feldspar-0.4.0-linux-x86_64.tar.gz.sha256",
             "feldspar-latest-static/install.sh",
@@ -722,11 +743,14 @@ fn bucket_overrides_the_destination() {
 
     let objects = f.objects();
     assert_eq!(
-        objects[..4],
+        objects[..7],
         [
             "feldspar-staging/feldspar-0.4.0-linux-x86_64.tar.gz",
+            "feldspar-staging/feldspar-0.4.0-linux-x86_64.release.json",
+            "feldspar-staging/feldspar-0.4.0-linux-x86_64.cdx.json",
             "feldspar-staging/feldspar-linux-x86_64.tar.gz",
             "feldspar-staging/feldspar-linux-x86_64.tar.gz.sha256",
+            "feldspar-staging/feldspar-linux-x86_64.release.json",
             "feldspar-staging/feldspar.tar.gz",
         ],
         "{objects:?}"
@@ -1028,10 +1052,14 @@ fn an_aarch64_release_publishes_only_its_own_name() {
         f.objects(),
         [
             "feldspar-latest-static/feldspar-0.4.0-linux-aarch64.tar.gz",
+            "feldspar-latest-static/feldspar-0.4.0-linux-aarch64.release.json",
+            "feldspar-latest-static/feldspar-0.4.0-linux-aarch64.cdx.json",
             "feldspar-latest-static/feldspar-linux-aarch64.tar.gz",
             "feldspar-latest-static/feldspar-linux-aarch64.tar.gz.sha256",
+            "feldspar-latest-static/feldspar-linux-aarch64.release.json",
             "feldspar-latest-static/versions.txt",
             "feldspar-latest-static/latest.txt",
+            "feldspar-latest-static/releases.txt",
             "feldspar-latest-static/feldspar-0.4.0-linux-aarch64.tar.gz.sha256",
             "feldspar-latest-static/install.sh",
         ]
@@ -1306,10 +1334,14 @@ fn another_architecture_publishes_at_the_tag_and_a_version_is_never_replaced() {
         f.objects()[before..],
         [
             "feldspar-latest-static/feldspar-0.5.0-linux-aarch64.tar.gz",
+            "feldspar-latest-static/feldspar-0.5.0-linux-aarch64.release.json",
+            "feldspar-latest-static/feldspar-0.5.0-linux-aarch64.cdx.json",
             "feldspar-latest-static/feldspar-linux-aarch64.tar.gz",
             "feldspar-latest-static/feldspar-linux-aarch64.tar.gz.sha256",
+            "feldspar-latest-static/feldspar-linux-aarch64.release.json",
             "feldspar-latest-static/versions.txt",
             "feldspar-latest-static/latest.txt",
+            "feldspar-latest-static/releases.txt",
             "feldspar-latest-static/feldspar-0.5.0-linux-aarch64.tar.gz.sha256",
             "feldspar-latest-static/install.sh",
         ]
@@ -1785,12 +1817,17 @@ fn a_release_that_failed_at_an_upload_is_resumed_from_the_branch() {
         f.objects()[before..],
         [
             "feldspar-latest-static/feldspar-0.4.1-linux-x86_64.tar.gz",
+            "feldspar-latest-static/feldspar-0.4.1-linux-x86_64.release.json",
+            "feldspar-latest-static/feldspar-0.4.1-linux-x86_64.cdx.json",
             "feldspar-latest-static/feldspar-linux-x86_64.tar.gz",
             "feldspar-latest-static/feldspar-linux-x86_64.tar.gz.sha256",
+            "feldspar-latest-static/feldspar-linux-x86_64.release.json",
             "feldspar-latest-static/feldspar.tar.gz",
             "feldspar-latest-static/feldspar.tar.gz.sha256",
+            "feldspar-latest-static/feldspar.release.json",
             "feldspar-latest-static/versions.txt",
             "feldspar-latest-static/latest.txt",
+            "feldspar-latest-static/releases.txt",
             "feldspar-latest-static/feldspar-0.4.1-linux-x86_64.tar.gz.sha256",
             "feldspar-latest-static/install.sh",
         ]
@@ -1869,8 +1906,11 @@ fn a_resumed_release_is_built_at_its_tag_and_does_not_replace_a_newer_one() {
         f.objects()[before..],
         [
             "feldspar-latest-static/feldspar-0.4.1-linux-x86_64.tar.gz",
+            "feldspar-latest-static/feldspar-0.4.1-linux-x86_64.release.json",
+            "feldspar-latest-static/feldspar-0.4.1-linux-x86_64.cdx.json",
             "feldspar-latest-static/versions.txt",
             "feldspar-latest-static/latest.txt",
+            "feldspar-latest-static/releases.txt",
             "feldspar-latest-static/feldspar-0.4.1-linux-x86_64.tar.gz.sha256",
         ]
     );
@@ -1936,6 +1976,7 @@ fn revoking_the_newest_release_puts_the_one_before_back() {
     assert!(!output.status.success());
     assert!(stderr.contains("pass --yes"), "{stderr}");
     assert!(f.in_bucket("feldspar-0.4.1-linux-x86_64.tar.gz"));
+    assert!(f.in_bucket("feldspar-0.4.1-linux-x86_64.cdx.json"));
 
     let (output, stdout, stderr) = f.revoke(&["0.4.1", "--yes"]);
     assert!(output.status.success(), "{stdout}\n{stderr}");
@@ -1958,11 +1999,26 @@ fn revoking_the_newest_release_puts_the_one_before_back() {
     }
     assert!(f.in_bucket("feldspar-0.4.0-linux-x86_64.tar.gz"));
     assert_eq!(f.git("repo", &["tag", "-l", "v0.4.1"]), "v0.4.1");
+    // The signed list keeps it, as withdrawn; its manifest is gone, and the
+    // latest names carry 0.4.0's again.
+    let list = f.bucket("releases.txt");
+    assert!(list.contains("\nrelease 0.4.0\n"), "{list}");
+    assert!(!list.contains("release 0.4.1"), "{list}");
+    assert!(list.ends_with("\nwithdrawn 0.4.1 withdrawn\n"), "{list}");
+    assert!(!f.in_bucket("feldspar-0.4.1-linux-x86_64.release.json"));
+    assert!(!f.in_bucket("feldspar-0.4.1-linux-x86_64.cdx.json"));
+    assert_eq!(
+        f.bucket("feldspar-linux-x86_64.release.json"),
+        f.bucket("feldspar-0.4.0-linux-x86_64.release.json")
+    );
 
     // Again: nothing left of it, and that is fine.
-    let (output, stdout, stderr) = f.revoke(&["0.4.1", "--yes"]);
+    let (output, stdout, stderr) = f.revoke(&["0.4.1", "--yes", "--reason", "loses uploads"]);
     assert!(output.status.success(), "{stdout}\n{stderr}");
     assert_eq!(f.bucket("versions.txt"), "0.4.0\n");
+    let list = f.bucket("releases.txt");
+    assert!(list.ends_with("\nwithdrawn 0.4.1 loses uploads\n"), "{list}");
+    assert_eq!(list.matches("withdrawn").count(), 1, "{list}");
 
     // Published again, from the branch, at its tag.
     let (output, stdout, stderr) = f.release_as("0.4.1", &[]);
@@ -1970,6 +2026,9 @@ fn revoking_the_newest_release_puts_the_one_before_back() {
     assert!(stdout.contains("resuming 0.4.1"), "{stdout}");
     assert_eq!(f.bucket("versions.txt"), "0.4.0\n0.4.1\n");
     assert_eq!(f.bucket("latest.txt"), "0.4.1\n");
+    // No longer withdrawn.
+    let list = f.bucket("releases.txt");
+    assert!(list.ends_with("\nrelease 0.4.0\nrelease 0.4.1\n"), "{list}");
     fs::remove_dir_all(&f.dir).ok();
 }
 
@@ -2100,5 +2159,153 @@ fn the_docker_image_is_pushed_only_for_the_public_x86_64_release_and_a_failed_pu
     assert!(stderr.contains("docker buildx"), "{stderr}");
     assert_eq!(f.builds(), 0);
     assert!(f.objects().is_empty());
+    fs::remove_dir_all(&f.dir).ok();
+}
+
+/// An Ed25519 key pair made with openssl, as scripts/release-key.sh makes one:
+/// the private key's file, and the public key as install.sh embeds it.
+fn release_key(dir: &Path) -> (PathBuf, String) {
+    let key = dir.join("release-key.pem");
+    let ok = Command::new("openssl")
+        .args(["genpkey", "-algorithm", "ed25519", "-out"])
+        .arg(&key)
+        .status()
+        .expect("run openssl")
+        .success();
+    assert!(ok);
+    let public = Command::new("sh")
+        .arg("-c")
+        .arg("openssl pkey -pubout -outform DER -in \"$1\" | base64 -w0")
+        .arg("sh")
+        .arg(&key)
+        .output()
+        .expect("run openssl");
+    assert!(public.status.success());
+    (key, String::from_utf8(public.stdout).unwrap())
+}
+
+/// Does openssl say FILE.sig is FILE signed by the PEM public key PUBLIC?
+fn signature_verifies(dir: &Path, file: &Path, sig: &Path, public: &str) -> bool {
+    let pem = dir.join("public.pem");
+    fs::write(&pem, format!("-----BEGIN PUBLIC KEY-----\n{public}\n-----END PUBLIC KEY-----\n")).unwrap();
+    Command::new("openssl")
+        .args(["pkeyutl", "-verify", "-pubin", "-rawin", "-inkey"])
+        .arg(&pem)
+        .arg("-in")
+        .arg(file)
+        .arg("-sigfile")
+        .arg(sig)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// TODO-security-monitoring SM4.1–SM4.3: with FELDSPAR_RELEASE_SIGNING_KEY, a
+/// release publishes a signed manifest beside each name — the tree's
+/// RELEASE.json, which is what `feldspar version --json` says, and the
+/// tarball's SHA-256 — and a signed releases.txt under the next serial.
+#[test]
+fn a_signed_release_publishes_its_manifest_and_the_list_signed() {
+    let f = fixture("signed", 0);
+    f.fake_python_build_standalone(true);
+    let (key, public) = release_key(&f.dir);
+    let (output, stdout, stderr) =
+        f.release_with("0.4.0", &["--security"], &[("FELDSPAR_RELEASE_SIGNING_KEY", &key)]);
+    assert!(output.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let objects = f.objects();
+    for signed in [
+        "feldspar-0.4.0-linux-x86_64.release.json.sig",
+        "feldspar-linux-x86_64.release.json.sig",
+        "releases.txt.sig",
+    ] {
+        assert!(objects.contains(&format!("feldspar-latest-static/{signed}")), "{objects:?}");
+    }
+    let manifest = f.uploads.join("feldspar-0.4.0-linux-x86_64.release.json");
+    assert!(signature_verifies(
+        &f.dir,
+        &manifest,
+        &f.uploads.join("feldspar-0.4.0-linux-x86_64.release.json.sig"),
+        &public
+    ));
+    let list = f.uploads.join("releases.txt");
+    assert!(signature_verifies(&f.dir, &list, &f.uploads.join("releases.txt.sig"), &public));
+    // Another key does not verify it.
+    let (_, other) = release_key(&f.dir.join("other"));
+    assert!(!signature_verifies(&f.dir, &list, &f.uploads.join("releases.txt.sig"), &other));
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).expect("the manifest is JSON");
+    let sum = fs::read_to_string(format!("{}.sha256", f.tarball().display())).unwrap();
+    assert_eq!(
+        parsed["artifacts"]["feldspar-0.4.0-linux-x86_64.tar.gz"],
+        sum.split_whitespace().next().unwrap()
+    );
+    assert_eq!(parsed["version"], "0.4.0");
+    assert_eq!(parsed["security"], true);
+    assert_eq!(parsed["libc"], "glibc-2.36");
+    // The fields the binary itself reports, generated from sc-migrate's list
+    // and not written by hand, so the two cannot drift.
+    let binary = sc_cli::release::version_json();
+    for field in ["schema", "migrations", "oldest_direct_upgrade", "os", "arch", "feldspar_release"] {
+        assert_eq!(parsed[field], binary[field], "{field}");
+    }
+    // And the tree carries it too, as /opt/feldspar/RELEASE.json.
+    let tree = Command::new("tar")
+        .args(["-xzOf"])
+        .arg(f.tarball())
+        .args(["--wildcards", "*/RELEASE.json"])
+        .output()
+        .unwrap();
+    let tree: serde_json::Value = serde_json::from_slice(&tree.stdout).expect("RELEASE.json in the tree");
+    assert_eq!(tree["migrations"], binary["migrations"]);
+    assert!(tree.get("artifacts").is_none());
+
+    // SM4.6: the SBOM goes up beside it, and the signed manifest names its sum.
+    let sbom = f.uploads.join("feldspar-0.4.0-linux-x86_64.cdx.json");
+    let bom: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&sbom).expect("the SBOM was uploaded")).unwrap();
+    assert_eq!(bom["bomFormat"], "CycloneDX");
+    assert_eq!(bom["metadata"]["component"]["version"], "0.4.0");
+    let purls: Vec<&str> = bom["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["purl"].as_str())
+        .collect();
+    // The registry crate from Cargo.lock, not the workspace's own...
+    assert!(purls.contains(&"pkg:cargo/tinyreg@0.4.0"), "{purls:?}");
+    assert!(!purls.iter().any(|p| p.starts_with("pkg:cargo/sc-")), "{purls:?}");
+    // ...and the bundled interpreter.
+    assert!(purls.iter().any(|p| p.starts_with("pkg:generic/cpython@3.")), "{purls:?}");
+    let bytes = fs::read(&sbom).unwrap();
+    let sum = Command::new("sha256sum").arg(&sbom).output().unwrap();
+    assert!(!bytes.is_empty());
+    assert_eq!(
+        parsed["artifacts"]["feldspar-0.4.0-linux-x86_64.cdx.json"],
+        String::from_utf8_lossy(&sum.stdout).split_whitespace().next().unwrap()
+    );
+
+    let list = fs::read_to_string(&list).unwrap();
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines[0], "feldspar-releases 1");
+    assert_eq!(lines[1], "serial 1");
+    assert!(lines[2].starts_with("date 20"), "{list}");
+    assert_eq!(lines[3..], ["release 0.4.0", "security 0.4.0"], "{list}");
+    fs::remove_dir_all(&f.dir).ok();
+}
+
+/// Once install.sh embeds release keys, a release without the signing key is
+/// refused before anything is built.
+#[test]
+fn a_release_is_refused_unsigned_once_the_installer_checks_signatures() {
+    let f = fixture("must-sign", 0);
+    f.fake_python_build_standalone(true);
+    let installer = f.repo.join("scripts/install.sh");
+    let script = fs::read_to_string(&installer).unwrap();
+    fs::write(&installer, script.replace("\nRELEASE_KEYS=\"\"\n", "\nRELEASE_KEYS=\"MCowBQYDK2VwAyEA\"\n")).unwrap();
+    let (output, stdout, stderr) = f.release(&[]);
+    assert!(!output.status.success(), "stdout:\n{stdout}");
+    assert!(stderr.contains("FELDSPAR_RELEASE_SIGNING_KEY"), "{stderr}");
+    assert!(f.objects().is_empty(), "{:?}", f.objects());
+    assert!(!f.tarball().exists(), "built anyway");
     fs::remove_dir_all(&f.dir).ok();
 }

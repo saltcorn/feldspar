@@ -135,7 +135,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 // The Development section's own reading, on the same footing: a
                 // verbosity that is not a level is refused here rather than
                 // stored and discovered at the next boot.
-                let development = sc_config::development_settings_from(&merged)?;
+                sc_config::development_settings_from(&merged)?;
                 // The Localisation section's own reading, on the same footing: a
                 // tag that is not a language tag is refused here, where the
                 // admin can see which box they typed it into (§16.1).
@@ -196,10 +196,13 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 // a switch that needed a restart would have thrown that away.
                 // Only a save that names one of them moves them: a save of
                 // another section has nothing to say about the process's logging.
+                // Read back rather than applied from `merged`: the store wrote
+                // the time logging was turned on beside it (SM0.2).
                 if values.contains_key(sc_config::LOG_SQL)
+                    || values.contains_key(sc_config::LOG_SQL_VALUES)
                     || values.contains_key(sc_config::LOG_VERBOSITY)
                 {
-                    development.apply();
+                    sc_config::apply_development_settings(&catalog).await?;
                 }
                 // And the enabled locales move now too, for the same reason:
                 // an admin who has just turned French on reloads the page to

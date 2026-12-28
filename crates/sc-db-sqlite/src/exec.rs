@@ -36,6 +36,12 @@ pub(crate) const NO_BINDS: &[sc_query::Value] = &[];
 /// vocabulary is what makes a unique violation on SQLite reach a form as the
 /// admin's own error message, exactly as it does on Postgres.
 pub(crate) fn db_error(error: &rusqlite::Error) -> String {
+    // A malformed statement, counted for the security log (SM6.3) under the
+    // SQLSTATE Postgres would give it. Only counted, not added to the text:
+    // what the text says is what upper layers read back, and stays as it was.
+    if let Some(state) = malformed(error) {
+        sc_events::db_error(state);
+    }
     let rusqlite::Error::SqliteFailure(code, message) = error else {
         return error.to_string();
     };
@@ -59,6 +65,33 @@ pub(crate) fn db_error(error: &rusqlite::Error) -> String {
     match sqlstate {
         Some(state) => format!("{message} [{state}]"),
         None => message,
+    }
+}
+
+/// The Postgres SQLSTATE of `error` when it is a malformed statement: SQLite's
+/// generic `SQLITE_ERROR`, at prepare time or at run time, whose message says
+/// syntax error, unknown column or unknown table.
+fn malformed(error: &rusqlite::Error) -> Option<&'static str> {
+    match error {
+        rusqlite::Error::SqlInputError { error, msg, .. }
+        | rusqlite::Error::SqliteFailure(error, Some(msg))
+            if error.code == rusqlite::ErrorCode::Unknown =>
+        {
+            malformed_sqlstate(msg)
+        }
+        _ => None,
+    }
+}
+
+fn malformed_sqlstate(message: &str) -> Option<&'static str> {
+    if message.contains("syntax error") || message.starts_with("unrecognized token") {
+        Some("42601")
+    } else if message.starts_with("no such column") {
+        Some("42703")
+    } else if message.starts_with("no such table") {
+        Some("42P01")
+    } else {
+        None
     }
 }
 
@@ -215,6 +248,21 @@ fn db_error_of(error: &rusqlite::Error, sql: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A malformed statement is counted for the security log as the SQLSTATE
+    /// Postgres would give it, so one `db_error` means the same on both.
+    #[test]
+    fn a_malformed_statement_is_given_the_sqlstate_postgres_would() {
+        let conn = Connection::open_in_memory().unwrap();
+        let state = |sql: &str| malformed(&conn.execute_batch(sql).unwrap_err());
+        conn.execute_batch("CREATE TABLE t (a INTEGER)").unwrap();
+        assert_eq!(state("SELEC 1"), Some("42601"));
+        assert_eq!(state("SELECT b FROM t"), Some("42703"));
+        assert_eq!(state("SELECT a FROM nowhere"), Some("42P01"));
+        conn.execute_batch("CREATE UNIQUE INDEX u ON t (a); INSERT INTO t VALUES (1)")
+            .unwrap();
+        assert_eq!(state("INSERT INTO t VALUES (1)"), None, "a constraint is not a probe");
+    }
 
     /// The rest of Saltcorn tells a unique violation from a check violation by
     /// SQLSTATE, so a SQLite failure has to arrive wearing one.

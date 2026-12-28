@@ -646,6 +646,71 @@ fn running_units_are_stopped_for_the_swap_and_started_after_it() {
     fs::remove_dir_all(&f.dir).ok();
 }
 
+/// TODO-security-monitoring SM4.7: `--prefix` installs a tree beside the one
+/// the units run, a staged upgrade's `/opt/feldspar-<version>`, without
+/// touching that one, its units or the link on PATH.
+#[test]
+fn a_tree_installs_beside_the_running_one_with_prefix() {
+    let f = fixture("side-by-side");
+    ok(&f.install(&f.tree("1.0", true), &[], None));
+    fs::write(
+        f.dir.join("active"),
+        "feldspar.service loaded active running Saltcorn Feldspar\n",
+    )
+    .unwrap();
+    let beside = f.dir.join("opt/feldspar-2.0");
+    let (stdout, _) = ok(&f.install(
+        &f.tree("2.0", true),
+        &["--prefix", &beside.display().to_string()],
+        None,
+    ));
+    assert!(
+        fs::read_to_string(beside.join("bin/feldspar"))
+            .unwrap()
+            .contains("# 2.0\n")
+    );
+    assert!(beside.join("MANIFEST").is_file());
+    assert!(f.installed("bin/feldspar").contains("# 1.0\n"), "the running tree is left alone");
+    assert!(f.units().is_empty(), "another tree's units were touched: {:?}", f.units());
+    assert_eq!(fs::read_link(f.link()).unwrap(), f.prefix.join("bin/feldspar"));
+    assert!(!stdout.contains("on PATH"), "{stdout}");
+
+    // Asked for, it links and restarts as an install at the build prefix does.
+    let (stdout, _) = ok(&f.install(
+        &f.tree("2.1", true),
+        &["--prefix", &beside.display().to_string(), "--link"],
+        None,
+    ));
+    assert_eq!(fs::read_link(f.link()).unwrap(), beside.join("bin/feldspar"));
+    assert!(stdout.contains("on PATH"), "{stdout}");
+    assert!(f.units().is_empty(), "{:?}", f.units());
+    assert!(f.dir.join("opt/feldspar-2.0.old/bin/feldspar").is_file());
+    fs::remove_dir_all(&f.dir).ok();
+}
+
+/// The bundled glibc's loader is an absolute path under the build's prefix,
+/// so a host that needs it is refused another prefix, and nothing is left.
+#[test]
+fn a_host_that_needs_the_bundled_glibc_is_refused_another_prefix() {
+    let f = fixture("bundled-elsewhere");
+    let beside = f.dir.join("opt/feldspar-2.0");
+    let out = f.install(
+        &f.tree("2.0", true),
+        &["--prefix", &beside.display().to_string()],
+        Some(&f.musl_ldd()),
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("needs the bundled glibc"), "{stderr}");
+    assert!(stderr.contains(&f.prefix.display().to_string()), "{stderr}");
+    assert!(!beside.exists());
+    assert!(!f.dir.join("opt/feldspar-2.0.new").exists());
+    // A relative prefix is refused before anything.
+    let out = f.install(&f.tree("2.1", true), &["--prefix", "opt/x"], None);
+    assert_eq!(out.status.code(), Some(2));
+    fs::remove_dir_all(&f.dir).ok();
+}
+
 #[test]
 fn a_tree_whose_binary_does_not_start_leaves_the_prefix_alone() {
     let f = fixture("broken");

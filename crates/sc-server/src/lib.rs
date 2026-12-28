@@ -67,6 +67,7 @@ mod checklist_live;
 mod checklists;
 mod clear_all;
 mod config;
+mod db_errors;
 mod entities;
 mod experiment_counts;
 mod file_response;
@@ -104,6 +105,7 @@ mod page_scripts;
 mod location;
 // The visitor cookie, host-only or shared (TODO-web-analytics WA1.7, WA1.8).
 mod posterior;
+pub mod proxy_protocol;
 mod raw_routes;
 mod reload;
 mod requests;
@@ -275,14 +277,14 @@ pub use security::{
 };
 pub use serve::{serve, serve_browser};
 pub use streams::{StreamServices, TriggerBridge, install_streams, install_streams_with};
-pub use system::version_line;
+pub use system::{VERSION, build_commit, build_time, version_line};
 pub use systemd::ServiceManager;
 pub use terminal::{MAX_TERMINALS, TERMINAL_ROUTE};
 pub use test_email_live::TEST_EMAIL_LIVE_ROUTE;
 pub use tls::{
     AcmeCertificate, Certificate, CertificateStatus, PastedCertificate, TlsHandle, TlsNames,
     TlsSettings, check_certificate, https_addr, install_crypto_provider, redirect_router,
-    serve_https, tls_domains,
+    serve_https, serve_https_proxied, tls_domains,
 };
 pub use translations::{LlmTranslator, parse_answer};
 pub use triggers::{

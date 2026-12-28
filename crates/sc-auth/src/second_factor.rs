@@ -445,6 +445,7 @@ pub async fn finish_second_factor_setup(
         return Ok(None);
     };
     let recovery_codes = new_recovery_codes(catalog, user_id).await?;
+    crate::events::second_factor_changed(user_id, "enabled");
     Ok(Some(SecondFactorEnabled {
         recovery_codes,
         proof: SecondFactorProof::new(user_id),
@@ -709,6 +710,9 @@ pub async fn disable_second_factor(
         true => Some(bump_auth_epoch(catalog, user_id).await?),
         false => None,
     };
+    if was_on {
+        crate::events::second_factor_changed(user_id, "disabled");
+    }
     Ok(SecondFactorRemoved { existed, changed })
 }
 
@@ -740,7 +744,9 @@ pub async fn regenerate_recovery_codes(
     if !second_factor_enabled(catalog, user_id).await? {
         return Err(Error::invalid("two-factor authentication is not on"));
     }
-    new_recovery_codes(catalog, user_id).await
+    let codes = new_recovery_codes(catalog, user_id).await?;
+    crate::events::second_factor_changed(user_id, "recovery_codes");
+    Ok(codes)
 }
 
 async fn new_recovery_codes(catalog: &Catalog, user_id: Uuid) -> Result<Vec<RecoveryCode>> {

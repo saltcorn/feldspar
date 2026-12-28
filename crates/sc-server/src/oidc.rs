@@ -818,7 +818,7 @@ async fn sign_in(
     let verified = match sc_auth::authenticate(catalog, form.email, form.password).await {
         Ok(Some(verified)) => verified,
         Ok(None) => {
-            sc_api::throttle::login_failed(form.email);
+            sc_api::throttle::login_failed(form.ip, form.email);
             return again("the email address or the password is wrong".to_owned()).await;
         }
         Err(e) => {

@@ -124,7 +124,7 @@ async fn sign_in(req: &AppRequest, cat: &Catalog) -> Result<AppResponse> {
             Ok(out)
         }
         None => {
-            sc_api::throttle::login_failed(&email);
+            sc_api::throttle::login_failed(req.client_ip, &email);
             Ok(back(req, "sign_in", "failed"))
         }
     }

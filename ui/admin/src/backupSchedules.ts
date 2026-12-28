@@ -83,6 +83,9 @@ export type ScheduleForm = {
   secretKey: string;
   frequency: Frequency;
   retention: string;
+  /** Never delete at the destination: retention is left to the bucket's own
+   * rules, so the credentials can be write-only. */
+  neverDelete: boolean;
   include: BackupSelection;
   includeAll: IncludeAll;
   /** The password each backup is encrypted with: empty for none, and
@@ -138,6 +141,7 @@ export function newScheduleForm(include: BackupSelection): ScheduleForm {
     secretKey: "",
     frequency: "daily",
     retention: "30",
+    neverDelete: false,
     include,
     includeAll: INCLUDE_ALL,
     backupPassword: "",
@@ -172,6 +176,7 @@ export function editScheduleForm(schedule: BackupSchedule): ScheduleForm {
       ? (schedule.frequency as Frequency)
       : "daily",
     retention: String(schedule.retention_days),
+    neverDelete: schedule.never_delete ?? false,
     includeAll: { ...INCLUDE_ALL, ...schedule.include_all },
     backupPassword: schedule.password ? SECRET_SENTINEL : "",
     backupPasswordStored: !!schedule.password,
@@ -266,6 +271,7 @@ export function scheduleBody(form: ScheduleForm) {
     destination: destinationBody(form),
     frequency: form.frequency,
     retention_days: Number(form.retention.trim()),
+    never_delete: form.neverDelete,
     include: form.include,
     include_all: form.includeAll,
     // The mask keeps the stored password; empty is none, which removes it.

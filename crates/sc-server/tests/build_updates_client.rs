@@ -601,10 +601,17 @@ async fn the_settings_form_shows_what_the_framework_warns_about() -> sc_error::R
     )
     .await?;
     let (status, body) = client
-        .send("GET", &format!("/api/applications/{}/settings-warnings", warned.id), None)
+        .send(
+            "GET",
+            &format!("/api/applications/{}/settings-warnings", warned.id),
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({ "warnings": ["site keeps its project in store apps."] }));
+    assert_eq!(
+        body,
+        json!({ "warnings": ["site keeps its project in store apps."] })
+    );
 
     // A framework that declares no check is not asked.
     let quiet = save_application(
@@ -617,7 +624,11 @@ async fn the_settings_form_shows_what_the_framework_warns_about() -> sc_error::R
     )
     .await?;
     let (status, body) = client
-        .send("GET", &format!("/api/applications/{}/settings-warnings", quiet.id), None)
+        .send(
+            "GET",
+            &format!("/api/applications/{}/settings-warnings", quiet.id),
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({ "warnings": [] }));

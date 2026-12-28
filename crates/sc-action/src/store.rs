@@ -172,6 +172,7 @@ pub async fn save_trigger(
 
     let columns = trigger_columns();
     let values = trigger_values(trigger);
+    let saved = trigger_events(trigger.id, "saved");
 
     if load_trigger(catalog, trigger.id).await?.is_some() {
         let assignments = columns
@@ -183,14 +184,26 @@ pub async fn save_trigger(
             .collect();
         let update = sc_query::Update::new(TRIGGERS_TABLE, assignments)
             .filter(Expr::col(COL_ID).eq(Expr::lit(trigger.id.0)));
-        run(catalog, Statement::from(update)).await
+        run(catalog, Statement::from(update)).await?;
     } else {
         let insert = Insert::row(
             TRIGGERS_TABLE,
             columns,
             values.into_iter().map(Expr::Lit).collect(),
         );
-        run(catalog, Statement::from(insert)).await
+        run(catalog, Statement::from(insert)).await?;
+    }
+    saved();
+    Ok(())
+}
+
+/// The security events of a trigger saved or deleted (SM6.1, SM6.2), raised
+/// once the write succeeded: its code changed, and what it serves may have.
+fn trigger_events(id: TriggerId, change: &'static str) -> impl FnOnce() {
+    move || {
+        let id = id.0.to_string();
+        sc_events::code_changed("trigger", &id, change, None);
+        sc_events::config_changed("trigger", None, &[]);
     }
 }
 
@@ -351,6 +364,7 @@ pub async fn delete_trigger(catalog: &Catalog, id: TriggerId) -> Result<bool> {
     }
     let delete = Delete::from(TRIGGERS_TABLE).filter(Expr::col(COL_ID).eq(Expr::lit(id.0)));
     run(catalog, Statement::from(delete)).await?;
+    trigger_events(id, "deleted")();
     Ok(true)
 }
 

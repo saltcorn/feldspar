@@ -18,9 +18,20 @@ pub(crate) fn usage() -> String {
     );
     let _ = writeln!(
         out,
+        "  feldspar version --json  the same as JSON, with the database schema it brings
+                           (what a release tree's RELEASE.json holds)"
+    );
+    let _ = writeln!(
+        out,
         "  feldspar setup [--server | --dev] [--help for the rest]"
     );
     let _ = writeln!(out, "  feldspar serve [database flags] [server flags]");
+    let _ = writeln!(
+        out,
+        "  feldspar runner --socket PATH   start administrators' sessions (terminals, agent
+                           commands, unsafe modules' scripts) for a server whose
+                           `runner` names PATH; the feldspar-runner service"
+    );
     let _ = writeln!(
         out,
         "  feldspar seccomp-profile   the seccomp profile for running the Docker image"
@@ -195,6 +206,7 @@ pub(crate) fn usage() -> String {
          [--reset-second-factor] [database flags]"
     );
     let _ = writeln!(out, "  feldspar delete-user EMAIL [database flags]");
+    let _ = writeln!(out, "  feldspar user find PSEUDONYM [database flags]");
     let _ = writeln!(out, "  feldspar role list [--json] [database flags]");
     let _ = writeln!(
         out,
@@ -436,6 +448,10 @@ pub(crate) fn usage() -> String {
   delete-user: deletes an account. The last enabled admin cannot be deleted
        or disabled, here or anywhere else.
 
+  user find: prints the user a security event's `account` (an `h:…`
+       pseudonym) names, by its id or by the email typed at a sign-in. Only
+       this installation's database can say: docs/SECURITY_EVENTS.md.
+
   role: lists, adds and deletes roles. --level is the role's number, 1 (admin)
        to 100 (public); a lower number is more privileged. A built-in role, or
        one a user still holds, cannot be deleted.
@@ -556,7 +572,15 @@ pub(crate) fn usage() -> String {
     --code-max-copy-bytes N  the most one host-side copy or concat in a code body
                              may move (default 256M)
     --trusted-proxies LIST   proxies (addresses or CIDR blocks, comma-separated) whose
-                             X-Forwarded-For names the client, for per-IP rate limits"
+                             X-Forwarded-For names the client, for per-IP rate limits
+    --proxy-protocol MODE    off (default), required or optional: connections from a
+                             trusted proxy begin with a PROXY v1/v2 header naming the
+                             client (TLS passthrough); needs --trusted-proxies
+    --access-log             write every finished request as a `request` security event
+                             (one JSON line on stderr), whatever the log verbosity
+    --runner SOCKET          start terminals, the coding agent's commands and unsafe
+                             modules' scripts through `feldspar runner` on SOCKET
+                             (default in-process)"
     );
     let _ = writeln!(
         out,
@@ -607,7 +631,7 @@ pub(crate) fn usage() -> String {
     out.push('\n');
     let _ = writeln!(out,
         "  a feldspar.toml environment may also carry `base_domain`, `bind`,
-  `secure_cookies`, `https_port`, `public_https_port`, `insecure_tls_hosts`, `browser`, `browser_sandbox`, `max_upload_bytes`, `cmdstan` and the `stan_*` keys, so `serve --environment NAME` needs none of those flags —
+  `secure_cookies`, `https_port`, `public_https_port`, `insecure_tls_hosts`, `browser`, `browser_sandbox`, `access_log`, `trusted_proxies`, `proxy_protocol`, `runner`, `max_upload_bytes`, `cmdstan` and the `stan_*` keys, so `serve --environment NAME` needs none of those flags —
   and so a build from the command line writes the same application URL into the
   generated documentation that the server would."
     );

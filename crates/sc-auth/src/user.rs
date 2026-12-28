@@ -285,6 +285,8 @@ pub struct AuthenticatedUser(User);
 impl AuthenticatedUser {
     /// `user`, whose credential the caller has just verified.
     pub(crate) fn verified(user: User) -> AuthenticatedUser {
+        // Who the request is, for the administration events it raises.
+        sc_events::set_request_actor(&user.id().to_string());
         AuthenticatedUser(user)
     }
 

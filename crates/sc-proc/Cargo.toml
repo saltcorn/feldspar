@@ -12,7 +12,11 @@ rust-version.workspace = true
 sc-error.workspace = true
 # Every spawn is logged, at verbose, with the authority it ran on.
 sc-log.workspace = true
-tokio = { workspace = true, features = ["process", "time", "io-util", "rt"] }
+# `session_started` and `session_ended` (TODO-security-monitoring SM5.3).
+sc-events.workspace = true
+# The session runner's protocol: length-prefixed JSON frames.
+serde_json.workspace = true
+tokio = { workspace = true, features = ["process", "time", "io-util", "rt", "sync"] }
 # The IDE terminal's pseudo-terminal (`pty` feature): the one spawn that is not
 # a pipe.
 pty-process = { workspace = true, optional = true }
@@ -25,6 +29,8 @@ libc.workspace = true
 pty = ["dep:pty-process"]
 
 [dev-dependencies]
+sc-log = { workspace = true, features = ["capture"] }
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "time", "io-util"] }
 
 [lints]

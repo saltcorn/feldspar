@@ -35,6 +35,8 @@ mod role_grants;
 mod roles_store;
 #[path = "second_factor.rs"]
 mod second_factor;
+#[path = "security_events.rs"]
+mod security_events;
 #[path = "user_management.rs"]
 mod user_management;
 #[path = "user_roundtrip.rs"]

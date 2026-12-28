@@ -69,6 +69,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_reference_says_a_statement_is_one_constant_with_bound_values() {
+        // TODO-security-monitoring SM6.6: the same advice a save gives.
+        assert!(
+            JS_CODE_API.contains("**one constant string**"),
+            "{JS_CODE_API}"
+        );
+        assert!(JS_CODE_API.contains("SQL injection"));
+        assert!(JS_CODE_API.contains("db.sql(\"… where owner = $1\", [owner])"));
+    }
+
+    #[test]
     fn the_reference_teaches_where_then_write_and_names_the_guesses() {
         // The shape an agent is to copy…
         assert!(

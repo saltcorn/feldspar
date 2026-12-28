@@ -9,6 +9,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+sc-events.workspace = true
 sc-error.workspace = true
 sc-log.workspace = true
 sc-query.workspace = true

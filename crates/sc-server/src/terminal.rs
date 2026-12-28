@@ -55,11 +55,8 @@
 //! terminal in a new session, resizing it — is `pty-process`'s. What is this
 //! module's is what that crate does not know about: which directory, which
 //! environment, and ending everything the program started when the socket
-//! closes ([`pty::Session::kill`]). Off Unix the route refuses with a reason.
-//!
-//! May use `unsafe` (the workspace denies it) for the `killpg`/`kill` calls
-//! that end a terminal's process tree.
-#![allow(unsafe_code)]
+//! closes ([`pty::Session::kill`], through `sc_proc`'s session helpers). Off
+//! Unix the route refuses with a reason.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -1267,7 +1264,7 @@ mod pty {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use tokio::process::Child;
+    use sc_proc::Child;
 
     use super::TerminalSize;
 
@@ -1282,11 +1279,13 @@ mod pty {
     }
 
     /// Start `program` with `args` in `dir` with exactly `env`, on a new
-    /// terminal of `size`.
+    /// terminal of `size`: in the session runner when `runner` names one
+    /// (TODO-security-monitoring SM5), here otherwise.
     ///
     /// The program leads a new session with the terminal as its controlling one,
     /// which is what turns Ctrl-C into `SIGINT` and lets [`Session::kill`] find
-    /// what it started.
+    /// what it started. The terminal's master end stays here either way, so a
+    /// resize needs nothing from the runner.
     pub(super) fn spawn(
         program: &Path,
         who: &sc_proc::AdminProof,
@@ -1294,20 +1293,21 @@ mod pty {
         dir: &Path,
         env: &[(String, String)],
         size: TerminalSize,
-    ) -> pty_process::Result<Session> {
+    ) -> Result<Session, String> {
         let env = env
             .iter()
             .map(|(k, v)| {
-                let name = sc_proc::EnvName::new(k.as_str())
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                let name = sc_proc::EnvName::new(k.as_str()).map_err(|e| e.to_string())?;
                 Ok((name, v.clone()))
             })
-            .collect::<std::io::Result<Vec<_>>>()?;
-        let (pty, pts) = pty_process::open()?;
-        pty.resize(pty_process::Size::new(size.rows, size.cols))?;
+            .collect::<Result<Vec<_>, String>>()?;
+        let (pty, pts) = pty_process::open().map_err(|e| e.to_string())?;
+        pty.resize(pty_process::Size::new(size.rows, size.cols))
+            .map_err(|e| e.to_string())?;
         // `spawn` takes the terminal's other end and drops the parent's copies,
         // so reading `pty` ends once the child and its descendants let go.
-        let child = sc_proc::spawn_on_pty(program, who, args, dir, &env, pts)?;
+        let child =
+            sc_proc::spawn_on_pty(program, who, args, dir, &env, pts).map_err(|e| e.to_string())?;
         let pid = child.id().and_then(|p| libc::pid_t::try_from(p).ok());
         Ok(Session { pty, child, pid })
     }
@@ -1320,107 +1320,34 @@ mod pty {
         /// each background job in a group of its own, and a program can call
         /// `setsid` for a child (Node's `detached: true` does), so `killpg` on
         /// the leader's group misses both. What is signalled instead is
-        /// [`processes_to_end`]: the terminal's whole session, and every
+        /// [`sc_proc::session_members`]: the terminal's whole session, and every
         /// descendant of the program wherever it moved to.
         ///
         /// `SIGHUP` first, which is what closing a terminal sends and what a
         /// program expects on it; then `SIGKILL` for whatever ignored that, and
-        /// a reap so no zombie is left behind.
+        /// a reap so no zombie is left behind. A session in the runner is
+        /// signalled from here too (the runner runs as this account), and the
+        /// runner does the same once the connection to it closes.
         ///
         /// The program may already have exited and been waited for (it closed
         /// the terminal on its own); what it left running in its session is
         /// ended all the same.
         pub(super) async fn kill(mut self) {
             let Some(pid) = self.pid else {
-                let _ = self.child.kill().await;
+                self.child.kill().await;
                 return;
             };
             // Listed before anything is signalled: once the leader is gone its
             // children are re-parented, and the tree no longer leads to them.
-            let first = processes_to_end(pid);
-            signal_all(pid, &first, libc::SIGHUP);
+            let first = sc_proc::session_members(pid);
+            sc_proc::signal_all(pid, &first, libc::SIGHUP);
             let _ = tokio::time::timeout(std::time::Duration::from_millis(500), self.child.wait())
                 .await;
-            let mut last = processes_to_end(pid);
+            let mut last = sc_proc::session_members(pid);
             last.extend(first);
-            signal_all(pid, &last, libc::SIGKILL);
-            let _ = self.child.kill().await;
+            sc_proc::signal_all(pid, &last, libc::SIGKILL);
+            self.child.kill().await;
         }
-    }
-
-    /// Send `signal` to the leader's group and to each of `pids`.
-    fn signal_all(leader: libc::pid_t, pids: &[libc::pid_t], signal: libc::c_int) {
-        // SAFETY: `killpg` and `kill` take plain integers and touch no memory.
-        // `leader` leads its own group: `spawn` started it in a session of its own.
-        unsafe {
-            libc::killpg(leader, signal);
-            for &pid in pids {
-                libc::kill(pid, signal);
-            }
-        }
-    }
-
-    /// The processes in the session `leader` leads, and its descendants.
-    ///
-    /// Read from `/proc`, which is Linux's. Elsewhere this is empty and the
-    /// leader's process group is all that is signalled.
-    #[cfg(target_os = "linux")]
-    fn processes_to_end(leader: libc::pid_t) -> Vec<libc::pid_t> {
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return Vec::new();
-        };
-        // pid → (parent, session), for every process this user can read.
-        let table: Vec<(libc::pid_t, libc::pid_t, libc::pid_t)> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let pid: libc::pid_t = entry.file_name().to_str()?.parse().ok()?;
-                let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-                let (parent, session) = parse_stat(&stat)?;
-                Some((pid, parent, session))
-            })
-            .collect();
-        let mut found: Vec<libc::pid_t> = table
-            .iter()
-            .filter(|(pid, _, session)| *session == leader && *pid != leader)
-            .map(|(pid, _, _)| *pid)
-            .collect();
-        // The walk keeps its own visited set rather than consulting `found`: a
-        // session member is already in `found`, and its children (which may
-        // have left the session) must still be walked.
-        let mut visited = vec![leader];
-        let mut frontier = vec![leader];
-        while let Some(parent) = frontier.pop() {
-            for (pid, ppid, _) in &table {
-                if *ppid == parent && !visited.contains(pid) {
-                    visited.push(*pid);
-                    frontier.push(*pid);
-                    if !found.contains(pid) {
-                        found.push(*pid);
-                    }
-                }
-            }
-        }
-        found
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn processes_to_end(_leader: libc::pid_t) -> Vec<libc::pid_t> {
-        Vec::new()
-    }
-
-    /// The parent and session ids out of a `/proc/<pid>/stat` line.
-    ///
-    /// The command name is in parentheses and may itself contain spaces and
-    /// parentheses, so the fields are counted from the **last** `)`: state,
-    /// parent, process group, session.
-    #[cfg(target_os = "linux")]
-    pub(super) fn parse_stat(stat: &str) -> Option<(libc::pid_t, libc::pid_t)> {
-        let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
-        let _state = fields.next()?;
-        let parent = fields.next()?.parse().ok()?;
-        let _group = fields.next()?;
-        let session = fields.next()?.parse().ok()?;
-        Some((parent, session))
     }
 }
 
@@ -1593,8 +1520,8 @@ mod tests {
     #[test]
     fn a_stat_line_is_read_from_the_last_parenthesis() {
         let stat = "4242 (node (worker) x) S 4100 4242 4100 34817 4242 4194560";
-        assert_eq!(pty::parse_stat(stat), Some((4100, 4100)));
-        assert_eq!(pty::parse_stat("garbage"), None);
+        assert_eq!(sc_proc::parse_stat(stat), Some((4100, 4100)));
+        assert_eq!(sc_proc::parse_stat("garbage"), None);
     }
 
     #[test]

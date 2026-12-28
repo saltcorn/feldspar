@@ -84,6 +84,11 @@ fn on_x86_64() -> bool {
 
 /// Run the installer with a recording `sudo` first on PATH.
 fn install(dir: &Path, release: &Path, extra: &[&str]) -> (Output, String) {
+    install_with(&script(), dir, release, extra)
+}
+
+/// The same, with another copy of the installer.
+fn install_with(script: &Path, dir: &Path, release: &Path, extra: &[&str]) -> (Output, String) {
     let bin = dir.join("bin");
     let log = dir.join("sudo.log");
     write_executable(
@@ -92,7 +97,7 @@ fn install(dir: &Path, release: &Path, extra: &[&str]) -> (Output, String) {
     );
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let out = Command::new("sh")
-        .arg(script())
+        .arg(script)
         .args([
             "--base-url",
             &format!("file://{}", release.display()),
@@ -607,4 +612,215 @@ fn the_platform_picks_the_tarball_or_says_what_to_do() {
         // Refused before anything was planned, let alone downloaded.
         assert!(!stdout.contains("downloading"), "{os} {arch}: {stdout}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Signed releases (TODO-security-monitoring SM4.4)
+// ---------------------------------------------------------------------------
+
+/// A release key: the private key's file, and the public key as install.sh
+/// embeds it (base64 of the DER SubjectPublicKeyInfo).
+fn release_key(dir: &Path, name: &str) -> (PathBuf, String) {
+    let key = dir.join(format!("{name}.pem"));
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg("openssl genpkey -algorithm ed25519 -out \"$1\" && openssl pkey -pubout -outform DER -in \"$1\" | base64 -w0")
+        .arg("sh")
+        .arg(&key)
+        .output()
+        .expect("run openssl");
+    assert!(out.status.success(), "{out:?}");
+    (key, String::from_utf8(out.stdout).unwrap())
+}
+
+fn sign(key: &Path, file: &Path) {
+    let ok = Command::new("openssl")
+        .args(["pkeyutl", "-sign", "-rawin", "-inkey"])
+        .arg(key)
+        .arg("-in")
+        .arg(file)
+        .arg("-out")
+        .arg(format!("{}.sig", file.display()))
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+}
+
+/// A copy of the installer that embeds PUBLIC as its release key.
+fn installer_with_key(dir: &Path, public: &str) -> PathBuf {
+    let script = fs::read_to_string(script()).unwrap();
+    assert!(script.contains("\nRELEASE_KEYS=\"\"\n"), "install.sh's key line moved");
+    let copy = dir.join("install-signed.sh");
+    fs::write(&copy, script.replace("\nRELEASE_KEYS=\"\"\n", &format!("\nRELEASE_KEYS=\"{public}\"\n"))).unwrap();
+    copy
+}
+
+/// The manifest scripts/lib/release.sh publishes for TARBALL as VERSION, made
+/// by its own functions, so the installer is tested against what is published.
+fn write_manifest(tarball: &Path, version: &str, out: &Path) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ok = Command::new("bash")
+        .arg("-c")
+        .arg(
+            "set -euo pipefail; REPO_ROOT=\"$1\"; log() { :; }; source \"$1/scripts/lib/release.sh\"; \
+             release_tree_json \"$2\" x86_64 glibc-2.36 > \"$4.tree\"; \
+             release_manifest \"$4.tree\" \"$3\" \"feldspar-$2-linux-x86_64.tar.gz\" \"$4\"",
+        )
+        .arg("bash")
+        .arg(&root)
+        .arg(version)
+        .arg(tarball)
+        .arg(out)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "release_manifest");
+}
+
+/// A release directory holding VERSION as the latest and under its own name,
+/// with its signed manifests, and a signed releases.txt of LIST's lines.
+fn signed_release(dir: &Path, key: &Path, version: &str, list: &[&str]) -> PathBuf {
+    let release = fake_release(dir);
+    let versioned = format!("feldspar-{version}-linux-x86_64.tar.gz");
+    fs::copy(release.join(OBJECT), release.join(&versioned)).unwrap();
+    let manifest = release.join(format!("feldspar-{version}-linux-x86_64.release.json"));
+    write_manifest(&release.join(OBJECT), version, &manifest);
+    sign(key, &manifest);
+    fs::copy(&manifest, release.join("feldspar-linux-x86_64.release.json")).unwrap();
+    fs::copy(
+        format!("{}.sig", manifest.display()),
+        release.join("feldspar-linux-x86_64.release.json.sig"),
+    )
+    .unwrap();
+    write_list(&release, key, list);
+    release
+}
+
+fn write_list(release: &Path, key: &Path, lines: &[&str]) {
+    let list = release.join("releases.txt");
+    let mut text = String::from("feldspar-releases 1\nserial 7\ndate 2026-12-28T00:00:00Z\n");
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    fs::write(&list, text).unwrap();
+    sign(key, &list);
+}
+
+fn can_test_signatures() -> bool {
+    if as_root() || !on_a_known_distribution() || !on_x86_64() {
+        eprintln!("skipped: needs a non-root run on x86_64 Debian, Ubuntu or Alpine");
+        return false;
+    }
+    let three = Command::new("openssl")
+        .arg("version")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).starts_with("OpenSSL 3"));
+    if !three {
+        eprintln!("skipped: needs OpenSSL 3");
+    }
+    three
+}
+
+/// With a release key embedded, a correctly signed release installs, checked
+/// against its signed manifest; and a tarball replaced on the server together
+/// with its .sha256 — which the unsigned check cannot tell — installs nothing.
+#[test]
+fn a_signed_release_installs_and_a_replaced_tarball_does_not() {
+    if !can_test_signatures() {
+        return;
+    }
+    let dir = scratch("signed");
+    let (key, public) = release_key(&dir, "release");
+    let installer = installer_with_key(&dir, &public);
+    let release = signed_release(&dir, &key, "0.3.2", &["release 0.3.1", "release 0.3.2"]);
+
+    let (out, sudo) = install_with(&installer, &dir, &release, &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("signature ok: feldspar 0.3.2"), "{stdout}");
+    assert!(sudo.contains("/install.sh --no-next-steps"), "{sudo}");
+
+    // By its version, too.
+    let (out, _) = install_with(&installer, &dir, &release, &["--version", "0.3.2"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // Someone with the server swaps the tarball and writes a matching .sha256.
+    let evil_dir = scratch("signed-evil");
+    let evil = fake_release(&evil_dir);
+    for name in [OBJECT.to_owned(), format!("{OBJECT}.sha256")] {
+        fs::copy(evil.join(&name), release.join(&name)).unwrap();
+    }
+    fs::write(release.join(OBJECT), b"another tarball").unwrap();
+    let sum = Command::new("sha256sum").arg(OBJECT).current_dir(&release).output().unwrap();
+    fs::write(release.join(format!("{OBJECT}.sha256")), sum.stdout).unwrap();
+    // The old installer's check passes it…
+    let (out, _) = install(&dir, &release, &["--dry-run"]);
+    assert!(out.status.success());
+    let (out, sudo) = install_with(&installer, &dir, &release, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("not the tarball the signed manifest of 0.3.2 names"), "{stderr}");
+    assert_eq!(sudo.lines().count(), 2, "installed the replaced tarball: {sudo}");
+    fs::remove_dir_all(&dir).ok();
+    fs::remove_dir_all(&evil_dir).ok();
+}
+
+/// A manifest signed by another key, a withdrawn release, a held-back latest
+/// and a release with no manifest are each refused; a release from before
+/// signing, named by --version, still installs by its .sha256.
+#[test]
+fn what_the_signature_and_the_signed_list_refuse() {
+    if !can_test_signatures() {
+        return;
+    }
+    let dir = scratch("signed-refusals");
+    let (key, public) = release_key(&dir, "release");
+    let (other, _) = release_key(&dir, "other");
+    let installer = installer_with_key(&dir, &public);
+    let refused = |release: &Path, extra: &[&str], expect: &str| {
+        let (out, sudo) = install_with(&installer, &dir, release, extra);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{extra:?} installed");
+        assert!(stderr.contains(expect), "{extra:?}: {stderr}");
+        assert!(sudo.is_empty(), "{sudo}");
+    };
+
+    // Signed by a key that is not embedded.
+    let release = signed_release(&dir.join("a"), &other, "0.3.2", &["release 0.3.2"]);
+    refused(&release, &[], "is not one of feldspar's release keys");
+
+    // Withdrawn, with its reason.
+    let release = signed_release(
+        &dir.join("b"),
+        &key,
+        "0.3.2",
+        &["release 0.3.1", "withdrawn 0.3.2 corrupts uploads"],
+    );
+    refused(&release, &[], "withdrawn: corrupts uploads");
+
+    // The latest name holds a release, but a newer one is signed.
+    let release = signed_release(&dir.join("c"), &key, "0.3.2", &["release 0.3.2", "release 0.3.3"]);
+    refused(&release, &[], "the newest signed\n  release is 0.3.3");
+    // …and an old releases.txt cannot be signed again by someone else.
+    fs::write(release.join("releases.txt"), "feldspar-releases 1\nserial 8\nrelease 0.3.2\n").unwrap();
+    refused(&release, &[], "signature of releases.txt");
+
+    // No manifest at all: a release from before signing.
+    let release = fake_release(&dir.join("d"));
+    refused(&release, &[], "there is no signed manifest");
+    for (version, ok) in [("0.2.8", true), ("0.3.0", false)] {
+        let versioned = format!("feldspar-{version}-linux-x86_64.tar.gz");
+        fs::copy(release.join(OBJECT), release.join(&versioned)).unwrap();
+        let sum = Command::new("sha256sum").arg(&versioned).current_dir(&release).output().unwrap();
+        fs::write(release.join(format!("{versioned}.sha256")), sum.stdout).unwrap();
+        let (out, _) = install_with(&installer, &dir, &release, &["--version", version]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), ok, "{version}: {stderr}");
+        if ok {
+            assert!(stderr.contains("from before releases were signed"), "{stderr}");
+        }
+    }
+    fs::remove_dir_all(&dir).ok();
 }

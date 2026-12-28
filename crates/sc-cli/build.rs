@@ -67,6 +67,11 @@ fn main() {
     }
     record_plugins_dir();
     record_language_server();
+    // The prefix itself, so the binary can move what it recorded under it to
+    // wherever its tree is unpacked (`sc_cli::release::relocated`).
+    if let Ok(prefix) = std::env::var("SC_BUNDLE_PREFIX") {
+        println!("cargo:rustc-env=SC_INSTALL_PREFIX={prefix}");
+    }
 }
 
 /// The IDE's language server, relative to the workspace root and to the install

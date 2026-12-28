@@ -37,6 +37,9 @@ use crate::value::{PgParam, decode, decodes};
 pub(crate) fn db_error(e: &tokio_postgres::Error) -> String {
     match e.as_db_error() {
         Some(db) => {
+            // A malformed statement is counted for the security log (SM6.3);
+            // any other SQLSTATE is ignored there.
+            sc_events::db_error(db.code().code());
             let constraint = db
                 .constraint()
                 .map(|c| format!(" (constraint \"{c}\")"))
@@ -45,8 +48,18 @@ pub(crate) fn db_error(e: &tokio_postgres::Error) -> String {
                 .column()
                 .map(|c| format!(" (column \"{c}\")"))
                 .unwrap_or_default();
+            // A key violation's columns, from `Key (email)=(ann@…) already
+            // exists.` — the names only: the detail's value is a row's, and an
+            // application's user is told which field, never what was in it
+            // (TODO-security-monitoring SM2.2).
+            let key = db
+                .detail()
+                .and_then(|d| d.strip_prefix("Key ("))
+                .and_then(|d| d.split_once(")=("))
+                .map(|(cols, _)| format!(" (key \"{cols}\")"))
+                .unwrap_or_default();
             format!(
-                "{} [{}]{constraint}{column}",
+                "{} [{}]{constraint}{column}{key}",
                 db.message(),
                 db.code().code()
             )
@@ -130,10 +143,11 @@ pub(crate) async fn run_query(
         prepared = prepare(&wrapped).await.map_err(|e| failed(&e, &wrapped))?;
     }
 
-    let pg_rows = client
-        .query(&prepared, &param_refs)
-        .await
-        .map_err(|e| failed(&e, &sql))?;
+    // Timed for `statement_slow` (TODO-security-monitoring SM7.1).
+    let started = std::time::Instant::now();
+    let pg_rows = client.query(&prepared, &param_refs).await;
+    sc_events::statement_ran(|| sc_query::sql_shape(&sql), started.elapsed());
+    let pg_rows = pg_rows.map_err(|e| failed(&e, &sql))?;
 
     // All rows in a result share one column list; build it once.
     let columns: Arc<Vec<String>> = Arc::new(

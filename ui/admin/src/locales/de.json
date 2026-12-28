@@ -2316,5 +2316,8 @@
   "Starting…": "Wird gestartet…",
   "Could not send the test message.": "Die Testnachricht konnte nicht gesendet werden.",
   "Live progress is not available here; waiting for the server's answer…": "Live-Fortschritt ist hier nicht verfügbar; warte auf die Antwort des Servers…",
-  "The connection to the server was lost before it answered. The message may still be sent.": "Die Verbindung zum Server ging verloren, bevor er antwortete. Die Nachricht wird möglicherweise trotzdem gesendet."
+  "The connection to the server was lost before it answered. The message may still be sent.": "Die Verbindung zum Server ging verloren, bevor er antwortete. Die Nachricht wird möglicherweise trotzdem gesendet.",
+  "Never deleted": "Nie gelöscht",
+  "Never delete backups at the destination": "Backups am Ziel nie löschen",
+  "Feldspar then only writes there, so its credentials can be write-only and a compromised server cannot delete the copies. Set retention in the bucket's lifecycle rules or object lock instead.": "Feldspar schreibt dann nur dorthin, sodass seine Zugangsdaten nur Schreibrechte brauchen und ein kompromittierter Server die Kopien nicht löschen kann. Legen Sie die Aufbewahrung stattdessen über die Lebenszyklusregeln oder Object Lock des Buckets fest."
 }

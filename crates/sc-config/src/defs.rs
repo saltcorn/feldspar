@@ -250,6 +250,12 @@ pub fn internal_defs() -> &'static [ConfigDef] {
                 FormField::new(ONBOARDING_DONE, sc_types::BasicType::Bool)
                     .label("Onboarding finished"),
             ),
+            // Written by the store whenever `log_sql` is turned on, so the
+            // echo can switch itself off an hour later (SM0.2).
+            ConfigDef::new(
+                FormField::new(crate::development::LOG_SQL_SINCE, sc_types::BasicType::Int)
+                    .label("When SQL logging was turned on"),
+            ),
             ConfigDef::new(
                 FormField::new(
                     crate::authentication::FIRST_USER_TOKEN,
@@ -284,6 +290,8 @@ pub fn internal_defs() -> &'static [ConfigDef] {
         .chain(crate::maps::map_defs())
         // The admin UI's name and icon: Settings → System edits them, not a form.
         .chain(crate::branding::branding_defs())
+        // Made on first use, never edited (SM1.2).
+        .chain(std::iter::once(crate::security_events::pseudonym_key_def()))
         .collect()
     })
 }

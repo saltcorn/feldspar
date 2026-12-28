@@ -126,6 +126,7 @@ pub async fn create_first_user(catalog: &Catalog, email: &str, password: &str) -
         .try_collect()
         .await?;
     tx.commit().await?;
+    crate::events::admin_created(id, "first_user");
 
     Ok(User::new(id, Role::ADMIN).with_field(COL_EMAIL, Value::Text(email.to_owned())))
 }

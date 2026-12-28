@@ -28,7 +28,7 @@ pub(crate) const IDE_BUNDLE_IN_CHECKOUT: &str =
 /// away from its source tree, which has no admin UI to reach the IDE from either.
 pub(crate) fn ide_bundle_dir() -> Option<std::path::PathBuf> {
     let candidate = option_env!("SC_IDE_BUNDLE_DIR").unwrap_or(IDE_BUNDLE_IN_CHECKOUT);
-    let path = std::path::PathBuf::from(candidate);
+    let path = sc_cli::release::relocated(candidate);
     path.join("index.html").exists().then_some(path)
 }
 
@@ -42,7 +42,7 @@ pub(crate) const ANALYTICS_BUNDLE_IN_CHECKOUT: &str =
 /// checkout's (analytics TODO A1.14).
 pub(crate) fn analytics_bundle_dir() -> Option<std::path::PathBuf> {
     let candidate = option_env!("SC_ANALYTICS_BUNDLE_DIR").unwrap_or(ANALYTICS_BUNDLE_IN_CHECKOUT);
-    let path = std::path::PathBuf::from(candidate);
+    let path = sc_cli::release::relocated(candidate);
     path.join("index.html").exists().then_some(path)
 }
 
@@ -55,7 +55,7 @@ pub(crate) fn bundled_language_server() -> Option<std::path::PathBuf> {
 
 /// [`bundled_language_server`] for a recorded `path`: a file that is there.
 fn bundled_language_server_at(path: &str) -> Option<std::path::PathBuf> {
-    let path = std::path::PathBuf::from(path);
+    let path = sc_cli::release::relocated(path);
     path.is_file().then_some(path)
 }
 
@@ -85,7 +85,7 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
     // `build.rs`) and no explicit `--static-dir` was given, serve that bundle.
     if config.static_dir.is_none() {
         if let Some(dir) = option_env!("SC_ADMIN_BUNDLE_DIR") {
-            config.static_dir = Some(std::path::PathBuf::from(dir));
+            config.static_dir = Some(sc_cli::release::relocated(dir));
         }
     }
     config.ide_dir = ide_bundle_dir();
@@ -99,15 +99,15 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
     // Saltcorn UI's view runtime, when this binary was built with it. Unlike the
     // IDE there is no fallback to the checkout: a build with `SC_BUILD_ADMIN=0`
     // records no directory, and an application that needs one says so on mount.
-    config.saltcorn_ui_dir = option_env!("SC_SALTCORN_UI_BUNDLE_DIR").map(std::path::PathBuf::from);
+    config.saltcorn_ui_dir = option_env!("SC_SALTCORN_UI_BUNDLE_DIR").map(sc_cli::release::relocated);
     // The bundled modules, from wherever this binary was packaged to look for
     // them. `build.rs` always records a path; whether the directory is there is
     // a property of the artifact, and a missing one is an empty catalog rather
     // than a failure (`sc_module::bundled`).
     // The builder, likewise only when this binary was built with it: without
     // one, its routes say so and the admin UI keeps the layout as JSON.
-    config.builder_dir = option_env!("SC_BUILDER_BUNDLE_DIR").map(std::path::PathBuf::from);
-    config.plugins_dir = Some(std::path::PathBuf::from(
+    config.builder_dir = option_env!("SC_BUILDER_BUNDLE_DIR").map(sc_cli::release::relocated);
+    config.plugins_dir = Some(sc_cli::release::relocated(
         option_env!("SC_PLUGINS_DIR").unwrap_or(sc_module::BUNDLED_IN_CHECKOUT),
     ));
 
@@ -329,6 +329,9 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
     // bounded cache in front of the table, so the common case is still a map
     // lookup.
     let sessions = Arc::new(SessionStore::database(catalog.clone()));
+    // The first security event of a run (SM6.4): what a collector reading the
+    // journal learns this process will and will not tell it.
+    sc_events::emit_unlimited("hello", hello_fields(config.access_log));
     if config.tls.enabled() && config.tls.redirect_http() {
         eprintln!(
             "feldspar: listening on http://{} (redirecting to HTTPS)",
@@ -620,6 +623,21 @@ pub(crate) fn serving_defaults(db: &DbConfig) -> Vec<String> {
     if serving.browser_sandbox() == Some(false) {
         flags.push("--no-browser-sandbox".to_owned());
     }
+    if serving.access_log() == Some(true) {
+        flags.push("--access-log".to_owned());
+    }
+    if let Some(list) = serving.trusted_proxies() {
+        flags.push("--trusted-proxies".to_owned());
+        flags.push(list);
+    }
+    if let Some(mode) = serving.proxy_protocol() {
+        flags.push("--proxy-protocol".to_owned());
+        flags.push(mode.to_owned());
+    }
+    if let Some(runner) = serving.runner() {
+        flags.push("--runner".to_owned());
+        flags.push(runner.to_owned());
+    }
     for (flag, value) in serving.stan_flags() {
         flags.push(flag.to_owned());
         flags.push(value);
@@ -674,6 +692,47 @@ mod tests {
         assert!(
             recorded.ends_with("ui/ide/node_modules/typescript-language-server/lib/cli.mjs"),
             "{recorded}"
+        );
+    }
+}
+
+/// The `hello` event's fields: this build's version, the database schema it
+/// runs (the newest migration it knows, which the boot has just applied), the
+/// event types it can write (BoxKeeper's way to know a missing `login_failed`
+/// is a quiet night, not an old binary), and the switches that decide which it
+/// will.
+pub(crate) fn hello_fields(access_log: bool) -> serde_json::Map<String, serde_json::Value> {
+    sc_events::fields! {
+        "version" => sc_server::VERSION,
+        "schema" => sc_migrate::MIGRATIONS.last().map(|m| m.id),
+        "signals" => sc_events::EVENT_TYPES,
+        "access_log" => access_log,
+        "pseudonyms" => sc_events::has_pseudonym_key(),
+        "pid" => std::process::id(),
+    }
+}
+
+#[cfg(test)]
+mod hello_tests {
+    #[test]
+    fn hello_names_the_version_and_every_signal() {
+        let line = sc_events::line(
+            "hello",
+            super::hello_fields(true),
+            chrono::Utc::now(),
+            None,
+        );
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["type"], "hello");
+        assert_eq!(event["access_log"], true);
+        assert_eq!(
+            event["signals"].as_array().map(Vec::len),
+            Some(sc_events::EVENT_TYPES.len())
+        );
+        assert!(event["version"].as_str().is_some_and(|v| !v.is_empty()));
+        assert_eq!(
+            event["schema"].as_str(),
+            sc_migrate::MIGRATIONS.last().map(|m| m.id)
         );
     }
 }

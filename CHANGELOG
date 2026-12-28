@@ -2,6 +2,342 @@
 
 Changes in reverse chronological order.
 
+## Automated backups that never delete
+
+TODO-security-monitoring.md, SM8.4.
+
+- **What it does:** an automated backup has a new tick, **Never delete backups at the
+  destination**. With it, a run neither lists nor deletes anything at the destination, and saving
+  checks the destination by writing alone (`.feldspar-backup-probe`, overwritten by the next save).
+  The schedule's S3 key can then be write-only (`s3:PutObject` only), so somebody who takes over
+  the server cannot delete the off-host copies.
+- **Retention:** with the tick, the bucket's lifecycle rules or object lock set how long backups
+  are kept. docs/OPERATIONS.md has a write-only policy and notes on object lock.
+- **Compatibility:** stored as `never_delete` in each schedule; a schedule saved before has none
+  and prunes as before. The API field is optional; the generated clients have it.
+- **Tests:** `a_schedule_that_never_deletes_prunes_nothing` (sc-backup) and
+  `a_schedule_that_never_deletes_needs_only_write_access` (sc-server, against a fake bucket that
+  refuses every listing and delete); the admin form test covers the tick.
+- **Test fixes:**
+  - `a_paid_checkout_is_a_conversion_of_the_visitor_who_started_it` now runs on an 8 MiB worker,
+    the stack the server gives its workers; its nested triggers had outgrown the 2 MiB test thread
+    in a debug build.
+  - The request-log test in `router.rs` now expects the query string left out (SM0.4).
+
+## `/health/ready`
+
+TODO-security-monitoring.md, SM8.2.
+
+- **What it does:** beside `/health`, `/health/ready` also checks the database. It answers `503`
+  when the database gives no answer within 5 seconds, so a load balancer or monitor can tell
+  "up" from "able to serve".
+- **Who sees what:** the versions and the database's latency are shown only to a caller on the
+  same host or to an administrator. Anyone else gets only `{"status": …}`.
+- **Test:** sc-server `health_ready` covers both answers, with the pool closed for the `503`.
+
+## Security monitoring: row budgets (reporting only)
+
+TODO-security-monitoring.md, SM7.2.
+
+- **New event `row_budget_exceeded`:** written the first time in an hour that one account reads
+  more than 100,000 rows from one application, or downloads more than 1,000 files from it.
+  Counts are across all of the application's routes and tables.
+- **Nothing is refused yet.**
+- **Not done:** a per-app setting.
+- **Test:** sc-events `budget`.
+
+## Postgres connections name their application
+
+TODO-security-monitoring.md, SM7.3.
+
+- **What changed:** while an application's request is served, its database connection's
+  `application_name` is `feldspar:<subdomain>`. Otherwise it is `feldspar`. This shows up in
+  `pg_stat_activity` and in Postgres's own logs.
+- **Cost:** the setting is sent only when a connection's label changes.
+- **Test:** sc-db-postgres `query`: the label is read back from `pg_stat_activity`.
+
+## Security monitoring: slow statements (log only)
+
+TODO-security-monitoring.md, SM7.1, release 1.
+
+- **New event `statement_slow`:** written, with a warning in the server log, when a PostgreSQL
+  statement run for an application's request takes over 30 seconds. It carries the app, the
+  route, the time taken, the limit and the statement's fingerprint, never its text.
+- **Nothing is stopped yet:** `enforced` is `false`.
+- **Exempt:** admin work, migrations, backups and background tasks, because they run with no
+  application.
+- **Not done:** a per-app or per-query setting, and SQLite.
+- **Test:** sc-db-postgres `query`: `pg_sleep` against a 100 ms limit is reported once, for the
+  app's request only.
+
+## Security monitoring: outbound requests
+
+TODO-security-monitoring.md, SM6.9.
+
+- **New event `outbound`:** one line per application and destination host per hour, with
+  `requests` and `bytes_received`.
+- **What is counted:** every request through `sc-net`'s clients (`PublicClient` and
+  `Outbound`), which covers code bodies' `fetch`, webhooks, agent HTTP tools, MCP servers and
+  Graph email. Bytes are counted where an answer is read through `sc_net::read_body`.
+- **Not counted:** bytes sent, and requests from modules' own processes or over SMTP.
+- **Test:** sc-net `tls_exceptions`: three requests and two answers read are counted against a
+  real TLS server.
+
+## Security monitoring: read volume
+
+TODO-security-monitoring.md, SM6.7.
+
+- **New event `read_volume`:** one line per account (pseudonym), application, route and table
+  per hour. It counts:
+  - list `requests`, the `rows` they answered, and file `downloads`;
+  - `distinct_records` (up to 10 000 remembered);
+  - `longest_sequence`: the longest run of single-row reads by consecutive ids.
+    `sequential` is set when that run reaches 20, which is what counting through ids looks
+    like.
+- **Coverage:** REST reads (both the formula and the RLS path) and REST file downloads.
+  GraphQL, server-rendered pages, code bodies and custom queries are not counted yet.
+- **`sc_events::tally_records`:** a count that also remembers the records it read.
+- **Tests:**
+  - sc-events: the hourly line, a count through ids against paging.
+  - sc-api `rest_query`: twenty reads by id are `sequential`, and a list of 35 rows is not.
+
+## Security monitoring: statement fingerprints and SQL built from values
+
+TODO-security-monitoring.md, SM6.5–SM6.6.
+
+- **Statement fingerprints:**
+  - `sc_query::sql_shape` reduces a statement to its shape. It drops comments, makes every
+    literal and placeholder `?`, lowercases words, and writes `IN (…)` lists and multi-row
+    `VALUES` as one form.
+  - The fingerprint is an HMAC of that shape under the pseudonym key, so it does not reveal
+    the statement.
+  - The first time an application and route run a shape since start, a `query_fingerprint`
+    event is written. After that, `query_count` counts the runs per hour.
+  - This covers admin-authored statements: custom SQL queries and `db.sql()` in code.
+    Generated statements are left out.
+- **SQL built from values:**
+  - A `db.sql()` call whose statement is a template literal with `${…}`, or is joined with
+    `+`, is pointed out, with the line and the `$1` form to use instead.
+  - It is advice, never a refusal: notes on `save_trigger` and on custom-query saves, and
+    `warnings` on `save_code_library`.
+  - The admin code editor marks the same calls as you type.
+  - The agent reference (`describe_code_api`) says a statement is one constant string with
+    its values bound.
+- **Tests:**
+  - sc-query: shapes.
+  - sc-events: an authored statement is announced once, then counted.
+  - sc-api `custom_queries`: one fingerprint whatever the arguments.
+  - sc-expr `code_sql`: the scan.
+  - sc-agent-builtins `admin_copilot_triggers`: the note on save.
+  - ui/admin `sqlBuiltFromValues.test.ts`: the editor's scan.
+
+## Security monitoring: administration, configuration and database-error events
+
+TODO-security-monitoring.md, SM6.1–SM6.4. Every event is documented in
+`docs/SECURITY_EVENTS.md`, in the order of `sc_events::EVENT_TYPES`.
+
+- **New event types:**
+  - `login`: every session made, with how (`password`, `second_factor`, `identity_provider`,
+    or the waiver that made it: `become_user`, `impersonation_link`, …).
+  - `admin_created`, `role_changed`, `user_disabled`, `second_factor_changed`: changes to
+    accounts.
+  - `api_token_created`, `mcp_token_created`: tokens made (by id, never the token).
+  - `module_installed`: module, version, language, source, and whether it was an upgrade.
+  - `code_changed`: a trigger, code library or custom SQL query saved or deleted, by id or
+    name, never the text. A custom query counts only when its SQL, parameters, method or path
+    changed.
+  - `config_changed`: what an application serves changed (a deployment, a build, an
+    application, trigger or code library save, a table created, changed or dropped). A monitor
+    uses it to tell a deployment from an attack.
+  - `db_error`: statements refused as malformed (SQLSTATE class `42`, `22P02`), counted per
+    application, route and SQLSTATE per minute, only inside a request. Both drivers: SQLite's
+    syntax, unknown column and unknown table messages count as `42601`, `42703`, `42P01`.
+    The error text the rest of Feldspar reads is unchanged.
+  - `dropped`: lines the event queue had no room for.
+- **`by`:** acts of administration name the account that did them, as a pseudonym.
+- **`hello`** gains `schema`: the newest migration this build knows.
+- **Event delivery:**
+  - Events are queued (up to 10 000 lines) and written by a thread of their own, so raising
+    one never waits on stderr. A test checks the cost stays under 20 µs an event.
+  - `feldspar` waits up to 2 s for the queue on exit.
+- **Counts:** `sc_events::tally` keeps counts per key and per clock-aligned window, written when
+  the window ends.
+- **Tests:**
+  - sc-events: the queue, the counts, `by`.
+  - sc-auth `security_events`: first user, promotion, disabling, all by pseudonym, no email.
+  - sc-app `custom_query_store`: custom query saves, with no SQL in the events.
+  - sc-db-postgres `query`: `db_error` counted only inside a request.
+  - sc-db-sqlite: the SQLSTATE mapping.
+
+## Security monitoring: the session runner
+
+TODO-security-monitoring.md, SM5. Design note in `docs/TECHNICAL_DESIGN.md` §16 ("The session
+runner"); operations in `docs/OPERATIONS.md` §15.4.
+
+- **`feldspar runner --socket PATH`**, a small helper that starts processes for the server. It
+  handles three kinds of session: IDE terminals, the coding agent's commands, and unsafe modules'
+  scripts and ssh. Nothing else moves to it: builds, Chromium and the rest of Feldspar stay in
+  the server.
+  - **Protocol:** length-prefixed JSON over a Unix socket. The server passes the child's pty or
+    pipe ends as SCM_RIGHTS.
+  - **Who may connect:** only the runner's own uid (`SO_PEERCRED`/`getpeereid`). The socket is
+    0600.
+  - **Each session:** gets `setsid`, a controlling terminal for a pty, and a parent-death
+    signal.
+  - **Ending a session:** when it ends or the server's connection drops, the runner ends
+    everything the session started: SIGHUP, then SIGKILL to the group, the session's members and
+    their descendants.
+  - **Refused requests:** an unknown kind and an unknown protocol version are refused.
+- **`runner` setting** (`runner = "/run/feldspar/runner.sock"` in the environment, or
+  `--runner`).
+  - **Default:** `"in-process"`, as before. An existing install behaves exactly as it did until
+    it opts in.
+  - **Runner configured but not running:** a session fails with "the session runner is not
+    running: `systemctl status feldspar-runner`", in the terminal and in the agent's tool output.
+  - **Non-Unix builds:** a socket setting is refused there.
+- **Events:** every session writes `session_started` and `session_ended` security events,
+  in-process ones too. Fields: kind, account pseudonym, app, pid, runner, duration, and how it
+  ended.
+- **`feldspar setup --server`:**
+  - writes `feldspar-runner.service`. It runs as the same user with the same sandbox and
+    `ReadWritePaths`, with no capabilities, `MemoryMax=50%`, `TasksMax=1024`, and
+    `PartOf=feldspar.service`. It owns `/run/feldspar`, mode 0700.
+  - adds `Wants=`/`After=` for the runner to `feldspar.service`.
+  - writes the OpenRC script, and the line `runner = …` in the production config.
+- **Terminal code:** `crates/sc-server/src/terminal.rs` now uses `sc_proc`'s child and its
+  session-ending helpers, and no longer has `unsafe` code of its own.
+- **Tests:** new `crates/sc-proc/tests/runner.rs`, `runner_stopped.rs` and
+  `crates/sc-cli/tests/runner.rs`; setup and repo-hygiene assertions for the unit and the
+  documented socket.
+
+## Security monitoring: signed releases, RELEASE.json, an SBOM, a relocatable tree
+
+TODO-security-monitoring.md, SM4. The procedure is in the new `docs/RELEASING.md`.
+
+- **`feldspar version --json`** prints the release as data, in a format documented as stable
+  (fields may be added, none renamed or removed):
+  - `version`, `commit`, `built`;
+  - `schema`, the newest migration id, and `migrations`, every id;
+  - `oldest_direct_upgrade`, `os`, `arch`.
+
+  Each release tree has the same at `/opt/feldspar/RELEASE.json`, plus `migrates_from` (for each
+  earlier tag, whether upgrading from it runs migrations), `security`, `variant` and `libc`. The
+  build makes it from `sc-migrate`'s list and `sc_cli::release::OLDEST_DIRECT_UPGRADE`, and a test
+  checks that it and the binary agree.
+- **A signed manifest per release**: `feldspar-X.Y.Z-linux-<arch>.release.json` (RELEASE.json,
+  the date, and the SHA-256 of the tarball and the SBOM) and its Ed25519 `.sig`. The latest names
+  get the same.
+- **A signed list of releases**: `releases.txt` and `releases.txt.sig`, with a serial that goes up
+  with every change, a date, `release`, `security` and `withdrawn VERSION REASON` lines.
+  - `versions.txt` and the `.sha256` files are unchanged, for older installers and feldspar-hosted.
+  - New `scripts/build-static.sh --release X.Y.Z --security`.
+  - New `scripts/revoke-release.sh --reason TEXT`. It records the withdrawal in the list, removes
+    the version's manifest and SBOM, and puts the previous release's manifest back under the
+    latest names.
+- **Keys**: new `scripts/release-key.sh generate|public|sign|verify`. A release signs with the key
+  file in `FELDSPAR_RELEASE_SIGNING_KEY`. Once `scripts/install.sh` embeds keys, a release
+  without it is refused before the build.
+- **`install.sh` verifies, once keys are embedded** (`RELEASE_KEYS`, empty for now):
+  - It verifies the manifest's signature with `openssl pkeyutl -verify -rawin`.
+  - It checks the tarball against the manifest's SHA-256, not against the `.sha256`.
+  - It refuses a version that the signed list does not have, or has as withdrawn.
+  - It refuses a latest name that serves an older release than the list's newest.
+  - It allows an unsigned release only by `--version` and only up to `LAST_UNSIGNED_RELEASE`
+    (0.2.8), with a warning.
+  - It needs OpenSSL 3. It installs the `openssl` package if openssl is missing, and refuses
+    OpenSSL 1.1 and LibreSSL, naming the package.
+  - Tests cover:
+    - a tarball and its `.sha256` both replaced;
+    - a wrong key;
+    - a tampered list;
+    - a withdrawn version;
+    - a held-back latest;
+    - a missing manifest;
+    - a correct signed release installing.
+- **SBOM**: `scripts/lib/sbom.mjs` writes `feldspar-X.Y.Z-linux-<arch>.cdx.json` (CycloneDX 1.5)
+  beside each tarball, and a release uploads it. It lists:
+  - Cargo.lock's registry and git crates;
+  - every `ui/*/package-lock.json`;
+  - the vendored Saltcorn 1 code and Tabler;
+  - the tree's `ui/ide/node_modules`;
+  - the bundled CPython and its site-packages.
+
+  This checkout's lists 1121 crates and 579 npm packages. A release needs `node`. A `--no-ui`
+  build without node gets a warning instead.
+- **The tree runs from any directory.** The binary rebases its compiled-in bundle and `plugins/`
+  paths onto the tree it runs from: `bin/..`, when that has `VARIANT`
+  (`sc_cli::release::relocated`). The tree's `install.sh` takes new options:
+  - `--prefix DIR`, e.g. `/opt/feldspar-0.3.0` beside the running one. It then leaves the running
+    units and the `PATH` link alone.
+  - `--link`/`--restart` to change that, and `--no-link`.
+
+  A host on the bundled glibc is refused another prefix: those copies' loader is an absolute path
+  under the build's prefix. Releases before this one served a blank page from another prefix.
+
+Deviations from the TODO:
+- Signing uses OpenSSL's Ed25519, from the release scripts, instead of a Rust binary with
+  ed25519-dalek. The release signs inline instead of stopping for a signature.
+- The signed list is the new `releases.txt`, not `versions.txt`.
+
+Not done:
+- **The production keys do not exist yet.** Generating them and setting `RELEASE_KEYS` and
+  `LAST_UNSIGNED_RELEASE` is a human step (`docs/RELEASING.md` §5). Until then, releases publish
+  unsigned manifests with a warning, and installs check only the `.sha256`, as before.
+- `deploy/docker/Dockerfile` still checks the `.sha256`.
+- A release-built tree has not been installed under another prefix by hand. Only the rebasing
+  logic and the installer are tested.
+
+## Security monitoring: security events, database errors kept from app users, the client behind a proxy
+
+TODO-security-monitoring.md, SM0–SM3. Schema and event list in `docs/SECURITY_EVENTS.md`; how
+to read them in `docs/OPERATIONS.md` §15.
+
+- **Security events** (new crate `sc-events`). One JSON line on stderr per event,
+  `{"feldspar_event":1,"type":…,"time":…,"request_id":…,"route":…,"app":…,…}`, written whatever the
+  log verbosity, at most 10 a second per type and client (the rest counted in a `suppressed`
+  line). Events now written: `hello` at start, `request` (with `access_log`), `login_failed`,
+  `login_throttled`, `second_factor_failed`, `api_token_refused`, `signup_throttled`,
+  `reset_throttled`. They come from the admin login, an app's REST login, its server-rendered
+  sign-in, OIDC and the second factor. A test checks that the event types listed in the doc and
+  in `EVENT_TYPES` stay the same.
+- **No email in the log.** An account is a pseudonym, `h:` + HMAC-SHA-256 under a per-install key
+  (internal config `security_events_pseudonym_key`, created the first time it is needed). New
+  `feldspar user find PSEUDONYM` maps one back to an account, or to an email typed at sign-in.
+- **Request ids.** Every response carries `x-request-id`. Events and the error log line carry it
+  too.
+- **`access_log = true`** in `feldspar.toml` (or `serve --access-log`): a `request` event per
+  finished request (method, route without the query string, status, duration, bytes, client).
+  Off without the key. `feldspar setup` writes it for a production instance. The per-request log
+  line no longer includes the query string.
+- **Database errors kept from an app's users.** An app's ordinary user who hits a database error
+  now sees "A database error occurred (request …)" instead of PostgreSQL's text. A unique, not-null,
+  foreign-key or check violation gets Feldspar's own message instead, e.g. "id: a row with this
+  value already exists". App admins and the admin UI still see everything. The app attribute
+  `detailed_database_errors = true` restores the old behaviour for everyone. The log line keeps the
+  detail but leaves out the quoted values. **Changes what an app's users see in error responses.**
+  PostgreSQL error text now ends with ` (key "cols")` (column names, never values) for a
+  key-violation error.
+- **SQL logging switches itself off.** Turning on Settings → Development → SQL logging now records
+  when, and it switches off after a set time. The statements' values are left out unless that is
+  switched on as well.
+- **`feldspar serve` warns when it connects as a PostgreSQL superuser.** OPERATIONS §15.3 describes
+  moving to a least-privilege role. That procedure has not been run against a real install.
+- **`trusted_proxies` and `proxy_protocol` in `feldspar.toml`.** `trusted_proxies = ["127.0.0.1"]`
+  does what `--trusted-proxies` does (the flag wins). New `proxy_protocol = "off" | "required" |
+  "optional"` (`--proxy-protocol`, default off) reads a PROXY v1/v2 header before TLS and HTTP on
+  both listeners, from trusted proxies only (new module `sc_server::proxy_protocol`). The address it
+  names becomes the connection's peer for the throttle, the events, webhooks and the MCP loopback
+  check. `required` closes a connection from any other peer, or one without a valid header.
+  `LOCAL` keeps the peer address. The header is limited to 107 bytes for v1 and 16 + 4312 for v2,
+  and must arrive within 5 s. Setting it without `trusted_proxies` is an error at start.
+  - Tests: the parser, including a 20 000-input randomised run (the workspace has no fuzzer);
+    sockets end to end; and two clients behind a simulated TLS-passthrough proxy, throttled
+    separately and logged with their own addresses.
+  - Not tested: ACME TLS-ALPN-01 behind the header. The header is read before the rustls
+    acceptor, which answers the challenge, so it should be unaffected.
+- **`feldspar setup` warns about a reverse proxy it does not trust**: something listens on 443,
+  Feldspar is on another port, and the environment has no `trusted_proxies`.
+
 ## Checklists: runs agents can follow, timeouts that say why, expected 4xx, signed-in sessions
 
 Feedback from an agent building a React app over MCP. Visitor checklists worked; checklists run as

@@ -176,6 +176,13 @@ pub async fn stray_config_keys(catalog: &Catalog) -> Result<Vec<String>> {
 /// the pinned one, which writes nothing: the file wins, and storing a value
 /// that would never be read is a setting somebody believes they changed.
 pub async fn set_config(catalog: &Catalog, key: &str, value: Json) -> Result<()> {
+    // Turning SQL logging on also records when, which is a second key: one
+    // transaction through `set_config_many`.
+    if key == crate::development::LOG_SQL {
+        let mut values = Attrs::new();
+        values.insert(key.to_owned(), value);
+        return set_config_many(catalog, &values).await;
+    }
     let field = require_definition(key)?;
     if value.is_null() {
         delete_config(catalog, key).await?;
@@ -202,6 +209,14 @@ pub async fn set_config(catalog: &Catalog, key: &str, value: Json) -> Result<()>
 /// value is skipped (a settings form sends back what it was shown), any other
 /// is refused before anything is written.
 pub async fn set_config_many(catalog: &Catalog, values: &Attrs) -> Result<()> {
+    let stamped;
+    let values = match log_sql_stamped(catalog, values).await? {
+        Some(with_stamp) => {
+            stamped = with_stamp;
+            &stamped
+        }
+        None => values,
+    };
     let pinned = catalog.host_config();
     let mut skip = Vec::new();
     for (key, value) in values {
@@ -249,6 +264,26 @@ pub async fn set_config_many(catalog: &Catalog, values: &Attrs) -> Result<()> {
     }
     .await;
     tx.finish(written).await
+}
+
+/// `values` plus the time SQL logging was turned on, when they turn it on
+/// (TODO-security-monitoring SM0.2); `None` when nothing is to be added.
+async fn log_sql_stamped(catalog: &Catalog, values: &Attrs) -> Result<Option<Attrs>> {
+    use crate::development::{LOG_SQL, LOG_SQL_SINCE, log_sql_stamp, unix_now};
+    let Some(Json::Bool(true)) = values.get(LOG_SQL) else {
+        return Ok(None);
+    };
+    let stored_on = matches!(raw_stored(catalog, LOG_SQL).await?, Some(Json::Bool(true)));
+    let stored_since = raw_stored(catalog, LOG_SQL_SINCE)
+        .await?
+        .and_then(|v| v.as_i64());
+    Ok(
+        log_sql_stamp(true, stored_on, stored_since, unix_now()).map(|now| {
+            let mut with = values.clone();
+            with.insert(LOG_SQL_SINCE.to_owned(), Json::from(now));
+            with
+        }),
+    )
 }
 
 /// Pin `values` over `_fd_config` for as long as this process runs — the TLS

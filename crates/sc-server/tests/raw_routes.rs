@@ -35,6 +35,7 @@ use RouteAuth::*;
 /// a route that names no authentication does not get past this list.
 const EXPECTED: &[(&str, &[&str], RouteAuth)] = &[
     ("/health", &["GET"], Public),
+    ("/health/ready", &["GET"], Public),
     ("/upload/{store}/{*path}", &["POST"], AdminSession),
     ("/download/{store}/{*path}", &["GET"], AdminSession),
     ("/backup/create", &["POST"], AdminSession),

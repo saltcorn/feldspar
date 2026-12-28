@@ -1271,6 +1271,9 @@ pub(crate) fn statement(cat: &Catalog, plan: &SqlPlan) -> Result<Statement> {
         )));
     }
     let binds = plan.params.iter().map(value_from_json).collect();
+    // Its shape, for the security log (SM6.5): a statement that pastes values
+    // into its text has a new one for every value.
+    sc_events::query_fingerprint(&sc_query::sql_shape(&plan.sql), "code");
     Ok(Statement::raw(
         sc_query::TrustedSql::admin_authored(plan.sql.clone()),
         binds,

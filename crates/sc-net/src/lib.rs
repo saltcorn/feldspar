@@ -384,14 +384,23 @@ pub async fn read_body(
     if declared.is_some_and(|n| n > limit.get()) {
         return Err(BodyError::TooLarge(limit));
     }
+    let host = response.url().host_str().map(str::to_owned);
     let mut body: Vec<u8> = Vec::with_capacity(declared.unwrap_or(0));
-    while let Some(chunk) = response.chunk().await.map_err(BodyError::Transport)? {
-        if body.len().saturating_add(chunk.len()) > limit.get() {
-            return Err(BodyError::TooLarge(limit));
+    let read = async {
+        while let Some(chunk) = response.chunk().await.map_err(BodyError::Transport)? {
+            if body.len().saturating_add(chunk.len()) > limit.get() {
+                return Err(BodyError::TooLarge(limit));
+            }
+            body.extend_from_slice(&chunk);
         }
-        body.extend_from_slice(&chunk);
+        Ok(())
     }
-    Ok(body)
+    .await;
+    // What was received is counted whether or not it was all wanted (SM6.9).
+    if let Some(host) = host {
+        sc_events::outbound(&host, 0, body.len() as u64);
+    }
+    read.map(|()| body)
 }
 
 /// An HTTP client that only connects to a [`PublicAddr`]: names through
@@ -455,7 +464,16 @@ impl PublicClient {
     /// A request to `url`, once [`check`](PublicClient::check) admits it.
     pub fn request(&self, method: reqwest::Method, url: Url) -> Result<reqwest::RequestBuilder> {
         self.check(&url)?;
+        count(&url);
         Ok(self.client.request(method, url))
+    }
+}
+
+/// Count a request about to go to `url`'s host (TODO-security-monitoring
+/// SM6.9): every outbound request made through this crate's clients.
+pub(crate) fn count(url: &Url) {
+    if let Some(host) = url.host_str() {
+        sc_events::outbound(host, 1, 0);
     }
 }
 

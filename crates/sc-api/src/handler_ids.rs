@@ -24,8 +24,7 @@ pub const GET_EFFECTIVE_ACCOUNT_EMAIL: HandlerId<AdminOnly> =
     HandlerId::new("getEffectiveAccountEmail");
 pub const SAVE_ACCOUNT_EMAIL: HandlerId<AdminOnly> = HandlerId::new("saveAccountEmail");
 pub const RESET_ACCOUNT_EMAIL: HandlerId<AdminOnly> = HandlerId::new("resetAccountEmail");
-pub const SET_ACCOUNT_EMAIL_SENDER: HandlerId<AdminOnly> =
-    HandlerId::new("setAccountEmailSender");
+pub const SET_ACCOUNT_EMAIL_SENDER: HandlerId<AdminOnly> = HandlerId::new("setAccountEmailSender");
 pub const PREVIEW_ACCOUNT_EMAIL: HandlerId<AdminOnly> = HandlerId::new("previewAccountEmail");
 pub const SEND_TEST_ACCOUNT_EMAIL: HandlerId<AdminOnly> = HandlerId::new("sendTestAccountEmail");
 

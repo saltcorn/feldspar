@@ -13,6 +13,7 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
+sc-events.workspace = true
 sc-error.workspace = true
 sc-query.workspace = true
 sc-db.workspace = true
@@ -69,6 +70,8 @@ async-trait.workspace = true
 sc-test-harness.workspace = true
 sc-stream = { path = "../sc-stream", default-features = false, features = ["testing"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
+# The security events are asserted from the capture sink.
+sc-log = { workspace = true, features = ["capture"] }
 
 [lints]
 workspace = true

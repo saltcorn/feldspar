@@ -192,6 +192,10 @@ fn backup_schedule_input_fields() -> Vec<StructField> {
         StructField::new("destination", backup_destination_schema()),
         StructField::new("frequency", TypeSchema::text()),
         StructField::new("retention_days", TypeSchema::int()),
+        // Feldspar never deletes (or lists) at the destination: retention is
+        // left to the bucket's lifecycle rules or object lock, so its
+        // credentials can be write-only. Absent is false.
+        StructField::new("never_delete", TypeSchema::optional(TypeSchema::bool())),
         StructField::new("include", backup_selection_schema()),
         // Kinds included whole: every table (definition and rows), application
         // or file store there is when the backup runs, including ones created

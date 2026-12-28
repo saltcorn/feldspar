@@ -24,6 +24,7 @@ Contents:
 12. [The Docker image](#12-the-docker-image)
 13. [Making a release](#13-making-a-release)
 14. [Source control: moving structure between instances](#14-source-control-moving-structure-between-instances)
+15. [Security monitoring](#15-security-monitoring)
 
 ---
 
@@ -299,13 +300,36 @@ an installed tree), chooses the libc (§1.2), and links
 /opt/feldspar/plugins/            the modules it ships with, one click to install
 /opt/feldspar/install.sh          installs the tree by swapping it in
 /opt/feldspar/VARIANT, LIBC, MANIFEST   which release, which libc, what was installed
+/opt/feldspar/RELEASE.json        the release as data (below)
 ```
 
-**The prefix is not cosmetic.** `crates/sc-cli/build.rs` compiles the bundle
-paths into the binary, and the IDE's has no run-time flag to override it. The
-`.glibc` copies name their loader by its absolute path under the prefix too. The
-release is built for `/opt/feldspar`; one installed anywhere else serves a blank
-page.
+**What a release is, as data.** `RELEASE.json` says, as JSON, which version this is,
+its commit, the database migrations it brings (`migrations`; `migrates_from` says,
+for each earlier release, whether upgrading from it migrates), the oldest release it
+upgrades from in one step, and whether it is a security release. `feldspar version
+--json` prints the same from the binary. docs/RELEASING.md §2 lists the fields;
+they are stable, for tools to read.
+
+**Checking a download.** Each release has a signed manifest,
+`feldspar-<version>-linux-<arch>.release.json` with its `.sig`, which holds the
+tarball's SHA-256, and a signed `releases.txt` lists every release and every
+withdrawn one. The curl installer checks both once release keys are embedded in it
+(docs/RELEASING.md §4), and `scripts/release-key.sh verify FILE` checks one by hand.
+A CycloneDX SBOM, `feldspar-<version>-linux-<arch>.cdx.json`, lists what the
+release is built from.
+
+**Another prefix.** The binary finds its bundles beside its own `bin/`, so a tree
+can be installed beside the running one, as a staged upgrade wants:
+
+```bash
+sudo feldspar-*/install.sh --prefix /opt/feldspar-0.3.0
+```
+
+That leaves `/opt/feldspar`, its running units and the `feldspar` on `PATH` alone
+(`--restart` and `--link` say otherwise). The exception is a host that needs the
+bundled glibc (§1.2). Its loader is named by absolute path under `/opt/feldspar`,
+so such a host installs there. Releases before 0.2.9 had their bundle paths
+compiled in, and served a blank page from any other prefix.
 
 The interpreter is not started until the first Python body or module needs it, and
 `--python off` keeps it off. Settings → Development shows which state the server
@@ -1734,17 +1758,27 @@ The visits module needs to know each visitor's address and, if possible, country
 here needs a restart except `--trusted-proxies`.
 
 **Behind a proxy or CDN**, every request seems to come from the proxy. Tell the server which addresses
-to believe, when you start it:
+to believe, in the environment's section of `feldspar.toml`:
 
-```
-feldspar serve --trusted-proxies "127.0.0.1, 10.0.0.0/8"
+```toml
+trusted_proxies = ["127.0.0.1", "10.0.0.0/8"]
 ```
 
-- List addresses and CIDR blocks (ranges), separated by commas. The client's address is then read from
-  `X-Forwarded-For`.
-- It is a `serve` flag only; `feldspar.toml` has no key for it. Under systemd, add it to the `ExecStart`
-  line with `sudo systemctl edit feldspar`. Write an empty `ExecStart=` line first, and the whole new one
-  after it.
+- List addresses and CIDR blocks (ranges). The client's address is then read from
+  `X-Forwarded-For` when the request comes from one of them.
+- `feldspar serve --trusted-proxies "127.0.0.1, 10.0.0.0/8"` does the same, and wins over the key.
+- **A proxy that passes TLS through** (HAProxy in `mode tcp`, an AWS Network Load Balancer) cannot add
+  `X-Forwarded-For`, because it never sees the HTTP. Have it send the PROXY protocol header (HAProxy:
+  `send-proxy-v2` on the `server` line; an NLB: *proxy protocol v2* on the target group), and set
+  `proxy_protocol = "required"` beside `trusted_proxies`. The header is read before TLS, on both the
+  HTTPS and the HTTP port, and only from a trusted proxy. With `required`, a connection from any other
+  address, or one without a valid header, is closed. A proxy's `LOCAL` health check keeps the proxy's
+  own address.
+- `proxy_protocol = "optional"` reads a header from a trusted proxy when there is one and serves the
+  connection without one otherwise. It is for switching a proxy over without every instance changing
+  at the same moment. Move to `required` when the switch is done: with `optional`, a trusted proxy that
+  stops sending the header makes every visitor look like the proxy again, with nothing refused.
+- Restart Feldspar after changing either key.
 - Behind a CDN that connects to you directly, list the CDN's own published ranges, and update them when
   they change.
 - **List only proxies you control or trust.** Anyone at a listed address can claim to be any visitor,
@@ -2055,6 +2089,37 @@ HTTPS to the endpoint.
 - **Retention** deletes only files named `feldspar-backup-YYYY-MM-DD-HHMMSS.zip`,
   and judges their age by the time in the name. Two schedules may not share a
   directory or a bucket, because each would prune the other's backups.
+- **Never delete backups at the destination** (a tick under Retention) stops
+  Feldspar listing or deleting anything there. Saving then only writes a test file,
+  `.feldspar-backup-probe`, which stays and is overwritten by the next save. The
+  schedule's credentials can then be write-only, so somebody who takes over the
+  server can add files to the bucket but cannot delete or read the backups already
+  there. Keep the backups for a set time with the bucket's own rules instead:
+  - an Amazon S3 key with only this policy (other services' policies take the same
+    shape):
+
+    ```json
+    {
+      "Version": "2012-10-17",
+      "Statement": [{
+        "Effect": "Allow",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::BUCKET/*"
+      }]
+    }
+    ```
+
+  - a lifecycle rule on the bucket that expires objects with the prefix
+    `feldspar-backup-` after the number of days you want;
+  - to stop even the bucket's own account deleting them early, **object lock** in
+    compliance mode with a default retention (it must be turned on when the bucket
+    is created on Amazon S3; Backblaze B2, MinIO and Wasabi have the same). Some
+    services refuse an upload into a locked bucket that lacks a checksum header
+    they want; saving the schedule uploads its test file the way a run uploads,
+    so such a refusal shows in the dialog, not at the first run.
+
+  Over SFTP the same means an account that may create files but not remove them,
+  which most SFTP servers can only approximate; prefer S3 for this.
 - Each backup is built in memory and sent whole. Over SFTP it is written under a
   temporary `.partial` name and renamed into place. An S3 upload is a single
   `PUT`, which limits one backup to 5 GB on Amazon S3.
@@ -2763,6 +2828,11 @@ a new image and recreating the container, and its own updater can replace it. Si
 `/login` in the IDE are kept on the volume too. `npm install -g` does not work here: it writes to
 `/usr`, and the server does not run as root.
 
+**Sessions run in the server's process.** The image keeps `runner` at its default,
+`"in-process"`: IDE terminals, the coding agent's commands and unsafe modules' scripts are
+children of the server, with no separation from it beyond the container's own limits (§15.4
+describes the separate runner a `feldspar setup` server has).
+
 **The other flags** in §12.1 are the hardening the image is built for:
 `--cap-drop ALL`, `no-new-privileges`, and `--read-only` with `--tmpfs /tmp` (the volume
 is the only writable path). `--shm-size 512m` is there because Chromium keeps its shared
@@ -3171,3 +3241,159 @@ protected by a password, and `--password` is refused.
   and leaves the structure as it is. Linking again starts from §14.1's rules.
 - **One deploy at a time.** A deploy, discard, commit or registry save holds the sync lock. A lock
   older than an hour belongs to a process that died, and the next action takes it over.
+
+---
+
+## 15. Security monitoring
+
+Feldspar writes a JSON **security event** to stderr for a wrong password, a refused token, a
+flood of either, and (with the access log on) each request. Each line starts
+`{"feldspar_event":1,`. The schema and every type are in
+[`SECURITY_EVENTS.md`](SECURITY_EVENTS.md). The verbosity (`--log-level`) does not affect them.
+
+### 15.1 Reading the events
+
+Under systemd they are in the journal with the rest of the log:
+
+```sh
+# Every event since the last boot
+journalctl -u feldspar -b -o cat | grep '"feldspar_event"'
+
+# Wrong passwords in the last hour, by client address
+journalctl -u feldspar --since -1h -o cat | grep '"feldspar_event"' \
+  | jq -r 'select(.type == "login_failed") | .client' | sort | uniq -c | sort -rn
+
+# Follow them as they come
+journalctl -u feldspar -f -o cat | grep --line-buffered '"feldspar_event"'
+```
+
+`-o cat` prints the line as Feldspar wrote it, without the journal's prefix, so each line is a
+JSON object for `jq`.
+
+An event names a person only by **pseudonym**: `"account":"h:…"`. The same account gives the
+same value, so a run of failures against one account can be seen. To find who it is, run this
+on the machine that holds the database:
+
+```sh
+feldspar user find h:5b1e0c9a4f3e2d1c7b6a5f4e3d2c1b0a
+```
+
+It prints the user's id and email, and says whether the pseudonym is of the account or of the
+email typed at a sign-in. A pseudonym from another installation names nobody here. The key is
+the config entry `security_event_pseudonym_key`, made the first time `feldspar` starts. A
+backup does not include it: a restore onto a new machine makes a new key, so old events then
+name nobody.
+
+**The access log.** One `request` event per finished request, with the method, route (no query
+string), status, duration and size, is written with `access_log = true` in the environment's
+section of `feldspar.toml`, or with `serve --access-log`. `feldspar setup` writes it for a
+production instance; without the key it is off.
+
+**Behind a proxy**, `client` is the proxy's address unless the proxy is listed in
+`trusted_proxies`, in which case it is the address the proxy reports, by `X-Forwarded-For` or
+by a PROXY protocol header (`proxy_protocol`, see "Behind a proxy or CDN" in §8).
+
+**Request ids.** Every response carries `x-request-id`. When a database error reaches an
+application's user, the message they see quotes that id instead of the database's text. Search
+for it to find the full error:
+
+```sh
+journalctl -u feldspar -o cat | grep 'request 5c8637f000000010'
+```
+
+### 15.2 How long the journal keeps them
+
+journald keeps the log until it reaches its size limit, by default 10% of the file system, and
+up to 4 GB. On a busy server with the access log on, that may only be days. To keep a fixed
+period, set it in `/etc/systemd/journald.conf` (or a file in `journald.conf.d/`):
+
+```ini
+[Journal]
+Storage=persistent
+SystemMaxUse=2G
+MaxRetentionSec=90day
+```
+
+and run `systemctl restart systemd-journald`. `Storage=persistent` matters on distributions
+that keep the journal in `/run` only: without it, the events go at each reboot. To keep events
+for longer, or off the host, ship them: journald's forwarding, `systemd-journal-upload`, or a
+collector reading `journalctl -o cat -f`. BoxKeeper reads them this way.
+
+### 15.3 Least privilege for the database role
+
+At start, `feldspar serve` warns when the PostgreSQL role it connects as is a **superuser**:
+
+```
+feldspar: WARNING: the database role is a superuser. …
+```
+
+A superuser can run programs on the database host (`COPY … TO PROGRAM`), and can read any file
+there. A SQL injection in a custom query would then reach the database server, not only the
+data. Feldspar needs a role that **owns its database** and nothing more. That is what
+`feldspar setup` creates (`createuser feldspar`, then `createdb -O feldspar feldspar`).
+
+To move an installation that connects as `postgres`, stop it, and copy the database into one
+the new role owns. `--no-owner` makes everything restored belong to the role that restores it:
+
+```sh
+sudo systemctl stop feldspar
+sudo -u postgres createuser feldspar_app
+sudo -u postgres createdb -O feldspar_app feldspar_new
+# Extensions need a superuser, once: whichever the old database has
+sudo -u postgres psql -d feldspar_new -c "CREATE EXTENSION IF NOT EXISTS postgis"
+sudo -u postgres pg_dump --no-owner --no-privileges feldspar \
+  | sudo -u postgres psql -d feldspar_new -c "SET ROLE feldspar_app" -f -
+```
+
+Then point `user` and `database` (or the URL) in `feldspar.toml` at the new role and database
+and start it again. Keep the old database until the new one has run for a while. (`REASSIGN
+OWNED BY postgres` does not work here: PostgreSQL refuses it for the bootstrap superuser.)
+
+### 15.4 The session runner
+
+On a server `feldspar setup --server` installed, an administrator's sessions are not started by
+the server. These are IDE terminals, the commands the coding agent runs, and unsafe modules'
+scripts. They are started by a second service, **`feldspar-runner`**. That name is stable:
+scripts and monitoring may rely on it. It runs as the server's account with the same sandbox,
+but holds no capabilities, and it has its own limits: `MemoryMax=50%` and `TasksMax=1024`,
+shared by all sessions together. A runaway build in a terminal, or a fork bomb, hits those
+limits and not the server.
+
+`feldspar.toml` names its socket:
+
+```toml
+runner = "/run/feldspar/runner.sock"   # or "in-process", the default
+```
+
+The units are tied together. `feldspar.service` wants `feldspar-runner.service`. The runner is
+`PartOf` the server, so `systemctl restart feldspar` (and the installer's restart) restarts it
+too, always on the same release. Stopping the runner ends every open session. If the runner is
+down, opening a terminal or running an agent command fails with:
+
+```
+the session runner is not running: `systemctl status feldspar-runner` (connecting to /run/feldspar/runner.sock: …)
+```
+
+and the server logs a warning at start. Nothing falls back to running in the server.
+
+Each session is a `session_started` / `session_ended` event (docs/SECURITY_EVENTS.md), in the
+runner's journal:
+
+```sh
+journalctl -u feldspar-runner -o cat | grep '"feldspar_event"' | jq -c 'select(.type | startswith("session_"))'
+systemd-cgls -u feldspar-runner.service   # what the open sessions are running
+```
+
+**An existing server** keeps running its sessions in process after an upgrade: nothing changes
+until `runner` is set. To move it, run `feldspar setup --server --force` again. That writes the
+runner's unit, adds the two lines to the server's unit, and adds `runner` to the configuration
+file. Without `--force`, setup refuses to replace files it wrote before, because they differ from
+what it would write now. Or do it by hand: write the unit setup would write
+(`/etc/systemd/system/feldspar-runner.service`, or `/etc/init.d/feldspar-runner` under OpenRC),
+add `Wants=` and `After=feldspar-runner.service` to `feldspar.service`, set `runner`, then
+`systemctl daemon-reload && systemctl restart feldspar`.
+
+**Under OpenRC** the runner is a service of its own too (`need feldspar-runner` in the server's
+`depend`), but OpenRC gives it no memory or task limits. The Docker image and a desktop keep
+`"in-process"` (§12.3). The runner needs Unix: on another system `runner` must be `"in-process"`.
+

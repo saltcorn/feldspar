@@ -127,8 +127,15 @@ pub struct BackupSchedule {
     pub destination: Destination,
     pub frequency: Frequency,
     /// Backups at `destination` older than this many days are deleted after
-    /// each successful run.
+    /// each successful run, unless [`never_delete`](Self::never_delete).
     pub retention_days: i64,
+    /// Feldspar never deletes (nor lists) anything at the destination
+    /// (TODO-security-monitoring SM8.4): retention is left to the bucket's
+    /// lifecycle rules or object lock, so the credentials Feldspar holds can be
+    /// write-only and a server that is taken over cannot delete the off-host
+    /// copies. Stored as `never_delete`; absent (every schedule saved before
+    /// it existed) is false.
+    pub never_delete: bool,
     /// What each backup includes, as what is left out.
     pub include: BackupPreferences,
     /// The kinds included whole, overriding `include`'s lists for them.
@@ -248,6 +255,11 @@ impl BackupSchedule {
                 "`retention_days` must be between 1 and {MAX_RETENTION_DAYS}"
             )));
         }
+        let never_delete = match body.get("never_delete") {
+            None | Some(Json::Null) => false,
+            Some(Json::Bool(b)) => *b,
+            Some(_) => return Err(Error::invalid("`never_delete` must be true or false")),
+        };
         // The mask is kept as it came, for `keep_password` to put the stored
         // one back; `password_from_body` would refuse nothing about it.
         let password = super::password_from_body(&Json::Object(body.clone()))?;
@@ -256,6 +268,7 @@ impl BackupSchedule {
             destination,
             frequency,
             retention_days,
+            never_delete,
             include,
             include_all: IncludeAll::from_json(body.get("include_all")),
             password: password.map(sc_error::Secret::new),
@@ -284,6 +297,7 @@ impl BackupSchedule {
             "destination": self.destination.to_json(),
             "frequency": self.frequency.as_str(),
             "retention_days": self.retention_days,
+            "never_delete": self.never_delete,
             "include": self.include.to_json(),
             "include_all": self.include_all.to_json(),
             "password": self.password.as_ref().map(sc_error::Secret::expose_str),
@@ -522,6 +536,20 @@ pub async fn prune(
     Ok(doomed)
 }
 
+/// Prune at `schedule`'s destination, unless it is a schedule that never
+/// deletes: then nothing is listed or deleted there at all, which is what lets
+/// its credentials be write-only. Returns the names deleted.
+pub async fn prune_for(
+    conn: &Connection,
+    schedule: &BackupSchedule,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>> {
+    if schedule.never_delete {
+        return Ok(Vec::new());
+    }
+    prune(conn, schedule.retention_days, now).await
+}
+
 /// Take one backup for `schedule`, named for `at`, send it to the
 /// destination and prune there. Returns where the backup went.
 pub async fn run_schedule(
@@ -559,7 +587,7 @@ pub async fn run_schedule(
     let conn = schedule.destination.open().await?;
     let result = async {
         let written = conn.put(&name, spool.path()).await?;
-        prune(&conn, schedule.retention_days, at).await?;
+        prune_for(&conn, schedule, at).await?;
         Ok(written)
     }
     .await;
@@ -732,6 +760,7 @@ mod tests {
             },
             frequency,
             retention_days: 7,
+            never_delete: false,
             include: BackupPreferences::default(),
             include_all: IncludeAll::default(),
             password: None,
@@ -1023,6 +1052,36 @@ mod tests {
         for kept in [recent.as_str(), "notes.txt", "feldspar-backup-junk.zip"] {
             assert!(dir.join(kept).exists(), "{kept} should have been kept");
         }
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    /// TODO-security-monitoring SM8.4: a schedule that never deletes leaves
+    /// even an expired backup where it is, and reads and writes the flag.
+    #[tokio::test]
+    async fn a_schedule_that_never_deletes_prunes_nothing() {
+        let dir = std::env::temp_dir().join(format!("sc-keep-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let now = at(2026, 1, 31, 2, 0);
+        let old = backup_file_name(at(2000, 1, 20, 2, 0));
+        tokio::fs::write(dir.join(&old), b"x").await.unwrap();
+        let conn = Connection::Local(dir.clone());
+        let mut keeping = schedule(Frequency::Daily);
+        keeping.never_delete = true;
+        assert!(prune_for(&conn, &keeping, now).await.unwrap().is_empty());
+        assert!(dir.join(&old).exists());
+        assert_eq!(
+            BackupSchedule::from_json(&keeping.to_json()),
+            Some(keeping.clone())
+        );
+        // A schedule stored before the flag existed deletes, as it always did.
+        let mut stored = keeping.to_json();
+        stored.as_object_mut().unwrap().remove("never_delete");
+        let older = BackupSchedule::from_json(&stored).unwrap();
+        assert!(!older.never_delete);
+        assert_eq!(
+            prune_for(&conn, &older, now).await.unwrap(),
+            vec![old.clone()]
+        );
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 }

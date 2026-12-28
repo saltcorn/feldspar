@@ -30,7 +30,7 @@ use crate::config::ServerConfig;
 use crate::handler::HandlerRegistry;
 use crate::router::build_router_with_apps;
 use crate::systemd::ServiceManager;
-use crate::tls::{TlsSettings, graceful_shutdown, https_addr, redirect_router, serve_https};
+use crate::tls::{TlsSettings, graceful_shutdown, https_addr, redirect_router};
 
 /// Build the router, bind the configured address, and serve until a shutdown
 /// signal (Ctrl-C or, on Unix, `SIGTERM`) arrives.
@@ -52,6 +52,19 @@ pub async fn serve(
     // because this is the function that owns the process's signal behaviour, and
     // it holds the registry a reload mutates.
     crate::reload::spawn_sighup_reload(apps.clone());
+    // Where administrators' sessions run (TODO-security-monitoring SM5). A
+    // runner that is not up yet is not a reason to refuse to start: each
+    // session says so when it is opened.
+    sc_proc::set_runner(config.runner.clone());
+    #[cfg(unix)]
+    if let sc_proc::Runner::Socket(socket) = &config.runner {
+        if let Err(e) = std::os::unix::net::UnixStream::connect(socket) {
+            sc_log::log_warn!(
+                "feldspar: the session runner at {} is not answering ({e}); terminals and agent commands fail until it is: `systemctl status feldspar-runner`",
+                socket.display()
+            );
+        }
+    }
     // Settings → System's uptime, where the kernel cannot say when this started.
     crate::system::started_at();
     // Previews a crashed run left behind go when idle (TODO §7b).
@@ -113,13 +126,18 @@ pub async fn serve(
     // one that does is the MCP route's loopback check (§13.6), which treats an
     // unknown peer as remote — so without this, `mcp_loopback_only` would refuse
     // the local client it exists to admit.
-    let result = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal(service))
-    .await
-    .map_err(|e| Error::msg(format!("server error: {e}")));
+    let result = match proxy_acceptor(&config) {
+        None => axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal(service))
+        .await
+        .map_err(|e| Error::msg(format!("server error: {e}"))),
+        Some(proxy) => serve_plain_proxied(listener, app, proxy, shutdown_signal(service))
+            .await
+            .map_err(|e| Error::msg(format!("server error: {e}"))),
+    };
     if let Some(watchdog) = watchdog {
         watchdog.abort();
     }
@@ -186,9 +204,14 @@ pub async fn serve_browser(
         .context("reading the browser's loopback listener's address")?
         .port();
     tokio::spawn(async move {
-        let served =
-            crate::tls::serve_https_with(listener, router, certificate, axum_server::Handle::new())
-                .await;
+        let served = crate::tls::serve_https_with(
+            listener,
+            router,
+            certificate,
+            axum_server::Handle::new(),
+            None,
+        )
+        .await;
         if let Err(e) = served {
             sc_log::log_error!("the browser's loopback listener stopped: {e}");
         }
@@ -278,18 +301,28 @@ async fn serve_with_tls(
         "serving TLS on https://{tls_addr} and http://{}",
         config.addr
     ));
-    let http = tokio::spawn(async move {
-        axum::serve(
-            http_listener,
-            http_app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
-            let _ = http_stopped.await;
-        })
-        .await
+    let proxy = proxy_acceptor(&config);
+    let http = tokio::spawn({
+        let proxy = proxy.clone();
+        async move {
+            let stopped = async move {
+                let _ = http_stopped.await;
+            };
+            match proxy {
+                None => axum::serve(
+                    http_listener,
+                    http_app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(stopped)
+                .await
+                .map_err(|e| Error::msg(format!("{e}"))),
+                Some(proxy) => serve_plain_proxied(http_listener, http_app, proxy, stopped).await,
+            }
+        }
     });
 
-    let tls_result = serve_https(tls_listener, app, &config.tls, handle).await;
+    let tls_result =
+        crate::tls::serve_https_proxied(tls_listener, app, &config.tls, handle, proxy).await;
     if let Some(watchdog) = watchdog {
         watchdog.abort();
     }
@@ -306,6 +339,47 @@ async fn serve_with_tls(
             Err(Error::msg(format!("the HTTP listener panicked: {e}")))
         }
     }
+}
+
+/// The PROXY protocol acceptor `config` asks for, if any.
+fn proxy_acceptor(config: &ServerConfig) -> Option<crate::proxy_protocol::ProxyAcceptor> {
+    crate::proxy_protocol::ProxyAcceptor::new(config.proxy_protocol, config.trusted_proxies.clone())
+}
+
+/// Serve plain HTTP on `listener`, reading a PROXY protocol header first on
+/// each connection, until `stop` resolves. Through `axum_server` rather than
+/// `axum::serve`, which has no seam before HTTP; the drain on stop is the same
+/// graceful one the TLS listener gets.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "tokio::spawn: the stop watcher lives as long as this listener and acts for no request"
+)]
+pub(crate) async fn serve_plain_proxied(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    proxy: crate::proxy_protocol::ProxyAcceptor,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    let listener = listener
+        .into_std()
+        .map_err(|e| Error::msg(format!("preparing the listener: {e}")))?;
+    let handle = axum_server::Handle::new();
+    let watcher = tokio::spawn({
+        let handle = handle.clone();
+        async move {
+            stop.await;
+            crate::tls::graceful_shutdown(&handle);
+        }
+    });
+    let served = axum_server::from_tcp(listener)
+        .map_err(|e| Error::msg(format!("serving: {e}")))?
+        .acceptor(proxy)
+        .handle(handle)
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+        .await
+        .map_err(|e| Error::msg(e.to_string()));
+    watcher.abort();
+    served
 }
 
 /// Resolve when the process is asked to stop: Ctrl-C on every platform, plus

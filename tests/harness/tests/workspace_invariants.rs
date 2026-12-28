@@ -222,16 +222,22 @@ const UNSAFE_FILES: &[&str] = &[
     // The process builder's process group, death signal and group kill
     // (H4; it took sc-stan's `process.rs` calls with it).
     "crates/sc-proc/src/command.rs",
+    // The session runner (SM5): fd passing over the socket (SCM_RIGHTS),
+    // peer credentials, setsid/TIOCSCTTY in the child, and ending a
+    // session's process tree.
+    "crates/sc-proc/src/runner.rs",
+    "crates/sc-proc/src/session.rs",
     "crates/sc-server/src/system.rs",
-    "crates/sc-server/src/terminal.rs",
     "crates/sc-stan/src/run_dir.rs",
     // Tests that call C directly or set the process environment.
     "crates/sc-app/src/build.rs",
+    "crates/sc-cli/tests/runner.rs",
     "crates/sc-dns/tests/no_nss.rs",
     "crates/sc-email/tests/smtp_certificates.rs",
     "crates/sc-files/src/paths.rs",
     "crates/sc-files/tests/git_store.rs",
     "crates/sc-net/tests/proxy_env.rs",
+    "crates/sc-proc/tests/runner.rs",
     "crates/sc-server/tests/build_from_a_sentence.rs",
     "crates/sc-server/tests/git_store_api.rs",
     "crates/sc-server/tests/ide_terminal.rs",

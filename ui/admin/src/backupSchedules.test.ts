@@ -124,6 +124,13 @@ describe("the schedule form", () => {
     });
   });
 
+  it("keeps a schedule that never deletes, and sends it so", () => {
+    expect(editScheduleForm(schedule).neverDelete).toBe(false);
+    const keeping = editScheduleForm({ ...s3Schedule, never_delete: true });
+    expect(keeping.neverDelete).toBe(true);
+    expect(scheduleBody({ ...local, neverDelete: true }).never_delete).toBe(true);
+  });
+
   it("keeps a monthly schedule monthly, and offers and names the frequency", () => {
     expect(editScheduleForm({ ...schedule, frequency: "monthly" }).frequency).toBe("monthly");
     expect(scheduleBody({ ...local, frequency: "monthly", retention: "90" }).frequency).toBe(
@@ -212,6 +219,7 @@ describe("the schedule form", () => {
       destination: { kind: "local", directory: "/srv/b" },
       frequency: "weekly",
       retention_days: 14,
+      never_delete: false,
       include: all,
       include_all: INCLUDE_ALL,
       password: null,

@@ -309,6 +309,22 @@ pub struct ServerConfig {
     /// peer and the header is ignored, because anybody can write one. What a
     /// per-IP rate limit counts against (TODO F4.2).
     pub trusted_proxies: sc_ratelimit::TrustedProxies,
+    /// Whether every finished request is written as a `request` security event
+    /// on stderr, whatever the log verbosity (`access_log` in feldspar.toml,
+    /// `--access-log`; TODO-security-monitoring SM1.4). Off without the key;
+    /// `feldspar setup` writes it on.
+    pub access_log: bool,
+    /// Whether connections begin with a PROXY protocol header naming the
+    /// client (`--proxy-protocol off|required|optional`, `proxy_protocol` in
+    /// feldspar.toml; default off). Read only from `trusted_proxies`
+    /// (TODO-security-monitoring SM3).
+    pub proxy_protocol: crate::proxy_protocol::ProxyProtocol,
+    /// Where administrators' sessions run: IDE terminals, the coding agent's
+    /// commands, unsafe modules' scripts (`--runner in-process|SOCKET`,
+    /// `runner` in feldspar.toml; TODO-security-monitoring SM5). In-process by
+    /// default; `feldspar setup` names `/run/feldspar/runner.sock`, the
+    /// `feldspar-runner` service's socket.
+    pub runner: sc_proc::Runner,
 }
 
 /// The request body limit when `--max-request-body` is not given: 2 MiB, the
@@ -369,6 +385,9 @@ impl Default for ServerConfig {
             code_max_file_bytes: sc_api::code_host::MAX_FILE_BYTES,
             code_max_copy_bytes: sc_api::code_host::MAX_COPY_BYTES,
             trusted_proxies: sc_ratelimit::TrustedProxies::none(),
+            proxy_protocol: crate::proxy_protocol::ProxyProtocol::Off,
+            access_log: false,
+            runner: sc_proc::Runner::InProcess,
         }
     }
 }
@@ -600,6 +619,7 @@ impl ServerConfig {
                     cfg.browser = Some(PathBuf::from(next_value(&mut it, "--browser")?));
                 }
                 "--no-browser-sandbox" => cfg.browser_sandbox = false,
+                "--access-log" => cfg.access_log = true,
                 "--language-server" => {
                     cfg.language_server =
                         Some(PathBuf::from(next_value(&mut it, "--language-server")?));
@@ -632,6 +652,15 @@ impl ServerConfig {
                     cfg.trusted_proxies = sc_ratelimit::TrustedProxies::parse(&raw)
                         .map_err(|e| Error::config(format!("invalid --trusted-proxies: {e}")))?;
                 }
+                "--proxy-protocol" => {
+                    let raw = next_value(&mut it, "--proxy-protocol")?;
+                    cfg.proxy_protocol = crate::proxy_protocol::ProxyProtocol::parse(&raw)?;
+                }
+                "--runner" => {
+                    let raw = next_value(&mut it, "--runner")?;
+                    cfg.runner = sc_proc::Runner::parse(&raw)
+                        .map_err(|e| Error::config(format!("invalid --runner: {e}")))?;
+                }
                 "--max-upload-bytes" => {
                     let raw = next_value(&mut it, "--max-upload-bytes")?;
                     cfg.max_upload_bytes = byte_size(&raw, "--max-upload-bytes")?;
@@ -651,6 +680,17 @@ impl ServerConfig {
                     return Err(Error::config(format!("unknown server argument `{other}`")));
                 }
             }
+        }
+        // A header is read only from a trusted proxy, so with none listed
+        // `required` would close every connection and `optional` do nothing:
+        // both are a mistake to say at startup, not to find out from a log.
+        if cfg.proxy_protocol != crate::proxy_protocol::ProxyProtocol::Off
+            && cfg.trusted_proxies.is_empty()
+        {
+            return Err(Error::config(format!(
+                "--proxy-protocol {} needs --trusted-proxies: a PROXY header is read only from a trusted proxy",
+                cfg.proxy_protocol.as_str()
+            )));
         }
         Ok(cfg)
     }
@@ -960,6 +1000,37 @@ mod tests {
 
     /// `--trusted-proxies` (TODO F4.2): none by default, a list of addresses
     /// and blocks when given, and a typo is refused.
+    #[test]
+    fn parses_the_runner() {
+        assert_eq!(ServerConfig::default().runner, sc_proc::Runner::InProcess);
+        let cfg = ServerConfig::from_args(["--runner", "/run/feldspar/runner.sock"]).unwrap();
+        assert_eq!(
+            cfg.runner,
+            sc_proc::Runner::Socket("/run/feldspar/runner.sock".into())
+        );
+        let cfg = ServerConfig::from_args(["--runner", "in-process"]).unwrap();
+        assert_eq!(cfg.runner, sc_proc::Runner::InProcess);
+        let err = ServerConfig::from_args(["--runner", "runner.sock"]).unwrap_err();
+        assert!(err.to_string().contains("--runner"), "{err}");
+    }
+
+    #[test]
+    fn parses_the_proxy_protocol() {
+        use crate::proxy_protocol::ProxyProtocol;
+        assert_eq!(ServerConfig::default().proxy_protocol, ProxyProtocol::Off);
+        let cfg = ServerConfig::from_args([
+            "--trusted-proxies",
+            "10.0.0.0/8",
+            "--proxy-protocol",
+            "required",
+        ])
+        .unwrap();
+        assert_eq!(cfg.proxy_protocol, ProxyProtocol::Required);
+        let err = ServerConfig::from_args(["--proxy-protocol", "optional"]).unwrap_err();
+        assert!(err.to_string().contains("--trusted-proxies"), "{err}");
+        assert!(ServerConfig::from_args(["--proxy-protocol", "yes"]).is_err());
+    }
+
     #[test]
     fn parses_the_trusted_proxies() {
         assert!(ServerConfig::default().trusted_proxies.is_empty());

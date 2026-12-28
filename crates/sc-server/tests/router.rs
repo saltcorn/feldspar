@@ -892,11 +892,10 @@ async fn logging_every_request_leaves_the_request_alone() {
     // it ended. Two lines, at the loudest level there is.
     assert_eq!(log.len(), 2, "{log:?}");
     let logged = log.join("\n");
-    assert!(logged.contains("→ POST /api/echo?logged=yes"), "{logged}");
-    assert!(
-        logged.contains("POST /api/echo?logged=yes → 200 in"),
-        "{logged}"
-    );
+    // The query string is not (TODO-security-monitoring SM0.4): a `?` says there was one.
+    assert!(logged.contains("→ POST /api/echo?…"), "{logged}");
+    assert!(logged.contains("POST /api/echo?… → 200 in"), "{logged}");
+    assert!(!logged.contains("logged=yes"), "{logged}");
     // The headers are not in it — not the interesting ones and not the boring
     // ones, which is the point: `trace` is where the model transcripts are, and
     // a dozen lines of `sec-fetch-mode` per request is what made that

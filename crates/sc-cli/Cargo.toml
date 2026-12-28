@@ -29,6 +29,7 @@ path = "src/main.rs"
 sc-proc.workspace = true
 sc-error.workspace = true
 sc-log.workspace = true
+sc-events.workspace = true
 sc-server.workspace = true
 # `feldspar registry`: the registry editor's export, planner and executor.
 sc-sync.workspace = true
@@ -144,6 +145,8 @@ sc-agent = { workspace = true, features = ["testing"] }
 sc-test-harness.workspace = true
 # The status report's tests build a `CmdStan` and a `Toolchain` by hand.
 sc-stan.workspace = true
+# The file's `trusted_proxies` judged as the server judges a request (SM3.1).
+sc-ratelimit.workspace = true
 axum.workspace = true
 tower.workspace = true
 serde_json.workspace = true

@@ -27,6 +27,7 @@
 //!
 //! The [`bail!`] and [`ensure!`] macros cover the common early-return cases.
 
+pub mod database;
 pub mod secret;
 pub use secret::Secret;
 
@@ -478,6 +479,27 @@ fn append_location(out: &mut String, err: &(dyn std::error::Error + 'static)) {
 }
 
 impl Error {
+    /// Whether this is a database error, or wraps one: the driver's text, which
+    /// an application's users are not shown (TODO-security-monitoring SM2).
+    pub fn is_database(&self) -> bool {
+        match &self.repr {
+            Repr::Database(_) => true,
+            Repr::Context { source, .. } => {
+                let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(source.as_ref());
+                while let Some(c) = cause {
+                    if let Some(e) = c.downcast_ref::<Error>()
+                        && matches!(e.repr, Repr::Database(_))
+                    {
+                        return true;
+                    }
+                    cause = c.source();
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// This error rendered with its full source chain — see [`format_chain`].
     pub fn chain(&self) -> String {
         format_chain(self)

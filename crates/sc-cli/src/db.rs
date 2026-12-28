@@ -176,6 +176,28 @@ impl Serving<'_> {
         self.section.and_then(|s| s.browser.as_deref())
     }
 
+    /// Whether the file asks for the access log (`access_log`).
+    pub fn access_log(&self) -> Option<bool> {
+        self.section.and_then(|s| s.access_log)
+    }
+
+    /// The file's trusted proxies, as `--trusted-proxies`' value.
+    pub fn trusted_proxies(&self) -> Option<String> {
+        self.section
+            .and_then(|s| s.trusted_proxies.as_ref())
+            .map(|list| list.join(","))
+    }
+
+    /// The file's PROXY protocol mode, as `--proxy-protocol`'s value.
+    pub fn proxy_protocol(&self) -> Option<&str> {
+        self.section.and_then(|s| s.proxy_protocol.as_deref())
+    }
+
+    /// Where the file says administrators' sessions run, as `--runner`'s value.
+    pub fn runner(&self) -> Option<&str> {
+        self.section.and_then(|s| s.runner.as_deref())
+    }
+
     /// Whether the file says the browser runs with its sandbox.
     pub fn browser_sandbox(&self) -> Option<bool> {
         self.section.and_then(|s| s.browser_sandbox)
@@ -762,6 +784,45 @@ mod tests {
                 .all(|key| sc_config::HOST_KEYS.contains(&key.as_str()))
         );
         assert!(Serving { section: None }.host_config().is_empty());
+    }
+
+    /// `trusted_proxies` in the file is enough for `X-Forwarded-For` from those
+    /// proxies to name the client (SM3.1), and a flag on the command line
+    /// replaces the list rather than adding to it.
+    #[test]
+    fn the_file_s_trusted_proxies_make_forwarded_for_count() {
+        let section = Environment {
+            trusted_proxies: Some(vec!["127.0.0.1".to_owned(), "10.0.0.0/8".to_owned()]),
+            ..Environment::default()
+        };
+        let serving = Serving {
+            section: Some(&section),
+        };
+        let flags = ["--trusted-proxies".to_owned(), serving.trusted_proxies().unwrap()];
+        let cfg = sc_server::ServerConfig::from_args(flags.iter()).expect("parse");
+        let behind = sc_ratelimit::client_ip(
+            Some("10.1.2.3".parse().unwrap()),
+            &["203.0.113.7"],
+            &cfg.trusted_proxies,
+        );
+        assert_eq!(behind, Some("203.0.113.7".parse().unwrap()));
+        // Without the key the proxy's own address is the client.
+        let untrusted = sc_server::ServerConfig::from_args(std::iter::empty::<String>()).unwrap();
+        assert_eq!(
+            sc_ratelimit::client_ip(
+                Some("10.1.2.3".parse().unwrap()),
+                &["203.0.113.7"],
+                &untrusted.trusted_proxies
+            ),
+            Some("10.1.2.3".parse().unwrap())
+        );
+        let overridden = sc_server::ServerConfig::from_args(
+            flags
+                .iter()
+                .chain(&["--trusted-proxies".to_owned(), "192.0.2.1".to_owned()]),
+        )
+        .unwrap();
+        assert!(!overridden.trusted_proxies.contains("10.1.2.3".parse().unwrap()));
     }
 
     /// The file's `max_upload_bytes` reaches the server as `--max-upload-bytes`,

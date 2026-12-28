@@ -1192,7 +1192,11 @@ function AutomatedBackups({
                     </div>
                   </td>
                   <td>{frequencyLabel(schedule.frequency, t)}</td>
-                  <td>{t("{count} days", { count: schedule.retention_days })}</td>
+                  <td>
+                    {schedule.never_delete
+                      ? t("Never deleted")
+                      : t("{count} days", { count: schedule.retention_days })}
+                  </td>
                   <td className={status.failed ? "text-danger small" : "text-secondary small"}>
                     {status.text}
                   </td>
@@ -1265,6 +1269,7 @@ function AutomatedBackups({
                   max={MAX_RETENTION_DAYS}
                   step={1}
                   value={editing.retention}
+                  disabled={editing.neverDelete}
                   isInvalid={errors.retention !== undefined}
                   onChange={(e) => setEditing({ ...editing, retention: e.target.value })}
                 />
@@ -1273,6 +1278,16 @@ function AutomatedBackups({
                 </Form.Control.Feedback>
                 <Form.Text muted>
                   <T text="Backups at the destination older than this are deleted after each new backup." />
+                </Form.Text>
+                <Form.Check
+                  className="mt-2"
+                  id="schedule-never-delete"
+                  label={t("Never delete backups at the destination")}
+                  checked={editing.neverDelete}
+                  onChange={(e) => setEditing({ ...editing, neverDelete: e.target.checked })}
+                />
+                <Form.Text muted>
+                  <T text="Feldspar then only writes there, so its credentials can be write-only and a compromised server cannot delete the copies. Set retention in the bucket's lifecycle rules or object lock instead." />
                 </Form.Text>
               </Form.Group>
               {recipients?.email_configured && (

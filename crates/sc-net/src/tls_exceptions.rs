@@ -372,7 +372,9 @@ impl Outbound {
     /// A request to `url`, on the client [`client_for`](Self::client_for)
     /// chooses.
     pub fn request(&self, method: reqwest::Method, url: Url) -> Result<reqwest::RequestBuilder> {
-        Ok(self.client_for(&url)?.request(method, url))
+        let client = self.client_for(&url)?;
+        crate::count(&url);
+        Ok(client.request(method, url))
     }
 
     /// A request to `url` with verification chosen by `verify`:
@@ -389,7 +391,11 @@ impl Outbound {
     ) -> Result<reqwest::RequestBuilder> {
         match verify {
             Verify::Listed => self.request(method, url),
-            Verify::Skip => Ok(self.forced()?.request(method, url)),
+            Verify::Skip => {
+                let client = self.forced()?;
+                crate::count(&url);
+                Ok(client.request(method, url))
+            }
         }
     }
 

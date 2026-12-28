@@ -950,7 +950,7 @@ impl SaltcornUiFramework {
         match sc_auth::authenticate(cat, &email, &password).await? {
             Some(user) => Ok(signed_in(user, dest, remember_ticked(req))),
             None => {
-                sc_api::throttle::login_failed(&email);
+                sc_api::throttle::login_failed(req.client_ip, &email);
                 Ok(self.auth_form(
                     req,
                     AuthForm::Login,

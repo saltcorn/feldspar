@@ -9143,6 +9143,7 @@ dependencies = [
  "sc-db-postgres",
  "sc-email",
  "sc-error",
+ "sc-events",
  "sc-expr",
  "sc-query",
  "sc-test-harness",
@@ -9308,6 +9309,7 @@ dependencies = [
  "sc-docs",
  "sc-email",
  "sc-error",
+ "sc-events",
  "sc-expr",
  "sc-files",
  "sc-i18n",
@@ -9347,10 +9349,12 @@ dependencies = [
  "sc-db",
  "sc-db-postgres",
  "sc-error",
+ "sc-events",
  "sc-expr",
  "sc-files",
  "sc-http",
  "sc-i18n",
+ "sc-log",
  "sc-proc",
  "sc-query",
  "sc-stream",
@@ -9383,6 +9387,7 @@ dependencies = [
  "sc-db",
  "sc-db-postgres",
  "sc-error",
+ "sc-events",
  "sc-expr",
  "sc-http",
  "sc-log",
@@ -9478,6 +9483,7 @@ dependencies = [
  "sc-db-postgres",
  "sc-db-sqlite",
  "sc-error",
+ "sc-events",
  "sc-expr",
  "sc-files",
  "sc-log",
@@ -9552,6 +9558,7 @@ dependencies = [
  "sc-dns",
  "sc-email",
  "sc-error",
+ "sc-events",
  "sc-expr",
  "sc-files",
  "sc-i18n",
@@ -9564,6 +9571,7 @@ dependencies = [
  "sc-proc",
  "sc-python",
  "sc-query",
+ "sc-ratelimit",
  "sc-server",
  "sc-stan",
  "sc-sync",
@@ -9590,6 +9598,7 @@ dependencies = [
  "sc-db",
  "sc-db-postgres",
  "sc-error",
+ "sc-events",
  "sc-i18n",
  "sc-log",
  "sc-query",
@@ -9659,6 +9668,7 @@ dependencies = [
  "rust_decimal",
  "sc-db",
  "sc-error",
+ "sc-events",
  "sc-log",
  "sc-query",
  "sc-test-harness",
@@ -9678,6 +9688,7 @@ dependencies = [
  "rust_decimal",
  "sc-db",
  "sc-error",
+ "sc-events",
  "sc-log",
  "sc-query",
  "serde_json",
@@ -9734,6 +9745,19 @@ version = "0.2.9-dev"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sc-events"
+version = "0.2.9-dev"
+dependencies = [
+ "chrono",
+ "getrandom 0.3.4",
+ "hmac 0.12.1",
+ "sc-log",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
 ]
 
 [[package]]
@@ -9986,7 +10010,10 @@ dependencies = [
  "reqwest",
  "rustls",
  "sc-error",
+ "sc-events",
+ "sc-log",
  "sc-net",
+ "serde_json",
  "tokio",
  "tokio-rustls",
 ]
@@ -9998,7 +10025,9 @@ dependencies = [
  "libc",
  "pty-process",
  "sc-error",
+ "sc-events",
  "sc-log",
+ "serde_json",
  "tokio",
 ]
 
@@ -10115,6 +10144,7 @@ dependencies = [
  "sc-docs",
  "sc-email",
  "sc-error",
+ "sc-events",
  "sc-expr",
  "sc-files",
  "sc-http",

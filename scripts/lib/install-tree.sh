@@ -40,15 +40,20 @@
 # An interrupted install leaves the old tree whole, and the previous one stays
 # as ${PREFIX}.old, so going back is one command, printed at the end.
 #
-# The prefix is not a choice at install time: the binary carries ${PREFIX}/ui/...
-# as the location of its bundles, compiled in, and the `.glibc` copies name their
-# loader under it. To install elsewhere, rebuild with
+# The prefix is the one it was built for unless --prefix names another
+# (TODO-security-monitoring SM4.7): the binary finds its bundles from where it
+# runs, so a tree can be installed as /opt/feldspar-<version> beside another.
+# The `.glibc` copies cannot follow: their loader is an absolute path under the
+# build's prefix (ELF has no relative one), so a host that needs the bundled
+# glibc installs at that prefix, or uses a tree built with
 # `scripts/build-static.sh --prefix <path>`.
 #
 # POSIX sh: Alpine's /bin/sh is busybox ash.
 set -eu
 
-PREFIX="@PREFIX@"
+# The prefix the tree was built for: where the bundled glibc's loader is.
+BUILD_PREFIX="@PREFIX@"
+PREFIX="${BUILD_PREFIX}"
 # The glibc the normal executables were linked against: the oldest host glibc
 # they start on (TODO-portable-release D2).
 BUILD_GLIBC="@BUILD_GLIBC@"
@@ -61,6 +66,15 @@ usage() {
 Install this release tree at ${PREFIX}.
 
 Usage: sudo $0 [options]
+
+      --prefix DIR      Install at DIR instead, e.g. /opt/feldspar-<version>
+                        beside the installed release. A host that needs the
+                        bundled glibc can only use ${BUILD_PREFIX}.
+                        The units running another tree are left alone
+                        and nothing is linked onto PATH, unless --restart
+                        and --link say otherwise.
+      --no-link         Do not link bin/feldspar onto PATH as ${LINK}.
+      --link, --restart The opposite of --no-link and --no-restart.
 
       --no-restart      Do not stop running feldspar units before the swap or
                         start them after it. They keep running the old release
@@ -75,11 +89,21 @@ EOF
 }
 
 RESTART=1
+LINK_ON_PATH=1
 LIBC_ARG=""
 NEXT_STEPS=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-restart)    RESTART=0; shift ;;
+        --no-link)       LINK_ON_PATH=0; shift ;;
+        --link)          LINK_ON_PATH=2; shift ;;
+        --restart)       RESTART=2; shift ;;
+        --prefix)
+            [ $# -ge 2 ] || { echo "install: --prefix needs a directory" >&2; exit 2; }
+            case "$2" in /?*) PREFIX="${2%/}" ;; *)
+                echo "install: --prefix must be an absolute path, got $2" >&2; exit 2 ;;
+            esac
+            shift 2 ;;
         --libc)
             [ $# -ge 2 ] || { echo "install: --libc needs a value" >&2; exit 2; }
             case "$2" in host|bundled) LIBC_ARG="$2" ;; *)
@@ -91,6 +115,15 @@ while [ $# -gt 0 ]; do
         *)               echo "install: unknown option $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+# Another prefix than the build's is a tree beside the one the units run
+# (a staged upgrade): theirs to restart, and the PATH's to keep, unless asked.
+if [ "${PREFIX}" != "${BUILD_PREFIX}" ]; then
+    [ "${RESTART}" -eq 2 ] || RESTART=0
+    [ "${LINK_ON_PATH}" -eq 2 ] || LINK_ON_PATH=0
+fi
+[ "${RESTART}" -eq 0 ] || RESTART=1
+[ "${LINK_ON_PATH}" -eq 0 ] || LINK_ON_PATH=1
 
 log()  { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -211,6 +244,10 @@ if [ -d "${NEW}/glibc" ] && [ -f "${NEW}/bin/feldspar.glibc" ]; then
             LIBC="bundled"
             LIBC_REASON="the normal binary does not start on the host's ${found:-libc} (it needs glibc ${BUILD_GLIBC} or newer): $(complaint)"
         fi
+    fi
+    if [ "${LIBC}" = bundled ] && [ "${PREFIX}" != "${BUILD_PREFIX}" ]; then
+        rm -rf "${NEW}"
+        die "this host needs the bundled glibc (${LIBC_REASON}), whose loader is at ${BUILD_PREFIX}/glibc: install at ${BUILD_PREFIX}, or build the tree with --prefix ${PREFIX}"
     fi
     if [ "${LIBC}" = bundled ]; then
         # The copies replace the files the paths name, so a systemd unit, the
@@ -360,14 +397,19 @@ fi
 
 start_stopped
 
-mkdir -p "$(dirname "${LINK}")"
-ln -sfn "${PREFIX}/bin/feldspar" "${LINK}"
+if [ "${LINK_ON_PATH}" -eq 1 ]; then
+    mkdir -p "$(dirname "${LINK}")"
+    ln -sfn "${PREFIX}/bin/feldspar" "${LINK}"
+    ON_PATH=", on PATH as ${LINK}"
+else
+    ON_PATH=""
+fi
 
 # ---------------------------------------------------------------------------
 # What happened
 # ---------------------------------------------------------------------------
 
-log "installed ${PREFIX}: $(version_of "${PREFIX}/bin/feldspar"), on PATH as ${LINK}"
+log "installed ${PREFIX}: $(version_of "${PREFIX}/bin/feldspar")${ON_PATH}"
 [ "${CARRIED}" -eq 0 ] || note "${CARRIED} path(s) carried over from the previous tree; see the warnings above"
 if [ "${HAD_OLD}" -eq 1 ]; then
     if [ -n "${STOPPED}" ]; then

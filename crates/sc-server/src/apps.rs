@@ -949,6 +949,10 @@ impl AppMounts {
     /// [`Arc`] it already cloned; the next request resolves the new one.
     pub fn remount(&self, app: MountedApp) {
         let subdomain = app.app.subdomain.clone();
+        // A security event (SM6.2): a deployment, a build or a re-projection
+        // changes what this application serves, and new fingerprints and routes
+        // from it are expected from here on rather than suspicious.
+        sc_events::config_changed("deployment", Some(&subdomain), &[]);
         self.write().insert(subdomain, Arc::new(app));
         // A re-mount is usually the same subdomain again, where this is a no-op —
         // but an application whose subdomain was *edited* arrives here too, and

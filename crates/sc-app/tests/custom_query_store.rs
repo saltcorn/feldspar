@@ -77,6 +77,69 @@ fn stocked() -> CustomQuery {
     .min_role(Role::of(40))
 }
 
+/// Saving an application writes `code_changed` for each custom query it adds,
+/// edits or removes — by name, never by its SQL — and a `config_changed` naming
+/// the routes they serve (TODO-security-monitoring SM6.1, SM6.2). A save that
+/// leaves the queries as they were changes no code.
+#[tokio::test]
+async fn saving_a_query_is_a_security_event_that_names_no_sql() -> Result<()> {
+    let db = TestDb::new().await?;
+    let cat = catalog(&db).await?;
+    let _log = sc_log::capture::guard(sc_log::Verbosity::Error);
+    let events = || -> Vec<serde_json::Value> {
+        let lines = sc_log::capture::take();
+        assert!(
+            !lines.iter().any(|l| l.contains("SELECT")),
+            "an event never carries SQL: {lines:?}"
+        );
+        lines
+            .iter()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|l| l["feldspar_event"].is_number())
+            .collect()
+    };
+    let of = |events: &[serde_json::Value], kind: &str| -> Vec<serde_json::Value> {
+        events
+            .iter()
+            .filter(|e| e["type"] == kind)
+            .cloned()
+            .collect()
+    };
+
+    let saved = save_application(&cat, &library(&[stocked()])).await?;
+    let first = events();
+    let code = of(&first, "code_changed");
+    assert_eq!(code.len(), 1, "{first:?}");
+    assert_eq!(code[0]["kind"], "custom_query");
+    assert_eq!(code[0]["id"], "/api/wellStocked");
+    assert_eq!(code[0]["change"], "saved");
+    assert_eq!(code[0]["app_id"], saved.id.0.to_string());
+    let config = of(&first, "config_changed");
+    assert_eq!(config.len(), 1, "{first:?}");
+    assert_eq!(config[0]["cause"], "application");
+    assert_eq!(config[0]["app"], "library");
+    assert_eq!(
+        config[0]["routes"],
+        serde_json::json!(["/api/reports/well-stocked"])
+    );
+
+    // The same queries again: the application changed, no code did.
+    save_application(&cat, &saved).await?;
+    let again = events();
+    assert!(of(&again, "code_changed").is_empty(), "{again:?}");
+    assert_eq!(of(&again, "config_changed").len(), 1);
+    assert!(of(&again, "config_changed")[0].get("routes").is_none());
+
+    // And without it: the query is gone.
+    let mut emptied = saved.clone();
+    emptied.apis = library(&[]).apis;
+    save_application(&cat, &emptied).await?;
+    let removed = of(&events(), "code_changed");
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0]["change"], "deleted");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_saved_query_is_described_by_the_database_and_typed_in_the_client() -> Result<()> {
     let db = TestDb::new().await?;

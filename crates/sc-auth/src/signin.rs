@@ -285,6 +285,17 @@ impl FullyAuthenticated {
         &self.user
     }
 
+    /// How a signed-in account got here, for the `login` event: through an
+    /// identity provider, a second factor, or a password alone.
+    pub(crate) fn method(&self) -> &'static str {
+        match &self.how {
+            How::Waived(_) => "waived",
+            How::SignedIn(_) if self.identity.is_some() => "identity_provider",
+            How::SignedIn(SecondFactor::Proof(_)) => "second_factor",
+            How::SignedIn(SecondFactor::NotNeeded(_)) => "password",
+        }
+    }
+
     /// The waiver, when this is one.
     pub fn waiver(&self) -> Option<&SecondFactorWaiver> {
         match &self.how {

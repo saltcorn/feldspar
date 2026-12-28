@@ -417,6 +417,11 @@ For what the chain cannot say, raw SQL with `$1` binds, answering the rows:
 const top = await db.sql("select owner, count(*) as n from books where pages > $1 group by owner", [200]);
 ```
 
+The statement is always **one constant string**, and every value goes in the array as a `$n`.
+Never build it from values with a template literal (`` `… where owner = '${owner}'` ``) or `+`:
+a value inside the statement is SQL injection when it comes from a caller. A save points out
+any `db.sql()` call written that way; rewrite it as `db.sql("… where owner = $1", [owner])`.
+
 An array binds to an array parameter, and an object or array to a `json`/`jsonb` one:
 
 ```js

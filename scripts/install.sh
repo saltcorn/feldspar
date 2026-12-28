@@ -50,13 +50,24 @@
 set -eu
 
 BASE_URL="${FELDSPAR_BASE_URL:-https://feldspar-latest-static.saltcorn.com}"
-# Fixed by the build: the binary carries ${PREFIX}/ui/... as where its bundles
-# are, so the tree cannot go anywhere else (build-static.sh --prefix).
+# The build's prefix. A tree runs from anywhere (the tree's own
+# `install.sh --prefix`), but this installer manages the one install on PATH.
 PREFIX="/opt/feldspar"
 LINK="/usr/local/bin/feldspar"
 # The glibc the linux artifact's normal binary needs (build-static.sh's
 # BUILD_GLIBC); on an older one, or on musl, it runs on its bundled glibc.
 BUILD_GLIBC="2.36"
+# Release signatures (docs/RELEASING.md). The public keys a release's manifest
+# may be signed with, each the base64 of its DER SubjectPublicKeyInfo as
+# `openssl pkey -pubin -outform DER | base64 -w0` prints it: the key in use and
+# the spare kept offline. Fixed here, not read from the environment: the
+# installer is what decides what a release is. Empty: releases are not signed
+# yet, and a download is checked against its .sha256 alone.
+RELEASE_KEYS=""
+# The newest release published before releases were signed. Once there are
+# keys, a release at or below it may still be installed by --version, checked
+# against its .sha256 only, with a warning; any other needs a signed manifest.
+LAST_UNSIGNED_RELEASE="0.2.8"
 # Read in place of /etc/os-release when set: how the tests stand in for
 # another distribution.
 OS_RELEASE="${FELDSPAR_OS_RELEASE:-/etc/os-release}"
@@ -341,6 +352,10 @@ command -v tar >/dev/null 2>&1 || PACKAGES="${PACKAGES} tar"
 command -v gzip >/dev/null 2>&1 || PACKAGES="${PACKAGES} gzip"
 command -v find >/dev/null 2>&1 || PACKAGES="${PACKAGES} findutils"
 command -v awk >/dev/null 2>&1 || PACKAGES="${PACKAGES} gawk"
+# What checks a release's signature, where there are keys to check it with.
+if [ -n "${RELEASE_KEYS}" ] && ! command -v openssl >/dev/null 2>&1; then
+    PACKAGES="${PACKAGES} openssl"
+fi
 # Alpine's busybox wget speaks TLS; Debian's minimal images have neither tool.
 [ -n "${DOWNLOADER}" ] || { PACKAGES="${PACKAGES} curl"; DOWNLOADER="curl"; }
 PACKAGES="${PACKAGES# }"
@@ -365,22 +380,103 @@ if [ -n "${PACKAGES}" ]; then
     esac
 fi
 
-fetch() {  # fetch URL FILE
-    if [ "${DRY_RUN}" -eq 1 ]; then
-        printf '    $ %s %s -> %s\n' "${DOWNLOADER}" "$1" "$2"
-        return 0
-    fi
+# Ed25519 with `openssl pkeyutl -rawin` is OpenSSL 3's; LibreSSL and OpenSSL 1.1
+# cannot check the signature, so they are refused rather than skipped.
+if [ -n "${RELEASE_KEYS}" ] && [ "${DRY_RUN}" -eq 0 ]; then
+    _openssl="$(openssl version 2>/dev/null || true)"
+    case "${_openssl}" in
+        "OpenSSL "[3-9].*|"OpenSSL "[1-9][0-9]*) ;;
+        *)
+            die "checking the release's signature needs OpenSSL 3 or newer, and this host has
+  ${_openssl:-no openssl}. On Debian or Ubuntu: apt-get install openssl (Debian 12 and
+  Ubuntu 22.04 onward have 3); on Alpine: apk add openssl (3.17 onward); on Fedora
+  or RHEL: dnf install openssl." ;;
+    esac
+fi
+
+download() {  # download URL FILE: whether it could be
     case "$1" in
         # A release directory on this machine or a mount: a mirror, or the
         # build's own smoke test (scripts/lib/smoke-linux.sh).
-        file://*) cp "${1#file://}" "$2" ;;
+        file://*) cp "${1#file://}" "$2" 2>/dev/null ;;
         *)
             case "${DOWNLOADER}" in
                 curl) curl -fsSL --proto-redir '=https' -o "$2" "$1" ;;
                 wget) wget -qO "$2" "$1" ;;
             esac
             ;;
-    esac || die "could not download $1"
+    esac
+}
+
+fetch() {  # fetch URL FILE
+    if [ "${DRY_RUN}" -eq 1 ]; then
+        printf '    $ %s %s -> %s\n' "${DOWNLOADER}" "$1" "$2"
+        return 0
+    fi
+    download "$1" "$2" || die "could not download $1"
+}
+
+# verify_signature FILE: is FILE.sig a signature of FILE by one of RELEASE_KEYS?
+verify_signature() {
+    for _key in ${RELEASE_KEYS}; do
+        printf '%s\n' '-----BEGIN PUBLIC KEY-----' "${_key}" '-----END PUBLIC KEY-----' > "${TMP}/release-key.pem"
+        openssl pkeyutl -verify -pubin -inkey "${TMP}/release-key.pem" -rawin \
+            -in "$1" -sigfile "$1.sig" >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+
+# version_le A B: is release A at or below B?
+version_le() {
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$1" ]
+}
+
+# check_signed_release TARBALL: the release's signed manifest names TARBALL's
+# SHA-256, and the signed list of releases has its version, not withdrawn —
+# and, for the latest, as the newest. The manifest and the list are fetched
+# from the same place as the tarball; it is the signature, not the server,
+# that is trusted. Returns 1 when the release has no manifest at all.
+check_signed_release() {
+    _manifest="${OBJECT%.tar.gz}.release.json"
+    download "${BASE_URL}/${_manifest}" "${TMP}/${_manifest}" || return 1
+    download "${BASE_URL}/${_manifest}.sig" "${TMP}/${_manifest}.sig" ||
+        die "${BASE_URL}/${_manifest} is there but its signature (.sig) is not. Nothing was installed."
+    verify_signature "${TMP}/${_manifest}" ||
+        die "the signature of ${_manifest} is not one of feldspar's release keys: this is not
+  a release as feldspar published it. Nothing was installed."
+    RELEASE_VERSION="$(sed -n 's/^  "version": "\([0-9.]*\)",\{0,1\}$/\1/p' "${TMP}/${_manifest}")"
+    [ -n "${RELEASE_VERSION}" ] || die "${_manifest} names no version"
+    if [ -n "${WANT_VERSION}" ] && [ "${RELEASE_VERSION}" != "${WANT_VERSION}" ]; then
+        die "${BASE_URL}/${_manifest} is the signed manifest of ${RELEASE_VERSION}, not of ${WANT_VERSION}. Nothing was installed."
+    fi
+    _artifact="feldspar-${RELEASE_VERSION}-linux-${ARCH}.tar.gz"
+    _want="$(sed -n "s/^    \"${_artifact}\": \"\([0-9a-f]\{64\}\)\",\{0,1\}\$/\1/p" "${TMP}/${_manifest}")"
+    [ -n "${_want}" ] || die "the signed manifest of ${RELEASE_VERSION} has no SHA-256 for ${_artifact}"
+    _got="$(sha256sum "$1" | cut -d' ' -f1)"
+    [ "${_got}" = "${_want}" ] ||
+        die "the download is not the tarball the signed manifest of ${RELEASE_VERSION} names
+  (SHA-256 ${_got}, signed ${_want}). Nothing was installed; try again, and if it
+  happens again, report it."
+
+    download "${BASE_URL}/releases.txt" "${TMP}/releases.txt" &&
+        download "${BASE_URL}/releases.txt.sig" "${TMP}/releases.txt.sig" ||
+        die "the signed list of releases (${BASE_URL}/releases.txt and .sig) could not be downloaded"
+    verify_signature "${TMP}/releases.txt" ||
+        die "the signature of releases.txt is not one of feldspar's release keys. Nothing was installed."
+    _withdrawn="$(sed -n "s/^withdrawn ${RELEASE_VERSION} //p" "${TMP}/releases.txt")"
+    [ -z "${_withdrawn}" ] ||
+        die "feldspar ${RELEASE_VERSION} has been withdrawn: ${_withdrawn}"
+    grep -qx "release ${RELEASE_VERSION}" "${TMP}/releases.txt" ||
+        die "feldspar ${RELEASE_VERSION} is not in the signed list of releases. Nothing was installed."
+    if [ -z "${WANT_VERSION}" ]; then
+        _newest="$(sed -n 's/^release //p' "${TMP}/releases.txt" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+        [ "${RELEASE_VERSION}" = "${_newest}" ] ||
+            die "${BASE_URL} serves ${RELEASE_VERSION} as the latest release, but the newest signed
+  release is ${_newest}: the mirror is out of date, or holding a release back.
+  --version ${_newest} installs it."
+    fi
+    note "signature ok: feldspar ${RELEASE_VERSION}, as released"
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -409,15 +505,38 @@ if [ -n "${WANT_VERSION}" ] && [ "${DRY_RUN}" -eq 0 ]; then
         die "there is no feldspar ${WANT_VERSION} for linux ${ARCH} at ${BASE_URL}; ${BASE_URL}/versions.txt lists the releases"
 fi
 fetch "${BASE_URL}/${OBJECT}" "${TMP}/${OBJECT}"
-fetch "${BASE_URL}/${OBJECT}.sha256" "${TMP}/${OBJECT}.sha256"
 
-if [ "${DRY_RUN}" -eq 0 ]; then
+# Checked against its .sha256 when releases are not signed (no RELEASE_KEYS),
+# or for a release from before they were; otherwise against the signed
+# manifest alone, since a .sha256 from the same server proves only that the
+# download was not cut short.
+check_sha256() {
+    fetch "${BASE_URL}/${OBJECT}.sha256" "${TMP}/${OBJECT}.sha256"
+    [ "${DRY_RUN}" -eq 1 ] && return 0
     # The checksum file names the published object, so it checks in place.
     # busybox's sha256sum takes -c as well as coreutils' does.
     (cd "${TMP}" && sha256sum -c "${OBJECT}.sha256" >/dev/null) ||
         die "the download does not match its checksum; try again"
     note "checksum ok"
+}
+if [ -z "${RELEASE_KEYS}" ]; then
+    check_sha256
+elif [ "${DRY_RUN}" -eq 1 ]; then
+    fetch "${BASE_URL}/${OBJECT%.tar.gz}.release.json" "${TMP}/${OBJECT%.tar.gz}.release.json"
+    fetch "${BASE_URL}/${OBJECT%.tar.gz}.release.json.sig" "${TMP}/${OBJECT%.tar.gz}.release.json.sig"
+    fetch "${BASE_URL}/releases.txt" "${TMP}/releases.txt"
+    note "(the tarball is checked against the signed manifest, and releases.txt's signature)"
+elif ! check_signed_release "${TMP}/${OBJECT}"; then
+    if [ -n "${WANT_VERSION}" ] && version_le "${WANT_VERSION}" "${LAST_UNSIGNED_RELEASE}"; then
+        printf 'warning: %s is from before releases were signed: it is checked against its .sha256 only\n' "${WANT_VERSION}" >&2
+        check_sha256
+    else
+        die "there is no signed manifest (${OBJECT%.tar.gz}.release.json) at ${BASE_URL}: this is not a
+  release as feldspar published it. Nothing was installed."
+    fi
+fi
 
+if [ "${DRY_RUN}" -eq 0 ]; then
     tar -xzf "${TMP}/${OBJECT}" -C "${TMP}"
     TREE=""
     for d in "${TMP}"/feldspar-*/; do

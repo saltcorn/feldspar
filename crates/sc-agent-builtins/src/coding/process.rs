@@ -34,7 +34,7 @@ use super::shell::{
     Capture, Runtime, SANDBOX_UPKEEP, SHELL_ENV, Sandbox, Spawned, container_run, kill_group, lock,
     sandbox, scope_dir,
 };
-use sc_proc::{AdminProof, HostCommand, Operand, Timeout};
+use sc_proc::{AdminProof, HostCommand, Operand, SessionKind, Timeout};
 
 /// A named process lives as long as the run that started it, and is stopped
 /// with it ([`run_ended`]), by `stop`, or by the server's shutdown.
@@ -289,7 +289,8 @@ async fn start(
     let (spawned, pid_file) = match &sandbox {
         Sandbox::None => {
             let mut bash = HostCommand::new("bash", who, RUN_SCOPED);
-            bash.flag_value("-c", command);
+            bash.flag_value("-c", command)
+                .session(SessionKind::Agent, who);
             (Spawned::spawn(bash, &dir, capture)?, None)
         }
         Sandbox::Container {
@@ -300,7 +301,7 @@ async fn start(
             let container = ensure_container(&key, *runtime, image, *network, &dir, who).await?;
             let pid_file = format!("/tmp/feldspar-process-{name}.pid");
             let mut exec = HostCommand::new(runtime.program(), who, RUN_SCOPED);
-            exec.arg("exec");
+            exec.session(SessionKind::Agent, who).arg("exec");
             for (k, v) in SHELL_ENV {
                 exec.flag_value("-e", format!("{k}={v}"));
             }

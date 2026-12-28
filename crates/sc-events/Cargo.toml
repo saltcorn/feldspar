@@ -1,0 +1,25 @@
+[package]
+name = "sc-events"
+description = "Security events: one JSON line per event on stderr, with the request id and pseudonyms (layer 0)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sc-log.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+# `task_local!`: the request id follows a request across its awaits.
+tokio.workspace = true
+
+[dev-dependencies]
+sc-log = { workspace = true, features = ["capture"] }
+
+[lints]
+workspace = true

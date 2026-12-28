@@ -1264,7 +1264,7 @@ impl RestProvider {
                 ))
             }
             None => {
-                crate::throttle::login_failed(&email);
+                crate::throttle::login_failed(req.client_ip, &email);
                 Ok(ApiResponse::error(401, "invalid credentials"))
             }
         }
@@ -1506,7 +1506,9 @@ impl RestProvider {
                     }
                 }
                 let ctx = ownership::principal_of(user);
-                download_ctx(cat, &table, field, id()?, &role, &ctx).await?
+                let answer = download_ctx(cat, &table, field, id()?, &role, &ctx).await?;
+                downloaded(&table, user, id()?);
+                answer
             }
             RestOp::Upload { field } => {
                 let filename = params
@@ -1598,6 +1600,17 @@ impl RestProvider {
         .await?;
         let truncated = bounded_by_cap && rows.len() as u64 > self.row_cap;
         rows.truncate(usize::try_from(self.row_cap).unwrap_or(usize::MAX));
+        // The volume a caller reads, counted hourly (TODO-security-monitoring
+        // SM6.7): by the rows' keys, so a count through ids shows.
+        if let Ok(pk) = rows::single_pk(table) {
+            let ids: Vec<String> = rows
+                .iter()
+                .filter_map(|r| r.get(&pk))
+                .map(record_id)
+                .collect();
+            let user_id = user.map(|u| u.id().to_string());
+            sc_events::rows_read(&table.name, user_id.as_deref(), &ids);
+        }
         let mut resp = ApiResponse::ok(plan.render(table, &rows));
         resp.headers
             .push((HEADER_ROW_CAP.to_owned(), self.row_cap.to_string()));
@@ -1706,7 +1719,9 @@ impl RestProvider {
                 deleted()
             }
             RestOp::Download { field } => {
-                download_ctx(cat, table, field, id()?, &role, &ctx).await?
+                let answer = download_ctx(cat, table, field, id()?, &role, &ctx).await?;
+                downloaded(table, user, id()?);
+                answer
             }
             RestOp::Upload { field } => {
                 let filename = params
@@ -2056,6 +2071,22 @@ fn upload_path(folder: Option<&str>, filename: &str) -> String {
 ///
 /// The row's file path is read as `context`: on an RLS table (§6) a file behind
 /// a row the policies withhold is a not-found.
+/// A row's key as the volume counts name it (SM6.7).
+fn record_id(value: &Value) -> String {
+    match value {
+        Value::Int(n) => n.to_string(),
+        Value::Text(s) => s.clone(),
+        Value::Uuid(u) => u.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Count a file served from a row's field: an export (SM6.7).
+fn downloaded(table: &Table, user: Option<&User>, id: &str) {
+    let user_id = user.map(|u| u.id().to_string());
+    sc_events::file_downloaded(&table.name, user_id.as_deref(), id);
+}
+
 async fn download_ctx(
     cat: &Catalog,
     table: &Table,

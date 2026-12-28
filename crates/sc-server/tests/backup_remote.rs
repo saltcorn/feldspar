@@ -49,6 +49,11 @@ const PAGE: usize = 2;
 #[derive(Default)]
 struct FakeS3 {
     objects: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// Credentials that may only write, as a write-only bucket policy gives
+    /// (TODO-security-monitoring SM8.4): a listing or a delete is refused.
+    write_only: std::sync::atomic::AtomicBool,
+    /// Every listing and delete asked for, refused or not.
+    reads_and_deletes: Mutex<Vec<String>>,
 }
 
 impl FakeS3 {
@@ -191,6 +196,15 @@ async fn s3_request(
         return s3_error(HttpStatus::NOT_FOUND, "NoSuchBucket");
     };
     let key = percent_decode(rest.trim_start_matches('/'));
+    if method == Method::DELETE || method == Method::GET {
+        s3.reads_and_deletes
+            .lock()
+            .unwrap()
+            .push(format!("{method} {key}"));
+        if s3.write_only.load(std::sync::atomic::Ordering::SeqCst) {
+            return s3_error(HttpStatus::FORBIDDEN, "AccessDenied");
+        }
+    }
     match (method, key.is_empty()) {
         (Method::PUT, false) => {
             s3.put(&key, &body);
@@ -363,6 +377,70 @@ async fn an_automated_backup_goes_to_an_s3_bucket() -> sc_error::Result<()> {
         .await?
         .unwrap();
     assert_eq!(stored[0]["destination"]["secret_key"], json!(SECRET_KEY));
+    Ok(())
+}
+
+/// TODO-security-monitoring SM8.4: a schedule that never deletes works with
+/// credentials that may only write. Its save checks by writing alone, and its
+/// run neither lists nor deletes, so an expired backup stays in the bucket.
+#[tokio::test]
+async fn a_schedule_that_never_deletes_needs_only_write_access() -> sc_error::Result<()> {
+    let mut server = setup().await?;
+    furnish(&mut server).await?;
+    let (endpoint, s3) = start_s3().await;
+    s3.write_only
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let body = |never_delete: bool| {
+        with_include(json!({
+            "destination": {
+                "kind": "s3", "endpoint": endpoint, "bucket": BUCKET, "region": REGION,
+                "access_key": ACCESS_KEY, "secret_key": SECRET_KEY,
+            },
+            "frequency": "daily", "retention_days": 7, "never_delete": never_delete,
+        }))
+    };
+
+    // A schedule that prunes needs to list and delete, and is refused at save.
+    let (status, refused) = server
+        .client
+        .send("POST", "/api/backup/schedules", Some(body(false)))
+        .await;
+    assert!(status.is_client_error(), "{status} {refused}");
+    assert!(refused.to_string().contains("AccessDenied"), "{refused}");
+
+    s3.reads_and_deletes.lock().unwrap().clear();
+    let created = ok(
+        &mut server,
+        "POST",
+        "/api/backup/schedules",
+        Some(body(true)),
+    )
+    .await;
+    assert_eq!(created["never_delete"], json!(true), "{created}");
+    let old = old_backups();
+    for name in &old {
+        s3.put(name, b"x");
+    }
+
+    let scheduler = sc_backup::BackupScheduler::new(server.catalog.clone());
+    assert_eq!(scheduler.tick(Utc::now()).await.len(), 1);
+    let list = ok(&mut server, "GET", "/api/backup/schedules", None).await;
+    assert_eq!(list[0]["last_error"], Value::Null, "{list}");
+    assert_eq!(list[0]["never_delete"], json!(true));
+    let keys = s3.keys();
+    for kept in &old {
+        assert!(
+            keys.contains(kept),
+            "{kept} should have been kept: {keys:?}"
+        );
+    }
+    assert!(
+        keys.iter()
+            .any(|k| k.starts_with("feldspar-backup-") && !old.contains(k)),
+        "the new backup is there: {keys:?}"
+    );
+    assert!(keys.contains(&sc_backup::destination::WRITE_ONLY_PROBE.to_owned()));
+    assert_eq!(*s3.reads_and_deletes.lock().unwrap(), Vec::<String>::new());
     Ok(())
 }
 

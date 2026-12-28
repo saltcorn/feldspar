@@ -163,6 +163,9 @@ async fn insert_user_marked(
     if unproven {
         user = user.with_field(COL_EMAIL_VERIFIED, Value::Bool(false));
     }
+    if new.role.is_admin() {
+        crate::events::admin_created(id, "created");
+    }
     Ok(user)
 }
 

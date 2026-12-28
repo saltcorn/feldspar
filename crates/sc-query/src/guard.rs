@@ -278,17 +278,17 @@ fn scan(sql: &str) -> std::result::Result<Vec<Vec<Word>>, String> {
 
 /// An identifier's first character: a letter, `_`, or any non-ASCII byte
 /// (Postgres takes letters beyond ASCII in identifiers).
-fn is_ident_start(c: u8) -> bool {
+pub(crate) fn is_ident_start(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'_' || c >= 0x80
 }
 
-fn is_ident_char(c: u8) -> bool {
+pub(crate) fn is_ident_char(c: u8) -> bool {
     is_ident_start(c) || c.is_ascii_digit() || c == b'$'
 }
 
 /// The index just past a quoted run starting at `start`, honouring the
 /// doubled-quote escape and, for an `E'…'` literal, the backslash one.
-fn quoted_end(b: &[u8], start: usize, quote: u8, backslash: bool) -> Option<usize> {
+pub(crate) fn quoted_end(b: &[u8], start: usize, quote: u8, backslash: bool) -> Option<usize> {
     let mut i = start + 1;
     while i < b.len() {
         if backslash && b[i] == b'\\' {
@@ -309,7 +309,7 @@ fn quoted_end(b: &[u8], start: usize, quote: u8, backslash: bool) -> Option<usiz
 
 /// The dollar-quote tag opening at `start` (`$$`, `$fn$`), or `None` for a
 /// positional placeholder or an operator.
-fn dollar_tag(b: &[u8], start: usize) -> Option<String> {
+pub(crate) fn dollar_tag(b: &[u8], start: usize) -> Option<String> {
     let mut i = start + 1;
     if b.get(i).is_some_and(u8::is_ascii_digit) {
         return None;
@@ -321,7 +321,7 @@ fn dollar_tag(b: &[u8], start: usize) -> Option<String> {
 }
 
 /// The index just past a (nesting) block comment starting at `start`.
-fn block_comment_end(b: &[u8], start: usize) -> Option<usize> {
+pub(crate) fn block_comment_end(b: &[u8], start: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = start;
     while i + 1 < b.len() {
@@ -341,7 +341,7 @@ fn block_comment_end(b: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-fn find(b: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(b: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || b.len() < needle.len() {
         return None;
     }

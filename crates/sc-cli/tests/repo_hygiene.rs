@@ -1974,6 +1974,21 @@ fn readme_quick_start_systemd_unit_is_complete() {
     );
 }
 
+/// The session runner's unit name is documented as stable (SM5.5), and the
+/// socket the operations guide shows is the one setup writes.
+#[test]
+fn the_session_runner_unit_and_socket_are_documented_as_setup_writes_them() {
+    let root = workspace_root();
+    let ops = read(&root, "docs/OPERATIONS.md");
+    let (_, section) = ops
+        .split_once("### 15.4 The session runner")
+        .expect("OPERATIONS.md should describe the session runner");
+    assert!(section.contains("**`feldspar-runner`**. That name is stable"));
+    assert!(section.contains(&format!("runner = \"{}\"", sc_cli::setup::RUNNER_SOCKET)));
+    assert!(sc_cli::setup::SYSTEMD_RUNNER_UNIT.ends_with("/feldspar-runner.service"));
+    assert!(sc_cli::setup::OPENRC_RUNNER_SCRIPT.ends_with("/feldspar-runner"));
+}
+
 /// The command is `feldspar`, and everything the binary owns on disk is named
 /// after it.
 ///

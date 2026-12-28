@@ -335,6 +335,10 @@ pub fn build_router_with_apps(
     // Every route outside the typed endpoint set, each with how it
     // authenticates, is in `crate::raw_routes` (H6.1): this mounts exactly
     // those, and a test holds the list to a pinned copy.
+    let logging = crate::logging::RequestLogging {
+        trusted_proxies: Arc::new(config.trusted_proxies.clone()),
+        access_log: config.access_log,
+    };
     let app = crate::raw_routes::mount(Router::new())
         .fallback(dispatch)
         // Explicit rather than axum's implicit 2 MiB (TODO F2.5): every `Bytes`
@@ -436,7 +440,9 @@ pub fn build_router_with_apps(
         .layer(axum::middleware::from_fn(
             crate::security::host_header_guard,
         ))
-        .layer(axum::middleware::from_fn(crate::logging::log_requests));
+        .layer(axum::middleware::from_fn(move |req, next| {
+            crate::logging::log_requests_with(logging.clone(), req, next)
+        }));
 
     Ok(app)
 }
@@ -587,6 +593,75 @@ pub(crate) async fn spool_body(
 /// all is the signal that the server booted and is accepting requests.
 pub(crate) async fn health() -> Response {
     (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
+}
+
+/// How long `/health/ready` waits for the database before saying it is
+/// unreachable.
+const READY_DATABASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Readiness (TODO-security-monitoring SM8.2): `/health` and the database.
+/// `200 {"status":"ok"}` when the primary database answers within
+/// [`READY_DATABASE_TIMEOUT`], `503 {"status":"unavailable"}` when it does not.
+/// The details (Feldspar's version, the database's, how long it took to
+/// answer) are given only to a caller on this host (its address after the
+/// trusted proxies) or to an administrator, so a stranger is not told which
+/// release to aim at.
+pub(crate) async fn health_ready(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    jar: CookieJar,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+) -> Response {
+    let started = std::time::Instant::now();
+    let database = match state.apps.catalog() {
+        None => Ok(None),
+        Some(catalog) => {
+            let driver = catalog.primary(sc_catalog::Unchecked::system(
+                "/health/ready: is the database answering",
+            ));
+            match tokio::time::timeout(READY_DATABASE_TIMEOUT, driver.server_version()).await {
+                Ok(Ok(version)) => Ok(Some(format!("{} {}", version.product, version.version))),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(_) => Err(format!(
+                    "no answer within {}s",
+                    READY_DATABASE_TIMEOUT.as_secs()
+                )),
+            }
+        }
+    };
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let ready = database.is_ok();
+    let mut body = serde_json::json!({ "status": if ready { "ok" } else { "unavailable" } });
+    let local =
+        request_client_ip(&state, peer.map(|p| p.0.0), &headers).is_some_and(|ip| ip.is_loopback());
+    let details = local
+        || crate::admin_session::AdminSession::of_request(&state, &headers, &jar)
+            .await
+            .is_ok();
+    if details {
+        body["version"] = serde_json::Value::from(crate::system::VERSION);
+        body["database"] = match &database {
+            Ok(Some(version)) => serde_json::json!({
+                "status": "ok", "version": version, "elapsed_ms": elapsed_ms,
+            }),
+            Ok(None) => serde_json::json!({ "status": "none" }),
+            Err(e) => serde_json::json!({ "status": "unreachable", "error": e }),
+        };
+    }
+    if let Err(e) = &database {
+        sc_log::log_warn!("/health/ready: the database is unreachable: {e}");
+    }
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    let mut response = (status, Json(body)).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 /// Stream a request body straight into a file store (see the route's comment for
@@ -1223,6 +1298,9 @@ async fn dispatch(
     body: Body,
 ) -> Response {
     let resolved = resolve_app(&state, &headers, &jar);
+    if let Resolved::App(app) = &resolved {
+        sc_events::set_request_app(&app.app.subdomain);
+    }
     let client_ip = request_client_ip(&state, peer.map(|p| p.0.0), &headers);
     // An upload slot's tus route (§2.3), before anything reads the body: a
     // chunk is streamed into the store, under the slot's own limit rather than
@@ -1965,7 +2043,7 @@ async fn dispatch_app(
                 error_out(
                     state,
                     &e,
-                    Audience::App,
+                    Audience::for_app(&app.app),
                     api_method.as_str(),
                     path,
                     user.as_ref(),
@@ -2161,7 +2239,7 @@ async fn dispatch_app(
                 error_out(
                     state,
                     &e,
-                    Audience::App,
+                    Audience::for_app(&app.app),
                     api_method.as_str(),
                     path,
                     user.as_ref(),
@@ -2257,7 +2335,7 @@ async fn dispatch_analytics_api(
             return error_out(
                 state,
                 &e,
-                Audience::App,
+                Audience::for_app(&app.app),
                 api_method.as_str(),
                 path,
                 user.as_ref(),
@@ -2327,7 +2405,7 @@ async fn dispatch_analytics_api(
             error_out(
                 state,
                 &e,
-                Audience::App,
+                Audience::for_app(&app.app),
                 ep.method.as_str(),
                 path,
                 caller.as_ref(),
@@ -2679,6 +2757,10 @@ async fn app_token_user(
 ) -> std::result::Result<sc_auth::AuthenticatedUser, Box<Response>> {
     let locale = crate::i18n::locale_for_user(None);
     if !app.api_tokens_enabled() {
+        sc_events::emit(
+            "api_token_refused",
+            sc_events::fields! { "app" => app.subdomain.as_str(), "status" => 401, "reason" => "the application accepts no API tokens" },
+        );
         return Err(Box::new(bearer_refusal(t!(
             locale,
             "this application does not accept API tokens; an administrator can turn them on in its Security settings"
@@ -2710,6 +2792,11 @@ async fn app_token_user(
                 app.subdomain,
                 bearer.method,
                 bearer.path
+            );
+            // The reason is ours (unknown, revoked, expired), never the token.
+            sc_events::emit(
+                "api_token_refused",
+                sc_events::fields! { "app" => app.subdomain.as_str(), "status" => 401, "reason" => why.as_str() },
             );
             Err(Box::new(bearer_refusal(why)))
         }
@@ -4264,8 +4351,18 @@ fn error_response(err: &Error, audience: Audience) -> Response {
     } else {
         "request error"
     };
-    // The log always gets everything, including the failing line.
-    eprintln!("feldspar: {label}: {}", err.chain());
+    let request_id = sc_events::request_id().unwrap_or_else(sc_events::new_request_id);
+    // The log always gets everything, including the failing line, under the id
+    // the response quotes. Except the values PostgreSQL quotes in its messages
+    // (SM0.3): a rejected value is a card number or a password as often as a
+    // typo, and "Log SQL values" is the setting that says the log may hold them.
+    let chain = err.chain();
+    let chain = if err.is_database() && !sc_log::log_sql_values_enabled() {
+        sc_error::database::redact_values(&chain)
+    } else {
+        chain
+    };
+    sc_log::write_unconditional(format!("feldspar: {label} [request {request_id}]: {chain}"));
     let message = match audience {
         // An admin needs the cause. `Display` on a context error renders only the
         // outermost layer — "connecting file store `docs`" with no hint that the
@@ -4273,14 +4370,26 @@ fn error_response(err: &Error, audience: Audience) -> Response {
         // and nothing about what to do, on the one screen whose job is to say
         // what to do.
         Audience::Admin => err.causes(),
-        // An application's callers are its ordinary users, not operators. The
-        // outermost message is the part deliberately written to be shown; the
-        // causes below it are internals — SQL, paths, driver text — and belong
-        // in the log, which already has them.
-        Audience::App => sc_error::without_sql(&err.to_string()).to_owned(),
+        // An application's callers are its ordinary users, not operators. A
+        // database error's text is the server's — values, the SQLSTATE, a
+        // statement — and goes to the log; they are told what they can act on
+        // and the id to quote (SM2, decision D5).
+        Audience::App if err.is_database() => {
+            crate::db_errors::app_message(&err.to_string(), &request_id)
+        }
+        // Otherwise the outermost message is the part deliberately written to
+        // be shown; the causes below it are internals — SQL, paths, driver text
+        // — and belong in the log, which already has them.
+        Audience::App | Audience::AppDetailed => sc_error::without_sql(&err.to_string()).to_owned(),
         Audience::AppAdmin => err.to_string(),
     };
-    json_error(status, message)
+    let mut response = json_error(status, message);
+    if let Ok(value) = HeaderValue::from_str(&request_id) {
+        response
+            .headers_mut()
+            .insert(crate::logging::REQUEST_ID_HEADER, value);
+    }
+    response
 }
 
 /// Raise the **`error` event** (§16) for an error that is about to become a
@@ -4310,7 +4419,9 @@ async fn error_out(
         triggers.fire(catalog, &event).await;
     }
     let audience = match audience {
-        Audience::App if user.is_some_and(|u| u.role().is_admin()) => Audience::AppAdmin,
+        Audience::App | Audience::AppDetailed if user.is_some_and(|u| u.role().is_admin()) => {
+            Audience::AppAdmin
+        }
         other => other,
     };
     error_response(err, audience)
@@ -4379,6 +4490,23 @@ enum Audience {
     App,
     /// The same, called by an administrator, who gets that SQL too.
     AppAdmin,
+    /// An application's API whose `detailed_database_errors` attribute is on:
+    /// its users see a database error's text, without the SQL, as they did
+    /// before SM2. A transition setting, going away (decision D5).
+    AppDetailed,
+}
+
+impl Audience {
+    /// The audience of `app`'s own API.
+    fn for_app(app: &sc_app::Application) -> Audience {
+        match app
+            .attributes
+            .get(crate::db_errors::DETAILED_DATABASE_ERRORS)
+        {
+            Some(Value::Bool(true)) => Audience::AppDetailed,
+            _ => Audience::App,
+        }
+    }
 }
 
 /// Log a discarded lower-level failure at a call site that only knows "it broke"
@@ -4457,32 +4585,49 @@ mod tests {
 
     #[tokio::test]
     async fn system_error_maps_to_500_and_reports_the_message() {
-        // A database failure is a System error (§16): the client gets a 500 and
-        // the top-level message in the body. (The full cause chain goes to the
-        // console via `error_response`'s log line.)
+        // A database failure is a System error (§16): the client gets a 500.
+        // An application's user gets a general sentence and the request id the
+        // response header carries, not the driver's text (SM2); the full cause
+        // chain goes to the console under that id.
         let err = Error::database(
             "query failed: db error\n  caused by: relation \"apps\" does not exist",
         );
         let resp = error_response(&err, Audience::App);
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let id = resp.headers()[crate::logging::REQUEST_ID_HEADER]
+            .to_str()
+            .unwrap()
+            .to_owned();
         let body = body_json(resp).await;
-        assert_eq!(
-            body["error"],
-            Value::String(err.to_string()),
-            "client body carries the error's Display"
+        let text = body["error"].as_str().unwrap();
+        assert!(!text.contains("apps"), "{text}");
+        assert!(
+            text.contains(&id),
+            "the message quotes the request id: {text}"
         );
+        // The admin API still gets the cause.
+        let admin = body_json(error_response(&err, Audience::Admin)).await;
+        assert!(admin["error"].as_str().unwrap().contains("apps"));
     }
 
     /// A database error quotes the statement: an application's visitors are not
-    /// shown it, an administrator is.
+    /// shown it, an administrator is, and `detailed_database_errors` gives the
+    /// visitors the text without it, as before SM2.
     #[tokio::test]
     async fn an_app_user_is_not_shown_the_sql() {
         let err = Error::database(
-            "query failed: operator does not exist\n  sql: SELECT 1\n  (0 bind parameter(s))",
+            "query failed: operator does not exist [42883]\n  sql: SELECT 1\n  (0 bind parameter(s))",
         );
         let app = body_json(error_response(&err, Audience::App)).await;
         let text = app["error"].as_str().unwrap();
-        assert!(text.ends_with("operator does not exist"), "{text}");
+        assert!(!text.contains("operator does not exist"), "{text}");
+        assert!(
+            !text.contains("42883") && !text.contains("SELECT"),
+            "{text}"
+        );
+        let detailed = body_json(error_response(&err, Audience::AppDetailed)).await;
+        let text = detailed["error"].as_str().unwrap();
+        assert!(text.ends_with("operator does not exist [42883]"), "{text}");
         let admin = body_json(error_response(&err, Audience::AppAdmin)).await;
         assert!(admin["error"].as_str().unwrap().contains("SELECT 1"));
     }

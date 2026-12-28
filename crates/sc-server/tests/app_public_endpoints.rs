@@ -250,6 +250,22 @@ fn guests_app() -> Application {
             )
             .language(QueryLanguage::Javascript)
             .min_role(Role::PUBLIC),
+            // SM2.4: a cast that fails on a value the caller must not get back,
+            // and a key violation that should still read as one.
+            CustomQuery::new(
+                "castFails",
+                Method::Get,
+                "/stats/cast",
+                "SELECT 'card-4111-1111'::integer AS n",
+            )
+            .min_role(Role::PUBLIC),
+            CustomQuery::new(
+                "duplicate",
+                Method::Post,
+                "/stats/duplicate",
+                "INSERT INTO guestbook (id, message) VALUES (424242, 'a'), (424242, 'b')",
+            )
+            .min_role(Role::PUBLIC),
             CustomQuery::new(
                 "peekCaught",
                 Method::Get,
@@ -920,5 +936,184 @@ async fn a_signed_in_native_app_without_its_token_is_refused_not_anonymised() ->
             ("guest".to_owned(), None),
         ]
     );
+    Ok(())
+}
+
+/// TODO-security-monitoring SM2.4: a database error in a custom query tells an
+/// application's ordinary user neither the value nor the SQLSTATE, only the id
+/// to quote; the log has both under that id; an admin calling the same query
+/// sees the detail; a key violation still says what went wrong.
+#[tokio::test]
+async fn a_database_error_shows_an_app_user_an_id_and_the_log_the_detail() -> sc_error::Result<()> {
+    let server = setup().await?;
+    let (editor_session, editor_csrf) = server.editor_session().await;
+    let (admin_session, admin_csrf) = server.session_of(ADMIN).await;
+    let get = |session: &str, csrf: &str, method: &str, path: &str| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, APP_HOST)
+            .header(
+                header::COOKIE,
+                format!("{SESSION_COOKIE}={session}; {CSRF_COOKIE}={csrf}"),
+            )
+            .header(CSRF_HEADER, csrf)
+            .body(Body::empty())
+            .unwrap();
+        let router = server.router.clone();
+        async move {
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let id = response
+                .headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (
+                status,
+                id,
+                body["error"].as_str().unwrap_or_default().to_owned(),
+            )
+        }
+    };
+
+    let log = sc_log::capture::guard(sc_log::Verbosity::Info);
+    let (status, id, message) = get(&editor_session, &editor_csrf, "GET", "/api/stats/cast").await;
+    let lines = sc_log::capture::take();
+    drop(log);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{message}");
+    let id = id.expect("the error response carries its request id");
+    assert!(!message.contains("4111"), "{message}");
+    assert!(!message.contains("22P02"), "{message}");
+    assert!(!message.contains("SELECT"), "{message}");
+    assert!(
+        message.contains(&id),
+        "the message quotes the id: {message}"
+    );
+    let logged = lines
+        .iter()
+        .find(|l| l.contains(&format!("[request {id}]")))
+        .unwrap_or_else(|| panic!("no log line under {id}: {lines:#?}"));
+    assert!(logged.contains("22P02"), "{logged}");
+    // The value PostgreSQL quotes stays out of the log's message too, unless
+    // "Log SQL values" is on (SM0.3). (This query has it in its own text,
+    // which the log keeps: the statement is the admin's, not a user's value.)
+    assert!(logged.contains("for type integer: \"…\""), "{logged}");
+
+    // An admin of the installation calling the same query is told the cause.
+    let (_, _, message) = get(&admin_session, &admin_csrf, "GET", "/api/stats/cast").await;
+    assert!(message.contains("invalid input syntax"), "{message}");
+
+    // A key violation is still one, in words the user can act on.
+    let (status, _, message) = get(
+        &editor_session,
+        &editor_csrf,
+        "POST",
+        "/api/stats/duplicate",
+    )
+    .await;
+    assert!(
+        status.is_client_error() || status.is_server_error(),
+        "{status}"
+    );
+    assert_eq!(message, "id: a row with this value already exists");
+    Ok(())
+}
+
+/// TODO-security-monitoring SM1.5 on an application's REST login: each wrong
+/// sign-in is a `login_failed` event from the client's address, the email's
+/// budget spent is a `login_throttled`, a refused bearer token an
+/// `api_token_refused` — and the password, the token, the cookie and the query
+/// string sent with them reach no line on stderr.
+#[tokio::test]
+async fn an_app_login_writes_events_and_no_secret() -> sc_error::Result<()> {
+    let server = setup().await?;
+    let b = *uuid::Uuid::new_v4().as_bytes();
+    let peer = std::net::SocketAddr::from(([10, b[0], b[1], b[2]], 41000));
+    let (_, _, primed) = send(&server.router, "GET", "/api/whoami", None, &[], None).await;
+    let csrf = cookie(&primed, CSRF_COOKIE).expect("a CSRF cookie");
+    let email = format!("nobody-{}@example.com", uuid::Uuid::new_v4().simple());
+    let password = "pw-never-logged-3317";
+    let query_secret = "qs-never-logged-8812";
+    let cookie_secret = "ck-never-logged-5521";
+    let token = format!("{}tok-never-logged-7764", sc_auth::APP_API_TOKEN_PREFIX);
+    let attempts = sc_api::throttle::LOGIN_FAILURES_PER_EMAIL.max + 1;
+
+    let post = |path: String, headers: Vec<(header::HeaderName, String)>, body: Value| {
+        let mut builder = Request::post(path)
+            .header(header::HOST, APP_HOST)
+            .header(header::CONTENT_TYPE, "application/json");
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let mut request = builder
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        let router = server.router.clone();
+        async move { router.oneshot(request).await.unwrap().status() }
+    };
+
+    let _log = sc_log::capture::guard(sc_log::Verbosity::Trace);
+    let mut statuses = Vec::new();
+    for _ in 0..attempts {
+        statuses.push(
+            post(
+                format!("/api/login?token={query_secret}"),
+                vec![
+                    (
+                        header::COOKIE,
+                        format!("{CSRF_COOKIE}={csrf}; other={cookie_secret}"),
+                    ),
+                    (header::HeaderName::from_static(CSRF_HEADER), csrf.clone()),
+                ],
+                json!({ "email": email, "password": password }),
+            )
+            .await,
+        );
+    }
+    let refused = post(
+        "/api/stats/latest".to_owned(),
+        vec![(header::AUTHORIZATION, format!("Bearer {token}"))],
+        json!({}),
+    )
+    .await;
+    let lines = sc_log::capture::take();
+
+    assert_eq!(
+        statuses.last(),
+        Some(&StatusCode::TOO_MANY_REQUESTS),
+        "{statuses:?}"
+    );
+    assert_eq!(refused, StatusCode::UNAUTHORIZED);
+    let events: Vec<Value> = lines
+        .iter()
+        .filter(|l| l.starts_with("{\"feldspar_event\""))
+        .map(|l| serde_json::from_str(l).expect("one JSON object"))
+        .collect();
+    let of = |kind: &str| events.iter().filter(|e| e["type"] == kind).count();
+    assert_eq!(of("login_failed"), attempts as usize - 1, "{events:#?}");
+    assert_eq!(of("login_throttled"), 1, "{events:#?}");
+    assert_eq!(of("api_token_refused"), 1, "{events:#?}");
+    for event in &events {
+        assert_eq!(event["client"], json!(peer.ip().to_string()), "{event}");
+    }
+    for line in &lines {
+        for secret in [
+            password,
+            query_secret,
+            cookie_secret,
+            token.as_str(),
+            email.as_str(),
+        ] {
+            assert!(!line.contains(secret), "`{secret}` on stderr: {line}");
+        }
+    }
     Ok(())
 }

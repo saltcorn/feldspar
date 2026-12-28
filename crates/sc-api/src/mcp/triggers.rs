@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 
 use sc_action::{
     ATTR_DAY_OF_WEEK, ATTR_HOUR, ATTR_MINUTE, ActionRegistry, EVENT_KINDS, EventKind, Trigger,
-    TriggerDispatcher,
+    TriggerBody, TriggerDispatcher,
 };
 use sc_catalog::Catalog;
 use sc_error::{Error, Result};
@@ -716,6 +716,7 @@ async fn save(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result<Jso
     if matches!(system, sc_action::SystemState::Pending) {
         notes.push(pending_system_note(&trigger.name));
     }
+    notes.extend(sql_notes(&dispatcher.registry(), &trigger));
 
     Ok(json!({
         "saved": trigger.name,
@@ -727,6 +728,30 @@ async fn save(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result<Jso
         "trigger": trigger_json(ctx.catalog, &dispatcher.registry(), &trigger, None),
         "notes": notes,
     }))
+}
+
+/// The `db.sql()` statements built from values in a trigger's JavaScript
+/// settings (TODO-security-monitoring SM6.6): advice on the save's answer,
+/// never a refusal. Keyed on the settings' declared language, as `code_api` is.
+fn sql_notes(registry: &ActionRegistry, trigger: &Trigger) -> Vec<String> {
+    let TriggerBody::Action {
+        action,
+        configuration,
+    } = &trigger.body
+    else {
+        return Vec::new();
+    };
+    let Ok(action) = registry.require(action) else {
+        return Vec::new();
+    };
+    action
+        .config_spec()
+        .iter()
+        .filter(|f| f.code_language.as_deref() == Some("javascript"))
+        .filter_map(|f| configuration.get(&f.base.name).and_then(Json::as_str))
+        .flat_map(sc_expr::sql_built_from_values)
+        .map(|found| found.message())
+        .collect()
 }
 
 /// What an agent is told when a trigger it saved asks to run as system and no

@@ -13,6 +13,7 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
+sc-events.workspace = true
 sc-error.workspace = true
 sc-log.workspace = true
 sc-query.workspace = true

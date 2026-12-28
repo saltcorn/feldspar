@@ -84,7 +84,14 @@ async fn a_value_set_from_the_cli_is_the_one_the_server_reads() -> sc_error::Res
         sc_config::config_value(&catalog, "smtp_port").await?,
         serde_json::json!(2525)
     );
-    assert!(sc_config::development_settings(&catalog).await?.log_sql);
+    let development = sc_config::development_settings(&catalog).await?;
+    assert!(development.log_sql);
+    // Turning it on recorded when, so it switches itself off an hour later
+    // (SM0.2), and the values stay out unless asked for separately.
+    let since = development.log_sql_since.expect("the start time is stored");
+    assert!(development.log_sql_active_at(since));
+    assert!(!development.log_sql_active_at(since + sc_config::LOG_SQL_LIFETIME_SECS));
+    assert!(!development.log_sql_values);
 
     // `get-cfg KEY` prints the value alone, ready for `$(…)` — no quotes around
     // a string, and nothing else on stdout. Note what was just switched on: with

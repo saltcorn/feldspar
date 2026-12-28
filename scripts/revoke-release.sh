@@ -12,6 +12,13 @@
 # version with a newer one listed is not what those names hold, so they are
 # left alone.
 #
+# The signed list, releases.txt, keeps the version as withdrawn, with the
+# reason (--reason), so that scripts/install.sh refuses it by name and a
+# mirror that still has it cannot offer it; that list is signed again, with
+# the key in $FELDSPAR_RELEASE_SIGNING_KEY (docs/RELEASING.md). Its manifests
+# (feldspar-X.Y.Z-<os>-<arch>.release.json and .sig) and its SBOM (.cdx.json)
+# go with its tarballs.
+#
 # Git is not touched: vX.Y.Z stays tagged, and `scripts/build-static.sh
 # --release X.Y.Z` publishes that tag again (scripts/lib/release.sh resumes a
 # tagged version that is not in the bucket). To retire the version for good,
@@ -21,6 +28,7 @@
 # -----
 #   scripts/revoke-release.sh 0.1.1                    # asks first
 #   scripts/revoke-release.sh 0.1.1 --yes              # does not
+#   scripts/revoke-release.sh 0.1.1 --reason "loses uploads on restart"
 #   scripts/revoke-release.sh 0.1.1 --bucket feldspar-staging
 #   scripts/revoke-release.sh 0.1.1 --restore-latest   # put the latest names
 #                                                      # back even without
@@ -40,7 +48,7 @@ log() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 
 usage() {
     cat <<EOF
-Usage: scripts/revoke-release.sh X.Y.Z [--yes] [--bucket NAME] [--restore-latest]
+Usage: scripts/revoke-release.sh X.Y.Z [--yes] [--reason TEXT] [--bucket NAME] [--restore-latest]
 
 Remove release X.Y.Z from the R2 bucket: from versions.txt and latest.txt,
 and every platform's feldspar-X.Y.Z-<os>-<arch>.tar.gz and .sha256. When it is
@@ -48,6 +56,9 @@ the newest release, the version-less latest names are put back to the newest
 release that remains. The git tag vX.Y.Z is left as it is.
 
       --yes             Do not ask first.
+      --reason TEXT     Why, as the signed releases.txt records it and the
+                        installer says when it refuses X.Y.Z (default
+                        "withdrawn").
       --bucket NAME     The bucket (default ${DEFAULT_R2_BUCKET}).
       --restore-latest  Put the latest names back to the newest remaining
                         release even when nothing says X.Y.Z is in them (a
@@ -59,11 +70,15 @@ EOF
 VERSION=""
 YES=0
 RESTORE_LATEST=0
+REASON="withdrawn"
 R2_BUCKET="${DEFAULT_R2_BUCKET}"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --yes|-y)         YES=1; shift ;;
         --restore-latest) RESTORE_LATEST=1; shift ;;
+        --reason)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "error: --reason needs a value" >&2; exit 2; }
+            REASON="$(tr '\n' ' ' <<< "$2" | sed 's/ *$//')"; shift 2 ;;
         --bucket)
             [[ $# -ge 2 ]] || { echo "error: --bucket needs a value" >&2; exit 2; }
             R2_BUCKET="$2"; shift 2 ;;
@@ -79,6 +94,7 @@ release_version_is_valid "${VERSION}" ||
     { echo "error: the version to revoke is X.Y.Z (e.g. 0.1.1), got '${VERSION}'" >&2; exit 2; }
 
 release_preflight
+release_signing_preflight
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/feldspar-revoke.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
 
@@ -134,6 +150,7 @@ fi
 
 PLAN=()
 [[ ${LISTED} -eq 1 ]] && PLAN+=("remove ${VERSION} from ${RELEASE_VERSIONS_OBJECT}; ${RELEASE_LATEST_OBJECT} becomes ${NEWEST_REMAINING:-(none: it is deleted)}")
+PLAN+=("list ${VERSION} in ${RELEASE_LIST_OBJECT} as withdrawn: ${REASON}")
 declare -A PREVIOUS=()
 for platform in ${RESTORE[@]+"${RESTORE[@]}"}; do
     PREVIOUS[${platform}]="$(previous_for "${platform}")" || exit 1
@@ -145,7 +162,7 @@ for platform in ${RESTORE[@]+"${RESTORE[@]}"}; do
     fi
 done
 for platform in "${RELEASE_PLATFORMS[@]}"; do
-    PLAN+=("delete $(release_versioned_object "${VERSION}" "${platform}") and its .sha256")
+    PLAN+=("delete $(release_versioned_object "${VERSION}" "${platform}") and its .sha256 and manifest")
 done
 
 echo
@@ -169,6 +186,7 @@ if [[ ${LISTED} -eq 1 ]]; then
         release_r2_delete "${RELEASE_LATEST_OBJECT}"
     fi
 fi
+release_write_list "${WORK}" "withdraw ${VERSION} ${REASON}"
 
 # 2. The latest names, back to what came before it.
 for platform in ${RESTORE[@]+"${RESTORE[@]}"}; do
@@ -181,10 +199,25 @@ for platform in ${RESTORE[@]+"${RESTORE[@]}"}; do
             release_die "r2://${R2_BUCKET}/${object}.sha256 is there and ${object} is not; nothing was put under ${latest[*]}"
         (cd "${WORK}" && sha256sum -c --status "${object}.sha256") ||
             release_die "r2://${R2_BUCKET}/${object} does not match its .sha256; nothing was put under ${latest[*]}"
-        release_upload "${WORK}/${object}" "${WORK}" "${latest[@]}"
+        # Its manifest (and signature) back under the latest names with it;
+        # a release from before manifests has none, and the latest names'
+        # manifests go.
+        manifest="${WORK}/${object%.tar.gz}.release.json"
+        if release_r2_get "${object%.tar.gz}.release.json" "${manifest}"; then
+            release_r2_get "${object%.tar.gz}.release.json.sig" "${manifest}.sig" || rm -f "${manifest}.sig"
+            RELEASE_MANIFEST="${manifest}" release_upload "${WORK}/${object}" "${WORK}" "${latest[@]}"
+        else
+            release_upload "${WORK}/${object}" "${WORK}" "${latest[@]}"
+            for object in "${latest[@]}"; do
+                release_r2_delete "${object%.tar.gz}.release.json.sig"
+                release_r2_delete "${object%.tar.gz}.release.json"
+            done
+        fi
     else
         for object in "${latest[@]}"; do
             release_r2_delete "${object}.sha256"
+            release_r2_delete "${object%.tar.gz}.release.json.sig"
+            release_r2_delete "${object%.tar.gz}.release.json"
             release_r2_delete "${object}"
         done
     fi
@@ -195,6 +228,9 @@ done
 for platform in "${RELEASE_PLATFORMS[@]}"; do
     object="$(release_versioned_object "${VERSION}" "${platform}")"
     release_r2_delete "${object}.sha256"
+    release_r2_delete "${object%.tar.gz}.release.json.sig"
+    release_r2_delete "${object%.tar.gz}.release.json"
+    release_r2_delete "${object%.tar.gz}.cdx.json"
     release_r2_delete "${object}"
 done
 

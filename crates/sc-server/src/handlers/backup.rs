@@ -252,7 +252,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     .check(&sc_backup::failure_email::admin_addresses(&catalog).await?)?;
                 let mut schedules = load_schedules(&catalog).await?;
                 check_unique(&schedule, &schedules)?;
-                schedule.destination.check().await?;
+                schedule.destination.check(!schedule.never_delete).await?;
                 schedules.push(schedule.clone());
                 save_schedules(&catalog, &schedules).await?;
                 Ok(HandlerResponse::ok(schedule_json(
@@ -293,7 +293,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     .failure_email
                     .check(&sc_backup::failure_email::admin_addresses(&catalog).await?)?;
                 check_unique(&schedule, &schedules)?;
-                schedule.destination.check().await?;
+                schedule.destination.check(!schedule.never_delete).await?;
                 schedules[index] = schedule.clone();
                 save_schedules(&catalog, &schedules).await?;
                 let statuses = load_statuses(&catalog).await?;

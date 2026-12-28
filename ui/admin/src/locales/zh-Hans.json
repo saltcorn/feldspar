@@ -2260,5 +2260,8 @@
   "Starting…": "正在启动…",
   "Could not send the test message.": "无法发送测试邮件。",
   "Live progress is not available here; waiting for the server's answer…": "此处无法显示实时进度；正在等待服务器的答复…",
-  "The connection to the server was lost before it answered. The message may still be sent.": "在服务器答复之前与其的连接已断开。邮件可能仍会发出。"
+  "The connection to the server was lost before it answered. The message may still be sent.": "在服务器答复之前与其的连接已断开。邮件可能仍会发出。",
+  "Never deleted": "从不删除",
+  "Never delete backups at the destination": "从不删除目标位置的备份",
+  "Feldspar then only writes there, so its credentials can be write-only and a compromised server cannot delete the copies. Set retention in the bucket's lifecycle rules or object lock instead.": "这样 Feldspar 只会向该位置写入，因此其凭据可以是只写的，被攻破的服务器也无法删除这些副本。请改用存储桶的生命周期规则或对象锁定来设置保留期限。"
 }

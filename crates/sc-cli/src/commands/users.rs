@@ -198,3 +198,43 @@ pub(crate) async fn role_command(args: &[String]) -> Result<()> {
         }
     }
 }
+
+/// `feldspar user find PSEUDONYM` — the user a security event's `account`
+/// names (TODO-security-monitoring SM1.2). For an operator who holds the
+/// database: the pseudonym is reversed by computing every user's.
+pub(crate) async fn user_command(args: &[String]) -> Result<()> {
+    let (db, rest) = DbConfig::extract(args)?;
+    let pseudonym = match rest.as_slice() {
+        [sub, pseudonym] if sub == "find" => pseudonym.clone(),
+        _ => {
+            return Err(sc_error::Error::invalid(
+                "usage: feldspar user find PSEUDONYM (an `h:…` value from a security event)",
+            ));
+        }
+    };
+    sc_config::security_events::check_pseudonym(&pseudonym)?;
+    let catalog = connect_catalog(&db).await?;
+    sc_log::set_log_sql(false);
+    let key = sc_config::security_events::pseudonym_key(&catalog).await?;
+    let users: Vec<(String, String)> = sc_auth::all_base_users(&catalog)
+        .await?
+        .iter()
+        .map(|u| {
+            (
+                u.id().to_string(),
+                sc_auth::user_email(u).unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let found = sc_cli::users::users_named_by(&key, &pseudonym, &users);
+    if found.is_empty() {
+        return Err(sc_error::Error::not_found(format!(
+            "no user here is named by {pseudonym}: it may be an email typed at a sign-in that \
+             matched nobody, or another installation's"
+        )));
+    }
+    for (id, email, how) in found {
+        println!("{id}\t{email}\t({how})");
+    }
+    Ok(())
+}

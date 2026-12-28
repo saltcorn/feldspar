@@ -17,6 +17,7 @@ sc-docs.workspace = true
 sc-error.workspace = true
 # A preview's `returns` mismatch is a warning (TODO F4.1).
 sc-log.workspace = true
+sc-events.workspace = true
 # Per-query rate limits and login throttling (TODO F4.3, F4.4).
 sc-ratelimit.workspace = true
 sc-catalog.workspace = true

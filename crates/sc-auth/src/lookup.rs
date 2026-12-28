@@ -111,6 +111,21 @@ pub async fn users_with_base_role(catalog: &Catalog, role: Role) -> Result<Vec<U
     rows.iter().map(User::from_row).collect()
 }
 
+/// Every user at their base role, by email: what `feldspar user find` computes
+/// pseudonyms over (TODO-security-monitoring SM1.2). An operator command, not a
+/// page: it reads the whole table.
+pub async fn all_base_users(catalog: &Catalog) -> Result<Vec<User>> {
+    let mut select = Select::from(Source::table(USERS_TABLE));
+    select.order = vec![OrderBy::asc(Expr::col(COL_EMAIL))];
+    let rows: Vec<Row> = catalog
+        .primary(crate::INTERNAL_TABLES)
+        .query(&Statement::from(select))
+        .await?
+        .try_collect()
+        .await?;
+    rows.iter().map(User::from_row).collect()
+}
+
 /// The user with this id at their **base** role — `users.role` as an admin set
 /// it, no grants applied. What the admin's user editor and the last-admin rule
 /// work with: a grant is not the role being edited, and a temporary admin is

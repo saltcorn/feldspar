@@ -4,6 +4,8 @@ members = [
     # Layer 0 — foundations
     "crates/sc-error",
     "crates/sc-log",
+    # Security events (TODO-security-monitoring SM1): JSON lines on stderr.
+    "crates/sc-events",
     "crates/sc-config-file",
     # Internationalisation (TODO "one catalogue, two runtimes"): the `Locale`,
     # the negotiation, the catalogue, the message format, the `t!` macros and
@@ -185,6 +187,7 @@ rust-version = "1.85"
 [workspace.dependencies]
 sc-error = { path = "crates/sc-error" }
 sc-log = { path = "crates/sc-log" }
+sc-events = { path = "crates/sc-events" }
 sc-ratelimit = { path = "crates/sc-ratelimit" }
 sc-i18n = { path = "crates/sc-i18n" }
 sc-docs = { path = "crates/sc-docs" }

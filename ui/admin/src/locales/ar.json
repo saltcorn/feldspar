@@ -2390,5 +2390,8 @@
   "Starting…": "جارٍ البدء…",
   "Could not send the test message.": "تعذّر إرسال رسالة الاختبار.",
   "Live progress is not available here; waiting for the server's answer…": "التقدّم المباشر غير متاح هنا؛ بانتظار ردّ الخادم…",
-  "The connection to the server was lost before it answered. The message may still be sent.": "انقطع الاتصال بالخادم قبل أن يردّ. قد تُرسل الرسالة رغم ذلك."
+  "The connection to the server was lost before it answered. The message may still be sent.": "انقطع الاتصال بالخادم قبل أن يردّ. قد تُرسل الرسالة رغم ذلك.",
+  "Never deleted": "لا تُحذف أبدًا",
+  "Never delete backups at the destination": "عدم حذف النسخ الاحتياطية في الوجهة أبدًا",
+  "Feldspar then only writes there, so its credentials can be write-only and a compromised server cannot delete the copies. Set retention in the bucket's lifecycle rules or object lock instead.": "عندها يكتب Feldspar هناك فقط، لذا يمكن أن تكون بيانات اعتماده للكتابة فقط ولا يستطيع خادم مخترق حذف النسخ. حدّد مدة الاحتفاظ في قواعد دورة حياة الحاوية أو قفل الكائنات بدلًا من ذلك."
 }

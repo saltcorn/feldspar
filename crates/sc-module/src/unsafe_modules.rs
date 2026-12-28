@@ -50,7 +50,7 @@
 use std::path::Path;
 
 use sc_error::{Error, Result};
-use sc_proc::{AdminProof, EnvName, HostCommand, Operand, Program, Timeout};
+use sc_proc::{AdminProof, EnvName, HostCommand, Operand, Program, SessionKind, Timeout};
 use serde_json::{Map, Value as Json, json};
 
 use crate::host::Ask;
@@ -242,7 +242,9 @@ impl<'a> ModuleShell<'a> {
                 Timeout::secs(timeout),
             ),
         };
-        command.positional(Operand::path(&file));
+        command
+            .positional(Operand::path(&file))
+            .session(SessionKind::UnsafeModule, &self.authority());
         for (name, value) in &env {
             command.env(name.clone(), value);
         }
@@ -311,7 +313,8 @@ impl<'a> ModuleShell<'a> {
         command
             .operand(Operand::new(target.clone())?)
             .operand(Operand::new("bash -s")?)
-            .stdin_file(stdin);
+            .stdin_file(stdin)
+            .session(SessionKind::UnsafeModule, &self.authority());
         // The agent holding the server user's keys, when it has one.
         command.inherit(EnvName::new("SSH_AUTH_SOCK")?);
         if let Some(home) = std::env::var_os("HOME") {

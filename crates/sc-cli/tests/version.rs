@@ -24,3 +24,18 @@ fn version_prints_the_system_tabs_line() {
         );
     }
 }
+
+/// `feldspar version --json` (TODO-security-monitoring SM4.5): one JSON object,
+/// the same as `sc_cli::release::version_json`, stable for the tools that read it.
+#[test]
+fn version_json_is_the_release_record() {
+    let out = Command::new(env!("CARGO_BIN_EXE_feldspar"))
+        .args(["version", "--json"])
+        .output()
+        .expect("run feldspar");
+    assert!(out.status.success(), "{out:?}");
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one JSON object");
+    assert_eq!(value, sc_cli::release::version_json());
+    assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+    assert!(value["schema"].as_str().is_some_and(|s| s.starts_with("20")));
+}

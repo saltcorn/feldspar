@@ -208,7 +208,64 @@ pub async fn save_application(catalog: &Catalog, app: &Application) -> Result<Ap
         );
         run(catalog, Statement::from(insert)).await?;
     }
+    application_events(stored.as_ref(), app);
     Ok(described)
+}
+
+/// The security events of an application saved (SM6.1, SM6.2): one
+/// `code_changed` for each custom SQL query added, edited or removed — named
+/// by its API's mount and its own name, never by its SQL — and one
+/// `config_changed` naming the routes of those queries.
+fn application_events(before: Option<&Application>, after: &Application) {
+    // `(mount/name, path, the query)` for every custom query of `app`.
+    fn queries(app: Option<&Application>) -> Vec<(String, String, sc_api::CustomQuery)> {
+        app.map(|app| {
+            app.apis
+                .iter()
+                .filter(|api| api.provider == sc_api::REST_PROVIDER)
+                .flat_map(|api| {
+                    sc_api::custom_queries(&api.config)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|q| {
+                            let mount = api.mount.trim_end_matches('/');
+                            (
+                                format!("{mount}/{}", q.name),
+                                format!("{mount}/{}", q.path.trim_start_matches('/')),
+                                q,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+    let old = queries(before);
+    let new = queries(Some(after));
+    let app_id = after.id.0.to_string();
+    let mut routes = Vec::new();
+    for (id, path, query) in &new {
+        let same = old.iter().any(|(i, _, q)| {
+            i == id
+                && q.code == query.code
+                && q.language == query.language
+                && q.params == query.params
+                && q.method == query.method
+                && q.path == query.path
+        });
+        if !same {
+            sc_events::code_changed("custom_query", id, "saved", Some(&app_id));
+            routes.push(path.clone());
+        }
+    }
+    for (id, path, _) in &old {
+        if !new.iter().any(|(i, _, _)| i == id) {
+            sc_events::code_changed("custom_query", id, "deleted", Some(&app_id));
+            routes.push(path.clone());
+        }
+    }
+    sc_events::config_changed("application", Some(after.subdomain.trim()), &routes);
 }
 
 /// Load the application with this id, if it exists.

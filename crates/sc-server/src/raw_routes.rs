@@ -163,6 +163,15 @@ pub const RAW_ROUTES: &[RawRoute] = &[
         auth: RouteAuth::Public,
         route: || get(crate::router::health),
     },
+    // Readiness: `/health` and the database (TODO-security-monitoring SM8.2),
+    // `503` when the database does not answer. Its details only over loopback
+    // or to an administrator.
+    RawRoute {
+        path: "/health/ready",
+        methods: GET,
+        auth: RouteAuth::Public,
+        route: || get(crate::router::health_ready),
+    },
     // Binary file upload, deliberately **outside** the typed `EndpointSet`.
     //
     // The endpoint model is JSON-only — `TypeSchema` is

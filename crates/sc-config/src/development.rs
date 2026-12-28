@@ -29,6 +29,14 @@ use crate::defs::{ConfigDef, ConfigSection};
 
 /// Whether every statement sent to the database is echoed to stdout.
 pub const LOG_SQL: &str = "log_sql";
+/// Whether that echo prints the values bound to each statement, rather than
+/// only how many there are (TODO-security-monitoring SM0.2).
+pub const LOG_SQL_VALUES: &str = "log_sql_values";
+/// When SQL logging was last turned on, in Unix seconds: internal, written by
+/// the store whenever `log_sql` is set to true (see [`log_sql_stamp`]).
+pub const LOG_SQL_SINCE: &str = "log_sql_since";
+/// How long SQL logging stays on after it is turned on: an hour.
+pub const LOG_SQL_LIFETIME_SECS: i64 = 3600;
 /// How much this server says: one of [`Verbosity`]'s spellings.
 pub const LOG_VERBOSITY: &str = "log_verbosity";
 /// Whether `POST /mcp` — the administration MCP server of §13.6 — is served at
@@ -84,7 +92,17 @@ pub fn development_section() -> ConfigSection {
                 FormField::new(LOG_SQL, BasicType::Bool)
                     .label("Log SQL")
                     .default_value(false),
-                "Print executed SQL to stdout",
+                "Print executed SQL to stdout, without the values bound to it. Switches \
+                 itself off an hour after it is turned on.",
+            ),
+            ConfigDef::help(
+                FormField::new(LOG_SQL_VALUES, BasicType::Bool)
+                    .label("Log SQL values")
+                    .default_value(false)
+                    .show_if(LOG_SQL, vec![Json::Bool(true)]),
+                "Warning: also print the values sent with each statement. They include \
+                 password hashes, session tokens and your users' personal data, and the log \
+                 keeps them.",
             ),
             ConfigDef::help(
                 FormField::new(LOG_VERBOSITY, BasicType::Text)
@@ -174,6 +192,10 @@ fn verbosity_label(level: Verbosity) -> &'static str {
 pub struct DevelopmentSettings {
     /// Whether SQL is echoed to stdout.
     pub log_sql: bool,
+    /// Whether the echo prints bound values.
+    pub log_sql_values: bool,
+    /// When SQL logging was turned on (Unix seconds), if the store recorded it.
+    pub log_sql_since: Option<i64>,
     /// How much is printed to stderr.
     pub verbosity: Verbosity,
 }
@@ -182,6 +204,8 @@ impl Default for DevelopmentSettings {
     fn default() -> Self {
         DevelopmentSettings {
             log_sql: false,
+            log_sql_values: false,
+            log_sql_since: None,
             verbosity: sc_log::DEFAULT_VERBOSITY,
         }
     }
@@ -195,9 +219,60 @@ impl DevelopmentSettings {
     /// there is one place where "the stored setting" becomes "what the process
     /// does".
     pub fn apply(self) {
-        sc_log::set_log_sql(self.log_sql);
+        self.apply_at(unix_now());
+    }
+
+    /// [`apply`](Self::apply), at a given time.
+    pub fn apply_at(self, now: i64) {
+        sc_log::set_log_sql_window(
+            self.log_sql,
+            self.log_sql_values,
+            Some(log_sql_until(self.log_sql_since, now)),
+        );
         sc_log::set_verbosity(self.verbosity);
     }
+
+    /// Whether SQL logging is in effect at `now`: on, and within its hour.
+    pub fn log_sql_active_at(&self, now: i64) -> bool {
+        self.log_sql && now < log_sql_until(self.log_sql_since, now)
+    }
+}
+
+/// When SQL logging turned on at `since` switches itself off.
+///
+/// With no recorded time — a setting stored before the time was, or written by
+/// hand — the hour counts from `now`, which at boot is the start: an upgrade
+/// does not leave SQL logging on for ever, nor switch it off without warning.
+pub fn log_sql_until(since: Option<i64>, now: i64) -> i64 {
+    since.unwrap_or(now).saturating_add(LOG_SQL_LIFETIME_SECS)
+}
+
+/// The value to store as [`LOG_SQL_SINCE`] when a write sets `log_sql` to
+/// `turning_on`, given what is stored: `Some` for a new start time.
+///
+/// A write that turns logging on starts the hour, unless logging is already on
+/// and within its hour, which a save of the same section with the box still
+/// ticked must not extend. A write that turns it off clears nothing: the time
+/// is only read while it is on.
+pub fn log_sql_stamp(
+    turning_on: bool,
+    stored_on: bool,
+    stored_since: Option<i64>,
+    now: i64,
+) -> Option<i64> {
+    if !turning_on {
+        return None;
+    }
+    let running = stored_on && stored_since.is_some_and(|since| now < log_sql_until(Some(since), now));
+    (!running).then_some(now)
+}
+
+/// The current time in Unix seconds.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 /// Read the development settings out of a settings bag (stored values over
@@ -209,6 +284,8 @@ pub fn development_settings_from(config: &Attrs) -> Result<DevelopmentSettings> 
             Some(Json::Bool(b)) => *b,
             _ => defaults.log_sql,
         },
+        log_sql_values: matches!(config.get(LOG_SQL_VALUES), Some(Json::Bool(true))),
+        log_sql_since: config.get(LOG_SQL_SINCE).and_then(Json::as_i64),
         verbosity: match config.get(LOG_VERBOSITY) {
             // An unrecognised level is an error rather than a silent fallback,
             // for the reason an unrecognised `ssl_mode` is: a server that says
@@ -222,7 +299,13 @@ pub fn development_settings_from(config: &Attrs) -> Result<DevelopmentSettings> 
 
 /// Read the development settings out of `_fd_config`.
 pub async fn development_settings(catalog: &Catalog) -> Result<DevelopmentSettings> {
-    development_settings_from(&crate::store::all_config(catalog).await?)
+    let mut config = crate::store::all_config(catalog).await?;
+    // The start time is an internal key, which `all_config` (the form's keys)
+    // leaves out; without it the hour would start again at every boot.
+    if let Some(since) = crate::store::stored_config(catalog, LOG_SQL_SINCE).await? {
+        config.insert(LOG_SQL_SINCE.to_owned(), since);
+    }
+    development_settings_from(&config)
 }
 
 /// Whether the administration MCP server is served, and to whom (§13.6).
@@ -537,6 +620,7 @@ mod tests {
             [
                 ADMIN_SUBDOMAIN,
                 LOG_SQL,
+                LOG_SQL_VALUES,
                 LOG_VERBOSITY,
                 MCP_ENABLED,
                 MCP_LOOPBACK_ONLY,
@@ -753,6 +837,7 @@ mod tests {
         DevelopmentSettings {
             log_sql: true,
             verbosity: Verbosity::Trace,
+            ..DevelopmentSettings::default()
         }
         .apply();
         assert!(sc_log::log_sql_enabled());
@@ -763,5 +848,51 @@ mod tests {
         assert!(!sc_log::log_sql_enabled());
         assert_eq!(sc_log::verbosity(), sc_log::DEFAULT_VERBOSITY);
         assert!(!sc_log::enabled(Verbosity::Info));
+    }
+
+    /// SM0.2: SQL logging switches itself off an hour after it was turned on,
+    /// as a pure function of the stored time and now.
+    #[test]
+    fn sql_logging_lasts_an_hour_from_when_it_was_turned_on() {
+        let on = DevelopmentSettings {
+            log_sql: true,
+            log_sql_since: Some(1_000),
+            ..DevelopmentSettings::default()
+        };
+        assert!(on.log_sql_active_at(1_000));
+        assert!(on.log_sql_active_at(1_000 + LOG_SQL_LIFETIME_SECS - 1));
+        assert!(!on.log_sql_active_at(1_000 + LOG_SQL_LIFETIME_SECS));
+        // No recorded time (an older setting): the hour starts now.
+        let unstamped = DevelopmentSettings {
+            log_sql_since: None,
+            ..on
+        };
+        assert!(unstamped.log_sql_active_at(5_000_000));
+        assert!(!DevelopmentSettings::default().log_sql_active_at(0));
+    }
+
+    /// The stored start time: a write that turns logging on starts the hour,
+    /// except while an hour is running.
+    #[test]
+    fn turning_sql_logging_on_records_when_unless_it_is_already_running() {
+        assert_eq!(log_sql_stamp(true, false, None, 10), Some(10));
+        assert_eq!(log_sql_stamp(true, true, Some(5), 10), None, "running: kept");
+        let later = 5 + LOG_SQL_LIFETIME_SECS + 1;
+        assert_eq!(log_sql_stamp(true, true, Some(5), later), Some(later), "expired: restarted");
+        assert_eq!(log_sql_stamp(true, true, None, 10), Some(10));
+        assert_eq!(log_sql_stamp(false, true, Some(5), 10), None);
+    }
+
+    #[test]
+    fn values_are_a_second_switch_and_read_back() {
+        let settings = development_settings_from(&attrs(&[
+            (LOG_SQL, json!(true)),
+            (LOG_SQL_VALUES, json!(true)),
+            (LOG_SQL_SINCE, json!(42)),
+        ]))
+        .unwrap();
+        assert!(settings.log_sql_values);
+        assert_eq!(settings.log_sql_since, Some(42));
+        assert!(!development_settings_from(&Attrs::new()).unwrap().log_sql_values);
     }
 }

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use tokio::io::AsyncReadExt;
 
-use crate::authority::{OperatorCli, SpawnAuthority};
+use crate::authority::{AdminProof, OperatorCli, SpawnAuthority};
+use crate::session::{InProcessSession, SessionInfo, SessionKind};
 use crate::words::{EnvName, Operand, Program, Timeout};
 
 /// Why a process did not run to an exit status.
@@ -30,6 +31,13 @@ pub enum ProcError {
         /// The limit it ran into.
         timeout: Timeout,
     },
+    /// `runner` names a socket, and nobody answers on it.
+    RunnerUnreachable {
+        /// The socket.
+        socket: PathBuf,
+        /// What connecting said.
+        source: std::io::Error,
+    },
     /// Waiting for it, or reading its output, failed.
     Io {
         /// The program.
@@ -43,6 +51,11 @@ impl ProcError {
     /// Whether the process ran into its timeout.
     pub fn is_timeout(&self) -> bool {
         matches!(self, ProcError::TimedOut { .. })
+    }
+
+    /// Whether `runner` names a socket nobody answers on.
+    pub fn is_runner_unreachable(&self) -> bool {
+        matches!(self, ProcError::RunnerUnreachable { .. })
     }
 
     /// Whether the program was not found.
@@ -64,6 +77,12 @@ impl fmt::Display for ProcError {
                     "`{program}` was still running after {timeout}, and was stopped"
                 )
             }
+            ProcError::RunnerUnreachable { socket, source } => write!(
+                f,
+                "the session runner is not running: `systemctl status feldspar-runner` \
+                 (connecting to {}: {source})",
+                socket.display()
+            ),
             ProcError::Io { program, source } => write!(f, "running `{program}`: {source}"),
         }
     }
@@ -72,7 +91,9 @@ impl fmt::Display for ProcError {
 impl std::error::Error for ProcError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            ProcError::Spawn { source, .. } | ProcError::Io { source, .. } => Some(source),
+            ProcError::Spawn { source, .. }
+            | ProcError::Io { source, .. }
+            | ProcError::RunnerUnreachable { source, .. } => Some(source),
             ProcError::TimedOut { .. } => None,
         }
     }
@@ -94,6 +115,47 @@ enum Stdin {
     File(std::fs::File),
 }
 
+/// Where a child's stdout or stderr goes: what
+/// [`HostCommand::stdout`] and [`HostCommand::stderr`] take. A
+/// [`File`](std::fs::File) (a pipe's write end, a log) is one; so is any
+/// [`Stdio`], though a session the runner starts cannot take an arbitrary
+/// `Stdio` (it has no descriptor to pass), only a file, [`Redirect::Piped`] or
+/// [`Redirect::Null`].
+#[derive(Debug)]
+pub enum Redirect {
+    /// A pipe this process reads ([`Child::take_stdout`]).
+    Piped,
+    /// `/dev/null`.
+    Null,
+    /// An open file or pipe end.
+    File(std::fs::File),
+    /// Any other `Stdio`.
+    Stdio(Stdio),
+}
+
+impl From<Stdio> for Redirect {
+    fn from(stdio: Stdio) -> Redirect {
+        Redirect::Stdio(stdio)
+    }
+}
+
+impl From<std::fs::File> for Redirect {
+    fn from(file: std::fs::File) -> Redirect {
+        Redirect::File(file)
+    }
+}
+
+impl From<Redirect> for Stdio {
+    fn from(redirect: Redirect) -> Stdio {
+        match redirect {
+            Redirect::Piped => Stdio::piped(),
+            Redirect::Null => Stdio::null(),
+            Redirect::File(file) => Stdio::from(file),
+            Redirect::Stdio(stdio) => stdio,
+        }
+    }
+}
+
 /// A program to run on the host, configured as the crate docs say: cleared
 /// environment, mandatory timeout, operands that cannot be options, a process
 /// group of its own, and the authority it runs on.
@@ -112,12 +174,15 @@ pub struct HostCommand {
     secret: Vec<OsString>,
     cwd: Option<PathBuf>,
     stdin: Stdin,
-    stdout: Option<Stdio>,
-    stderr: Option<Stdio>,
+    stdout: Option<Redirect>,
+    stderr: Option<Redirect>,
     timeout: Timeout,
     operator: bool,
     leave_descendants: bool,
     audit: String,
+    /// What [`session`](Self::session) said: started by the runner when one
+    /// is configured.
+    session: Option<SessionInfo>,
 }
 
 impl std::fmt::Debug for HostCommand {
@@ -143,6 +208,7 @@ impl std::fmt::Debug for HostCommand {
             .field("operator", &self.operator)
             .field("leave_descendants", &self.leave_descendants)
             .field("audit", &self.audit)
+            .field("session", &self.session)
             .finish()
     }
 }
@@ -168,7 +234,21 @@ impl HostCommand {
             operator: false,
             leave_descendants: false,
             audit: who.audit(),
+            session: None,
         }
+    }
+
+    /// Run as a session of `kind` for the administrator `who`
+    /// (TODO-security-monitoring SM5): started by the session runner when
+    /// `runner` names its socket ([`set_runner`](crate::set_runner)), in this
+    /// process otherwise, and written as `session_started` and
+    /// `session_ended` events either way. Only [`spawn`](Self::spawn),
+    /// [`output`](Self::output), [`output_bounded`](Self::output_bounded) and
+    /// [`status`](Self::status) start a session; the `_blocking` forms and
+    /// [`spawn_detached`](Self::spawn_detached) refuse one.
+    pub fn session(&mut self, kind: SessionKind, who: &AdminProof) -> &mut Self {
+        self.session = Some(SessionInfo::new(kind, who));
+        self
     }
 
     /// An argument the program spells itself: a sub-command or a flag.
@@ -298,13 +378,13 @@ impl HostCommand {
 
     /// Where the child's stdout goes. [`output`](Self::output) pipes it when
     /// this is not set; the others leave it as the server's.
-    pub fn stdout(&mut self, stdout: impl Into<Stdio>) -> &mut Self {
+    pub fn stdout(&mut self, stdout: impl Into<Redirect>) -> &mut Self {
         self.stdout = Some(stdout.into());
         self
     }
 
     /// Where the child's stderr goes, as [`stdout`](Self::stdout).
-    pub fn stderr(&mut self, stderr: impl Into<Stdio>) -> &mut Self {
+    pub fn stderr(&mut self, stderr: impl Into<Redirect>) -> &mut Self {
         self.stderr = Some(stderr.into());
         self
     }
@@ -337,6 +417,21 @@ impl HostCommand {
             .join(" ")
     }
 
+    /// A session is started by [`spawn`](Self::spawn) and the forms built on
+    /// it, which know the runner; the others refuse one rather than run it
+    /// where the runner was meant to.
+    fn refuse_session(&self) -> Result<(), ProcError> {
+        match &self.session {
+            None => Ok(()),
+            Some(_) => Err(ProcError::Spawn {
+                program: self.label(),
+                source: std::io::Error::other(
+                    "a session is started with spawn, output or status, not a blocking or detached form",
+                ),
+            }),
+        }
+    }
+
     /// The program, for a message.
     fn label(&self) -> String {
         self.program.to_string()
@@ -364,10 +459,10 @@ impl HostCommand {
             Stdin::File(file) => Stdio::from(file),
         });
         if let Some(stdout) = self.stdout.take() {
-            command.stdout(stdout);
+            command.stdout(Stdio::from(stdout));
         }
         if let Some(stderr) = self.stderr.take() {
-            command.stderr(stderr);
+            command.stderr(Stdio::from(stderr));
         }
         #[cfg(unix)]
         if !self.operator {
@@ -395,9 +490,16 @@ impl HostCommand {
     /// Start the program. The [`Child`] kills its process group when dropped.
     pub fn spawn(mut self) -> Result<Child, ProcError> {
         self.log();
+        #[cfg(unix)]
+        if self.session.is_some()
+            && let crate::session::Runner::Socket(socket) = crate::session::runner()
+        {
+            return self.spawn_in_runner(&socket);
+        }
+        let session = self.session.take();
         let mut command = tokio::process::Command::from(self.std_command());
         command.kill_on_drop(true);
-        let child = command.spawn().map_err(|source| ProcError::Spawn {
+        let mut child = command.spawn().map_err(|source| ProcError::Spawn {
             program: self.label(),
             source,
         })?;
@@ -405,14 +507,128 @@ impl HostCommand {
             true => None,
             false => child.id().and_then(|id| i32::try_from(id).ok()),
         };
+        let session = session.map(|info| InProcessSession::start(info, child.id()));
         Ok(Child {
-            inner: child,
+            stdin: child.stdin.take(),
+            stdout: child.stdout.take(),
+            stderr: child.stderr.take(),
+            inner: Inner::Local(child),
             pgid,
             deadline: self.timeout.duration().map(|d| Instant::now() + d),
             program: self.label(),
             timeout: self.timeout,
             leave_descendants: self.leave_descendants,
             exited: false,
+            session,
+        })
+    }
+
+    /// [`spawn`](Self::spawn) by the session runner at `socket`: the same
+    /// environment, directory and stdio the process would have had here, sent
+    /// with the request.
+    #[cfg(unix)]
+    fn spawn_in_runner(mut self, socket: &Path) -> Result<Child, ProcError> {
+        use std::os::fd::OwnedFd;
+
+        let program = self.label();
+        let io = |source| ProcError::Spawn {
+            program: program.clone(),
+            source,
+        };
+        let Some(info) = self.session.take() else {
+            return Err(io(std::io::Error::other("only a session goes to the runner")));
+        };
+        // The environment `std_command` would have built.
+        let mut env = crate::env::base();
+        for (name, value) in std::mem::take(&mut self.env) {
+            env.retain(|(have, _)| *have != name);
+            env.push((name, value));
+        }
+        let cwd = match self.cwd.take() {
+            Some(dir) => Some(dir),
+            None => std::env::current_dir().ok(),
+        };
+        let null = |write: bool| -> std::io::Result<OwnedFd> {
+            Ok(std::fs::OpenOptions::new()
+                .read(!write)
+                .write(write)
+                .open("/dev/null")?
+                .into())
+        };
+        let mut stdin_end = None;
+        let stdin: OwnedFd = match std::mem::replace(&mut self.stdin, Stdin::Null) {
+            Stdin::Null => null(false).map_err(io)?,
+            Stdin::Inherit => std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned().map_err(io)?,
+            Stdin::File(file) => file.into(),
+            Stdin::Piped => {
+                let (read, write) = crate::runner::pipe().map_err(io)?;
+                stdin_end = Some(write);
+                read
+            }
+        };
+        let mut out_ends = [None, None];
+        let mut outputs = Vec::new();
+        for (i, redirect) in [self.stdout.take(), self.stderr.take()].into_iter().enumerate() {
+            let fd: OwnedFd = match redirect {
+                // What `spawn` would have left as the server's own.
+                None => match i {
+                    0 => std::os::fd::AsFd::as_fd(&std::io::stdout()).try_clone_to_owned(),
+                    _ => std::os::fd::AsFd::as_fd(&std::io::stderr()).try_clone_to_owned(),
+                }
+                .map_err(io)?,
+                Some(Redirect::Null) => null(true).map_err(io)?,
+                Some(Redirect::File(file)) => file.into(),
+                Some(Redirect::Piped) => {
+                    let (read, write) = crate::runner::pipe().map_err(io)?;
+                    out_ends[i] = Some(read);
+                    write
+                }
+                Some(Redirect::Stdio(_)) => {
+                    return Err(io(std::io::Error::other(
+                        "a session the runner starts takes a file, a pipe or /dev/null for its output, not another Stdio",
+                    )));
+                }
+            };
+            outputs.push(fd);
+        }
+        let mut fds = vec![stdin];
+        fds.extend(outputs);
+        let request = crate::runner::Request {
+            info,
+            program: self.program.as_os_str().to_owned(),
+            args: std::mem::take(&mut self.args),
+            env,
+            cwd,
+            audit: self.audit.clone(),
+            pty: false,
+            fds,
+        };
+        let remote = crate::runner::request(socket, request).map_err(|e| runner_error(e, &program, socket))?;
+        let [out, err] = out_ends;
+        let stdin = stdin_end
+            .map(|fd| tokio::process::ChildStdin::from_std(std::process::ChildStdin::from(fd)))
+            .transpose()
+            .map_err(io)?;
+        let stdout = out
+            .map(|fd| tokio::process::ChildStdout::from_std(std::process::ChildStdout::from(fd)))
+            .transpose()
+            .map_err(io)?;
+        let stderr = err
+            .map(|fd| tokio::process::ChildStderr::from_std(std::process::ChildStderr::from(fd)))
+            .transpose()
+            .map_err(io)?;
+        Ok(Child {
+            pgid: i32::try_from(remote.id()).ok(),
+            inner: Inner::Remote(remote),
+            stdin,
+            stdout,
+            stderr,
+            deadline: self.timeout.duration().map(|d| Instant::now() + d),
+            program,
+            timeout: self.timeout,
+            leave_descendants: false,
+            exited: false,
+            session: None,
         })
     }
 
@@ -429,14 +645,14 @@ impl HostCommand {
     /// timeout and was killed.
     pub async fn output_bounded(mut self) -> Result<Option<Output>, ProcError> {
         if self.stdout.is_none() {
-            self.stdout = Some(Stdio::piped());
+            self.stdout = Some(Redirect::Piped);
         }
         if self.stderr.is_none() {
-            self.stderr = Some(Stdio::piped());
+            self.stderr = Some(Redirect::Piped);
         }
         let mut child = self.spawn()?;
-        let mut stdout = child.inner.stdout.take();
-        let mut stderr = child.inner.stderr.take();
+        let mut stdout = child.stdout.take();
+        let mut stderr = child.stderr.take();
         let pgid = child.pgid;
         let leave = child.leave_descendants;
         let deadline = child.deadline;
@@ -478,6 +694,7 @@ impl HostCommand {
         match finished {
             Some(Ok(status)) => {
                 child.exited = true;
+                child.session_ended(crate::session::describe_exit(status));
                 Ok(Some(Output {
                     status,
                     stdout: out,
@@ -489,6 +706,7 @@ impl HostCommand {
                 source,
             }),
             None => {
+                child.session_ended("timeout");
                 child.kill().await;
                 Ok(None)
             }
@@ -505,10 +723,10 @@ impl HostCommand {
     /// [`output`](Self::output) for synchronous code, on this thread.
     pub fn output_blocking(mut self) -> Result<Output, ProcError> {
         if self.stdout.is_none() {
-            self.stdout = Some(Stdio::piped());
+            self.stdout = Some(Redirect::Piped);
         }
         if self.stderr.is_none() {
-            self.stderr = Some(Stdio::piped());
+            self.stderr = Some(Redirect::Piped);
         }
         let (status, stdout, stderr) = self.run_blocking()?;
         Ok(Output {
@@ -524,6 +742,7 @@ impl HostCommand {
     }
 
     fn run_blocking(mut self) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), ProcError> {
+        self.refuse_session()?;
         self.log();
         let program = self.label();
         let mut child = self
@@ -595,6 +814,7 @@ impl HostCommand {
     /// group of its own, but not killed when the server dies, nor when the
     /// handle is dropped; the timeout is not enforced.
     pub fn spawn_detached(mut self) -> Result<std::process::Child, ProcError> {
+        self.refuse_session()?;
         self.log();
         let program = self.label();
         let mut command = self.std_command();
@@ -665,23 +885,102 @@ impl Drop for GroupGuard {
     }
 }
 
-/// A running process [`HostCommand::spawn`] started. Dropping it kills its
-/// whole process group.
+/// What a [`Child`] is a handle on: a process this one started, or a session
+/// the runner started for it.
+#[derive(Debug)]
+pub(crate) enum Inner {
+    /// Started by this process.
+    Local(tokio::process::Child),
+    /// Started by the session runner.
+    #[cfg(unix)]
+    Remote(crate::runner::RemoteChild),
+}
+
+impl Inner {
+    fn id(&self) -> Option<u32> {
+        match self {
+            Inner::Local(child) => child.id(),
+            #[cfg(unix)]
+            Inner::Remote(remote) => Some(remote.id()),
+        }
+    }
+
+    async fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        match self {
+            Inner::Local(child) => child.wait().await,
+            #[cfg(unix)]
+            Inner::Remote(remote) => remote.wait().await,
+        }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        match self {
+            Inner::Local(child) => child.try_wait(),
+            #[cfg(unix)]
+            Inner::Remote(remote) => remote.try_wait(),
+        }
+    }
+
+    /// Kill the program itself; its group is [`Child::kill_group`]'s. A
+    /// remote session's program is in its group, which the caller killed.
+    fn start_kill(&mut self) {
+        match self {
+            Inner::Local(child) => {
+                let _ = child.start_kill();
+            }
+            #[cfg(unix)]
+            Inner::Remote(_) => {}
+        }
+    }
+}
+
+/// A running process [`HostCommand::spawn`] started (or the session runner
+/// started for it). Dropping it kills its whole process group.
 #[derive(Debug)]
 pub struct Child {
-    inner: tokio::process::Child,
+    inner: Inner,
+    stdin: Option<tokio::process::ChildStdin>,
+    stdout: Option<tokio::process::ChildStdout>,
+    stderr: Option<tokio::process::ChildStderr>,
     pgid: Option<i32>,
     deadline: Option<Instant>,
     program: String,
     timeout: Timeout,
     leave_descendants: bool,
     exited: bool,
+    /// A session started here, whose `session_ended` this writes.
+    session: Option<InProcessSession>,
 }
 
 impl Child {
+    /// A process on a terminal, started here or by the runner.
+    #[cfg(feature = "pty")]
+    pub(crate) fn on_terminal(
+        inner: Inner,
+        program: String,
+        session: Option<InProcessSession>,
+    ) -> Child {
+        Child {
+            pgid: inner.id().and_then(|id| i32::try_from(id).ok()),
+            inner,
+            stdin: None,
+            stdout: None,
+            stderr: None,
+            deadline: None,
+            program,
+            timeout: Timeout::unbounded("an IDE terminal lives as long as its socket"),
+            leave_descendants: false,
+            exited: false,
+            session,
+        }
+    }
+
     /// The process id, while it has not been waited for.
     pub fn id(&self) -> Option<u32> {
-        self.inner.id()
+        match self.exited {
+            true => None,
+            false => self.inner.id(),
+        }
     }
 
     /// Its process group, which is its pid (`None` for an
@@ -693,17 +992,23 @@ impl Child {
 
     /// Its stdin, when [piped](HostCommand::stdin_piped).
     pub fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
-        self.inner.stdin.take()
+        self.stdin.take()
     }
 
     /// Its stdout, when piped.
     pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
-        self.inner.stdout.take()
+        self.stdout.take()
     }
 
     /// Its stderr, when piped.
     pub fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
-        self.inner.stderr.take()
+        self.stderr.take()
+    }
+
+    fn session_ended(&mut self, how: impl Into<String>) {
+        if let Some(session) = &mut self.session {
+            session.ended(how);
+        }
     }
 
     /// Wait for it to exit. Running into the timeout kills the group and is
@@ -729,6 +1034,7 @@ impl Child {
         match waited {
             Some(Ok(status)) => {
                 self.exited = true;
+                self.session_ended(crate::session::describe_exit(status));
                 Ok(Some(status))
             }
             Some(Err(source)) => Err(ProcError::Io {
@@ -736,6 +1042,7 @@ impl Child {
                 source,
             }),
             None => {
+                self.session_ended("timeout");
                 self.kill().await;
                 Ok(None)
             }
@@ -748,7 +1055,10 @@ impl Child {
             program: self.program.clone(),
             source,
         })?;
-        self.exited |= status.is_some();
+        if let Some(status) = status {
+            self.exited = true;
+            self.session_ended(crate::session::describe_exit(status));
+        }
         Ok(status)
     }
 
@@ -762,7 +1072,7 @@ impl Child {
     /// Kill the process group and reap the program.
     pub async fn kill(&mut self) {
         self.kill_group();
-        let _ = self.inner.start_kill();
+        self.inner.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(5), self.inner.wait()).await;
     }
 }
@@ -772,6 +1082,26 @@ impl Drop for Child {
         if !(self.exited && self.leave_descendants) {
             self.kill_group();
         }
+    }
+}
+
+/// A [`RunnerError`](crate::runner::RunnerError) as the caller sees it.
+#[cfg(unix)]
+pub(crate) fn runner_error(e: crate::runner::RunnerError, program: &str, socket: &Path) -> ProcError {
+    use crate::runner::RunnerError;
+    match e {
+        RunnerError::Unreachable(source) => ProcError::RunnerUnreachable {
+            socket: socket.to_owned(),
+            source,
+        },
+        RunnerError::Refused(why) => ProcError::Spawn {
+            program: program.to_owned(),
+            source: std::io::Error::other(format!("the session runner: {why}")),
+        },
+        RunnerError::Io(source) => ProcError::Spawn {
+            program: program.to_owned(),
+            source: std::io::Error::other(format!("the session runner: {source}")),
+        },
     }
 }
 
@@ -867,3 +1197,4 @@ mod tests {
         assert!(err.is_not_found(), "{err}");
     }
 }
+

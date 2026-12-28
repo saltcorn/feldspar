@@ -13,6 +13,8 @@ What building an application with Claude Code turned up is in
 [TODO-app-building-feedback.md](./TODO-app-building-feedback.md).
 Type-level hardening from the November 2026 security review has its own list,
 [TODO-type-hardening.md](./TODO-type-hardening.md).
+Security monitoring, containment and signed releases, from BoxKeeper's recommendations, have their
+own list, [TODO-security-monitoring.md](./TODO-security-monitoring.md).
 
 The design comes first, then the milestones. Each milestone is prefixed **F** and its tasks are
 numbered F1.1, F1.2, …. Work through them in order: a milestone assumes every earlier one is done.

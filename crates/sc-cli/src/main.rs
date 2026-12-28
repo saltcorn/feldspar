@@ -35,7 +35,9 @@ use commands::registry::registry_command;
 use commands::serve::serve_command;
 use commands::sync::sync_command;
 use commands::trigger::trigger_command;
-use commands::users::{add_user_command, delete_user_command, modify_user_command, role_command};
+use commands::users::{
+    add_user_command, delete_user_command, modify_user_command, role_command, user_command,
+};
 use sc_error::Result;
 
 /// The stack each tokio worker thread gets: 8 MiB rather than tokio's 2 MiB.
@@ -65,7 +67,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(main_async())
+    let code = runtime.block_on(main_async());
+    // The security events a command raised (a user made an administrator, a
+    // module installed) are written by a thread of their own: give it a moment
+    // to finish before the process goes.
+    sc_events::flush(std::time::Duration::from_secs(2));
+    code
 }
 
 async fn main_async() -> ExitCode {
@@ -122,6 +129,7 @@ async fn run(args: &[String]) -> Result<()> {
         Some("add-user") => add_user_command(&args[1..]).await,
         Some("modify-user") => modify_user_command(&args[1..]).await,
         Some("delete-user") => delete_user_command(&args[1..]).await,
+        Some("user") => user_command(&args[1..]).await,
         Some("role") => role_command(&args[1..]).await,
         Some("backup") => backup_command(&args[1..]).await,
         Some("restore") => restore_command(&args[1..]).await,
@@ -141,6 +149,12 @@ async fn run(args: &[String]) -> Result<()> {
         // The profile is the file the binary was built with, so the one a
         // container is run under always matches the image it runs.
         // The build's version, commit and build time — the System tab's line.
+        // `--json`: the same as data, and the schema it brings (SM4.5), as a
+        // release tree's RELEASE.json has it.
+        Some("version") if args.get(1).map(String::as_str) == Some("--json") => {
+            println!("{}", sc_cli::release::version_json());
+            Ok(())
+        }
         Some("--version" | "-V" | "version") => {
             println!("{}", sc_server::version_line());
             Ok(())
@@ -152,6 +166,8 @@ async fn run(args: &[String]) -> Result<()> {
         // Synchronous: it runs package managers and writes files, and touches
         // no database.
         Some("setup") => sc_cli::setup::run_setup(&args[1..]),
+        // Synchronous too: a thread per session, no database, no runtime.
+        Some("runner") => sc_cli::runner::run(&args[1..]),
         Some(other) => Err(sc_error::Error::config(format!(
             "unknown command `{other}`; `feldspar --help` lists them"
         ))),

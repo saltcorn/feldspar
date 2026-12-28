@@ -1006,6 +1006,8 @@ pub(crate) fn custom_statement(
         .iter()
         .map(|name| bind(query, req, name))
         .collect::<Result<Vec<Value>>>()?;
+    // Its shape, for the security log (SM6.5): one shape per query is normal.
+    sc_events::query_fingerprint(&sc_query::sql_shape(&named.sql), "custom_query");
     Ok(Statement::raw_typed(
         sc_query::TrustedSql::admin_authored(named.sql),
         binds,

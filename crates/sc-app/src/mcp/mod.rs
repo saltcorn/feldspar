@@ -805,6 +805,15 @@ async fn save(ctx: &ToolContext<'_>, grants: &Grants, args: &Json) -> Result<Jso
 
     let stored = stored_query(&saved, &mount, &name)?;
     notes.extend(sc_api::undeclared_params_note(&stored));
+    // SQL built from values in a JavaScript query's `db.sql()` calls
+    // (TODO-security-monitoring SM6.6): advice, never a refusal.
+    if stored.language == sc_api::QueryLanguage::Javascript {
+        notes.extend(
+            sc_expr::sql_built_from_values(&stored.code)
+                .iter()
+                .map(sc_expr::SqlBuiltFromValues::message),
+        );
+    }
     Ok(json!({
         "saved": name,
         "application": subdomain,

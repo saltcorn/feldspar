@@ -86,6 +86,12 @@ pub const PRODUCTION_BIND: &str = "0.0.0.0:80";
 pub const SYSTEMD_UNIT: &str = "/etc/systemd/system/feldspar.service";
 /// The OpenRC script a production instance on Alpine is run by.
 pub const OPENRC_SCRIPT: &str = "/etc/init.d/feldspar";
+/// The session runner's systemd unit (TODO-security-monitoring SM5).
+pub const SYSTEMD_RUNNER_UNIT: &str = "/etc/systemd/system/feldspar-runner.service";
+/// The session runner's OpenRC service.
+pub const OPENRC_RUNNER_SCRIPT: &str = "/etc/init.d/feldspar-runner";
+/// Where the session runner listens, and what `runner` in feldspar.toml names.
+pub const RUNNER_SOCKET: &str = "/run/feldspar/runner.sock";
 /// Where the OpenRC service's output goes; systemd has the journal.
 pub const OPENRC_LOG: &str = "/var/log/feldspar.log";
 /// The systemd drop-in that sets `SSL_CERT_FILE` for the service, when the
@@ -451,6 +457,9 @@ pub struct Host {
     /// The service file setup would write ([`SYSTEMD_UNIT`] or
     /// [`OPENRC_SCRIPT`]), as it is now — an operator may have edited it.
     pub service_file: Option<String>,
+    /// The session runner's service file ([`SYSTEMD_RUNNER_UNIT`] or
+    /// [`OPENRC_RUNNER_SCRIPT`]), as it is now.
+    pub runner_service_file: Option<String>,
 }
 
 impl Host {
@@ -493,6 +502,11 @@ impl Host {
             ServiceManager::OpenRc => std::fs::read_to_string(OPENRC_SCRIPT).ok(),
             ServiceManager::None => None,
         };
+        let runner_service_file = match services {
+            ServiceManager::Systemd => std::fs::read_to_string(SYSTEMD_RUNNER_UNIT).ok(),
+            ServiceManager::OpenRc => std::fs::read_to_string(OPENRC_RUNNER_SCRIPT).ok(),
+            ServiceManager::None => None,
+        };
         Host {
             family,
             os_name,
@@ -503,6 +517,7 @@ impl Host {
             services,
             login,
             service_file,
+            runner_service_file,
             postgres_running: Path::new(POSTGRES_SOCKET_DIR)
                 .join(".s.PGSQL.5432")
                 .exists(),
@@ -1532,10 +1547,11 @@ pub fn plan(c: &Choices, host: &Host, existing_config: Option<&str>) -> Result<V
     if production {
         // Like the configuration file: the same file again is left alone, and
         // one an operator has edited is only replaced when asked to.
-        let service_file =
-            |steps: &mut Vec<Step>, path: &str, contents: String, mode: u32| match &host
-                .service_file
-            {
+        let service_file = |steps: &mut Vec<Step>,
+                            have: &Option<String>,
+                            path: &str,
+                            contents: String,
+                            mode: u32| match have {
                 Some(have) if *have == contents => {
                     steps.push(Step::Note(format!("{path} is already this; leaving it")));
                     Ok(())
@@ -1557,8 +1573,25 @@ pub fn plan(c: &Choices, host: &Host, existing_config: Option<&str>) -> Result<V
             };
         match host.services {
             ServiceManager::Systemd => {
+                // The runner first: the server's unit wants it.
+                steps.push(Step::Heading(format!(
+                    "the session runner's systemd unit {SYSTEMD_RUNNER_UNIT}"
+                )));
+                service_file(
+                    &mut steps,
+                    &host.runner_service_file,
+                    SYSTEMD_RUNNER_UNIT,
+                    systemd_runner_unit(c),
+                    0o644,
+                )?;
                 steps.push(Step::Heading(format!("the systemd unit {SYSTEMD_UNIT}")));
-                service_file(&mut steps, SYSTEMD_UNIT, systemd_unit(c), 0o644)?;
+                service_file(
+                    &mut steps,
+                    &host.service_file,
+                    SYSTEMD_UNIT,
+                    systemd_unit(c),
+                    0o644,
+                )?;
                 steps.push(run(&["systemctl", "daemon-reload"], true));
                 steps.push(run(&["systemctl", "enable", "feldspar"], true));
                 if c.start {
@@ -1568,10 +1601,29 @@ pub fn plan(c: &Choices, host: &Host, existing_config: Option<&str>) -> Result<V
                 }
             }
             ServiceManager::OpenRc => {
+                steps.push(Step::Heading(format!(
+                    "the session runner's OpenRC service {OPENRC_RUNNER_SCRIPT}"
+                )));
+                service_file(
+                    &mut steps,
+                    &host.runner_service_file,
+                    OPENRC_RUNNER_SCRIPT,
+                    openrc_runner_script(c),
+                    0o755,
+                )?;
                 steps.push(Step::Heading(format!("the OpenRC service {OPENRC_SCRIPT}")));
-                service_file(&mut steps, OPENRC_SCRIPT, openrc_script(c), 0o755)?;
+                service_file(
+                    &mut steps,
+                    &host.service_file,
+                    OPENRC_SCRIPT,
+                    openrc_script(c),
+                    0o755,
+                )?;
                 steps.push(run(&["rc-update", "add", "feldspar", "default"], true));
                 if c.start {
+                    // The runner first, so the server finds it, and the
+                    // same release as the server's.
+                    steps.push(run(&["rc-service", "feldspar-runner", "restart"], true));
                     steps.push(run(&["rc-service", "feldspar", "restart"], true));
                 }
             }
@@ -1702,6 +1754,18 @@ pub fn environment_section(c: &Choices) -> String {
     }
     if let Some(bind) = &c.bind {
         out += &format!("bind = {}\n", quoted(bind));
+    }
+    // A production server records every request as a security event (D4): an
+    // attack investigated a week later needs the addresses, and the journal's
+    // retention is what bounds them. A desktop is left quiet.
+    if c.mode == Mode::Production {
+        out += "access_log = true   # a `request` event per request on stderr (docs/SECURITY_EVENTS.md)\n";
+        // Terminals, the coding agent's commands and unsafe modules' scripts
+        // start in the feldspar-runner service, with its limits (SM5).
+        out += &format!(
+            "runner = {}   # the feldspar-runner service starts administrators' sessions\n",
+            quoted(RUNNER_SOCKET)
+        );
     }
     out
 }
@@ -1846,6 +1910,11 @@ pub fn systemd_unit(c: &Choices) -> String {
 Description=Saltcorn Feldspar
 After=network-online.target postgresql.service
 Wants=network-online.target
+# The session runner (`runner` in feldspar.toml), which starts terminals and
+# agent commands, and shares the server's /tmp.
+After=feldspar-runner.service
+Wants=feldspar-runner.service
+JoinsNamespaceOf=feldspar-runner.service
 
 [Service]
 Type=notify
@@ -1892,6 +1961,100 @@ WantedBy=multi-user.target
     )
 }
 
+/// The session runner's systemd unit (TODO-security-monitoring SM5): the
+/// server's account and sandbox, without its capability, with limits of its own.
+///
+/// What it starts — terminals, the coding agent's commands, unsafe modules'
+/// scripts — is charged to this unit's cgroup, so `MemoryMax` and `TasksMax`
+/// bound them without bounding the server, and a fork bomb in a terminal
+/// meets `TasksMax` here rather than the server's threads. `PartOf` restarts
+/// it with the server, so the two are always the same release;
+/// `JoinsNamespaceOf` (here and in the server's unit) gives both one private
+/// `/tmp`, where the server leaves the scripts it asks the runner to run.
+pub fn systemd_runner_unit(c: &Choices) -> String {
+    let user = &c.service_user;
+    let binary = c.binary.display();
+    format!(
+        "# Written by `feldspar setup`: the session runner the feldspar service starts
+# terminals, agent commands and unsafe modules' scripts through
+# (`runner` in feldspar.toml). docs/OPERATIONS.md explains it.
+[Unit]
+Description=Saltcorn Feldspar session runner
+PartOf=feldspar.service
+JoinsNamespaceOf=feldspar.service
+
+[Service]
+Type=simple
+User={user}
+Group={user}
+ExecStart={binary} runner --socket {RUNNER_SOCKET}
+Environment=HOME={STATE_DIR}
+RuntimeDirectory=feldspar
+RuntimeDirectoryMode=0700
+WorkingDirectory={STATE_DIR}
+Restart=on-failure
+RestartSec=1s
+
+# What its sessions may use, all of them together.
+MemoryMax=50%
+TasksMax=1024
+
+# No capabilities at all: it binds no port.
+CapabilityBoundingSet=
+
+# The server's sandbox: everything read-only except the state directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={STATE_DIR}
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+"
+    )
+}
+
+/// The session runner's OpenRC service: the account the server runs as, its
+/// socket's directory made for it. OpenRC has no cgroup limits to give it
+/// here; what it does give is a process apart from the server's.
+pub fn openrc_runner_script(c: &Choices) -> String {
+    let user = &c.service_user;
+    let binary = c.binary.display();
+    format!(
+        "#!/sbin/openrc-run
+# Written by `feldspar setup`: the session runner (docs/OPERATIONS.md).
+
+name=\"feldspar-runner\"
+description=\"Saltcorn Feldspar session runner\"
+supervisor=\"supervise-daemon\"
+command=\"{binary}\"
+command_args=\"runner --socket {RUNNER_SOCKET}\"
+command_user=\"{user}:{user}\"
+directory=\"{STATE_DIR}\"
+output_log=\"{OPENRC_LOG}\"
+error_log=\"{OPENRC_LOG}\"
+respawn_delay=1
+
+export HOME=\"{STATE_DIR}\"
+
+start_pre() {{
+\tcheckpath --directory --owner {user}:{user} --mode 0700 /run/feldspar
+\tcheckpath --file --owner {user}:{user} --mode 0640 \"{OPENRC_LOG}\"
+}}
+"
+    )
+}
+
 /// The OpenRC service script: the systemd unit's settings, as far as OpenRC
 /// has them. `supervise-daemon` restarts a crashed server, and `capabilities`
 /// (OpenRC 0.45, Alpine 3.17) is how it binds 80 and 443 as the service account.
@@ -1921,7 +2084,7 @@ export HOME=\"{STATE_DIR}\"
 export SC_DATA_DIR=\"{STATE_DIR}\"
 
 depend() {{
-\tneed net
+\tneed net feldspar-runner
 \tafter postgresql
 }}
 
@@ -2371,6 +2534,64 @@ fn read_existing(path: &Path, host: &Host) -> Result<Option<String>> {
 }
 
 /// What to do next, once setup has run.
+/// Whether something on this machine listens on TCP port 443, read from
+/// `/proc/net/tcp` and `tcp6` (Linux; elsewhere, never). Which program it is
+/// needs root to see, so the warning built on it says "something".
+pub fn something_listens_on_443() -> bool {
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .any(|table| listens_on(&table, 443))
+}
+
+/// Whether a `/proc/net/tcp`-shaped `table` has a socket in `LISTEN` (state
+/// `0A`) on `port`.
+pub fn listens_on(table: &str, port: u16) -> bool {
+    let port = format!(":{port:04X}");
+    table.lines().skip(1).any(|line| {
+        let mut fields = line.split_whitespace();
+        let local = fields.nth(1).unwrap_or_default();
+        let state = fields.nth(1).unwrap_or_default();
+        local.ends_with(&port) && state == "0A"
+    })
+}
+
+/// The warning for a production instance that looks to be behind a reverse
+/// proxy it does not trust (TODO-security-monitoring SM3.6): something
+/// listens on 443, Feldspar is set to another port, and the environment
+/// names no `trusted_proxies`. Every visitor would then share the proxy's
+/// address — one throttle budget for all of them, and security events that
+/// name the proxy.
+pub fn proxy_warning(c: &Choices, existing: Option<&str>, listening_on_443: bool) -> Option<String> {
+    if c.mode != Mode::Production || !listening_on_443 {
+        return None;
+    }
+    let port = c
+        .bind
+        .as_deref()
+        .and_then(|b| b.rsplit(':').next())
+        .unwrap_or(DEFAULT_PORT);
+    if port == "443" {
+        return None;
+    }
+    let trusted = existing
+        .and_then(|text| ConfigFile::parse(text, &c.config_path).ok())
+        .and_then(|f| f.environments.get(&c.environment).cloned())
+        .is_some_and(|e| e.trusted_proxies.is_some_and(|t| !t.is_empty()));
+    if trusted {
+        return None;
+    }
+    Some(format!(
+        "warning: something on this machine listens on port 443 while Feldspar is set to port \
+         {port}. If it is a reverse proxy (nginx, HAProxy, Caddy) in front of Feldspar, add \
+         `trusted_proxies = [\"127.0.0.1\"]` to the [environments.{}] section of {}: without it, \
+         every visitor has the proxy's address, so they share one sign-in throttle and the \
+         security log cannot tell them apart (docs/OPERATIONS.md, \"Behind a proxy or CDN\").\n",
+        c.environment,
+        c.config_path.display()
+    ))
+}
+
 pub fn next_steps(c: &Choices, host: &Host, default_is_ours: bool) -> String {
     let mut out = String::new();
     let port = c
@@ -2501,5 +2722,8 @@ pub fn run_setup(args: &[String]) -> Result<()> {
     }
     execute(&steps, &host, &mut stdout)?;
     print!("{}", next_steps(&choices, &host, default_is_ours));
+    if let Some(warning) = proxy_warning(&choices, existing.as_deref(), something_listens_on_443()) {
+        print!("\n{warning}");
+    }
     Ok(())
 }

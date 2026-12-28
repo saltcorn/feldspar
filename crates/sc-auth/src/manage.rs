@@ -120,8 +120,11 @@ pub async fn update_user(catalog: &Catalog, id: Uuid, update: UserUpdate) -> Res
         }
         assignments.push(Assignment::new(COL_EMAIL, Expr::lit(email)));
     }
+    // The role it had, for the `role_changed` event.
+    let mut role_before = None;
     if let Some(role) = update.role {
         require_role_exists(catalog, role).await?;
+        role_before = load_base_user(catalog, id).await?.map(|u| u.role());
         assignments.push(Assignment::new(COL_ROLE, Expr::lit(i64::from(role))));
     }
     if let Some(password) = &update.password {
@@ -156,6 +159,9 @@ pub async fn update_user(catalog: &Catalog, id: Uuid, update: UserUpdate) -> Res
             .map(UserChanged::unchanged);
     }
     let user = write(catalog, id, assignments).await?;
+    if let Some(before) = role_before {
+        crate::events::role_changed(id, before, user.role());
+    }
     let credentials = if update.password.is_some() {
         Some(password_changed(catalog, id).await?)
     } else if let Some(role) = update.role
@@ -210,6 +216,7 @@ pub async fn set_user_disabled(catalog: &Catalog, id: Uuid, disabled: bool) -> R
         true => Some(sessions_ended(catalog, id).await?),
         false => None,
     };
+    crate::events::user_disabled(id, disabled);
     Ok(UserChanged { user, credentials })
 }
 

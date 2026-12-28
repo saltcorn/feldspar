@@ -389,6 +389,18 @@ pub async fn serve_https(
     tls: &TlsSettings,
     handle: TlsHandle,
 ) -> Result<()> {
+    serve_https_proxied(listener, app, tls, handle, None).await
+}
+
+/// [`serve_https`], reading a PROXY protocol header before each TLS handshake
+/// when `proxy` says to ([`crate::proxy_protocol`]).
+pub async fn serve_https_proxied(
+    listener: std::net::TcpListener,
+    app: Router,
+    tls: &TlsSettings,
+    handle: TlsHandle,
+    proxy: Option<crate::proxy_protocol::ProxyAcceptor>,
+) -> Result<()> {
     match tls {
         TlsSettings::Off => Err(Error::config("serve_https called with TLS off")),
         TlsSettings::Custom {
@@ -397,7 +409,7 @@ pub async fn serve_https(
             ..
         } => {
             let config = certificate_config(certificate, private_key.expose())?;
-            serve_https_with(listener, app, config, handle).await
+            serve_https_with(listener, app, config, handle, proxy).await
         }
         TlsSettings::Acme { certificate, .. } => {
             // The first order. The ACME state is a stream of events that only
@@ -408,7 +420,7 @@ pub async fn serve_https(
             // serving meanwhile — and a later mount replaces that task with one
             // ordering a certificate that also covers the new subdomain.
             certificate.start();
-            serve_https_with(listener, app, certificate.server_config(), handle).await
+            serve_https_with(listener, app, certificate.server_config(), handle, proxy).await
         }
     }
 }
@@ -419,18 +431,28 @@ pub(crate) async fn serve_https_with(
     app: Router,
     config: ServerConfig,
     handle: TlsHandle,
+    proxy: Option<crate::proxy_protocol::ProxyAcceptor>,
 ) -> Result<()> {
     listener
         .set_nonblocking(true)
         .map_err(|e| Error::msg(format!("preparing the TLS listener: {e}")))?;
     let acceptor = RustlsAcceptor::new(RustlsConfig::from_config(Arc::new(config)));
-    axum_server::from_tcp(listener)
+    let server = axum_server::from_tcp(listener)
         .map_err(|e| Error::msg(format!("serving TLS: {e}")))?
-        .acceptor(acceptor)
-        .handle(handle)
-        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-        .await
-        .map_err(|e| Error::msg(format!("TLS server error: {e}")))
+        .handle(handle);
+    let make_service = app.into_make_service_with_connect_info::<SocketAddr>();
+    let served = match proxy {
+        // The PROXY header comes first on the wire, before the ClientHello,
+        // so its acceptor runs inside the TLS one.
+        Some(proxy) => {
+            server
+                .acceptor(acceptor.acceptor(proxy))
+                .serve(make_service)
+                .await
+        }
+        None => server.acceptor(acceptor).serve(make_service).await,
+    };
+    served.map_err(|e| Error::msg(format!("TLS server error: {e}")))
 }
 
 /// The seam a live certificate is kept in step through: what the mount registry

@@ -1087,6 +1087,20 @@ impl Catalog {
         &self,
         change: &crate::observer::SchemaChanged,
     ) -> Result<Vec<crate::observer::ReprojectedApp>> {
+        // A security event (SM6.2): a table's shape is part of what every
+        // application over it serves, so new statements against it follow.
+        sc_events::emit_by(
+            "config_changed",
+            sc_events::fields! {
+                "cause" => "schema",
+                "table" => change.table(),
+                "change" => match change {
+                    crate::observer::SchemaChanged::TableCreated(_) => "created",
+                    crate::observer::SchemaChanged::TableChanged(_) => "changed",
+                    crate::observer::SchemaChanged::TableDropped(_) => "dropped",
+                },
+            },
+        );
         let observer = self.service(|services| services.schema_observer.clone())?;
         match observer {
             Some(observer) => observer.schema_changed(self, change),

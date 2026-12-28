@@ -123,6 +123,16 @@ pub trait DatabaseDriver: Send + Sync {
         ))
     }
 
+    /// Whether the role this connection logs in as is a database superuser
+    /// (TODO-security-monitoring SM0.1). A superuser turns a SQL injection in a
+    /// custom query into commands run on the database host (`COPY … FROM
+    /// PROGRAM`), so `serve` says so at start and the security check counts it.
+    ///
+    /// `None` when the backend has no such thing (SQLite) or cannot tell.
+    async fn connects_as_superuser(&self) -> Result<Option<bool>> {
+        Ok(None)
+    }
+
     /// Whether this database can hold geometry, as last found out by
     /// [`detect_spatial`](DatabaseDriver::detect_spatial) or
     /// [`enable_spatial`](DatabaseDriver::enable_spatial) (analytics TODO A5.1).

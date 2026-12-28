@@ -1056,6 +1056,18 @@ impl ModuleServices {
         }
         adjust(&mut module)?;
         sc_module::save_module(&self.catalog, &module).await?;
+        // A security event (SM6.1): new code the server runs, from wherever
+        // the install was asked (the Modules tab, the CLI, an agent).
+        sc_events::emit_by(
+            "module_installed",
+            sc_events::fields! {
+                "module" => module.name.as_str(),
+                "version" => module.version.as_deref(),
+                "language" => language.as_str(),
+                "source" => source.as_str(),
+                "upgrade" => !first_install,
+            },
+        );
         self.reload().await?;
         Ok(module)
     }

@@ -670,3 +670,59 @@ async fn an_embed_whose_target_is_owned_by_a_formula_is_refused_rather_than_answ
     );
     Ok(())
 }
+
+/// TODO-security-monitoring SM6.7: what a caller reads is counted hourly, by
+/// the rows' keys, so reading one row after another by id shows as
+/// `sequential` and a list of the same rows does not.
+#[tokio::test]
+async fn reading_rows_one_id_after_another_is_counted_as_sequential() -> Result<()> {
+    let db = TestDb::new().await?;
+    let (cat, _) = setup(&db).await?;
+    db.client()
+        .await?
+        .batch_execute(
+            "INSERT INTO books (id, title) SELECT n, 'Book ' || n FROM generate_series(101, 130) n",
+        )
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    // One key for every test in this binary that sets one: the key is global.
+    sc_events::set_pseudonym_key(b"sc-api tests".to_vec());
+    let api = provider(&cat)?;
+    let counter = admin()?;
+    let lister = admin()?;
+    let _log = sc_log::capture::guard(sc_log::Verbosity::Error);
+    let route = format!("/api/books/{}", uuid::Uuid::new_v4().simple());
+    sc_events::with_request("vol".into(), &route, None, async {
+        for id in 101..101 + i64::from(sc_events::SEQUENTIAL_RUN) {
+            let read = rows(&api, &cat, Some(&counter), &[("id", &format!("eq.{id}"))]).await;
+            assert_eq!(read.unwrap().len(), 1);
+        }
+        rows(&api, &cat, Some(&lister), &[]).await.unwrap();
+    })
+    .await;
+    sc_events::flush(std::time::Duration::from_secs(2));
+    let lines: Vec<Json> = sc_log::capture::take()
+        .iter()
+        .filter_map(|l| serde_json::from_str::<Json>(l).ok())
+        .filter(|l| l["type"] == "read_volume" && l["route"] == route.as_str())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let of = |user: &User| {
+        let account = sc_events::account(&user.id().to_string()).unwrap();
+        lines
+            .iter()
+            .find(|l| l["account"] == account.as_str())
+            .unwrap()
+            .clone()
+    };
+    let counted = of(&counter);
+    assert_eq!(counted["table"], "books");
+    assert_eq!(counted["requests"], sc_events::SEQUENTIAL_RUN);
+    assert_eq!(counted["sequential"], true, "{counted}");
+    let listed = of(&lister);
+    assert_eq!(listed["requests"], 1);
+    assert_eq!(listed["rows"], 35);
+    assert_eq!(listed["distinct_records"], 35);
+    assert_eq!(listed["sequential"], false);
+    Ok(())
+}

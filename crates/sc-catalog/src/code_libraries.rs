@@ -316,17 +316,29 @@ pub async fn save_code_library(catalog: &Catalog, library: &CodeLibrary) -> Resu
         ))
     };
     run(catalog, statement).await?;
+    library_events(library.id, library.application_id, "saved");
     reload_code_libraries(catalog).await
+}
+
+/// The security events of a library saved or deleted (SM6.1, SM6.2).
+fn library_events(id: Uuid, app: Option<Uuid>, change: &str) {
+    let app = app.map(|a| a.to_string());
+    sc_events::code_changed("code_library", &id.to_string(), change, app.as_deref());
+    sc_events::emit_by(
+        "config_changed",
+        sc_events::fields! { "cause" => "code_library", "app_id" => app.as_deref() },
+    );
 }
 
 /// Delete a library, answering whether there was one. Code that imports it
 /// fails at its `lib()` call from the next run on, naming what it can import.
 pub async fn delete_code_library(catalog: &Catalog, id: Uuid) -> Result<bool> {
-    if load_code_library(catalog, id).await?.is_none() {
+    let Some(library) = load_code_library(catalog, id).await? else {
         return Ok(false);
-    }
+    };
     let delete = Delete::from(CODE_LIBRARIES_TABLE).filter(Expr::col(COL_ID).eq(Expr::lit(id)));
     run(catalog, Statement::from(delete)).await?;
+    library_events(id, library.application_id, "deleted");
     reload_code_libraries(catalog).await?;
     Ok(true)
 }

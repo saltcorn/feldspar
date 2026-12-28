@@ -198,7 +198,9 @@ release_warn_if_dirty() {
 
 # release_upload TARBALL WORKDIR OBJECT...: upload TARBALL (which has its
 # release_checksum beside it) to the bucket under each OBJECT name, each with
-# its own .sha256. WORKDIR is a scratch directory for those checksum files.
+# its own .sha256, and with its manifest when RELEASE_MANIFEST names one
+# (release_publish). WORKDIR is a scratch directory for those checksum files.
+RELEASE_MANIFEST=""
 release_upload() {
     local tarball="$1" workdir="$2"
     shift 2
@@ -206,6 +208,7 @@ release_upload() {
     for object in "$@"; do
         release_upload_tarball "${tarball}" "${object}"
         release_upload_checksum "${tarball}" "${workdir}" "${object}"
+        [[ -n "${RELEASE_MANIFEST}" ]] && release_upload_manifest "${RELEASE_MANIFEST}" "${object}"
         log "published $(basename -- "${tarball}") as ${R2_BUCKET}/${object}"
     done
 }
@@ -604,6 +607,7 @@ release_record_version() {
     release_put_text "${RELEASE_VERSIONS_OBJECT}" "${list}"
     release_put_text "${RELEASE_LATEST_OBJECT}" "${latest}"
     log "r2://${R2_BUCKET}/${RELEASE_VERSIONS_OBJECT} lists $(wc -l < "${list}") version(s), the newest $(cat "${latest}")"
+    release_write_list "${workdir}" "add ${version}"
 }
 
 # release_publish VERSION TARBALL WORKDIR VERSIONED LATEST...: after
@@ -614,7 +618,7 @@ release_record_version() {
 #   1. the tarball as VERSIONED
 #   2. as each LATEST name, with its .sha256 — unless versions.txt already has
 #      a newer version, whose those names are (a resumed older release)
-#   3. VERSION into versions.txt, and latest.txt
+#   3. VERSION into versions.txt, latest.txt and releases.txt
 #   4. VERSIONED.sha256, last: this architecture of VERSION is finished. Until
 #      it is there install.sh cannot install VERSIONED (it checks the
 #      download against it), and a run again replaces what came before it.
@@ -630,13 +634,266 @@ release_publish() {
     if [[ -n "${newest}" ]] && ! release_version_ge "${version}" "${newest}"; then
         RELEASE_IS_LATEST=0
     fi
+    # The manifest, from the tree's RELEASE.json (written beside the tarball
+    # by the build, or read out of it), signed; uploaded beside each name.
+    local tree_json="${tarball%.tar.gz}.RELEASE.json" manifest=""
+    if [[ ! -f "${tree_json}" ]]; then
+        tar -xzOf "${tarball}" --wildcards '*/RELEASE.json' > "${workdir}/RELEASE.json" 2>/dev/null &&
+            [[ -s "${workdir}/RELEASE.json" ]] && tree_json="${workdir}/RELEASE.json"
+    fi
+    if [[ -f "${tree_json}" ]]; then
+        manifest="${workdir}/${versioned%.tar.gz}.release.json"
+        release_manifest "${tree_json}" "${tarball}" "${versioned}" "${manifest}"
+        release_sign "${manifest}"
+    elif release_signing_required; then
+        release_die "$(basename -- "${tarball}") has no RELEASE.json (built by an older build-static.sh), so it cannot be published signed"
+    else
+        log "warning: $(basename -- "${tarball}") has no RELEASE.json; publishing it without a manifest"
+    fi
     release_upload_tarball "${tarball}" "${versioned}"
+    [[ -n "${manifest}" ]] && release_upload_manifest "${manifest}" "${versioned}"
+    if [[ -f "${tarball%.tar.gz}.cdx.json" ]]; then
+        release_put "${versioned%.tar.gz}.cdx.json" "${tarball%.tar.gz}.cdx.json" --content-type "application/json"
+    fi
     if [[ ${RELEASE_IS_LATEST} -eq 1 ]]; then
-        release_upload "${tarball}" "${workdir}" "$@"
+        RELEASE_MANIFEST="${manifest}" release_upload "${tarball}" "${workdir}" "$@"
     else
         log "${newest} is a newer release: leaving the latest names ($*) as they are"
     fi
     release_record_version "${version}" "${workdir}"
     release_upload_checksum "${tarball}" "${workdir}" "${versioned}"
     log "published $(basename -- "${tarball}") as ${R2_BUCKET}/${versioned}"
+}
+
+# ---------------------------------------------------------------------------
+# What a release is, signed (TODO-security-monitoring SM4, docs/RELEASING.md)
+# ---------------------------------------------------------------------------
+#
+# Beside each tarball the bucket holds its manifest,
+# `feldspar-X.Y.Z-linux-<arch>.release.json` (and under each latest name, as
+# `feldspar-linux-<arch>.release.json`): the tree's RELEASE.json — what
+# `feldspar version --json` prints — with the release date and the SHA-256 of
+# the tarball. `.sig` beside it is its Ed25519 signature. releases.txt, and
+# its `.sig`, list every release and every withdrawn one under a serial
+# number. scripts/install.sh checks both against the public keys it embeds.
+# versions.txt and the .sha256 files stay as they were, for older installers
+# and feldspar-hosted.
+#
+# The private key is a PEM file on the release machine, named by
+# FELDSPAR_RELEASE_SIGNING_KEY (it may be on removable media, mounted for the
+# release); it is never in the bucket or in CI. scripts/release-key.sh makes one.
+
+readonly RELEASE_LIST_OBJECT="releases.txt"
+FELDSPAR_RELEASE_SIGNING_KEY="${FELDSPAR_RELEASE_SIGNING_KEY:-}"
+# Whether this release is (or the next releases.txt says) a security release:
+# --security on build-static.sh.
+RELEASE_SECURITY="${RELEASE_SECURITY:-0}"
+
+# release_migration_ids [REV]: the sc-migrate ids, oldest first, at REV, or in
+# the checkout. Read from the source, because a cross build's binary cannot run
+# here; crates/sc-cli/tests/build_static_release.rs checks that this is the list
+# `feldspar version --json` gives.
+release_migration_ids() {
+    if [[ $# -eq 0 ]]; then
+        cat "${REPO_ROOT}"/crates/sc-migrate/src/*.rs 2>/dev/null
+    else
+        git -C "${REPO_ROOT}" grep -h 'id: "' "$1" -- crates/sc-migrate/src 2>/dev/null || true
+    fi | sed -n 's/^ *id: "\(20[0-9][0-9]-[^"]*\)",$/\1/p' | sort -u
+}
+
+# release_json_list WORD...: a JSON array of strings, on one line.
+release_json_list() {
+    local first=1 word
+    printf '['
+    for word in "$@"; do
+        [[ ${first} -eq 1 ]] || printf ', '
+        printf '"%s"' "${word}"
+        first=0
+    done
+    printf ']'
+}
+
+# release_tree_json VERSION ARCH LIBC: the tree's RELEASE.json, on stdout. The
+# fields `feldspar version --json` has (crates/sc-cli/src/release.rs) and what
+# only the build knows: the variant, the libc, whether it is a security
+# release, and from which earlier tagged releases an upgrade runs migrations.
+# One field per line, and `version` on a line of its own, so that install.sh's
+# sed can read it.
+release_tree_json() {
+    local version="$1" arch="$2" libc="$3" oldest tag older first=1
+    local -a ids
+    mapfile -t ids < <(release_migration_ids)
+    oldest="$(sed -n 's/^pub const OLDEST_DIRECT_UPGRADE: &str = "\(.*\)";$/\1/p' \
+        "${REPO_ROOT}/crates/sc-cli/src/release.rs" 2>/dev/null || true)"
+    printf '{\n'
+    printf '  "feldspar_release": 1,\n'
+    printf '  "version": "%s",\n' "${version}"
+    printf '  "commit": %s,\n' "$([[ -n "${SC_BUILD_COMMIT:-}" ]] && printf '"%s"' "${SC_BUILD_COMMIT}" || printf null)"
+    printf '  "built": %s,\n' "$([[ -n "${SC_BUILD_TIME:-}" ]] && printf '"%s"' "${SC_BUILD_TIME}" || printf null)"
+    printf '  "schema": %s,\n' "$([[ ${#ids[@]} -gt 0 ]] && printf '"%s"' "${ids[-1]}" || printf null)"
+    printf '  "migrations": %s,\n' "$(release_json_list ${ids[@]+"${ids[@]}"})"
+    printf '  "oldest_direct_upgrade": "%s",\n' "${oldest}"
+    printf '  "migrates_from": {'
+    while read -r tag; do
+        older="${tag#v}"
+        release_version_is_valid "${older}" || continue
+        release_version_ge "${older}" "${version}" && continue
+        local migrates=false id
+        local old_ids
+        old_ids="$(release_migration_ids "${tag}")"
+        for id in ${ids[@]+"${ids[@]}"}; do
+            grep -qxF "${id}" <<< "${old_ids}" || { migrates=true; break; }
+        done
+        [[ ${first} -eq 1 ]] || printf ','
+        printf '\n    "%s": %s' "${older}" "${migrates}"
+        first=0
+    done < <(git -C "${REPO_ROOT}" tag -l 'v*' 2>/dev/null | sort -V)
+    [[ ${first} -eq 1 ]] || printf '\n  '
+    printf '},\n'
+    printf '  "security": %s,\n' "$([[ ${RELEASE_SECURITY} -eq 1 ]] && echo true || echo false)"
+    printf '  "variant": "linux",\n'
+    printf '  "libc": "%s",\n' "${libc}"
+    printf '  "os": "linux",\n'
+    printf '  "arch": "%s"\n' "${arch}"
+    printf '}\n'
+}
+
+# release_manifest TREE_JSON TARBALL VERSIONED OUT: the published manifest: the
+# tree's RELEASE.json with the date and the SHA-256 of each artifact (the
+# tarball under its versioned name, and its SBOM when there is one beside it),
+# one artifact per line.
+release_manifest() {
+    local tree_json="$1" tarball="$2" versioned="$3" out="$4" sbom
+    sbom="${tarball%.tar.gz}.cdx.json"
+    {
+        sed '$d' "${tree_json}" | sed '$s/$/,/'
+        printf '  "date": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        printf '  "artifacts": {\n'
+        if [[ -f "${sbom}" ]]; then
+            printf '    "%s": "%s",\n' "${versioned}" "$(sha256sum "${tarball}" | cut -d' ' -f1)"
+            printf '    "%s": "%s"\n' "${versioned%.tar.gz}.cdx.json" "$(sha256sum "${sbom}" | cut -d' ' -f1)"
+        else
+            printf '    "%s": "%s"\n' "${versioned}" "$(sha256sum "${tarball}" | cut -d' ' -f1)"
+        fi
+        printf '  }\n}\n'
+    } > "${out}"
+}
+
+# release_signing_required: does the installer published with this release
+# embed keys? Then every release from it must be signed.
+release_signing_required() {
+    grep -q '^RELEASE_KEYS="[^"]' "${REPO_ROOT}/scripts/install.sh"
+}
+
+# release_signing_preflight: before the build, can this run sign what it
+# publishes? Unsigned is allowed only while install.sh checks no signature.
+release_signing_preflight() {
+    if [[ -n "${FELDSPAR_RELEASE_SIGNING_KEY}" ]]; then
+        [[ -r "${FELDSPAR_RELEASE_SIGNING_KEY}" ]] ||
+            release_die "FELDSPAR_RELEASE_SIGNING_KEY names ${FELDSPAR_RELEASE_SIGNING_KEY}, which cannot be read (is its media mounted?)"
+        command -v openssl >/dev/null || release_die "signing a release needs openssl (3 or newer)"
+        local probe
+        probe="$(mktemp "${TMPDIR:-/tmp}/feldspar-sign.XXXXXX")"
+        echo probe > "${probe}"
+        openssl pkeyutl -sign -rawin -inkey "${FELDSPAR_RELEASE_SIGNING_KEY}" \
+            -in "${probe}" -out "${probe}.sig" 2>/dev/null ||
+            { rm -f "${probe}" "${probe}.sig"; release_die "${FELDSPAR_RELEASE_SIGNING_KEY} is not an Ed25519 key openssl can sign with"; }
+        rm -f "${probe}" "${probe}.sig"
+    elif release_signing_required; then
+        release_die "scripts/install.sh checks release signatures, so this release must be signed:
+  set FELDSPAR_RELEASE_SIGNING_KEY to the release key's file (docs/RELEASING.md)"
+    else
+        log "warning: FELDSPAR_RELEASE_SIGNING_KEY is not set; this release's manifest goes out unsigned"
+    fi
+}
+
+# release_sign FILE: FILE.sig, when there is a key to sign with.
+release_sign() {
+    [[ -n "${FELDSPAR_RELEASE_SIGNING_KEY}" ]] || return 0
+    openssl pkeyutl -sign -rawin -inkey "${FELDSPAR_RELEASE_SIGNING_KEY}" -in "$1" -out "$1.sig" ||
+        release_die "could not sign $1 with ${FELDSPAR_RELEASE_SIGNING_KEY}"
+}
+
+# release_upload_manifest MANIFEST OBJECT: MANIFEST (signed, when it is) as
+# OBJECT's manifest: `feldspar-….tar.gz` → `feldspar-….release.json`.
+release_upload_manifest() {
+    local name="${2%.tar.gz}.release.json"
+    log "uploading r2://${R2_BUCKET}/${name}"
+    release_put "${name}" "$1" --content-type "application/json"
+    if [[ -f "$1.sig" ]]; then
+        release_put "${name}.sig" "$1.sig" --content-type "application/octet-stream"
+    fi
+}
+
+# release_write_list WORKDIR CHANGE...: read releases.txt again, apply each
+# CHANGE (`add X.Y.Z`, or `withdraw X.Y.Z REASON…`), and publish it under the
+# next serial, signed. Its format, line by line:
+#
+#   feldspar-releases 1
+#   serial N            one more than the list it replaces
+#   date YYYY-MM-DDTHH:MM:SSZ
+#   release X.Y.Z       each published release, oldest first
+#   security X.Y.Z      a published release that fixes a security problem
+#   withdrawn X.Y.Z REASON
+#
+# A security release has both lines. Before the first one there is no list:
+# it starts from versions.txt.
+release_write_list() {
+    local workdir="$1"
+    shift
+    local current="${workdir}/${RELEASE_LIST_OBJECT}.current"
+    local new="${workdir}/${RELEASE_LIST_OBJECT}"
+    local serial=0 change version
+    local -a released=() security=() withdrawn=()
+    if release_r2_get "${RELEASE_LIST_OBJECT}" "${current}"; then
+        serial="$(sed -n 's/^serial \([0-9][0-9]*\)$/\1/p' "${current}")"
+        mapfile -t released < <(sed -n 's/^release //p' "${current}")
+        mapfile -t security < <(sed -n 's/^security //p' "${current}")
+        mapfile -t withdrawn < <(sed -n 's/^withdrawn //p' "${current}")
+    else
+        mapfile -t released < <(release_published_versions "${workdir}")
+    fi
+    for change in "$@"; do
+        version="$(cut -d' ' -f2 <<< "${change}")"
+        case "${change}" in
+            "add "*)
+                released+=("${version}")
+                [[ ${RELEASE_SECURITY} -eq 1 ]] && security+=("${version}")
+                # Published again after a withdrawal (revoke-release.sh, then
+                # --release of the same tag): no longer withdrawn.
+                local kept=() line
+                for line in ${withdrawn[@]+"${withdrawn[@]}"}; do
+                    [[ "${line%% *}" == "${version}" ]] || kept+=("${line}")
+                done
+                withdrawn=(${kept[@]+"${kept[@]}"})
+                ;;
+            "withdraw "*)
+                local remaining=() line
+                for line in ${released[@]+"${released[@]}"}; do
+                    [[ "${line}" == "${version}" ]] || remaining+=("${line}")
+                done
+                released=(${remaining[@]+"${remaining[@]}"})
+                remaining=()
+                for line in ${withdrawn[@]+"${withdrawn[@]}"}; do
+                    [[ "${line%% *}" == "${version}" ]] || remaining+=("${line}")
+                done
+                withdrawn=(${remaining[@]+"${remaining[@]}"} "${change#withdraw }")
+                ;;
+        esac
+    done
+    {
+        echo "feldspar-releases 1"
+        echo "serial $((serial + 1))"
+        echo "date $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        printf '%s\n' ${released[@]+"${released[@]}"} |
+            { grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true; } |
+            sort -uV | sed 's/^/release /'
+        printf '%s\n' ${security[@]+"${security[@]}"} | { grep . || true; } | sort -uV | sed 's/^/security /'
+        printf '%s\n' ${withdrawn[@]+"${withdrawn[@]}"} | { grep . || true; } | sort -V -k1,1 | sed 's/^/withdrawn /'
+    } > "${new}"
+    release_sign "${new}"
+    release_put_text "${RELEASE_LIST_OBJECT}" "${new}"
+    [[ -f "${new}.sig" ]] &&
+        release_put "${RELEASE_LIST_OBJECT}.sig" "${new}.sig" --content-type "application/octet-stream"
+    log "r2://${R2_BUCKET}/${RELEASE_LIST_OBJECT} is serial $((serial + 1))"
 }

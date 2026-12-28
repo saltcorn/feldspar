@@ -31,6 +31,11 @@ pub const DEFAULT_SFTP_PORT: u16 = 22;
 /// those (the full pattern is checked by the pruning).
 pub const LIST_PREFIX: &str = "feldspar-backup-";
 
+/// The probe a check for a schedule that never deletes writes and leaves
+/// ([`Destination::check`]): outside [`LIST_PREFIX`], so it is never taken
+/// for a backup.
+pub const WRITE_ONLY_PROBE: &str = ".feldspar-backup-probe";
+
 /// Where an automated backup goes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Destination {
@@ -351,8 +356,18 @@ impl Destination {
     ///
     /// For SFTP this is also where the server's host key is learnt and
     /// recorded (see [`super::sftp`]).
-    pub async fn check(&mut self) -> Result<()> {
-        let probe = format!(".feldspar-backup-probe-{}", Uuid::new_v4());
+    ///
+    /// With `deletes` false — a schedule that never deletes
+    /// (TODO-security-monitoring SM8.4) — a remote check only writes, as the
+    /// run does, so credentials that may write but not list or delete pass.
+    /// The probe then has one fixed name, which the next check overwrites,
+    /// rather than leaving a new one behind every save.
+    pub async fn check(&mut self, deletes: bool) -> Result<()> {
+        let probe = if deletes {
+            format!(".feldspar-backup-probe-{}", Uuid::new_v4())
+        } else {
+            WRITE_ONLY_PROBE.to_owned()
+        };
         let location = self.location();
         // Refused as invalid input, with the transport's own sentence (not
         // its "file error:" prefix) after where it was going.
@@ -372,6 +387,9 @@ impl Destination {
                 let result = async {
                     conn.create_dir_all(&d.directory).await?;
                     conn.write(&d.path_of(&probe), b"").await?;
+                    if !deletes {
+                        return Ok(());
+                    }
                     conn.list_files(&d.directory).await?;
                     conn.remove(&d.path_of(&probe)).await
                 }
@@ -382,6 +400,9 @@ impl Destination {
             Destination::S3(d) => {
                 let client = d.client().map_err(failed)?;
                 client.put(&probe, Vec::new()).await.map_err(failed)?;
+                if !deletes {
+                    return Ok(());
+                }
                 let listed = client.list(LIST_PREFIX).await;
                 let deleted = client.delete(&probe).await;
                 listed.map_err(failed)?;

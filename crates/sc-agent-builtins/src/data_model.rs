@@ -64,7 +64,11 @@ pub(crate) fn data_model_specs(catalog: &sc_catalog::Catalog) -> Vec<ToolSpec> {
 
 /// Run one of the data-model tools, with the run's caller and the console's
 /// proof the schema tools take.
-pub(crate) async fn data_model_call(tool: &str, args: &Json, ctx: &TraitContext<'_>) -> Result<Json> {
+pub(crate) async fn data_model_call(
+    tool: &str,
+    args: &Json,
+    ctx: &TraitContext<'_>,
+) -> Result<Json> {
     let tool_context = sc_api::mcp::ToolContext {
         catalog: ctx.catalog,
         user: ctx.caller.user_ref(),

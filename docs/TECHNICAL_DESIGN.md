@@ -64,6 +64,8 @@ feldspar/
 ├─ crates/
 │  ├─ sc-error/                   # 0. error type, Result alias, no-silent-failure helpers
 │  ├─ sc-log/                     # 0. structured logging + the error log sink
+│  ├─ sc-events/                  # 0. security events: one JSON line each on stderr, request
+│  │                              #    ids, pseudonyms (docs/SECURITY_EVENTS.md)
 │  ├─ sc-config-file/             # 0. `feldspar.toml`: named environments (connection +
 │  │                              #    serving parameters). Read by the binary and, for its
 │  │                              #    `test` environment, by the integration-test harness
@@ -337,11 +339,14 @@ graph TD
   files --> types["sc-types"]
   files --> proc["sc-proc"]
   proc --> log
+  proc --> events
   types --> query
   types --> i18n["sc-i18n"]
   i18n --> error
   query --> error["sc-error"]
   log["sc-log"] --> error
+  config --> events["sc-events"]
+  events --> log
   cfgfile --> error
 ```
 
@@ -351,10 +356,11 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 |---|---|
 | `sc-error` | — (nothing) |
 | `sc-log` | `sc-error` |
+| `sc-events` | `sc-log` |
 | `sc-config-file` | `sc-error` |
 | `sc-dns` | `sc-error` |
 | `sc-net` | `sc-error` |
-| `sc-proc` | `sc-error` `sc-log` |
+| `sc-proc` | `sc-error` `sc-events` `sc-log` |
 | `sc-http` | — (nothing in the workspace) |
 | `sc-ratelimit` | `sc-types` |
 | `sc-query` | `sc-error` |
@@ -369,7 +375,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-expr` | `sc-error` `sc-query` `sc-ratelimit` `sc-types` |
 | `sc-files` | `sc-error` `sc-proc` `sc-types` |
 | `sc-catalog` | `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-error` `sc-expr` `sc-files` `sc-log` `sc-proc` `sc-query` `sc-types` |
-| `sc-config` | `sc-catalog` `sc-db` `sc-error` `sc-i18n` `sc-log` `sc-query` `sc-types` |
+| `sc-config` | `sc-catalog` `sc-db` `sc-error` `sc-events` `sc-i18n` `sc-log` `sc-query` `sc-types` |
 | `sc-email` | `sc-catalog` `sc-config` `sc-error` `sc-net` |
 | `sc-auth` | `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-http` `sc-log` `sc-query` `sc-types` |
 | `sc-llm` | `sc-catalog` `sc-config` `sc-db` `sc-error` `sc-log` `sc-net` `sc-query` `sc-types` |
@@ -384,7 +390,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-bayesreg` | `sc-error` `sc-model` `sc-stan` `sc-types` |
 | `sc-agent` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-llm` `sc-log` `sc-query` `sc-types` |
 | `sc-workflow` | `sc-action` `sc-agent` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-log` `sc-query` `sc-types` |
-| `sc-api` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-docs` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-model` `sc-net` `sc-query` `sc-ratelimit` `sc-types` |
+| `sc-api` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-docs` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-model` `sc-net` `sc-query` `sc-ratelimit` `sc-types` |
 | `sc-app` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-proc` `sc-query` `sc-stream` `sc-types` |
 | `sc-live` | `sc-access` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-log` `sc-query` `sc-stream` `sc-types` |
 | `sc-action-builtins` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-config` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-model` `sc-net` `sc-query` `sc-types` |
@@ -395,8 +401,8 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-agent-builtins` | `sc-access` `sc-action` `sc-agent` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-check` `sc-db` `sc-docs` `sc-error` `sc-expr` `sc-files` `sc-llm` `sc-log` `sc-mcp` `sc-net` `sc-proc` `sc-query` `sc-repomap` `sc-types` |
 | `sc-backup` | `sc-access` `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-model` `sc-module` `sc-net` `sc-query` `sc-stream` `sc-types` `sc-viewpattern` `sc-workflow` |
 | `sc-sync` | `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-error` `sc-files` `sc-i18n` `sc-llm` `sc-mcp` `sc-model` `sc-module` `sc-query` `sc-stream` `sc-types` `sc-viewpattern` `sc-workflow` |
-| `sc-server` | `sc-access` `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-db-postgres` `sc-docs` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-live` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-model` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-ratelimit` `sc-stan` `sc-stream` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
-| `sc-cli` | `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-catalog` `sc-check` `sc-config` `sc-config-file` `sc-dataset` `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-dns` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-server` `sc-stan` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
+| `sc-server` | `sc-access` `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-db-postgres` `sc-docs` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-live` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-model` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-ratelimit` `sc-stan` `sc-stream` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
+| `sc-cli` | `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-catalog` `sc-check` `sc-config` `sc-config-file` `sc-dataset` `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-dns` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-server` `sc-stan` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
 
 Four things the graph is worth reading for:
 
@@ -17296,6 +17302,129 @@ library with no `libsystemd` and no feature flag**, and the target platforms abo
 unaffected: on the other Unixes `NOTIFY_SOCKET` is simply never set and every call is a
 no-op, and on Windows the implementation is compiled out. Nothing in it can fail the server —
 a socket that has gone away is reported on stderr and ignored.
+
+**The session runner (TODO-security-monitoring SM5, decisions D1 and D2).** The sessions an
+administrator controls directly — an IDE terminal, a command the coding agent runs (`bash`, or
+the container runtime for a sandboxed one), an unsafe module's script or `ssh` — can be started
+by a second process, `feldspar runner --socket PATH`, instead of by the server. Under systemd
+that process is its own unit, `feldspar-runner.service`, so what it starts is charged to the
+runner's cgroup: its `MemoryMax=50%` and `TasksMax=1024` bound every session together without
+bounding the server, a fork bomb in a terminal meets the runner's task limit and not the
+server's threads, and `systemd-cgls -u feldspar.service` shows no shell. The runner holds the
+server's account and sandbox, without `CAP_NET_BIND_SERVICE`. Its scope is that and no more:
+it is handed descriptors, starts a program on them, reports the exit, and ends the session.
+Nothing about requests, the catalog or the database is in it.
+
+*Configuration.* `runner` in `feldspar.toml` (`--runner`): `"in-process"`, the default, or the
+absolute path of the runner's socket; `sc_proc::set_runner` holds it for the process, set by
+`serve`. `feldspar setup --server` writes `runner = "/run/feldspar/runner.sock"` with the two
+units. A configured runner that does not answer is an error, never an in-process fallback:
+`ProcError::RunnerUnreachable`, "the session runner is not running: `systemctl status
+feldspar-runner` (…)", which the terminal shows as its close reason and an agent's tool call
+returns. The Docker image and a desktop keep in-process, which has no separation. On a non-Unix
+build the runner and the socket setting are refused (`Runner::parse`: "needs Unix").
+
+*The protocol* (`sc_proc::runner`). One Unix stream connection per session. The server sends one
+frame, a 4-byte big-endian length and a JSON object, with the session's descriptors attached as
+`SCM_RIGHTS`: `{"feldspar_runner":1, "kind", "program", "args", "env", "cwd", "pty", "account",
+"app"}`. For a pipe session three descriptors (stdin, stdout, stderr); for a terminal one, the
+pty's **secondary** end. The runner answers `{"started":pid}` or `{"error":"…"}`, later
+`{"exited":raw_wait_status}`, and closes. The server sends nothing after the request: closing the
+connection is how a session is ended, and the runner then sends `SIGHUP` to the session's group,
+its members and its descendants (`sc_proc::end_session`, the walk the terminal used to do on its
+own), and after half a second `SIGKILL`. The runner checks its peer with `SO_PEERCRED`
+(`getpeereid` off Linux): only its own uid may connect. Another protocol version, an unknown
+kind, no program (a name is looked up on the `PATH` the request's `env` gives), a bad `env` pair or the wrong number of descriptors are
+refused with a reason. The program runs with exactly the environment sent (`env_clear`), as its
+own session leader (`setsid`, and `TIOCSCTTY` for a terminal), with `PR_SET_PDEATHSIG` (Linux) so
+a killed runner takes it along: the thread that starts a session waits for it, so the signal
+cannot fire early. The socket is mode 0600 in `/run/feldspar` (mode 0700, the
+runner unit's `RuntimeDirectory`), and a stale socket is replaced only if it is a socket.
+
+*A deviation from SM5.2 as written.* The TODO had the runner allocate the pty or pipes and send
+the master end back, forwarding resizes and signals. The descriptors go the other way: the
+server makes the pipe or the pty, keeps the master and the pipes' own ends, and passes the other
+ends. A resize is then the server's own `ioctl` on its master, and output reaches the same reader
+it always did, so nothing is forwarded and the protocol has one request and two answers. Signals
+need no forwarding either: the runner runs as the server's account, so the server can `killpg`
+the session itself (the terminal's `kill` does, and the runner repeats it when the connection
+closes).
+
+*Where this sits in `sc-proc`.* The callers did not change how they get a process:
+`HostCommand::session(kind, &AdminProof)` marks a command as a session, and `spawn` sends a
+session to the runner when one is configured. `sc_proc::Child` wraps either a local `tokio`
+child or a `RemoteChild` (the connection, and a reader thread for the exit), so `wait`, the
+timeout and `kill` work the same. `spawn_on_pty` does the same for a terminal. The runner and
+the server each write `session_started` and `session_ended` (docs/SECURITY_EVENTS.md): the
+runner when it started the session, so they are in its journal, the server when it ran in
+process. The server computes the pseudonym and sends it, so the runner needs no key.
+
+*Which `AdminProof` callers move.* Moved: the IDE terminal (`sc-server/src/terminal.rs`), the
+coding agent's commands and long-running processes (`sc-agent-builtins/src/coding/shell.rs`
+`run_command`, `coding/process.rs` `start`), and an unsafe module's `shell.bash` and
+`shell.ssh` (`sc-module/src/unsafe_modules.rs`). Staying, because they are Feldspar's own
+work done on an admin's behalf rather than a program the admin drives: the language server
+(`lsp.rs`), application builds (`sc-app`'s `build.rs`, npm and node; BoxKeeper already has
+exceptions for builds), module installs (`sc-module`'s `install.rs`), agent skills'
+installation (`agent_skills.rs`), Python environments (`sc-python`'s `env.rs`), git
+(`sc-files`' `git.rs`), the catalog's caller checks (`sc-catalog`'s `caller.rs`), the coding
+agent's feedback and checks (`coding/feedback.rs`, `script.rs`, `check.rs`), the container
+upkeep that `SANDBOX_UPKEEP` runs, and Chromium (PDFs could follow later, SM8.9).
+
+*Why not delegated or transient cgroups.* `systemd-run --scope` per session, or a delegated
+subtree the server manages itself (`Delegate=yes`), would give each session its own cgroup.
+Both need the server to talk to systemd over D-Bus or to write cgroupfs, which is more of the
+server's surface, Linux-only code in the server, and a second way to fail at start. The runner
+is one ordinary unit with one set of limits, works the same under OpenRC (no limits there, but
+the process is apart from the server's), and is ~600 lines that start a process. A per-session
+cgroup can come later inside the runner without changing the protocol.
+
+**Access-rule events (TODO-security-monitoring SM6.10). Design, not built.** The question
+is whether a request was answered with rows that the caller's own rules would not give them.
+The case to catch is a table whose rows a role may only reach when they are its own (an
+ownership formula, a read rule, or RLS), read through a path that does not apply that rule.
+Most reads are not such a path. The REST list, GraphQL, `query_table` and code's `db.t` chain
+all read through `ownership::read_row_values_as`. That read applies the rule inside the
+statement, so it cannot answer another user's row unless the rule itself is wrong, and a
+check after it would repeat the same rule. The paths to watch are the ones that skip the
+rule:
+
+- custom SQL queries and code's `db.sql()` over a table that is **not** RLS-enforced (on an RLS
+  table the policies already bound them);
+- a trigger or code body running with system authority on behalf of a request;
+- a read rule that does not mean what its author meant (`owner === _request.user_id`, say);
+  that is H7.5's save-time check, and stays there.
+
+*Which rows to check.* Postgres's prepare answers, for each result column, the table OID and
+column number it comes from (`RowDescription`). A custom query is already prepared on save for
+its `returns`, so the save can also record each column that is a table's primary key, and that
+table's rule. A statement with no primary key in its result answers no rows to check, which is
+correct: an aggregate is not a disclosure of a row. SQLite gives no column origin through
+`rusqlite`'s prepare without the `column_metadata` feature, so on SQLite this is off until that
+feature is checked.
+
+*The check.* After a request's statement on a watched path returns, take up to 50 of the
+answered keys per table and run the table's read rule over them as the caller, in one
+statement:
+
+    select pk from t where pk = any($1) and not (<rule>)
+
+The rule is translated as `read_row_values_as` translates it. The answer is the rows the
+caller would not have been given. Each request is checked once per route and table per 10
+seconds, sampled rather than every time, so a busy route costs one extra indexed statement per
+10 s. A row that fails the check is counted, never refused: the answer has already gone, and
+a refusal decided by a sample would be arbitrary.
+
+*The event.* `access_rule_crossed`, counted with `sc_events::tally` per (account, app, route,
+table) per hour: `checked` (rows sampled), `crossed` (rows the rule would have withheld), and
+`source` (`custom_query`, `code`, `system`). There are no row ids, not even hashed. A count is
+enough to point an admin at a route, and the route names the query.
+
+*What it does not catch.* Rows past the sample, columns renamed so their origin is lost
+(`select pk + 0`), and anything on SQLite. A tenant column that is not part of an ownership
+formula: the rule is the only description of "its own" that Feldspar has. Building it needs
+the column origins recorded at prepare time, `sc-db`'s `query` returning them, and the rule's
+translation reused outside `read_row_values_as`.
 
 **Runtime and core dependencies.** The workspace is a single Cargo workspace on Rust
 **edition 2024** with an MSRV of **1.85**. The async runtime is **tokio** (multi-threaded);

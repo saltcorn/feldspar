@@ -329,9 +329,13 @@ async fn check_code(
     code: &str,
 ) -> Result<Option<SecondFactorProof>, Response> {
     let permit = reserve(catalog, ip, user_id).await?;
-    sc_auth::verify_second_factor(catalog, permit, user_id, code)
+    let proof = sc_auth::verify_second_factor(catalog, permit, user_id, code)
         .await
-        .map_err(|e| failed("could not check the code", &e))
+        .map_err(|e| failed("could not check the code", &e))?;
+    if proof.is_none() {
+        sc_api::throttle::second_factor_failed(ip, &user_id.to_string());
+    }
+    Ok(proof)
 }
 
 /// Apply a credential change the account made itself from `session`: every
@@ -547,7 +551,8 @@ async fn reauthenticated(
             "this account has no email address to check a password for",
         ));
     };
-    sc_api::throttle::login_attempt(ip_of(state, peer, headers), email)
+    let ip = ip_of(state, peer, headers);
+    sc_api::throttle::login_attempt(ip, email)
         .map_err(|limited| too_many(limited.retry_after_secs()))?;
     // Only that the password is right: this is no sign-in, so what
     // `authenticate` hands back is dropped rather than completed.
@@ -556,7 +561,7 @@ async fn reauthenticated(
         .map_err(|e| failed("could not check the password", &e))?
         .is_some_and(|found| found.user().id() == user.id());
     if !right {
-        sc_api::throttle::login_failed(email);
+        sc_api::throttle::login_failed(ip, email);
     }
     if right {
         Ok(())

@@ -273,6 +273,26 @@ pub struct Environment {
     /// the unprivileged user namespaces the sandbox needs, which
     /// `feldspar setup` detects and names.
     pub browser_sandbox: Option<bool>,
+    /// `access_log`: whether every finished request is written as a `request`
+    /// security event on stderr, whatever the log verbosity — `--access-log`
+    /// (TODO-security-monitoring SM1.4). Off without the key; `feldspar setup`
+    /// writes `access_log = true`.
+    pub access_log: Option<bool>,
+    /// `trusted_proxies`: the proxies (addresses or CIDR blocks) whose
+    /// `X-Forwarded-For` names the client, and from which a PROXY protocol
+    /// header is accepted — `--trusted-proxies`, which overrides it
+    /// (TODO-security-monitoring SM3.1). Checked by the server, which says
+    /// which entry it could not read.
+    pub trusted_proxies: Option<Vec<String>>,
+    /// `proxy_protocol`: `"off"` (the default), `"required"` or `"optional"`,
+    /// whether connections from a trusted proxy begin with a PROXY protocol
+    /// header — `--proxy-protocol` (SM3.2).
+    pub proxy_protocol: Option<String>,
+    /// `runner`: `"in-process"` (the default) or the absolute path of the
+    /// `feldspar runner` socket that starts administrators' sessions —
+    /// `--runner` (TODO-security-monitoring SM5). `feldspar setup` writes
+    /// `runner = "/run/feldspar/runner.sock"` with the service it installs.
+    pub runner: Option<String>,
     /// The CmdStan Stan models use — `--cmdstan` (Stan TODO §20). Unset, the
     /// server takes `$CMDSTAN`, else the newest `~/.cmdstan/cmdstan-*`.
     ///
@@ -980,6 +1000,32 @@ test_template = "saltcorn_template"
             file.environments["production"]
                 .insecure_tls_hosts
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_environment_may_trust_proxies() {
+        let file = parse(
+            "[environments.production]\ndatabase = \"a\"\ntrusted_proxies = [\"127.0.0.1\", \"10.0.0.0/8\"]\nproxy_protocol = \"required\"\n",
+        )
+        .expect("parse");
+        let prod = &file.environments["production"];
+        assert_eq!(
+            prod.trusted_proxies.as_deref(),
+            Some(&["127.0.0.1".to_owned(), "10.0.0.0/8".to_owned()][..])
+        );
+        assert_eq!(prod.proxy_protocol.as_deref(), Some("required"));
+    }
+
+    #[test]
+    fn an_environment_may_name_its_session_runner() {
+        let file = parse(
+            "[environments.production]\ndatabase = \"a\"\nrunner = \"/run/feldspar/runner.sock\"\n",
+        )
+        .expect("parse");
+        assert_eq!(
+            file.environments["production"].runner.as_deref(),
+            Some("/run/feldspar/runner.sock")
         );
     }
 

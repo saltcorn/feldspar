@@ -208,6 +208,51 @@ async fn an_argument_that_looks_like_sql_is_a_value_and_the_table_survives() -> 
     Ok(())
 }
 
+/// Every call of a custom query has the same shape whatever its arguments,
+/// so a route announces one fingerprint, then only counts it
+/// (TODO-security-monitoring SM6.5).
+#[tokio::test]
+async fn a_query_has_one_fingerprint_whatever_it_is_called_with() -> Result<()> {
+    let db = TestDb::new().await?;
+    let cat = setup(&db).await?;
+    // One key for every test in this binary that sets one: the key is global.
+    sc_events::set_pseudonym_key(b"sc-api tests".to_vec());
+    let query = CustomQuery::new(
+        "booksByOwner",
+        Method::Get,
+        "/reports/by-owner",
+        "SELECT title FROM books WHERE owner = :owner ORDER BY id",
+    )
+    .params([CustomParam::new("owner", ValueType::Text)]);
+    let api = provider(&cat, vec![query]).await?;
+    let admin = admin()?;
+    let _log = sc_log::capture::guard(sc_log::Verbosity::Error);
+    let route = format!("/api/reports/by-owner/{}", uuid::Uuid::new_v4().simple());
+    sc_events::with_request("fp".into(), &route, None, async {
+        for owner in ["ada@example.com", "x'; DROP TABLE books; --"] {
+            let resp = call(
+                &api,
+                &cat,
+                Some(&admin),
+                "/api/reports/by-owner",
+                &[("owner", owner)],
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status, 200, "{}", resp.body);
+        }
+    })
+    .await;
+    let announced: Vec<serde_json::Value> = sc_log::capture::take()
+        .iter()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|l| l["type"] == "query_fingerprint" && l["route"] == route.as_str())
+        .collect();
+    assert_eq!(announced.len(), 1, "{announced:?}");
+    assert_eq!(announced[0]["source"], "custom_query");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_missing_or_ill_typed_argument_is_refused_naming_it() -> Result<()> {
     let db = TestDb::new().await?;

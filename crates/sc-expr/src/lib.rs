@@ -44,6 +44,7 @@ mod code;
 mod code_crypto;
 mod code_library;
 mod code_reply;
+mod code_sql;
 mod eval;
 mod formula;
 mod geo;
@@ -81,6 +82,7 @@ pub use code_reply::{
     CodeFailure, CodeResponse, FileReply, RawReply, SERVER_OWNED_HEADERS, StreamReply,
     allowed_header, bytes_binding, bytes_key, code_failure, response_key, take_code_response,
 };
+pub use code_sql::{SqlBuiltForm, SqlBuiltFromValues, sql_built_from_values};
 #[cfg(feature = "eval")]
 pub use eval::DenoEvaluator;
 pub use eval::{FormulaCall, JsEvaluator};

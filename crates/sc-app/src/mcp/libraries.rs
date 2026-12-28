@@ -257,14 +257,24 @@ impl AdminTool for SaveLibrary {
         let scope = subdomain
             .as_deref()
             .map_or_else(|| "instance-wide".to_owned(), |s| format!("in `{s}`"));
-        Ok(json!({
+        let mut out = json!({
             "saved": name,
             "created": existing.is_none(),
             "scope": scope,
             "code_sha256": digest,
             "note": "Importers see the new code on their next run: `lib(\"".to_owned()
                 + &name + "\")`.",
-        }))
+        });
+        // SQL built from values in its `db.sql()` calls
+        // (TODO-security-monitoring SM6.6): advice, never a refusal.
+        let warnings: Vec<String> = sc_expr::sql_built_from_values(&library.code)
+            .iter()
+            .map(sc_expr::SqlBuiltFromValues::message)
+            .collect();
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     }
 }
 
