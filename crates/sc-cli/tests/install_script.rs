@@ -84,7 +84,7 @@ fn on_x86_64() -> bool {
 
 /// Run the installer with a recording `sudo` first on PATH.
 fn install(dir: &Path, release: &Path, extra: &[&str]) -> (Output, String) {
-    install_with(&script(), dir, release, extra)
+    install_with(&installer_with_key(dir, ""), dir, release, extra)
 }
 
 /// The same, with another copy of the installer.
@@ -336,7 +336,7 @@ fn dry_run_as(dir: &Path, os_release: &str, tools: &[&str], extra: &[&str]) -> O
         write_executable(&bin.join("sudo"), "#!/bin/sh\nexit 0\n");
     }
     Command::new(bin.join("sh"))
-        .arg(script())
+        .arg(installer_with_key(dir, ""))
         .arg("--dry-run")
         .args(extra)
         .env("PATH", &bin)
@@ -530,7 +530,7 @@ fn a_file_url_release_installs_with_wget_alone() {
         &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
     );
     let out = Command::new(dir.join("tools/sh"))
-        .arg(script())
+        .arg(installer_with_key(&dir, ""))
         .args(["--base-url", &format!("file://{}", release.display())])
         .arg("--no-packages")
         .env("PATH", dir.join("tools"))
@@ -647,20 +647,22 @@ fn sign(key: &Path, file: &Path) {
     assert!(ok);
 }
 
-/// A copy of the installer that embeds PUBLIC as its release key.
+/// A copy of the installer that embeds PUBLIC as its release key; with none
+/// (""), it checks a download against its .sha256 alone.
 fn installer_with_key(dir: &Path, public: &str) -> PathBuf {
     let script = fs::read_to_string(script()).unwrap();
-    assert!(
-        script.contains("\nRELEASE_KEYS=\"\"\n"),
-        "install.sh's key line moved"
-    );
-    let copy = dir.join("install-signed.sh");
+    let line = script
+        .lines()
+        .find(|l| l.starts_with("RELEASE_KEYS=\""))
+        .expect("install.sh's key line moved");
+    let copy = dir.join(if public.is_empty() {
+        "install-unsigned.sh"
+    } else {
+        "install-signed.sh"
+    });
     fs::write(
         &copy,
-        script.replace(
-            "\nRELEASE_KEYS=\"\"\n",
-            &format!("\nRELEASE_KEYS=\"{public}\"\n"),
-        ),
+        script.replacen(line, &format!("RELEASE_KEYS=\"{public}\""), 1),
     )
     .unwrap();
     copy

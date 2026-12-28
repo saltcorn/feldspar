@@ -6,8 +6,10 @@
 #                                          and print its public key
 #   scripts/release-key.sh public FILE     print FILE's public key, as
 #                                          scripts/install.sh's RELEASE_KEYS has it
-#   scripts/release-key.sh sign FILE...    sign each FILE with the key in
-#                                          $FELDSPAR_RELEASE_SIGNING_KEY, as FILE.sig
+#   scripts/release-key.sh sign FILE...    sign each FILE, as FILE.sig, with the
+#                                          release key: ~/feldspar-release-keys/
+#                                          feldspar-release.pem, or the file in
+#                                          $FELDSPAR_RELEASE_SIGNING_KEY
 #   scripts/release-key.sh verify FILE     check FILE.sig against every key in
 #                                          scripts/install.sh
 #
@@ -19,6 +21,9 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 die() { echo "error: $*" >&2; exit 1; }
+log() { echo "==> $*"; }
+# shellcheck source-path=SCRIPTDIR source=lib/release.sh
+source "${REPO_ROOT}/scripts/lib/release.sh"
 
 public_of() {
     openssl pkey -in "$1" -pubout -outform DER | base64 -w0
@@ -38,15 +43,16 @@ case "${1:-}" in
         ;;
     sign)
         shift
-        [[ -n "${FELDSPAR_RELEASE_SIGNING_KEY:-}" ]] || die "set FELDSPAR_RELEASE_SIGNING_KEY to the key's file"
+        release_signing_preflight
+        [[ -n "${FELDSPAR_RELEASE_SIGNING_KEY}" ]] || die "set FELDSPAR_RELEASE_SIGNING_KEY to the key's file"
         for file in "$@"; do
-            openssl pkeyutl -sign -rawin -inkey "${FELDSPAR_RELEASE_SIGNING_KEY}" -in "${file}" -out "${file}.sig"
+            release_sign "${file}"
             echo "signed ${file}"
         done
         ;;
     verify)
         [[ $# -eq 2 ]] || die "usage: $0 verify FILE"
-        keys="$(sed -n 's/^RELEASE_KEYS="\(.*\)"$/\1/p' "${REPO_ROOT}/scripts/install.sh")"
+        keys="$(release_embedded_keys)"
         [[ -n "${keys}" ]] || die "scripts/install.sh embeds no release keys yet"
         pem="$(mktemp)"
         trap 'rm -f "${pem}"' EXIT
@@ -60,7 +66,7 @@ case "${1:-}" in
         die "$2.sig is not a signature by any key in scripts/install.sh"
         ;;
     *)
-        sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'
         [[ "${1:-}" == -h || "${1:-}" == --help ]] || exit 2
         ;;
 esac

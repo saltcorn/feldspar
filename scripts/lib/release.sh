@@ -679,11 +679,14 @@ release_publish() {
 # versions.txt and the .sha256 files stay as they were, for older installers
 # and feldspar-hosted.
 #
-# The private key is a PEM file on the release machine, named by
-# FELDSPAR_RELEASE_SIGNING_KEY (it may be on removable media, mounted for the
-# release); it is never in the bucket or in CI. scripts/release-key.sh makes one.
+# The private key is a PEM file on the release machine:
+# ~/feldspar-release-keys/feldspar-release.pem, or the file that
+# FELDSPAR_RELEASE_SIGNING_KEY names (on removable media, say). It is never in
+# the repository, the bucket or CI. scripts/release-key.sh makes one.
 
 readonly RELEASE_LIST_OBJECT="releases.txt"
+readonly DEFAULT_RELEASE_SIGNING_KEY="${HOME:-}/feldspar-release-keys/feldspar-release.pem"
+# Empty: release_signing_preflight takes the default, once install.sh embeds keys.
 FELDSPAR_RELEASE_SIGNING_KEY="${FELDSPAR_RELEASE_SIGNING_KEY:-}"
 # Whether this release is (or the next releases.txt says) a security release:
 # --security on build-static.sh.
@@ -785,12 +788,23 @@ release_signing_required() {
     grep -q '^RELEASE_KEYS="[^"]' "${REPO_ROOT}/scripts/install.sh"
 }
 
+# release_embedded_keys: the public keys scripts/install.sh trusts, on one line.
+release_embedded_keys() {
+    sed -n 's/^RELEASE_KEYS="\(.*\)"$/\1/p' "${REPO_ROOT}/scripts/install.sh"
+}
+
 # release_signing_preflight: before the build, can this run sign what it
-# publishes? Unsigned is allowed only while install.sh checks no signature.
+# publishes, with a key install.sh trusts? A wrong key would publish a release
+# every installer refuses. Unsigned is allowed only while install.sh checks no
+# signature.
 release_signing_preflight() {
+    if [[ -z "${FELDSPAR_RELEASE_SIGNING_KEY}" ]] && release_signing_required; then
+        FELDSPAR_RELEASE_SIGNING_KEY="${DEFAULT_RELEASE_SIGNING_KEY}"
+    fi
     if [[ -n "${FELDSPAR_RELEASE_SIGNING_KEY}" ]]; then
         [[ -r "${FELDSPAR_RELEASE_SIGNING_KEY}" ]] ||
-            release_die "FELDSPAR_RELEASE_SIGNING_KEY names ${FELDSPAR_RELEASE_SIGNING_KEY}, which cannot be read (is its media mounted?)"
+            release_die "the release signing key ${FELDSPAR_RELEASE_SIGNING_KEY} is missing or cannot be read.
+  Put it there, or set FELDSPAR_RELEASE_SIGNING_KEY to its file (docs/RELEASING.md)"
         command -v openssl >/dev/null || release_die "signing a release needs openssl (3 or newer)"
         local probe
         probe="$(mktemp "${TMPDIR:-/tmp}/feldspar-sign.XXXXXX")"
@@ -799,9 +813,15 @@ release_signing_preflight() {
             -in "${probe}" -out "${probe}.sig" 2>/dev/null ||
             { rm -f "${probe}" "${probe}.sig"; release_die "${FELDSPAR_RELEASE_SIGNING_KEY} is not an Ed25519 key openssl can sign with"; }
         rm -f "${probe}" "${probe}.sig"
-    elif release_signing_required; then
-        release_die "scripts/install.sh checks release signatures, so this release must be signed:
-  set FELDSPAR_RELEASE_SIGNING_KEY to the release key's file (docs/RELEASING.md)"
+        if release_signing_required; then
+            local public
+            public="$(openssl pkey -in "${FELDSPAR_RELEASE_SIGNING_KEY}" -pubout -outform DER | base64 -w0)"
+            [[ " $(release_embedded_keys) " == *" ${public} "* ]] ||
+                release_die "${FELDSPAR_RELEASE_SIGNING_KEY} is the wrong key: its public key
+  ${public}
+  is not in scripts/install.sh's RELEASE_KEYS, so every installer would refuse the release (docs/RELEASING.md)"
+            log "signing with ${FELDSPAR_RELEASE_SIGNING_KEY}"
+        fi
     else
         log "warning: FELDSPAR_RELEASE_SIGNING_KEY is not set; this release's manifest goes out unsigned"
     fi

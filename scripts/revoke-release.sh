@@ -15,7 +15,7 @@
 # The signed list, releases.txt, keeps the version as withdrawn, with the
 # reason (--reason), so that scripts/install.sh refuses it by name and a
 # mirror that still has it cannot offer it; that list is signed again, with
-# the key in $FELDSPAR_RELEASE_SIGNING_KEY (docs/RELEASING.md). Its manifests
+# the release key, as a release is (docs/RELEASING.md §5). Its manifests
 # (feldspar-X.Y.Z-<os>-<arch>.release.json and .sig) and its SBOM (.cdx.json)
 # go with its tarballs.
 #

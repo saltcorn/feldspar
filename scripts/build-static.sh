@@ -259,10 +259,11 @@ Publishing
       --security        Mark the release as one that fixes a security problem
                         (RELEASE.json's "security", and releases.txt).
   The manifest beside each tarball (feldspar-X.Y.Z-linux-<arch>.release.json)
-  and releases.txt are signed with the Ed25519 key in the file
-  \$FELDSPAR_RELEASE_SIGNING_KEY (docs/RELEASING.md). Without it a release is
-  refused once scripts/install.sh embeds release keys, and is published with
-  an unsigned manifest until then.
+  and releases.txt are signed with the Ed25519 release key,
+  ~/feldspar-release-keys/feldspar-release.pem, or the file that
+  \$FELDSPAR_RELEASE_SIGNING_KEY names (docs/RELEASING.md). A release is refused
+  before the build when that key is missing or is not one that
+  scripts/install.sh embeds.
   -h, --help            This message.
 EOF
 }
@@ -788,6 +789,40 @@ readonly SMOKE_IMAGES=(
 )
 readonly SMOKE_SCRIPT="${REPO_ROOT}/scripts/lib/smoke-linux.sh"
 
+# smoke_release DIR INSTALLER: the tarball in DIR as the bucket holds a release,
+# and in INSTALLER the curl installer to install it with. The real signature is
+# made only when the release is published, after this, so both use a key made
+# for this run and thrown away: DIR's manifest and list are signed with it, and
+# INSTALLER is scripts/install.sh with it as the only key.
+smoke_release() {
+    local dir="$1" installer="$2" key versioned numbers public
+    rm -rf "${dir}"
+    mkdir -p "${dir}"
+    cp "${TARBALL}" "${dir}/${OBJECT}"
+    printf '%s  %s\n' "$(cut -d' ' -f1 < "${TARBALL}.sha256")" "${OBJECT}" \
+        > "${dir}/${OBJECT}.sha256"
+    command -v openssl >/dev/null ||
+        { echo "error: the smoke test signs its release with openssl (3 or newer), which is not here" >&2; return 1; }
+    key="$(mktemp "${TMPDIR:-/tmp}/feldspar-smoke-key.XXXXXX")"
+    openssl genpkey -algorithm ed25519 -out "${key}" 2>/dev/null
+    public="$(openssl pkey -in "${key}" -pubout -outform DER | base64 -w0)"
+    # A build between releases is X.Y.Z-dev, which no published manifest says.
+    sed 's/^\(  "version": "[0-9.]*\)[^"]*"/\1"/' "${TARBALL%.tar.gz}.RELEASE.json" \
+        > "${dir}/tree.json"
+    numbers="$(sed -n 's/^  "version": "\([0-9.]*\)",$/\1/p' "${dir}/tree.json")"
+    versioned="feldspar-${numbers}-linux-${TARGET_ARCH}.tar.gz"
+    release_manifest "${dir}/tree.json" "${TARBALL}" "${versioned}" \
+        "${dir}/${OBJECT%.tar.gz}.release.json"
+    rm "${dir}/tree.json"
+    printf 'feldspar-releases 1\nserial 1\ndate %s\nrelease %s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${numbers}" > "${dir}/releases.txt"
+    FELDSPAR_RELEASE_SIGNING_KEY="${key}" release_sign "${dir}/${OBJECT%.tar.gz}.release.json"
+    FELDSPAR_RELEASE_SIGNING_KEY="${key}" release_sign "${dir}/releases.txt"
+    rm -f "${key}"
+    sed "s|^RELEASE_KEYS=.*|RELEASE_KEYS=\"${public}\"|" "${REPO_ROOT}/scripts/install.sh" \
+        > "${installer}"
+}
+
 smoke_test_distros() {
     command -v docker >/dev/null || { log "skipping distro smoke test (no docker)"; return 0; }
     local host_arch
@@ -800,14 +835,8 @@ smoke_test_distros() {
     # The output is held rather than streamed — a page of text per image —
     # and shown when a run fails, or for the lines that say what it found.
     local image output
-    # The release as the bucket holds it: the object name the curl
-        # installer fetches, and a checksum file naming that object.
-    local release="${STAGE_ROOT}/smoke-release"
-    rm -rf "${release}"
-    mkdir -p "${release}"
-    cp "${TARBALL}" "${release}/${OBJECT}"
-    printf '%s  %s\n' "$(cut -d' ' -f1 < "${TARBALL}.sha256")" "${OBJECT}" \
-        > "${release}/${OBJECT}.sha256"
+    local release="${STAGE_ROOT}/smoke-release" installer="${STAGE_ROOT}/smoke-install.sh"
+    smoke_release "${release}" "${installer}"
     local extra
     for image in "${SMOKE_IMAGES[@]}"; do
         extra=()
@@ -815,7 +844,7 @@ smoke_test_distros() {
         log "smoke test on ${image}${extra[*]:+ (${extra[*]})}"
         if ! output="$(docker run --rm \
                 -v "${release}:/release:ro" \
-                -v "${REPO_ROOT}/scripts/install.sh:/install.sh:ro" \
+                -v "${installer}:/install.sh:ro" \
                 -v "${SMOKE_SCRIPT}:/smoke.sh:ro" \
                 "${image}" sh /smoke.sh /release "${OBJECT}" "${PREFIX}" \
                 ${extra[@]+"${extra[@]}"} 2>&1)"; then

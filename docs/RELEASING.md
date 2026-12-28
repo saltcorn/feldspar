@@ -80,7 +80,7 @@ withdrawn 0.2.8 loses uploads on restart
 
 ## 4. What `install.sh` checks
 
-`scripts/install.sh` embeds the public keys in `RELEASE_KEYS`. While that is empty, the installer
+`scripts/install.sh` embeds the public keys in `RELEASE_KEYS`. If that is empty, the installer
 checks a download only against its `.sha256`, as before.
 
 Once keys are embedded, the installer does the following:
@@ -121,7 +121,8 @@ git show vX.Y.Z:scripts/install.sh | sha256sum
 There are two Ed25519 keys:
 
 - **The release key** signs every release. It is a PEM file that is only ever on the machine a
-  release is made from. It may be on removable media that is mounted for the release.
+  release is made from, at `~/feldspar-release-keys/feldspar-release.pem`. The scripts look there
+  without being told. `FELDSPAR_RELEASE_SIGNING_KEY` names another file, on removable media say.
 - **The spare** is generated at the same time and kept offline, apart from the release key (a
   safe, or another person). Its public key is in `install.sh` from the start, so that losing the
   release key does not mean shipping an installer that hosts have never seen.
@@ -130,26 +131,30 @@ Neither key is ever in the repository, the bucket or CI.
 
 ### First use
 
+This was done on 2026-12-28; both public keys are in `scripts/install.sh`. The steps were:
+
 ```
-scripts/release-key.sh generate /media/release-key/feldspar-release.pem   # prints the public key
-scripts/release-key.sh generate /media/spare/feldspar-spare.pem           # the same, for the spare
+mkdir -m 700 ~/feldspar-release-keys
+scripts/release-key.sh generate ~/feldspar-release-keys/feldspar-release.pem   # prints the public key
+scripts/release-key.sh generate ~/feldspar-release-keys/feldspar-spare.pem     # the same, for the spare
 ```
 
-Then, in `scripts/install.sh`:
+Move the spare off the machine afterwards. Then, in `scripts/install.sh`:
 
 - Set `RELEASE_KEYS="<release public key> <spare public key>"`.
 - Set `LAST_UNSIGNED_RELEASE` to the newest version already published. Everything after it will
   be signed.
 
-Commit the change and release as usual, with the key named:
+Commit the change and release as usual:
 
 ```
-FELDSPAR_RELEASE_SIGNING_KEY=/media/release-key/feldspar-release.pem \
-    scripts/build-static.sh --release X.Y.Z
+scripts/build-static.sh --release X.Y.Z
 ```
 
-Once `RELEASE_KEYS` is set, `--release` without `FELDSPAR_RELEASE_SIGNING_KEY` is refused before
-anything is built. Before that point, a release goes out with an unsigned manifest and a warning.
+Before anything is built, `--release` checks that the key is there, that it can sign, and that its
+public key is one of `RELEASE_KEYS`. It refuses to go on otherwise: a release signed with any other
+key would be refused by every installer. (With `RELEASE_KEYS` empty, a release goes out with an
+unsigned manifest and a warning.)
 `scripts/revoke-release.sh` also signs the list again, so it needs the key in the same way.
 
 `scripts/release-key.sh verify FILE` checks a downloaded manifest or list against the keys in

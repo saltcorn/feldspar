@@ -288,14 +288,14 @@ Decision D6. feldspar-hosted's HS9 and BoxKeeper's upgrade path use it.
 Done, with these deviations (CHANGELOG):
 - Signing is OpenSSL's Ed25519 (`scripts/release-key.sh`, and `release_sign` in
   `scripts/lib/release.sh`), not a Rust binary with `ed25519-dalek`. The release run signs inline
-  with the key file named by `FELDSPAR_RELEASE_SIGNING_KEY` rather than stopping for a signature.
+  with the key in `~/feldspar-release-keys` (or the file `FELDSPAR_RELEASE_SIGNING_KEY` names)
+  rather than stopping for a signature.
 - `versions.txt` is unchanged (feldspar-hosted and older installers read it). The signed list
   with the serial, the date and the withdrawn versions is the new `releases.txt`.
-- **Not done here:** the production keys. A human generates them (docs/RELEASING.md §5) and
-  puts the public halves into `scripts/install.sh`'s `RELEASE_KEYS`. Until then every check that
-  depends on them is skipped, and the release warns that it is unsigned.
-- **Not done:** `deploy/docker/Dockerfile` still checks the tarball against its `.sha256`. Once
-  the keys exist, it should verify the signed manifest instead.
+- The production keys were generated on 2026-12-28 and are embedded in `scripts/install.sh`'s
+  `RELEASE_KEYS`; every release after 0.2.8 is signed.
+- **Not done:** `deploy/docker/Dockerfile` still checks the tarball against its `.sha256`. The
+  keys now exist, so it should verify the signed manifest instead.
 - SM4.7: a host on the bundled glibc cannot be relocated. ELF has no relative program
   interpreter, so the `.glibc` copies name their loader at the build's prefix, and
   `install.sh --prefix` refuses such a host.

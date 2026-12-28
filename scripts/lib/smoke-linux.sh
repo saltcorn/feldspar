@@ -5,10 +5,11 @@
 #
 #   smoke-linux.sh RELEASE_DIR OBJECT PREFIX [--venv] [--upgrade]
 #
-# RELEASE_DIR holds OBJECT and OBJECT.sha256, as the bucket does, and
-# /install.sh is the curl installer (scripts/install.sh). The install is that
+# RELEASE_DIR holds OBJECT, its signed manifest and the signed releases.txt, as
+# the bucket does, and /install.sh is the curl installer (scripts/install.sh),
+# embedding the key they were signed with for this test. The install is that
 # installer with `--base-url file://RELEASE_DIR`, so what is tested is what an
-# operator runs: the family detection and package step (R2.1), the checksum,
+# operator runs: the family detection and package step (R2.1), the signature,
 # and the tarball's own install.sh with its libc choice and tree swap.
 #
 # Then, on every image:

@@ -63,7 +63,7 @@ BUILD_GLIBC="2.36"
 # the spare kept offline. Fixed here, not read from the environment: the
 # installer is what decides what a release is. Empty: releases are not signed
 # yet, and a download is checked against its .sha256 alone.
-RELEASE_KEYS=""
+RELEASE_KEYS="MCowBQYDK2VwAyEACuIFUVCDQsh1fnUq14EhTauu2+ufXmU0qQuAEZWOutE= MCowBQYDK2VwAyEA/n/4/a9bog43k4CilYBz8FDrZSu54eowCfP/pYoGpNc="
 # The newest release published before releases were signed. Once there are
 # keys, a release at or below it may still be installed by --version, checked
 # against its .sha256 only, with a warning; any other needs a signed manifest.

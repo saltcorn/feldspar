@@ -82,6 +82,20 @@ struct Fixture {
     uploads: PathBuf,
 }
 
+/// Copy the installer FROM as TO, with KEYS as the release keys it embeds.
+fn embed_release_keys(from: &Path, to: &Path, keys: &str) {
+    let script = fs::read_to_string(from).expect("read install.sh");
+    let line = script
+        .lines()
+        .find(|l| l.starts_with("RELEASE_KEYS=\""))
+        .expect("install.sh's key line moved");
+    fs::write(
+        to,
+        script.replacen(line, &format!("RELEASE_KEYS=\"{keys}\""), 1),
+    )
+    .unwrap();
+}
+
 fn fixture(name: &str, npx_status: i32) -> Fixture {
     let root = workspace_root();
     let dir = scratch(name);
@@ -94,11 +108,12 @@ fn fixture(name: &str, npx_status: i32) -> Fixture {
     )
     .expect("copy build-static.sh");
     // The curl-to-sh installer, which --release publishes beside it.
-    fs::copy(
-        root.join("scripts/install.sh"),
-        repo.join("scripts/install.sh"),
-    )
-    .expect("copy install.sh");
+    // Without its release keys: a test has no key they would accept.
+    embed_release_keys(
+        &root.join("scripts/install.sh"),
+        &repo.join("scripts/install.sh"),
+        "",
+    );
     // And the script that takes a release back out of the bucket.
     fs::copy(
         root.join("scripts/revoke-release.sh"),
@@ -512,6 +527,7 @@ impl Fixture {
             .arg(self.dir.join("dist"))
             .args(extra)
             .env("PATH", &path)
+            .env_remove("FELDSPAR_RELEASE_SIGNING_KEY")
             // Retried uploads, at once.
             .env("RELEASE_RETRY_DELAY", "0")
             .envs(env.iter().copied())
@@ -2342,26 +2358,67 @@ fn a_signed_release_publishes_its_manifest_and_the_list_signed() {
     fs::remove_dir_all(&f.dir).ok();
 }
 
-/// Once install.sh embeds release keys, a release without the signing key is
-/// refused before anything is built.
+/// Once install.sh embeds release keys, a release without the signing key, or
+/// with one install.sh does not trust, is refused before anything is built. The
+/// key is found in the home directory without being named.
 #[test]
 fn a_release_is_refused_unsigned_once_the_installer_checks_signatures() {
     let f = fixture("must-sign", 0);
     f.fake_python_build_standalone(true);
     let installer = f.repo.join("scripts/install.sh");
-    let script = fs::read_to_string(&installer).unwrap();
-    fs::write(
+    let home = f.dir.join("home");
+    let keys = home.join("feldspar-release-keys");
+    fs::create_dir_all(&keys).unwrap();
+    let (key, public) = release_key(&f.dir);
+    embed_release_keys(
         &installer,
-        script.replace(
-            "\nRELEASE_KEYS=\"\"\n",
-            "\nRELEASE_KEYS=\"MCowBQYDK2VwAyEA\"\n",
-        ),
-    )
-    .unwrap();
-    let (output, stdout, stderr) = f.release(&[]);
+        &installer,
+        &format!("MCowBQYDK2VwAyEA {public}"),
+    );
+
+    // No key in the home directory.
+    let (output, stdout, stderr) = f.release_with("0.4.0", &[], &[("HOME", &home)]);
     assert!(!output.status.success(), "stdout:\n{stdout}");
+    assert!(
+        stderr.contains("feldspar-release.pem is missing"),
+        "{stderr}"
+    );
     assert!(stderr.contains("FELDSPAR_RELEASE_SIGNING_KEY"), "{stderr}");
+
+    // A good Ed25519 key, but not one install.sh embeds.
+    let (other, _) = release_key(&keys);
+    let default = keys.join("feldspar-release.pem");
+    fs::rename(&other, &default).unwrap();
+    let (output, stdout, stderr) = f.release_with("0.4.0", &[], &[("HOME", &home)]);
+    assert!(!output.status.success(), "stdout:\n{stdout}");
+    assert!(stderr.contains("is the wrong key"), "{stderr}");
     assert!(f.objects().is_empty(), "{:?}", f.objects());
     assert!(!f.tarball().exists(), "built anyway");
+
+    // The right one, unnamed: the check passes and what it signs verifies.
+    fs::copy(&key, &default).unwrap();
+    let file = f.dir.join("signed.txt");
+    fs::write(&file, "a list").unwrap();
+    fs::copy(
+        workspace_root().join("scripts/release-key.sh"),
+        f.repo.join("scripts/release-key.sh"),
+    )
+    .unwrap();
+    let run = |what: &str| {
+        Command::new("bash")
+            .arg(f.repo.join("scripts/release-key.sh"))
+            .arg(what)
+            .arg(&file)
+            .env("HOME", &home)
+            .env_remove("FELDSPAR_RELEASE_SIGNING_KEY")
+            .output()
+            .unwrap()
+    };
+    let out = run("sign");
+    assert!(out.status.success(), "{out:?}");
+    let sig = f.dir.join("signed.txt.sig");
+    assert!(signature_verifies(&f.dir, &file, &sig, &public));
+    let out = run("verify");
+    assert!(out.status.success(), "{out:?}");
     fs::remove_dir_all(&f.dir).ok();
 }

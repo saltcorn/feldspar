@@ -2,6 +2,21 @@
 
 Changes in reverse chronological order.
 
+## Releases are signed from now on
+
+- **The keys exist:** `scripts/install.sh` embeds the public halves of the release key and its
+  spare in `RELEASE_KEYS`, so it now verifies signatures (docs/RELEASING.md §4), and installing
+  needs OpenSSL 3. Releases up to 0.2.8 still install, by `--version`.
+- **No variable to set:** the release scripts sign with
+  `~/feldspar-release-keys/feldspar-release.pem`; `FELDSPAR_RELEASE_SIGNING_KEY` still names
+  another file. Before the build they check that the key is there, can sign, and is one that
+  `install.sh` embeds. `scripts/release-key.sh sign` and `scripts/revoke-release.sh` do the same.
+- **The build's distro smoke test** installs a tarball that is not signed yet, which `install.sh`
+  now refuses. It signs its copy with a key made for the run, and its installer trusts only that
+  key, so signature checking is tested on every distribution image too.
+- **Tests:** the release tests cover a missing key, a wrong key, and the right key found without
+  being named. The unsigned tests use an installer with no keys.
+
 ## A message bus between servers on one database
 
 TODO-bus.md, B0–B2 (design in docs/TECHNICAL_DESIGN.md §8.1 and §16; operations in
