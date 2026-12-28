@@ -429,6 +429,14 @@ pub(crate) async fn install_services(
     sc_llm::install_usage_log(catalog)
         .await
         .context("ensuring the LLM usage log exists")?;
+    // Access records (§14.13): who read which row of the tables that ask for
+    // it, merged by the hour and written in the background.
+    let access_records_on = sc_config::access_records_on(catalog)
+        .await
+        .context("reading the access records switch")?;
+    sc_catalog::access_records::install_access_records(catalog, access_records_on)
+        .await
+        .context("ensuring the access records tables exist")?;
 
     // Models: the two tables a model and its fits live in, and the reap of any
     // fit that was running when this process last stopped (§8). A fit's registry

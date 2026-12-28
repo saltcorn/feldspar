@@ -1176,7 +1176,11 @@ mod tests {
             settings_warnings(&json!(["Use https.", " "]), "vue", "m").unwrap(),
             ["Use https."]
         );
-        assert!(settings_warnings(&json!([]), "vue", "m").unwrap().is_empty());
+        assert!(
+            settings_warnings(&json!([]), "vue", "m")
+                .unwrap()
+                .is_empty()
+        );
         for bad in [json!("Use https."), json!([1]), json!({})] {
             assert!(settings_warnings(&bad, "vue", "m").is_err(), "{bad}");
         }

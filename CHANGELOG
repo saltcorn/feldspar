@@ -2,6 +2,127 @@
 
 Changes in reverse chronological order.
 
+## Access records: who saw which row
+
+TODO-security-monitoring.md, SM10 (design in docs/TECHNICAL_DESIGN.md §14.13).
+
+- **What it does:** a table can now keep **access records**: once an hour, per row and signed-in
+  account, which account read the row and how (`way`: `list`, `graphql`, `view`, `code`,
+  `custom_query`, `live`, `sync`, `export`, `download`, `admin`, `agent`). The records are in
+  `_fd_access_records`; an hour whose reads could not all be kept (a full buffer) is marked
+  incomplete in `_fd_access_record_gaps`.
+- **The switch:** per table, off by default. Set in the table's settings in the admin interface
+  ("Record who reads each row", with the minimum role that may read the records and a retention
+  in days), in `schema_edit` (`access_records_enabled`, `_min_role`, `_keep_days`), over MCP, and
+  through `feldspar sync`. The CLI has no table-settings command of its own. An instance setting
+  turns all of it off. A table needs a single-column key. Turning it on or off emits the new
+  security event `access_records_changed`. Turning it off keeps the records until retention
+  removes them.
+- **Where it records:** the REST list (and `get`), file downloads, custom queries, GraphQL, code
+  bodies' `db` reads and `db.sql()`, views, live subscriptions (each row pushed), sync pulls, CSV
+  exports, the admin data screen and an agent's `query_table`. Not recorded: custom SQL whose
+  result has no key column or that reads several tables, aggregates, rows pushed as keys only,
+  and reads with no account. The table's settings say so.
+- **Backups:** the records are left out of a backup unless "Access records" is ticked in the
+  backup dialog. The tick is off unless the admin ticked it last time, and it is shown only when
+  there are records. A backup that names no selection leaves them out too: `POST /backup/create`
+  with no `include`, a sync deploy's safety copy, and `feldspar backup` unless it is given
+  `--access-records`.
+  - In the zip they are `access-records/records.ndjson` and `gaps.ndjson`.
+  - A restore takes them when the file has them and the tick is on. Each record goes to the id its
+    account has on the new installation. Restoring the same file twice adds nothing.
+  - Retention is the instance's `access_records_retention_days` (90 by default) or a table's
+    `keep_days`, pruned hourly. Deleting a user keeps their records until retention removes them;
+    removing them sooner is an explicit delete (below).
+- **Reading them:** one reader, `sc_api::access_records::AccessReader`, behind every surface, with
+  row history's rules. A table's records are the admin's unless its access-records role opens
+  them to a wider role. Below the admin, a caller sees a row's records only while they may read
+  that row now, and a user's records only for those rows. Each answer is `{ records, incomplete }`,
+  newest first; `incomplete` lists the hours in which reads were dropped. The account's email is
+  shown; the request id only to the admin.
+  - Admin API: `GET /api/tables/{table}/rows/{id}/seen-by`, `GET /api/users/{id}/rows-seen`
+    (filtered by `table`, `since`, `until`, `limit`), and `DELETE /api/access-records?user=&table=`
+    for an erasure. The two reads are MCP tools (`getRowSeenBy`, `listRowsSeen`, in the History
+    area); the delete is not.
+  - Admin interface: a "Seen by" tab in the row form, for a table that keeps records, and "Rows
+    seen" in a user's menu on the users screen, with table and date filters, a CSV download and a
+    Delete button. Translated into de, fr, es, zh-Hans and ar.
+  - Code bodies: `db.<table>.seenBy(key, { since, until, limit })` and
+    `db.<table>.seenByUser(userId, {...})` in JavaScript; `seen_by` and `seen_by_user` in Python.
+    Refused in the agent sandbox, as history is. Documented in the code API (`code_api_js.md`).
+  - React apps: for a table with records on, the REST projection adds `GET
+    {mount}/{table}/{id}/seen-by` and `GET {mount}/{table}/seen-by?user=`, refused below the
+    table's access-records role (401 with no user, 403 otherwise). The generated client has
+    `api.<table>.seenBy(id)` and `.seenByUser(user)`, answering the new `SeenBy` type, and the
+    scaffold's hooks `use{Table}SeenBy(id)`.
+  - Every read is the security event `access_records_read` (with the surface), and a delete is
+    `access_records_deleted`.
+- **From the command line:** `feldspar report access --user USER --since TIME [--until TIME]
+  [--table T] [--limit N] [--json]` lists one account's reads, and `feldspar report access --table
+  T --row ID` lists who read a row. USER is an email, an account id (which still works after the
+  account is deleted, because the records keep it) or an `h:…` pseudonym from a security event. A
+  pseudonym that matches several accounts is refused. TIME is a date or an RFC 3339 time.
+  - `--json` prints one object with `"format": 1`: the question as understood (`subject`,
+    `table`, `since`, `until`), then `records` and `incomplete`. The format number changes only if
+    a field changes meaning or is removed.
+  - The text output ends with an `INCOMPLETE:` line when some hours in the window lost reads.
+  - The report reads as the console's administrator, so it is the admin screens' answer, and it is
+    an `access_records_read` event with surface `cli`.
+  - It creates the two tables (empty) on a database no `serve` of this version has opened yet.
+- **Cost:** reads are merged in memory and written in batches every few seconds, off the request
+  path. Up to 5 seconds of records can be lost if the server stops.
+- **Compatibility:** additive. The two tables are new and made by the bootstrap. A table without
+  the attribute, which includes every table on an upgraded instance, reads as off. The admin API's
+  table settings and the backup dialog's contents and selection have the new optional fields
+  (`access_records_available`, `access_records`), and the four generated clients have them. A
+  backup from before this restores as it did, and a client that sends no `access_records` gets
+  none. `access_records_changed`, `access_records_read` and
+  `access_records_deleted` are documented in docs/SECURITY_EVENTS.md. The new admin endpoints,
+  REST routes and client methods appear only where the records are on; the four generated admin
+  clients are regenerated.
+- **Tests:**
+  - `the_switch_is_per_table_and_reported` and `each_read_path_records_the_rows_it_read`
+    (sc-api);
+  - `the_rows_a_pull_sends_are_access_records` (sc-api sync);
+  - `a_row_pushed_to_a_signed_in_subscriber_is_an_access_record` (sc-live);
+  - `the_rows_a_query_returns_are_access_records_of_its_reader` (sc-agent-builtins);
+  - `the_admins_reads_of_table_data_are_access_records` (sc-server);
+  - `access_records_go_in_a_backup_only_when_ticked` (sc-server): a default backup and one with no
+    selection hold no records; a ticked one does; its restore moves the records to the admin's new
+    id, and a second restore adds nothing;
+  - `access_records_stay_out_until_ticked` (sc-backup), and the backup dialog's tick and summary
+    (ui/admin `backup.test.ts`);
+  - the merge, gap and retention tests in sc-catalog, on Postgres and SQLite;
+  - `the_names_a_query_reads_from`, for attributing custom SQL to its table;
+  - `reading_the_records_is_gated_by_role_and_by_row`,
+    `a_code_body_reads_the_records_through_the_reader` and
+    `an_apps_rest_api_serves_the_records_to_the_role_that_may_read_them` (sc-api);
+    `generated_seen_by_client_type_checks` (sc-api, with tsc);
+  - `the_admin_reads_and_deletes_access_records_over_http` (sc-server);
+  - `seen_by_and_seen_by_user_are_access_records_requests` (sc-expr);
+  - `a_table_that_keeps_access_records_gets_a_seen_by_hook` (sc-app);
+  - ui/admin `accessRecords.test.ts`: the way labels, the filter query and the CSV download.
+  - `the_access_report_is_the_recorded_fixture` (sc-cli, through the binary): the `--json` report
+    by email, by pseudonym with a table and window, of a deleted account by id, and of a row
+    equals `crates/sc-cli/tests/fixtures/report_access.json` (`SC_RECORD_FIXTURES=1` rewrites
+    it). It also checks the text form, the refusals and the `cli` event. The parsing and the
+    text have unit tests in `sc_cli::report`.
+- **Test fixture:** the sc-agent-builtins test `Env` now holds an `Arc<Catalog>` and registers
+  its teardown.
+- **Documentation:** docs/OPERATIONS.md §15.5 covers what is recorded and what is not, the cost,
+  the cap and the incomplete hours, retention, backups, reading the records, and a privacy note:
+  say so in the privacy policy, answer a subject access request with `report access`, and what
+  deleting a user does to the records. docs/SECURITY_EVENTS.md already documents the three events;
+  it now notes that a `cli` read has no `by`.
+- **For monitoring:** the `access_records_changed`, `access_records_read` and
+  `access_records_deleted` events (docs/SECURITY_EVENTS.md), and `feldspar report access --json`
+  with `"format": 1` as a stable shape.
+- **Design document:** §9.2's ER diagram and metadata table list now show `_fd_access_records`
+  and `_fd_access_record_gaps`, and §2's dependency table has the `sc-events` edges added for the
+  security events. The repo hygiene tests had flagged both.
+- **Not yet tested:** the Python `seen_by`/`seen_by_user`, because the python-host suite needs
+  libpython.
+
 ## Automated backups that never delete
 
 TODO-security-monitoring.md, SM8.4.

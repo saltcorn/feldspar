@@ -204,6 +204,18 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 {
                     sc_config::apply_development_settings(&catalog).await?;
                 }
+                // The access-records switch moves now (§14.13), and turning it
+                // is a security event like a table's switch.
+                if values.contains_key(sc_config::ACCESS_RECORDS_ENABLED) {
+                    let on = sc_config::access_records_on(&catalog).await?;
+                    if on != sc_catalog::access_records::instance_enabled(&catalog) {
+                        sc_events::emit_by(
+                            "access_records_changed",
+                            sc_events::fields! { "scope" => "instance", "enabled" => on },
+                        );
+                    }
+                    sc_catalog::access_records::set_instance_enabled(&catalog, on);
+                }
                 // And the enabled locales move now too, for the same reason:
                 // an admin who has just turned French on reloads the page to
                 // see it, not the server.

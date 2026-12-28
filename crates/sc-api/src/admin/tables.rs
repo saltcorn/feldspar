@@ -297,6 +297,12 @@ fn table_schema() -> TypeSchema {
     // Whether row history can be switched on: the same conditions as sync's
     // (§14.12), reported apart so neither form has to know that.
     fields.push(StructField::new("history_available", TypeSchema::bool()));
+    // Whether access records (§14.13) can be switched on: a one-column key,
+    // and not one of the records' own tables.
+    fields.push(StructField::new(
+        "access_records_available",
+        TypeSchema::bool(),
+    ));
     // Which database hosts the table: `primary`, or the name of the connection
     // it came from (§5's Connections). Reported on every table rather than only
     // on foreign ones, so a client never has to read absence as "the primary".
@@ -396,6 +402,25 @@ fn table_settings_fields() -> Vec<StructField> {
         // The cleanup job removes older entries, and the files of rows whose
         // delete entry went.
         StructField::new("history_keep_days", TypeSchema::optional(TypeSchema::int())),
+        // Whether access records note who reads the table's rows (§14.13), off
+        // by default. Optional, and unlike the settings above absent leaves it
+        // as it is. Refused without a one-column primary key.
+        StructField::new(
+            "access_records_enabled",
+            TypeSchema::optional(TypeSchema::bool()),
+        ),
+        // Who may read the table's access records: the admin unless a wider
+        // role is named, each row then checked against its read rule.
+        StructField::new(
+            "access_records_min_role",
+            TypeSchema::optional(TypeSchema::int()),
+        ),
+        // How many days the records are kept; absent or 0 is the instance's
+        // `access_records_retention_days`.
+        StructField::new(
+            "access_records_keep_days",
+            TypeSchema::optional(TypeSchema::int()),
+        ),
     ]
 }
 

@@ -378,3 +378,33 @@ release. Fields:
 - `spent`: the count when it was passed.
 - `since`: the start of the hour.
 - `enforced`: `false`. Refusing with `429` is a later setting.
+
+### `access_records_changed`
+
+Access records (who read which row, TECHNICAL_DESIGN §14.13) were switched on or off. A
+monitor watches for them being switched off just before a large read. Fields:
+
+- `table`: the table, when one table's switch moved; or `scope`: `instance`, for the
+  instance-wide `access_records_enabled` setting.
+- `enabled`: `true` or `false`.
+- `by`.
+
+### `access_records_read`
+
+Somebody read the access records: who reads who saw what is itself worth recording. Fields:
+
+- `table`, and `row` (the row's key) for a row's "Seen by"; or `account`: the pseudonym of
+  the account whose "Rows seen" were read.
+- `surface`: `admin` (the admin interface or API), `code` (a code body), `rest` (an app's
+  generated client), `mcp` or `cli`.
+- `records`: how many were returned.
+- `by`: absent for `feldspar report access`, which reads as the console's administrator and
+  has no account. Its `surface` is `cli`.
+
+### `access_records_deleted`
+
+An admin deleted access records explicitly (retention's pruning is not reported). Fields:
+
+- `table` and/or `account` (a pseudonym): whose records.
+- `records`: how many went.
+- `by`.

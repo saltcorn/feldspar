@@ -45,6 +45,8 @@
 //! code-libraries.json                [ code library, … ]
 //! triggers.json                       [ trigger, … ] — a workflow's current steps inside
 //! settings/<section>.json             one settings section's stored values
+//! access-records/records.ndjson      access records (§14.13), one per line — only when ticked
+//! access-records/gaps.ndjson         the hours whose records are incomplete
 //! ```
 //!
 //! The format is chosen for **reliability**, in four ways:
@@ -337,6 +339,12 @@ pub(crate) const AGENT_MEMORY_FILE: &str = "agent-memory.ndjson";
 /// The role grants the accounts hold (TODO-payments P3), one per line. Part of
 /// the Users choice: a grant is a user's, and names their role.
 pub(crate) const ROLE_GRANT_ROWS_FILE: &str = "users/role_grants.ndjson";
+
+/// The access records (§14.13), when the backup was told to carry them.
+pub(crate) const ACCESS_RECORDS_FILE: &str = "access-records/records.ndjson";
+
+/// The hours whose access records are incomplete, beside them.
+pub(crate) const ACCESS_RECORD_GAPS_FILE: &str = "access-records/gaps.ndjson";
 /// The LLM credits the accounts hold (TODO-payments P6), one file per ledger
 /// table, in the order a restore inserts them: an entry names its bucket. Part
 /// of the Users choice, like the grants.
@@ -632,6 +640,9 @@ pub struct Available {
     /// Whether there are other settings — email, localisation, development — to
     /// include.
     pub settings: bool,
+    /// How many access records (§14.13). Counted, never offered by default:
+    /// they are personal data and a backup leaves them out unless ticked.
+    pub access_records: i64,
 }
 
 impl Available {
@@ -657,6 +668,7 @@ impl Available {
             "pages": self.pages,
             "ssl": self.ssl,
             "settings": self.settings,
+            "access_records": self.access_records,
         })
     }
 
@@ -686,6 +698,7 @@ impl Available {
             pages: count("pages"),
             ssl: obj.get("ssl").and_then(Json::as_bool).unwrap_or(false),
             settings: obj.get("settings").and_then(Json::as_bool).unwrap_or(false),
+            access_records: count("access_records"),
         })
     }
 
@@ -777,6 +790,9 @@ pub struct Selection {
     pub ssl: bool,
     /// Whether the other settings sections are included.
     pub settings: bool,
+    /// Whether the access records (§14.13) are included — **off** until an
+    /// admin ticks it: they are personal data about who read what.
+    pub access_records: bool,
 }
 
 impl Selection {
@@ -817,6 +833,17 @@ impl Selection {
             pages: available.pages > 0,
             ssl: available.ssl,
             settings: available.settings,
+            access_records: available.access_records > 0,
+        }
+    }
+
+    /// Everything on offer **to back up**: [`Selection::everything`] less the
+    /// access records, which are personal data and go only when asked for
+    /// (§14.13). What a backup that names no selection takes.
+    pub fn everything_to_back_up(available: &Available) -> Selection {
+        Selection {
+            access_records: false,
+            ..Selection::everything(available)
         }
     }
 
@@ -856,6 +883,7 @@ impl Selection {
             pages: flag(obj, "pages"),
             ssl: flag(obj, "ssl"),
             settings: flag(obj, "settings"),
+            access_records: flag(obj, "access_records"),
         })
     }
 
@@ -880,6 +908,7 @@ impl Selection {
             "pages": self.pages,
             "ssl": self.ssl,
             "settings": self.settings,
+            "access_records": self.access_records,
         })
     }
 
@@ -963,6 +992,7 @@ impl Selection {
             pages: self.pages && available.pages > 0,
             ssl: self.ssl && available.ssl,
             settings: self.settings && available.settings,
+            access_records: self.access_records && available.access_records > 0,
         }
     }
 }
@@ -1016,6 +1046,9 @@ pub struct BackupPreferences {
     pub ssl: bool,
     /// Whether the other settings sections are included.
     pub settings: bool,
+    /// Whether the access records (§14.13) are included — **off** until an
+    /// admin ticks it: they are personal data about who read what.
+    pub access_records: bool,
 }
 
 impl Default for BackupPreferences {
@@ -1041,6 +1074,7 @@ impl Default for BackupPreferences {
             pages: true,
             ssl: true,
             settings: true,
+            access_records: false,
         }
     }
 }
@@ -1087,6 +1121,11 @@ impl BackupPreferences {
             pages: on("pages"),
             ssl: on("ssl"),
             settings: on("settings"),
+            // Off unless it was ticked, as the fits are.
+            access_records: obj
+                .get("access_records")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
         }
     }
 
@@ -1111,6 +1150,7 @@ impl BackupPreferences {
             "pages": self.pages,
             "ssl": self.ssl,
             "settings": self.settings,
+            "access_records": self.access_records,
         })
     }
 
@@ -1174,6 +1214,7 @@ impl BackupPreferences {
             pages: selection.pages,
             ssl: selection.ssl,
             settings: selection.settings,
+            access_records: selection.access_records,
         }
     }
 
@@ -1210,6 +1251,7 @@ impl BackupPreferences {
             pages: self.pages && available.pages > 0,
             ssl: self.ssl && available.ssl,
             settings: self.settings && available.settings,
+            access_records: self.access_records && available.access_records > 0,
         }
     }
 }
@@ -1264,7 +1306,41 @@ mod tests {
             pages: 1,
             ssl: true,
             settings: true,
+            access_records: 0,
         }
+    }
+
+    #[test]
+    fn access_records_stay_out_until_ticked() {
+        let available = Available {
+            access_records: 12,
+            ..available()
+        };
+        // Never set, and stored before the tick existed: off.
+        assert!(
+            !BackupPreferences::default()
+                .selection(&available)
+                .access_records
+        );
+        assert!(
+            !BackupPreferences::from_json(&serde_json::json!({ "users": true }))
+                .selection(&available)
+                .access_records
+        );
+        // Ticked once, kept ticked.
+        let mut ticked = BackupPreferences::default().selection(&available);
+        ticked.access_records = true;
+        let prefs = BackupPreferences::of(&BackupPreferences::default(), &available, &ticked);
+        let stored = BackupPreferences::from_json(&prefs.to_json());
+        assert!(stored.selection(&available).access_records);
+        // …but with nothing to carry, nothing is offered.
+        assert!(!stored.selection(&self::tests::available()).access_records);
+        // A request that does not name them leaves them out.
+        assert!(
+            !Selection::from_json(&serde_json::json!({}))
+                .unwrap()
+                .access_records
+        );
     }
 
     #[test]
@@ -1412,8 +1488,10 @@ mod tests {
             pages: true,
             ssl: true,
             settings: true,
+            access_records: true,
         };
         let narrowed = asked.intersect(&available);
+        assert!(!narrowed.access_records, "the file has none");
         assert_eq!(narrowed.tables, vec!["books"]);
         assert!(narrowed.table_data.is_empty());
         assert_eq!(narrowed.applications, vec!["blog"]);

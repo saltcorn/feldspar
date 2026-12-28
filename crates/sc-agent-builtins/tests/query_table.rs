@@ -455,3 +455,34 @@ async fn the_request_argument_presents_what_the_formula_reads() -> Result<()> {
     assert!(refused.is_err(), "{refused:?}");
     Ok(())
 }
+
+/// SM10.3: the rows `query_table` returns are access records of the person the
+/// agent answers, read `agent`; a trigger-started run, with no account, records
+/// nothing.
+#[tokio::test]
+async fn the_rows_a_query_returns_are_access_records_of_its_reader() -> Result<()> {
+    use sc_catalog::access_records::{self as ar, Filter, Way};
+    let env = Env::new().await?;
+    let mut meta = sc_catalog::TableMeta::new("books");
+    meta.set_ownership_formula(Some("owner === user.email"));
+    ar::set_access_records_enabled(&mut meta.attributes, true);
+    sc_catalog::save_table_meta(&env.catalog, &meta).await?;
+    env.catalog.reload().await?;
+    ar::install_access_records(&env.catalog, true).await?;
+
+    let ada = reader("ada@example.com");
+    let result = query(&env, &books(), json!({}), &RunCaller::user(ada.clone())).await?;
+    assert_eq!(result["count"], json!(2));
+    query(&env, &books(), json!({}), &RunCaller::system()).await?;
+
+    ar::flush_access_records(&env.catalog).await;
+    let records = ar::list(&env.catalog, &Filter::default()).await?;
+    assert_eq!(records.len(), 2, "{records:?}");
+    for record in &records {
+        assert_eq!(
+            (record.user_id, record.table.as_str(), record.way),
+            (ada.id(), "books", Way::Agent)
+        );
+    }
+    Ok(())
+}

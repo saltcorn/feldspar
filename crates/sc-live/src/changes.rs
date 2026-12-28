@@ -455,6 +455,24 @@ pub(crate) async fn decide(
             continue;
         }
         counters.delivered.fetch_add(1, Ordering::Relaxed);
+        // A row pushed whole is a row its subscriber saw (§14.13); a key that
+        // leaves their view, a delete, or a key-only stream (whose page reads
+        // the row through REST, which records it) is not.
+        if payload == Payload::Row
+            && matches!(
+                delivered,
+                Delivered::Insert | Delivered::Update | Delivered::Enter
+            )
+            && let Some(key) = sc_catalog::access_records::json_key_text(&change.key)
+        {
+            sc_catalog::access_records::record(
+                catalog,
+                &table,
+                user.as_ref().map(User::id),
+                sc_catalog::access_records::Way::Live,
+                [key],
+            );
+        }
         let envelope = envelopes.entry(delivered).or_insert_with(|| {
             Arc::new(Envelope {
                 stream: element.stream.clone(),

@@ -458,6 +458,17 @@ own audit trigger can read (`current_setting('sc.import', true) = '1'`) to leave
 same log. It composes with the authority: `db.asAdmin().asImport().sql("update …", [...])`.
 `set_config` itself stays refused in `db.sql()`.
 
+**Who read a row: access records.** On a table that records who reads each row (the table's
+"Record who reads each row" setting), `db.<table>.seenBy(key, { since, until, limit })` answers
+who read that row, and `db.<table>.seenByUser(userId, { since, until, limit })` which of the
+table's rows an account read; `since` and `until` take a `Date` or an ISO time. Both answer
+`{ records: [{ user_id, user_email, table, row, way, hour, first_at, last_at, reads, route,
+application_id }], incomplete: [{ hour, lost }] }`, newest first. A record is one account reading
+one row one way within one hour; `incomplete` names the hours in which reads past the recorder's
+cap were dropped. They are asked at the body's authority: a caller below the table's
+access-records role is refused, and below the admin sees only rows it may read now. Each call is
+itself recorded as a security event.
+
 ## `models`: a fitted model
 
 `models.get(name)` answers a **handle** on the model's active fit (or `{ fit: id }`'s). Every

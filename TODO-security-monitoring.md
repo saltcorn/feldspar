@@ -119,9 +119,12 @@ that depends on one names it.
   failed login) with a random per-installation key stored in the database
   (`_fd_config`, never exported in a backup without the admin asking). `feldspar user find
   PSEUDONYM` maps one back for an admin.
-- **D8. Not decided here, left for a person:** whether to store a record of which user saw which
-  record (needed for `report access`, SM7.6). It is a privacy decision of its own; SM7.6 waits
-  for it. Whether feldspar-hosted instances send telemetry, and to whom: not until single servers
+- **D8. Access records: an option, off by default** (decided 2026-12-28). Feldspar can store
+  which user saw which row, for the operator, for BoxKeeper and as an ordinary feature: an admin,
+  or an app's own administrators, can see who has seen a row and what a user has seen. It is off
+  until an admin turns it on for a table, and an upgrade never turns it on. SM10 builds it;
+  `report access` (SM7.6) is part of SM10.
+- Whether feldspar-hosted instances send telemetry, and to whom: not until single servers
   work (feldspar-hosted's TODO).
 
 ## 3. The security event schema
@@ -495,6 +498,7 @@ Limits (SM7.1–SM7.3) need nothing. The row budget's reporting needs SM6.7.
       does not exist yet). SM7.4 and SM7.5's "within 5 s" need one to be chosen first:
       `LISTEN`/`NOTIFY` (Postgres only, multi-node), a small table polled every few seconds,
       or a signal (one host only)._
+      _Decided 2026-12-28: built on the message bus, TODO-bus.md B1 (B1.2 is this task)._
 - [ ] SM7.5 `feldspar app disable|enable APP` (503 for that app only), `feldspar app read-only APP
       --on|--off` (writes refused), `feldspar route disable|enable APP ROUTE` (one route or custom
       query), under the existing `app` command (`crates/sc-cli/src/commands/app.rs`). Each takes
@@ -502,11 +506,12 @@ Limits (SM7.1–SM7.3) need nothing. The row budget's reporting needs SM6.7.
       idempotent, shows its state with `--json`, takes `--reason`, emits an event, and is shown
       in the admin interface with its reason and a button to undo it. Nothing here can lock out
       the admin interface or the last administrator.
-- [ ] SM7.6 `feldspar query block APP ROUTE FINGERPRINT` (needs SM6.5) and `feldspar report
-      access --user USER --since TIME` (needs D8, the decision whether to record accesses at all;
-      do not build until it is taken).
+      _Built as TODO-bus.md B1.4, over the bus's `config` topic._
+- [ ] SM7.6 `feldspar query block APP ROUTE FINGERPRINT` (needs SM6.5). `feldspar report
+      access` moved to SM10.6, now that D8 is decided.
 - [ ] SM7.7 Tests: each of SM7.4–SM7.5 against a running test server (within 5 s), and its
       opposite restores the previous state.
+      _Built as TODO-bus.md B1.5._
 - [ ] SM7.8 Freezing: check that `systemctl freeze feldspar.service` with `WatchdogSec=30s` does
       not lead systemd to kill the unit on thaw or during the freeze (BoxKeeper's containment and
       feldspar-hosted's hold both freeze). If it does, document and fix (e.g. the server pings
@@ -520,7 +525,10 @@ Limits (SM7.1–SM7.3) need nothing. The row budget's reporting needs SM6.7.
       requests from one local address with no trusted proxy (SM3.6), `access_log` off, no
       scheduled off-host backup or none successful for over two days (SM8.6), backups that can
       delete their own off-host copies (SM8.5), the runner not configured (SM5), a Feldspar
-      release older than the newest security release (SM4.3). Stable JSON for monitors.
+      release older than the newest security release (SM4.3), and which tables keep access
+      records and whether the instance switch has them all off (SM10.2: "shown in the security
+      check"; `sc_catalog::access_records::{access_records_enabled, instance_enabled}`), with
+      the records' incomplete hours. Stable JSON for monitors.
 - [x] SM8.2 `/health/ready` beside `/health` (`crates/sc-server/src/raw_routes.rs:161`): also
       checks the database and answers `503` when it is unreachable. Details such as the version
       only over loopback or to administrators.
@@ -559,3 +567,113 @@ Limits (SM7.1–SM7.3) need nothing. The row budget's reporting needs SM6.7.
 - [ ] SM9.1 When a stable interface above lands (event schema, runner unit name, health socket,
       `RELEASE.json`, response commands), note it in the changelog under a "For monitoring"
       line, so BoxKeeper's developers can follow one place.
+
+## SM10 — Access records: who saw which row (D8)
+
+Off by default; an admin turns it on per table. Modelled on row history (TECHNICAL_DESIGN
+§14.12, `crates/sc-catalog/src/history.rs`, `crates/sc-api/src/history.rs`): the same per-table
+switch, the same `min_role` for reading, and the same row-by-row read check. A record holds who,
+which row, how and when. It never holds the row's values. It is personal data, so retention,
+backups and the docs treat it as such.
+
+- [x] SM10.1 Design, in TECHNICAL_DESIGN (beside §14.12), before building. It covers:
+      - **What one record is:** the account, the app, the table, the row's key, how the row was
+        read (`list`, `get`, `export`, `download`, `live`, `code`, `custom_query`), the route,
+        the request id and the hour.
+      - **Deduplication:** one record per account, row and way per hour, deduplicated in
+        memory before it is written. A list of 1,000 rows read ten times in an hour is 1,000
+        records, not 10,000.
+      - **Storage:** a new `_fd_access_records` table (additive, so the bootstrap makes it),
+        indexed for "by row" and for "by account".
+      - **How it is written:** in batches off the request path, from a bounded queue. Records
+        that overflow the queue are counted, and the hour they were lost in is recorded, so a
+        report can say "incomplete between 10:00 and 11:00" instead of being wrong in silence.
+      - **Whose reads count:** an app user's and an admin's reads are recorded. Background work
+        with no user is not.
+      - **Cost:** a budget for request time, checked by a benchmark, as in SM6.
+      - **SQLite and Postgres:** both supported.
+- [x] SM10.2 The switch:
+      - **Per table:** an `access_records` table attribute like `history`, off by default, set
+        in the admin interface (table settings), by the CLI and over MCP.
+      - **Instance-wide:** a setting that turns all of it off.
+      - **Turning it on or off:** emits a security event (who, which table, when) and is shown
+        in the security check (SM8.1).
+      - **Existing records:** turning it off keeps them until retention removes them; an admin
+        can delete them explicitly. Upgrading never turns it on.
+      Test: a table without the attribute gets no records, and an old schema reads as off.
+      Done: the CLI sets it through `feldspar sync` (no table-settings command of its own).
+- [x] SM10.3 Recording on every read path that knows the rows' keys:
+      - REST list and get;
+      - GraphQL;
+      - server-rendered pages and views;
+      - code bodies' `db` reads;
+      - custom queries, where the result carries the table's key;
+      - live subscriptions: the first snapshot and each row pushed;
+      - exports and file downloads.
+      Reuse SM6.7's hooks (`sc_events::tally_records` already has the keys at each of them),
+      and fill in SM6.7's own gaps on the way. A path that cannot know the keys (custom SQL
+      without the key column) is listed as not recorded, in the docs and in the table's
+      settings. Test: one read through each path produces exactly its records.
+      Done. A live subscription has no snapshot of its own: the client's first read is a REST
+      list, recorded as `list`. Sync pulls are recorded too (`sync`). A view's reads are `view`
+      and other code's are `code`. Custom SQL is attributed to the one table its FROM/JOIN names.
+- [x] SM10.4 Retention and backups:
+      - **Retention:** a per-instance retention, 90 days by default (adjustable per table),
+        pruned hourly as `llm_usage` is.
+      - **Backups:** records are left out of a backup unless the admin ticks them in, as with
+        the pseudonym key.
+      - **Erasure:** deleting a user deletes, or keeps, their records according to one
+        documented rule. Decide which in SM10.1, with GDPR erasure in mind.
+      Test: pruning, and a default backup that has no records.
+      Done:
+      - Retention and the erasure rule (keep until retention; an explicit delete) came with
+        SM10.1.
+      - Backups: an "Access records" tick, off unless ticked, also for `feldspar backup`
+        (`--access-records`), a backup with no selection and a deploy's safety copy.
+      - In the zip, `access-records/records.ndjson` and `gaps.ndjson`. A restore moves each
+        record to the account's new id, and a second restore adds nothing.
+- [x] SM10.5 Reading the records, with the access rules of `sc_api::history`:
+      - **Who may read them:** a table's records are the admin's unless
+        `access_records.min_role` opens them to a wider role.
+      - **Row by row:** a caller below the admin sees records only for rows they may read now.
+      - **Accounts:** an app's administrators see the accounts by name. A role below
+        `min_role` sees nothing.
+      The views:
+      - **Admin interface:** a row's "Seen by" (account, how, when) and a user's "Rows seen"
+        (table, row, how, when, filtered by time and table), with a CSV export.
+      - **React apps:** the code API gets `db.<table>.seenBy(id)` and
+        `db.<table>.seenByUser(user, {since})`, plus the generated client and a React hook, so
+        an app's own admin screen can show who has seen a record. Document them in
+        `code_api_js.md`.
+      - **MCP:** a read tool for the admin.
+      Each read of the records is itself a security event. Tests: the role gate, the row gate,
+      and an app user below `min_role` refused.
+      Done (CHANGELOG):
+      - Admin API: `getRowSeenBy`, `listRowsSeen` (both MCP tools, History area) and
+        `deleteAccessRecords` (`DELETE /api/access-records?user=&table=`; not a tool).
+      - The CSV is built in the browser from what the screen shows; no server export route.
+      - Python got `seen_by` / `seen_by_user` too.
+      - REST op names are `seenBy{Table}` and `rowsSeen{Table}`; `rowsSeen` rather than
+        `seenByUser` so that no table name can make two ops collide.
+      - The admin may read the records of a table whose switch is now off; nobody else may.
+- [x] SM10.6 `feldspar report access --user USER|PSEUDONYM --since TIME [--table T] [--json]`
+      and `feldspar report access --table T --row ID` (formerly in SM7.6), for the operator and
+      BoxKeeper. Stable JSON, including the incomplete hours from SM10.1. Test against a
+      recorded fixture.
+      Done (CHANGELOG):
+      - Also takes `--until` and `--limit`; `--user` needs `--since`.
+      - An account id works after the account is deleted. A pseudonym that matches several
+        accounts is refused.
+      - The JSON carries `"format": 1`. The fixture is `crates/sc-cli/tests/fixtures/report_access.json`.
+      - The command creates the records tables if they are missing, so it works on a database
+        that has not been served since the upgrade.
+- [x] SM10.7 Documentation:
+      - **OPERATIONS.md:** what is recorded and what is not, the cost, retention, backups, and
+        a privacy note (the records are personal data; tell users in the app's privacy policy;
+        a subject access request can be answered with `report access`).
+      - **docs/SECURITY_EVENTS.md:** the new events.
+      - **CHANGELOG:** under "For monitoring" (SM9).
+      Done (CHANGELOG): docs/OPERATIONS.md §15.5. SECURITY_EVENTS.md already had the events
+      (added with SM10.2–10.5) and now notes the `cli` read's missing `by`. TECHNICAL_DESIGN
+      §14.13 no longer names a `feldspar table set` that does not exist.
+

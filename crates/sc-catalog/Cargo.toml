@@ -44,6 +44,8 @@ async-trait.workspace = true
 chrono.workspace = true
 # The `_fd_file_stores` JSON columns (a backend's settings, sparse attributes).
 serde_json.workspace = true
+# Access records (`access_records`) serialise as the admin API answers them.
+serde.workspace = true
 # UUID row identities for the `_fd_*` tables this crate stores (§9).
 # The hoist of a formula's module function call is bounded here (§4b), which
 # is the one thing in this crate that needs a clock.

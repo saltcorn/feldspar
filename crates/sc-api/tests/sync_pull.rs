@@ -372,3 +372,69 @@ async fn a_device_not_seen_within_the_retention_reloads_its_tables() -> Result<(
     assert_eq!(notes(&stale), (true, set(&["ann 1"]), set(&[])));
     Ok(())
 }
+
+/// SM10.3: the rows a pull sends a device are access records of its user,
+/// read `sync`: the first pull's every row, a later one's changes, and none of
+/// the rows the user may not read.
+#[tokio::test]
+async fn the_rows_a_pull_sends_are_access_records() -> Result<()> {
+    use sc_catalog::access_records::{self as ar, Filter, Way};
+    let db = TestDb::new().await?;
+    let f = fixture(&db).await?;
+    schema_edit::apply(
+        &f.cat,
+        &[schema_edit::Operation::AlterTable {
+            table: "notes".into(),
+            settings: schema_edit::TableSettings {
+                access_records_enabled: Some(true),
+                ..Default::default()
+            },
+        }],
+        &schema_edit::ApplyOptions::default(),
+    )
+    .await?;
+    ar::install_access_records(&f.cat, true).await?;
+    let (ann, bob) = (f.ann.id(), f.bob.id());
+    sql(
+        &db,
+        &format!(
+            "INSERT INTO notes (id, title, owner) VALUES
+               ('00000000-0000-0000-0000-00000000000a', 'ann 1', '{ann}'),
+               ('00000000-0000-0000-0000-00000000000b', 'bob 1', '{bob}');"
+        ),
+    )
+    .await?;
+    let seen = || async {
+        ar::flush_access_records(&f.cat).await;
+        let mut rows: Vec<(String, Way)> = ar::list(&f.cat, &Filter::default())
+            .await?
+            .into_iter()
+            .map(|r| {
+                assert_eq!((r.user_id, r.table.as_str()), (ann, "notes"));
+                (r.row_key, r.way)
+            })
+            .collect();
+        rows.sort();
+        Ok::<_, sc_error::Error>(rows)
+    };
+
+    let device = register(&f, &f.ann).await?;
+    let answer = pull(&f, &f.ann, &device, &Json::Null).await?;
+    assert_eq!(notes(&answer).1, set(&["ann 1"]));
+    let a = "00000000-0000-0000-0000-00000000000a".to_owned();
+    assert_eq!(seen().await?, vec![(a.clone(), Way::Sync)]);
+
+    sql(
+        &db,
+        &format!(
+            "INSERT INTO notes (id, title, owner) VALUES
+               ('00000000-0000-0000-0000-00000000000c', 'ann 2', '{ann}');"
+        ),
+    )
+    .await?;
+    let later = pull(&f, &f.ann, &device, &answer["watermark"]).await?;
+    assert_eq!(notes(&later).1, set(&["ann 2"]));
+    let c = "00000000-0000-0000-0000-00000000000c".to_owned();
+    assert_eq!(seen().await?, vec![(a, Way::Sync), (c, Way::Sync)]);
+    Ok(())
+}

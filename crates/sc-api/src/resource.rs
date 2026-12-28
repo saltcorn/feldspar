@@ -124,6 +124,13 @@ pub struct ResourceOps {
     /// The file columns, with their download/upload endpoints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ResourceFile>,
+    /// Who read a row, addressed by primary key: a table that keeps access
+    /// records (§14.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_by: Option<String>,
+    /// The rows of the table one account read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_by_user: Option<String>,
 }
 
 /// A table as a generated client sees it: its rows' shape, plus the endpoints
@@ -181,14 +188,21 @@ impl ResourceModel {
     /// resource's own.
     pub fn endpoint_names(&self) -> impl Iterator<Item = &str> {
         let ops = &self.ops;
-        [&ops.list, &ops.create, &ops.update, &ops.delete]
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-            .chain(
-                ops.files
-                    .iter()
-                    .flat_map(|f| [f.download.as_str(), f.upload.as_str()]),
-            )
+        [
+            &ops.list,
+            &ops.create,
+            &ops.update,
+            &ops.delete,
+            &ops.seen_by,
+            &ops.seen_by_user,
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .chain(
+            ops.files
+                .iter()
+                .flat_map(|f| [f.download.as_str(), f.upload.as_str()]),
+        )
     }
 }

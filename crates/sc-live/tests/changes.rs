@@ -387,3 +387,48 @@ async fn the_write_hands_the_change_off_and_the_fan_out_delivers_it() -> Result<
     }
     Ok(())
 }
+
+/// SM10.3: a row pushed to a signed-in subscriber of a table that keeps access
+/// records is recorded as read `live`; one pushed to an anonymous one is not.
+#[tokio::test]
+async fn a_row_pushed_to_a_signed_in_subscriber_is_an_access_record() -> Result<()> {
+    use sc_catalog::access_records::{self as ar, Filter, Way};
+    let f = fixture().await?;
+    sc_catalog::bootstrap_table_meta(&f.catalog).await?;
+    let mut meta = sc_catalog::TableMeta::new("cards");
+    ar::set_access_records_enabled(&mut meta.attributes, true);
+    sc_catalog::save_table_meta(&f.catalog, &meta).await?;
+    f.catalog.reload().await?;
+    ar::install_access_records(&f.catalog, true).await?;
+    let cards = f.catalog.require("cards")?;
+
+    let (signed_in, mut queue) = f.hub.connect(anonymous()).expect("connects");
+    signed_in.set_user(admin());
+    let (_held, _) = signed_in
+        .attach_changes(&f.cards, everything(&f.catalog))
+        .await;
+    let (nobody, mut nobody_queue) = f.hub.connect(anonymous()).expect("connects");
+    let (_held_too, _) = nobody
+        .attach_changes(&f.cards, everything(&f.catalog))
+        .await;
+
+    rows::create_row(
+        &f.catalog,
+        &cards,
+        &json!({ "id": 7, "title": "seen" }),
+        sc_catalog::Unchecked::system("test"),
+    )
+    .await?;
+    assert_eq!(next(&mut queue).await.envelope.value["row"]["id"], json!(7));
+    // Whatever the anonymous subscriber is sent, it is no record.
+    let _ = tokio::time::timeout(Duration::from_millis(500), nobody_queue.recv()).await;
+
+    ar::flush_access_records(&f.catalog).await;
+    let records = ar::list(&f.catalog, &Filter::default()).await?;
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].table, "cards");
+    assert_eq!(records[0].row_key, "7");
+    assert_eq!(records[0].way, Way::Live);
+    assert_eq!(Some(records[0].user_id), admin().map(|u| u.id()));
+    Ok(())
+}

@@ -150,6 +150,8 @@ sc-ratelimit.workspace = true
 axum.workspace = true
 tower.workspace = true
 serde_json.workspace = true
+# The report's read is an `access_records_read` event, seen in the log (SM10.6).
+sc-log = { workspace = true, features = ["capture"] }
 
 [lints]
 workspace = true

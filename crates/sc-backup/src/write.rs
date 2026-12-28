@@ -212,6 +212,8 @@ pub async fn available(catalog: &Catalog) -> Result<Available> {
         ssl: true,
         // Likewise every other section: "no SMTP server" is a setting too.
         settings: true,
+        access_records: i64::try_from(sc_catalog::access_records::count(catalog).await?)
+            .unwrap_or(i64::MAX),
     })
 }
 
@@ -769,6 +771,34 @@ async fn write_entries<W: Write + Seek>(
             )?;
         }
         contents.settings = true;
+    }
+
+    // --- access records (§14.13), only when ticked ---------------------------
+    // Personal data about who read which row: the default leaves them out.
+    if selection.access_records
+        && let Some(records) = catalog.get(sc_catalog::access_records::ACCESS_RECORDS_TABLE)?
+    {
+        sc_catalog::access_records::flush_access_records(catalog).await;
+        contents.access_records = write_table_rows(
+            source,
+            &records,
+            None,
+            zip,
+            super::ACCESS_RECORDS_FILE,
+            true,
+        )
+        .await?;
+        if let Some(gaps) = catalog.get(sc_catalog::access_records::ACCESS_RECORD_GAPS_TABLE)? {
+            write_table_rows(
+                source,
+                &gaps,
+                None,
+                zip,
+                super::ACCESS_RECORD_GAPS_FILE,
+                false,
+            )
+            .await?;
+        }
     }
 
     // The key the Secret values were sealed with, so a restore — onto this

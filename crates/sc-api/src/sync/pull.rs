@@ -12,6 +12,7 @@
 //! device that loses an answer asks again from its old watermark and gets it
 //! again; that is the only repeat, and it does no harm.
 
+use sc_catalog::access_records::{self, Way};
 use sc_types::Role;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -150,14 +151,26 @@ async fn read_tables(
             Some(ref since) if request.tables.contains(&table.name) => {
                 changes_of(cat, tx, table, since, &watermark, user, evaluator).await?
             }
-            _ => json!({
-                "table": table.name,
-                "reset": true,
-                "rows": ownership::read_rows_as_in(
-                    cat, table, &RowQuery::new(), user.role(), Some(user), evaluator, &executor,
-                ).await?,
-                "removed": [],
-            }),
+            _ => {
+                let rows = ownership::read_rows_as_in(
+                    cat,
+                    table,
+                    &RowQuery::new(),
+                    user.role(),
+                    Some(user),
+                    evaluator,
+                    &executor,
+                )
+                .await?;
+                // Rows sent to the device are rows its account saw (§14.13).
+                access_records::record_json(cat, table, Some(user.id()), Way::Sync, &rows);
+                json!({
+                    "table": table.name,
+                    "reset": true,
+                    "rows": rows,
+                    "removed": [],
+                })
+            }
         };
         tables.push(entry);
     }
@@ -250,6 +263,7 @@ async fn changes_of(
             &executor,
         )
         .await?;
+        access_records::record_json(cat, table, Some(user.id()), Way::Sync, &read);
         for row in read.as_array().into_iter().flatten() {
             if let Some(key) = row.get(&pk).map(key_text) {
                 found.insert(key, row.clone());

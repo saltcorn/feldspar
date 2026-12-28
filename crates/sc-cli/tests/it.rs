@@ -59,6 +59,8 @@ mod mcp_token;
 mod registry;
 #[path = "repo_hygiene.rs"]
 mod repo_hygiene;
+#[path = "report_access.rs"]
+mod report_access;
 #[path = "runner.rs"]
 mod runner;
 #[path = "serve.rs"]

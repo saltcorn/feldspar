@@ -1107,10 +1107,22 @@ async fn the_emulator_choice_on_a_server_not_on_localhost_is_warned_about() {
         frameworks.check_settings(FRAMEWORK, context)
     };
     // The emulator reaches a localhost server; any other choice is the admin's.
-    assert!(warnings("http://todo.localhost:3032", "android_emulator").await.unwrap().is_empty());
-    assert!(warnings("https://todo.example.com", "app").await.unwrap().is_empty());
+    assert!(
+        warnings("http://todo.localhost:3032", "android_emulator")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        warnings("https://todo.example.com", "app")
+            .await
+            .unwrap()
+            .is_empty()
+    );
     // A server elsewhere: the emulator choice does nothing there.
-    let warned = warnings("https://todo.example.com", "android_emulator").await.unwrap();
+    let warned = warnings("https://todo.example.com", "android_emulator")
+        .await
+        .unwrap();
     assert_eq!(warned.len(), 1, "{warned:?}");
     assert!(warned[0].contains("The application's URL"), "{warned:?}");
 }

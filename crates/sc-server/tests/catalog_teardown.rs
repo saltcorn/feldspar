@@ -41,6 +41,9 @@ async fn a_server_test(teardown: bool) -> Result<(Weak<Catalog>, Weak<dyn sc_exp
     // The LLM usage log (TODO LU1.1): a typed extension whose writer task
     // holds the catalog weakly, ending when teardown drops the log.
     sc_llm::install_usage_log(&catalog).await?;
+    // Access records (§14.13): the same shape, a typed extension whose writer
+    // holds the catalog and the recorder weakly.
+    sc_catalog::access_records::install_access_records(&catalog, true).await?;
     let models = sc_server::install_models(&catalog, sc_model::DEFAULT_MAX_ROWS).await?;
     let evaluator = default_js_evaluator();
     let weak_evaluator = Arc::downgrade(&evaluator);

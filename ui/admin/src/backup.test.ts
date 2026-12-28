@@ -211,3 +211,19 @@ describe("the fits", () => {
     expect(summarise({ ...on, fits: false }, contents)).toContain("analytics,");
   });
 });
+
+describe("the access records", () => {
+  /** Only a file that holds some offers them, and the summary says so when
+   * they are ticked: they are personal data, and the admin should see that
+   * they are going. */
+  it("are offered only when there are some, and named in the summary", () => {
+    expect(everything(contents).access_records).toBe(false);
+    const withRecords = { ...contents, access_records: 12 };
+    const all = everything(withRecords);
+    expect(all.access_records).toBe(true);
+    expect(summarise(all, withRecords)).toContain("access records");
+    expect(summarise({ ...all, access_records: false }, withRecords)).not.toContain(
+      "access records",
+    );
+  });
+});

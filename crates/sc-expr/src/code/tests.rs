@@ -6368,3 +6368,40 @@ async fn update_many_is_one_plan_and_takes_an_array() {
         })]
     );
 }
+
+/// `db.<table>.seenBy(key)` and `.seenByUser(user, { since })` are
+/// `access_records` requests at the query's authority (§14.13).
+#[tokio::test]
+async fn seen_by_and_seen_by_user_are_access_records_requests() {
+    let rt = CodeRuntime::new();
+    let host = FakeHost::rows(json!({ "records": [], "incomplete": [] }));
+    let out = rt
+        .run(with_host(
+            "await db.notes.seenBy(7);\n\
+             await db.notes.asUser({ id: 'u1' }).seenByUser({ id: 'abc' }, { since: new Date(Date.UTC(2026, 0, 2)), limit: 5 });\n\
+             return await db.notes.seenByUser('def');",
+            &*host,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out, json!({ "records": [], "incomplete": [] }));
+    let plans = host.plans();
+    assert_eq!(
+        plans[0],
+        json!({ "op": "access_records", "what": "seen_by", "table": "notes", "authority": "default", "key": 7 })
+    );
+    assert_eq!(plans[1]["what"], "seen_by_user");
+    assert_eq!(plans[1]["user"], "abc");
+    assert_eq!(plans[1]["since"], "2026-01-02T00:00:00.000Z");
+    assert_eq!(plans[1]["limit"], 5);
+    assert_ne!(plans[1]["authority"], "default");
+    assert_eq!(plans[2]["user"], "def");
+    assert!(plans[2].get("since").is_none());
+
+    let err = rt
+        .run(with_host("return await db.notes.seenByUser(7);", &*host))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("account's id"), "{err}");
+}

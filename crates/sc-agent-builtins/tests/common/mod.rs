@@ -59,7 +59,7 @@ pub const SCHEMA: &str = "
 /// world underneath it.
 pub struct Env {
     pub db: TestDb,
-    pub catalog: Catalog,
+    pub catalog: Arc<Catalog>,
     pub registry: AgentRegistry,
     pub evaluator: Option<Arc<dyn JsEvaluator>>,
     pub dispatcher: Option<Arc<TriggerDispatcher>>,
@@ -88,7 +88,8 @@ impl Env {
             .await
             .map_err(|e| Error::database(e.to_string()))?;
         let driver = Arc::new(PgDriver::from_pool(db.pool().clone()));
-        let catalog = Catalog::init(driver as Arc<dyn DatabaseDriver>).await?;
+        let catalog = Arc::new(Catalog::init(driver as Arc<dyn DatabaseDriver>).await?);
+        db.on_teardown(catalog.teardown_hook());
         bootstrap_table_meta(&catalog).await?;
         bootstrap_field_meta(&catalog).await?;
         bootstrap_triggers(&catalog).await?;

@@ -1,6 +1,7 @@
 //! Rows: CRUD, row history, restore and undo, and CSV export and import.
 
 use super::*;
+use sc_api::access_records::{AccessReader, Surface, Window};
 
 /// Register this domain's admin handlers on `reg`.
 #[allow(clippy::too_many_lines)]
@@ -27,6 +28,14 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     sc_access::admin_access(&admin_caller(&ctx.who)),
                 )
                 .await?;
+                // An admin reading rows is a read like any other (§14.13).
+                sc_catalog::access_records::record_json(
+                    &catalog,
+                    &table,
+                    ctx.who.user().map(sc_auth::User::id),
+                    sc_catalog::access_records::Way::Admin,
+                    &rows,
+                );
                 // The data editor is a client like any other: it may write a
                 // secret, and never reads one back (TODO-imap M2).
                 sc_catalog::secrets::redact_json(&table, &mut rows);
@@ -161,6 +170,70 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     .row_history(ctx.path_param("table")?, ctx.path_param("id")?)
                     .await?;
                 Ok(HandlerResponse::ok(out))
+            }
+        }
+    });
+
+    // Access records (§14.13): read through `sc_api::access_records`, which
+    // checks the table's switch and `min_role` and reports the read.
+
+    reg.handle(sc_api::handler_ids::GET_ROW_SEEN_BY, {
+        let catalog = catalog.clone();
+        let apps = apps.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            let apps = apps.clone();
+            async move {
+                let evaluator = apps.evaluator();
+                let reader = AccessReader::new(&catalog, ctx.user(), evaluator.as_ref());
+                let window = access_window(&ctx)?;
+                let out = reader
+                    .seen_by(
+                        ctx.path_param("table")?,
+                        ctx.path_param("id")?,
+                        &window,
+                        Surface::of_admin_request(),
+                    )
+                    .await?;
+                Ok(HandlerResponse::ok(out))
+            }
+        }
+    });
+
+    reg.handle(sc_api::handler_ids::LIST_ROWS_SEEN, {
+        let catalog = catalog.clone();
+        let apps = apps.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            let apps = apps.clone();
+            async move {
+                let evaluator = apps.evaluator();
+                let reader = AccessReader::new(&catalog, ctx.user(), evaluator.as_ref());
+                let user = uuid_param(ctx.path_param("id")?, "id")?;
+                let window = access_window(&ctx)?;
+                let table = ctx.query_get("table").filter(|t| !t.is_empty());
+                let out = reader
+                    .seen_by_user(user, table, &window, Surface::of_admin_request())
+                    .await?;
+                Ok(HandlerResponse::ok(out))
+            }
+        }
+    });
+
+    reg.handle(sc_api::handler_ids::DELETE_ACCESS_RECORDS, {
+        let catalog = catalog.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            async move {
+                let reader = AccessReader::new(&catalog, ctx.user(), None);
+                let user = ctx
+                    .query_get("user")
+                    .filter(|u| !u.is_empty())
+                    .map(|u| uuid_param(u, "user"))
+                    .transpose()?;
+                let table = ctx.query_get("table").filter(|t| !t.is_empty());
+                let deleted = reader.delete(table, user).await?;
+                Ok(HandlerResponse::ok(json!({ "deleted": deleted })))
             }
         }
     });
@@ -306,10 +379,11 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
             let catalog = catalog.clone();
             async move {
                 let table = catalog.require(ctx.path_param("table")?)?;
-                let document = csv_rows::export_table(
+                let document = csv_rows::export_table_for(
                     &catalog,
                     &table,
                     sc_access::admin_access(&admin_caller(&ctx.who)),
+                    ctx.who.user().map(sc_auth::User::id),
                 )
                 .await?;
                 // The browser saves the file, so the server says what to call
@@ -364,4 +438,19 @@ fn optional_query_u64<W>(ctx: &crate::HandlerCtx<W>, name: &str) -> Result<Optio
             .map(Some)
             .map_err(|_| Error::invalid(format!("`{name}` must be a whole number"))),
     }
+}
+
+/// The `since`, `until` and `limit` of an access-records read.
+fn access_window<W>(ctx: &crate::HandlerCtx<W>) -> Result<Window> {
+    Window::parse(
+        ctx.query_get("since").filter(|s| !s.is_empty()),
+        ctx.query_get("until").filter(|s| !s.is_empty()),
+        optional_query_u64(ctx, "limit")?,
+    )
+}
+
+/// A path or query parameter that must be an account's id.
+fn uuid_param(text: &str, name: &str) -> Result<uuid::Uuid> {
+    text.parse()
+        .map_err(|_| Error::invalid(format!("`{name}` must be an account's id (a UUID)")))
 }

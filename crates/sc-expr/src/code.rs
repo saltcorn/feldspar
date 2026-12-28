@@ -1147,6 +1147,29 @@ Object.defineProperty(globalThis, "__scMakeDb", {
     // else of the chain — history is addressed by key, not by a where.
     const historyPlan = (what, extra) =>
       Object.assign({ op: "history", what: what, table: state.table, authority: state.authority }, extra);
+    // An access records request: as a history one, with the window an
+    // options object gives (`{ since, until, limit }`; a time may be a Date).
+    const accessPlan = (method, what, extra, options) => {
+      const p = Object.assign(
+        { op: "access_records", what: what, table: state.table, authority: state.authority },
+        extra
+      );
+      if (options === undefined || options === null) return p;
+      if (typeof options !== "object") {
+        throw new Error(method + "()'s options are { since, until, limit }");
+      }
+      for (const name of ["since", "until"]) {
+        let v = options[name];
+        if (v === undefined || v === null) continue;
+        if (v instanceof Date) v = v.toISOString();
+        if (typeof v !== "string") {
+          throw new Error(method + "(): `" + name + "` is a time or a date");
+        }
+        p[name] = v;
+      }
+      if (options.limit !== undefined && options.limit !== null) p.limit = options.limit;
+      return p;
+    };
     const rowKey = (method, key) => {
       if (typeof key !== "string" && typeof key !== "number") {
         throw new Error(method + "() takes the row's primary key");
@@ -1239,6 +1262,19 @@ Object.defineProperty(globalThis, "__scMakeDb", {
           );
         }
         return state.send(historyPlan("revert", { key: rowKey("revert", key), version: version }));
+      },
+
+      // Access records (§14.13): who read a row, and which rows of this table
+      // an account read, newest first: `{ records, incomplete }`. The table
+      // must keep access records, and the caller meet its `min_role`.
+      seenBy: (key, options) =>
+        state.send(accessPlan("seenBy", "seen_by", { key: rowKey("seenBy", key) }, options)),
+      seenByUser: (user, options) => {
+        const id = user !== null && typeof user === "object" ? user.id : user;
+        if (typeof id !== "string") {
+          throw new Error("seenByUser() takes the account's id, or a user with an id");
+        }
+        return state.send(accessPlan("seenByUser", "seen_by_user", { user: id }, options));
       },
 
       insert: (values) => state.send(plan("insert", { values: values })),

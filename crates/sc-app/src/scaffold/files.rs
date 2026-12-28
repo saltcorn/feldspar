@@ -3784,6 +3784,7 @@ pub(super) fn has_op(endpoints: &EndpointSet, op: &str, table: &str) -> bool {
         "create" => ops.create.is_some(),
         "update" => ops.update.is_some(),
         "delete" => ops.delete.is_some(),
+        "seen_by" => ops.seen_by.is_some(),
         _ => false,
     }
 }
@@ -5443,6 +5444,20 @@ export function useDelete{pascal}(): Mutation<{pk_ty}> {{
 "#
             ));
         }
+        // Access records (§14.13): only for a table that keeps them, and
+        // only a caller at its `min_role` is answered.
+        if has_op(endpoints, "seen_by", name) {
+            out.push_str(&format!(
+                r#"
+/** Who has read a row of `{name}`: each account, how and when, newest first. */
+export function use{pascal}SeenBy(
+  id: {pk_ty},
+): Query<Awaited<ReturnType<typeof api.{obj}.seenBy>>> {{
+  return useQuery("{name}", () => api.{obj}.seenBy(id));
+}}
+"#
+            ));
+        }
     }
     out
 }
@@ -6619,6 +6634,28 @@ export function Board({ id }: { id: number }) {
         assert!(hooks.contains("api.tasks.update(id, row)"), "{hooks}");
         assert!(hooks.contains("api.tasks.delete(id)"), "{hooks}");
         assert!(hooks.contains("export function useTasks(): Query<TasksRow[]>"));
+    }
+
+    /// A table that keeps access records gets a hook for who read a row; one
+    /// that does not, none (§14.13).
+    #[test]
+    fn a_table_that_keeps_access_records_gets_a_seen_by_hook() {
+        let tables = [tasks()];
+        let hooks = hooks_ts(&tables, &endpoints(&tables));
+        assert!(!hooks.contains("SeenBy"), "{hooks}");
+
+        let mut recorded = tasks();
+        sc_catalog::access_records::set_access_records_enabled(&mut recorded.attributes, true);
+        let tables = [recorded];
+        let hooks = hooks_ts(&tables, &endpoints(&tables));
+        assert!(
+            hooks.contains("export function useTasksSeenBy(\n  id: number,\n)"),
+            "{hooks}"
+        );
+        assert!(
+            hooks.contains("return useQuery(\"tasks\", () => api.tasks.seenBy(id));"),
+            "{hooks}"
+        );
     }
 
     /// The store is the layer an app would otherwise write by hand: a write is

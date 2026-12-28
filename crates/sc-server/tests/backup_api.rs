@@ -5230,3 +5230,102 @@ async fn an_identity_provider_travels_with_its_application_and_its_keys() -> sc_
     }
     Ok(())
 }
+
+/// The access records (§14.13) are personal data: a backup with no opinion
+/// leaves them out, one that ticks them carries them, and a restore moves them
+/// to the account's id on the new installation, once — a second restore of the
+/// same file adds nothing.
+#[tokio::test]
+async fn access_records_go_in_a_backup_only_when_ticked() -> sc_error::Result<()> {
+    use sc_catalog::access_records as ar;
+    let mut first = setup().await?;
+    ar::install_access_records(&first.catalog, true).await?;
+    first
+        .db
+        .client()
+        .await?
+        .batch_execute("CREATE TABLE seen (id bigint primary key, body text)")
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    first.catalog.reload().await?;
+    let mut table = first.catalog.require("seen")?;
+    ar::set_access_records_enabled(&mut table.attributes, true);
+    let admin = sc_auth::load_user_by_email(&first.catalog, ADMIN)
+        .await?
+        .expect("the admin");
+    ar::record(
+        &first.catalog,
+        &table,
+        Some(admin.id()),
+        ar::Way::List,
+        ["1", "2"],
+    );
+    ar::flush_access_records(&first.catalog).await;
+    let available = sc_backup::available(&first.catalog).await?;
+    assert_eq!(available.access_records, 2);
+
+    // What the dialog starts from, and a script's backup: no records.
+    let (_, options) = first.client.send("GET", "/api/backup", None).await;
+    assert_eq!(options["available"]["access_records"], json!(2));
+    assert_eq!(options["include"]["access_records"], json!(false));
+    let plain = backup_everything(&mut first).await;
+    assert!(!has_entry(&plain, "access-records/records.ndjson"));
+    let (status, bytes, _) = first
+        .client
+        .raw(
+            "POST",
+            "/backup/create",
+            Some((b"{}".to_vec(), "application/json")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!has_entry(&bytes, "access-records/records.ndjson"));
+
+    // Ticked, they go.
+    let mut include = options["include"].clone();
+    include["access_records"] = json!(true);
+    let (status, ticked, _) = first
+        .client
+        .raw(
+            "POST",
+            "/backup/create",
+            Some((
+                serde_json::to_vec(&json!({ "include": include })).unwrap(),
+                "application/json",
+            )),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        entry(&ticked, "access-records/records.ndjson")
+            .lines()
+            .count(),
+        2
+    );
+
+    // Into a second installation, where the admin has another id.
+    let mut second = setup().await?;
+    let here = sc_auth::load_user_by_email(&second.catalog, ADMIN)
+        .await?
+        .expect("the admin");
+    assert_ne!(here.id(), admin.id());
+    let report = restore_everything(&mut second, &ticked).await;
+    assert!(
+        report_has(&report, "restored", "2 records into the access records"),
+        "{report}"
+    );
+    let records = ar::list(&second.catalog, &ar::Filter::default()).await?;
+    let mut keys: Vec<(String, uuid::Uuid)> = records
+        .iter()
+        .map(|r| (r.row_key.clone(), r.user_id))
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![("1".to_owned(), here.id()), ("2".to_owned(), here.id())]
+    );
+    let again = restore_everything(&mut second, &ticked).await;
+    assert!(report_has(&again, "restored", "2 already here"), "{again}");
+    assert_eq!(ar::count(&second.catalog).await?, 2);
+    Ok(())
+}

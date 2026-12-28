@@ -769,3 +769,156 @@ async fn rows_are_restored_reverted_and_undone_through_the_admin_api() -> sc_err
     );
     Ok(())
 }
+
+/// SM10.3: the admin's own reads of a table that keeps access records, on the
+/// data screen and as a CSV export, are recorded as `admin` and `export`.
+#[tokio::test]
+async fn the_admins_reads_of_table_data_are_access_records() -> sc_error::Result<()> {
+    use sc_catalog::access_records::{self as ar, Filter, Way};
+    let (mut client, catalog, db) = setup().await?;
+    ar::install_access_records(&catalog, true).await?;
+    db.client()
+        .await?
+        .batch_execute(
+            "CREATE TABLE books (id bigint primary key, title text);
+             INSERT INTO books VALUES (1, 'Emma'), (2, 'Ubik');",
+        )
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    catalog.reload().await?;
+    let (status, saved) = client
+        .send(
+            "PUT",
+            "/api/tables/books",
+            Some(json!({
+                "label": "Books",
+                "description": "",
+                "min_role_read": 1,
+                "min_role_write": 1,
+                "ownership_formula": "",
+                "rls_enabled": false,
+                "sync_enabled": false,
+                "access_records_enabled": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, rows) = client.send("GET", "/api/tables/books/rows", None).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let (status, _) = client.send("GET", "/api/tables/books/csv", None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    ar::flush_access_records(&catalog).await;
+    let seen: std::collections::BTreeSet<(String, Way)> = ar::list(&catalog, &Filter::default())
+        .await?
+        .into_iter()
+        .map(|r| (r.row_key, r.way))
+        .collect();
+    let expected = [
+        ("1", Way::Admin),
+        ("2", Way::Admin),
+        ("1", Way::Export),
+        ("2", Way::Export),
+    ]
+    .into_iter()
+    .map(|(k, w)| (k.to_owned(), w))
+    .collect();
+    assert_eq!(seen, expected);
+    let accounts: std::collections::BTreeSet<_> = ar::list(&catalog, &Filter::default())
+        .await?
+        .into_iter()
+        .map(|r| r.user_id)
+        .collect();
+    assert_eq!(accounts.len(), 1, "one admin read them all");
+    Ok(())
+}
+
+/// SM10.5: the admin reads the records back over HTTP — a row's "Seen by" and
+/// an account's "Rows seen" — and deletes an account's records for an erasure.
+#[tokio::test]
+async fn the_admin_reads_and_deletes_access_records_over_http() -> sc_error::Result<()> {
+    use sc_catalog::access_records as ar;
+    let (mut client, catalog, db) = setup().await?;
+    ar::install_access_records(&catalog, true).await?;
+    db.client()
+        .await?
+        .batch_execute(
+            "CREATE TABLE books (id bigint primary key, title text);
+             INSERT INTO books VALUES (1, 'Emma'), (2, 'Ubik');",
+        )
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    catalog.reload().await?;
+    let (status, saved) = client
+        .send(
+            "PUT",
+            "/api/tables/books",
+            Some(json!({
+                "label": "Books", "description": "", "min_role_read": 1, "min_role_write": 1,
+                "ownership_formula": "", "rls_enabled": false, "sync_enabled": false,
+                "access_records_enabled": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, _) = client.send("GET", "/api/tables/books/rows", None).await;
+    assert_eq!(status, StatusCode::OK);
+    ar::flush_access_records(&catalog).await;
+
+    let (status, seen) = client
+        .send("GET", "/api/tables/books/rows/2/seen-by", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{seen}");
+    let records = seen["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1, "{seen}");
+    assert_eq!(records[0]["user_email"], json!("admin@example.com"));
+    assert_eq!(records[0]["row"], json!("2"));
+    assert_eq!(records[0]["way"], json!("admin"));
+    assert_eq!(seen["incomplete"], json!([]));
+    let admin = records[0]["user_id"].as_str().unwrap().to_owned();
+
+    let (status, rows) = client
+        .send(
+            "GET",
+            &format!("/api/users/{admin}/rows-seen?table=books&since=2000-01-01"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(rows["records"].as_array().unwrap().len(), 2, "{rows}");
+    let (status, bad) = client
+        .send("GET", "/api/users/not-a-uuid/rows-seen", None)
+        .await;
+    assert!(status.is_client_error(), "{status} {bad}");
+    let (status, bad) = client
+        .send(
+            "GET",
+            &format!("/api/users/{admin}/rows-seen?since=last+week"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+
+    // A delete names what it deletes.
+    let (status, _) = client.send("DELETE", "/api/access-records", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, gone) = client
+        .send("DELETE", &format!("/api/access-records?user={admin}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{gone}");
+    assert_eq!(gone["deleted"], json!(2));
+    let (_, rows) = client
+        .send("GET", &format!("/api/users/{admin}/rows-seen"), None)
+        .await;
+    assert_eq!(rows["records"], json!([]));
+
+    client.send("POST", "/api/logout", None).await;
+    let (status, _) = client
+        .send("GET", "/api/tables/books/rows/2/seen-by", None)
+        .await;
+    assert!(
+        status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+        "{status}"
+    );
+    Ok(())
+}

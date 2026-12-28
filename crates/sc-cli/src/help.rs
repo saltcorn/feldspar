@@ -207,6 +207,16 @@ pub(crate) fn usage() -> String {
     );
     let _ = writeln!(out, "  feldspar delete-user EMAIL [database flags]");
     let _ = writeln!(out, "  feldspar user find PSEUDONYM [database flags]");
+    let _ = writeln!(
+        out,
+        "  feldspar report access --user USER|PSEUDONYM --since TIME [--until TIME] \
+         [--table T] [--limit N] [--json] [database flags]"
+    );
+    let _ = writeln!(
+        out,
+        "  feldspar report access --table T --row ID [--since TIME] [--until TIME] \
+         [--limit N] [--json] [database flags]"
+    );
     let _ = writeln!(out, "  feldspar role list [--json] [database flags]");
     let _ = writeln!(
         out,
@@ -254,7 +264,7 @@ pub(crate) fn usage() -> String {
     );
     let _ = writeln!(
         out,
-        "  feldspar backup FILE|- [--password [P]] [database flags]"
+        "  feldspar backup FILE|- [--password [P]] [--access-records] [database flags]"
     );
     let _ = writeln!(
         out,
@@ -452,6 +462,14 @@ pub(crate) fn usage() -> String {
        pseudonym) names, by its id or by the email typed at a sign-in. Only
        this installation's database can say: docs/SECURITY_EVENTS.md.
 
+  report access: the access records (who read which row, once an hour per
+       row, account and way) of one account, or of one row, on a table that
+       keeps them. USER is an email, an account id (also a deleted account's)
+       or an `h:…` pseudonym; TIME is 2026-01-31 or 2026-01-31T09:00:00Z.
+       Hours whose reads were not all recorded are listed as INCOMPLETE.
+       --json is a stable shape (`format`: 1), for a subject access request
+       or a monitoring tool. Reading them is a security event.
+
   role: lists, adds and deletes roles. --level is the role's number, 1 (admin)
        to 100 (public); a lower number is more privileged. A built-in role, or
        one a user still holds, cannot be deleted.
@@ -467,6 +485,9 @@ pub(crate) fn usage() -> String {
        standard tools open with the same password; --password with no value
        asks for it. A password on the command line is visible to other users
        of the machine (ps) — prefer the prompt or the variable.
+       --access-records includes the access records (who read which row of the
+       tables that keep them), which are left out otherwise: they are
+       personal data.
        --structure-only writes the structure instead — the files a Source
        control commit holds, and no rows, accounts or uploads — for
        `feldspar sync deploy --from`.

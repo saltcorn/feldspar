@@ -762,7 +762,7 @@ impl Planner {
                 0,
             );
         }
-        const SETTINGS: [&str; 10] = [
+        const SETTINGS: [&str; 13] = [
             "label",
             "description",
             "min_role_read",
@@ -773,6 +773,9 @@ impl Planner {
             "history_enabled",
             "history_min_role",
             "history_keep_days",
+            "access_records_enabled",
+            "access_records_min_role",
+            "access_records_keep_days",
         ];
         if SETTINGS.iter().any(|k| lv.get(*k) != tv.get(*k)) {
             match table_settings_from_body(tv) {

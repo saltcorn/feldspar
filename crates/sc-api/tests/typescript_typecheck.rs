@@ -1075,3 +1075,42 @@ fn resolve_tsc() -> Option<PathBuf> {
     let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("node_modules/.bin/tsc");
     local.exists().then_some(local)
 }
+
+/// The client an app gets for a table that keeps access records (§14.13):
+/// `seenBy` and `seenByUser`, answering `SeenBy`.
+const SEEN_BY_USAGE_TS: &str = r#"
+import { createClient } from "./client";
+import type { SeenBy } from "./helper";
+
+export async function exercise(): Promise<void> {
+  const api = createClient();
+  const seen: SeenBy = await api.posts.seenBy(7);
+  const recent: SeenBy = await api.posts.seenBy(7, { since: "2026-01-01", limit: 10 });
+  const mine = await api.posts.seenByUser("0f8e5c4a-0000-4000-8000-000000000001", { since: "2026-01-01T00:00:00Z" });
+  for (const r of [...seen.records, ...recent.records, ...mine.records]) {
+    const email: string | null = r.user_email;
+    const reads: number = r.reads;
+    console.log(email, reads, r.way, r.hour, r.row);
+  }
+  for (const gap of mine.incomplete) console.log(gap.hour, gap.lost);
+  await api.posts.seenByUser("0f8e5c4a-0000-4000-8000-000000000001");
+}
+"#;
+
+#[test]
+fn generated_seen_by_client_type_checks() -> std::io::Result<()> {
+    let tables: Vec<Table> = blog_tables()
+        .into_iter()
+        .map(|mut t| {
+            if t.name == "posts" {
+                sc_catalog::access_records::set_access_records_enabled(&mut t.attributes, true);
+            }
+            t
+        })
+        .collect();
+    let provider = RestProvider::project("/api", &tables);
+    let client_ts = sc_api::generate_client(ApiProvider::endpoints(&provider));
+    assert!(client_ts.contains("/api/posts/seen-by"), "{client_ts}");
+    assert!(!client_ts.contains("/api/authors/seen-by"), "{client_ts}");
+    type_check("seen-by", &client_ts, SEEN_BY_USAGE_TS)
+}

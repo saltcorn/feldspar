@@ -971,6 +971,26 @@ function IncludeFields({
             }
           />
         )}
+        {(contents.access_records ?? 0) > 0 && (
+          <Form.Check
+            type="checkbox"
+            id={`${idPrefix}-access-records`}
+            className="mb-2"
+            checked={selection.access_records ?? false}
+            onChange={(e) => onChange({ ...selection, access_records: e.target.checked })}
+            label={
+              <>
+                <span className="fw-semibold"><T text="Access records" /></span>
+                <div className="text-muted small">
+                  {t(
+                    "{count} records of who read which row. Personal data: left out unless ticked.",
+                    { count: contents.access_records ?? 0 },
+                  )}
+                </div>
+              </>
+            }
+          />
+        )}
       </div>
     </>
   );

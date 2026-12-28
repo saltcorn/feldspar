@@ -3397,3 +3397,92 @@ add `Wants=` and `After=feldspar-runner.service` to `feldspar.service`, set `run
 `depend`), but OpenRC gives it no memory or task limits. The Docker image and a desktop keep
 `"in-process"` (§12.3). The runner needs Unix: on another system `runner` must be `"in-process"`.
 
+
+### 15.5 Access records: who saw which row
+
+A table can keep **access records**: once an hour, for each row, signed-in account and way of
+reading, one record of who read the row. Rows changed are row history's job; access records are
+rows *seen*. They are off for every table until an admin turns them on in the table's settings
+(the admin table screen, the admin API's table settings `PATCH`, or MCP `alter_table`). An
+upgrade never turns them on. The design is TECHNICAL_DESIGN §14.13.
+
+**What is recorded.** A record has the account, the application the request came through, the
+table, the row's key, how the row was read, the hour, how many reads there were in the hour,
+the first and last read, and the first read's route and request id. It never holds the row's
+values. The ways are `list` (the REST API), `graphql`, `view` (a server-rendered view or its
+code), `code`, `custom_query`, `live`, `sync`, `export`, `download`, `admin` (the admin
+interface's table data) and `agent` (an agent's `query_table` for the person chatting).
+Admins' reads are recorded like everyone else's.
+
+**What is not recorded:**
+
+- A read with no account: an anonymous visitor reading a public table, or background work
+  such as a scheduled trigger or a workflow step.
+- An aggregate (`count`, `sum`), which shows no row.
+- A custom SQL query or `db.sql()` whose result has no column named like the table's key, or
+  whose `FROM` names more than one table. A table that keeps records and is read by such a query
+  is under-reported; the table's settings say so.
+- A live change pushed as its key only, a delete, or a row leaving a subscription.
+- A read straight from the database (`psql`, a reporting tool), outside Feldspar.
+
+**The instance switch.** Settings → Development → "Access records" (`access_records_enabled`,
+on by default) stops all recording, whatever the tables say. Switching a table or the instance
+on or off is the security event `access_records_changed`, so a monitor can see records being
+switched off just before a large read.
+
+**Cost.** On a table without records, nothing measurable. On a table with them, a read adds
+about a microsecond per row shown, and the records are written in the background every few
+seconds, 500 to a statement. The table grows by at most one row per account, row and way per
+hour: an account that lists the same 1,000 rows all day adds 1,000 records an hour, however
+often it reloads. Measure what a busy table costs you with
+
+```sh
+psql "$DATABASE_URL" -c "select pg_size_pretty(pg_total_relation_size('_fd_access_records'))"
+```
+
+The recorder holds at most 100,000 distinct records in memory. Reads beyond that are counted,
+not recorded, and their hour is marked **incomplete** (`_fd_access_record_gaps`). Up to a few
+seconds of records can also be lost if the server is killed. Every report lists the incomplete
+hours in its window, so a gap is never silent.
+
+**Retention.** Settings → Development → "Keep access records for (days)"
+(`access_records_retention_days`): 90 days by default, 0 keeps them forever. A table's own
+keep-days setting, beside its access-records switch, wins over it. Records are pruned hourly.
+Switching a table off keeps its records until retention removes them.
+
+**Backups.** The records are left out of a backup unless "Access records" is ticked in the
+backup dialog, or `feldspar backup --access-records` is given. A scheduled backup includes them
+only if its stored selection does. They are personal data: a backup with them should be kept as
+carefully, and for no longer, than the database.
+
+**Reading them.** For one row: the row's "Seen by" tab on the table data screen. For one
+account: "Rows seen" in the users screen's menu, which can also download a CSV and delete the
+account's records. From a terminal:
+
+```sh
+# Everything ann@example.com read since 1 March
+feldspar report access --user ann@example.com --since 2026-03-01
+# The account behind a security event's "account" field, in one table, as JSON
+feldspar report access --user h:3f2a… --since 2026-03-01 --table patients --json
+# Who read row 42 of patients
+feldspar report access --table patients --row 42
+```
+
+`--json` is a stable shape (`"format": 1`), for scripts and for BoxKeeper. An account id works
+after the account has been deleted. Each read of the records, from any of these, is itself the
+security event `access_records_read`.
+
+**Privacy.** Access records are personal data about the people who read the rows, kept to show
+who saw what. If you turn them on:
+
+- Say so in the application's privacy policy: that reads of these tables are recorded, by
+  whom, for how long (the retention above) and why.
+- A **subject access request** from a user can be answered with `feldspar report access --user
+  THEIR-EMAIL --since …` (`--json` for a machine-readable copy). Give them their own records,
+  not the records of who read rows about them, unless you have decided that is theirs too.
+- **Deleting a user keeps their records** until retention removes them, showing only the
+  account's id. The records are a security log, and erasing them along with the account would
+  let whoever deletes an account erase what it read (GDPR Art. 17(3)(b) and (e)). If you decide
+  an erasure request does cover them, delete them with the Delete button in the user's "Rows
+  seen", or `DELETE /api/access-records?user=ID`. The deletion is itself the security event
+  `access_records_deleted`.

@@ -1305,6 +1305,10 @@ function Settings({
   const [historyRole, setHistoryRole] = useState(1);
   // Days a change is kept; 0 is forever.
   const [keepDays, setKeepDays] = useState(0);
+  const [seen, setSeen] = useState(false);
+  const [seenRole, setSeenRole] = useState(1);
+  // Days a record is kept; 0 is the instance's retention.
+  const [seenDays, setSeenDays] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -1322,6 +1326,9 @@ function Settings({
     setHistory(settings?.history_enabled ?? false);
     setHistoryRole(settings?.history_min_role ?? 1);
     setKeepDays(settings?.history_keep_days ?? 0);
+    setSeen(settings?.access_records_enabled ?? false);
+    setSeenRole(settings?.access_records_min_role ?? 1);
+    setSeenDays(settings?.access_records_keep_days ?? 0);
     setSaved(false);
   }, [settings]);
 
@@ -1341,6 +1348,14 @@ function Settings({
         history_enabled: history,
         history_min_role: history ? historyRole : 1,
         history_keep_days: history ? keepDays : 0,
+        // Sent only where the switch is shown: absent leaves it as it is.
+        ...(settings?.access_records_available
+          ? {
+              access_records_enabled: seen,
+              access_records_min_role: seen ? seenRole : 1,
+              access_records_keep_days: seen ? seenDays : 0,
+            }
+          : {}),
       });
       setSaved(true);
       onChange();
@@ -1494,6 +1509,43 @@ function Settings({
                     />
                     <Form.Text muted>
                       <T text="0 keeps it forever. Older changes are removed, and with them the files of deleted rows." />
+                    </Form.Text>
+                  </Form.Group>
+                </div>
+              )}
+            </Form.Group>
+          )}
+          {settings?.access_records_available && (
+            <Form.Group className="mb-3" controlId="tableAccessRecords">
+              <Form.Check
+                type="switch"
+                label={t("Record who reads each row")}
+                checked={seen}
+                onChange={(e) => setSeen(e.target.checked)}
+              />
+              <Form.Text muted>
+                <T text="Notes, once an hour per row and account, which signed-in accounts read each row and how. For tables of personal or sensitive data; the records are themselves personal data." />{" "}
+                <T text="Not recorded: a custom SQL query or db.sql() whose result has no key column or reads several tables, and aggregates." />
+              </Form.Text>
+              {seen && (
+                <div className="mt-2">
+                  <RoleSelect
+                    id="tableAccessRecordsRole"
+                    label={t("Minimum role to read the access records")}
+                    value={seenRole}
+                    roles={roles}
+                    onChange={setSeenRole}
+                  />
+                  <Form.Group className="mt-2" controlId="tableAccessRecordsKeepDays">
+                    <Form.Label><T text="Keep access records for (days)" /></Form.Label>
+                    <Form.Control
+                      type="number"
+                      min={0}
+                      value={seenDays}
+                      onChange={(e) => setSeenDays(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                    />
+                    <Form.Text muted>
+                      <T text="0 uses the instance's retention (90 days unless changed in the settings)." />
                     </Form.Text>
                   </Form.Group>
                 </div>

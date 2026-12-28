@@ -11,6 +11,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "access_records.rs"]
+mod access_records;
 #[path = "admin_client_sync.rs"]
 mod admin_client_sync;
 #[path = "allowed_values.rs"]

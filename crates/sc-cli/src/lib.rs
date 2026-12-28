@@ -32,6 +32,7 @@ pub mod mcp_token;
 pub mod module;
 pub mod python;
 pub mod release;
+pub mod report;
 pub mod runner;
 pub mod setup;
 pub mod users;

@@ -11,6 +11,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "access_records.rs"]
+mod access_records;
 #[path = "bootstrap_table.rs"]
 mod bootstrap_table;
 #[path = "catalog.rs"]

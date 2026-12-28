@@ -9491,6 +9491,7 @@ dependencies = [
  "sc-query",
  "sc-test-harness",
  "sc-types",
+ "serde",
  "serde_json",
  "tokio",
  "uuid",

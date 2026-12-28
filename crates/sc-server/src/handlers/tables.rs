@@ -400,6 +400,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                             "history_enabled": sc_catalog::history_enabled(&meta.attributes),
                             "history_min_role": sc_catalog::history::history_min_role(&meta.attributes),
                             "history_keep_days": sc_catalog::retention::history_keep_days(&meta.attributes),
+                            "access_records_enabled": sc_catalog::access_records::access_records_enabled(&meta.attributes),
                         })
                     })
                     .collect();

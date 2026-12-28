@@ -1150,6 +1150,9 @@ pub fn generate_app_client(
         if tables.iter().any(|t| !t.model.ops.files.is_empty()) {
             types.push("FileApi");
         }
+        if tables.iter().any(|t| t.model.ops.seen_by.is_some()) {
+            types.extend(["SeenBy", "SeenByOptions"]);
+        }
         for (param, name) in [("filter", "Filters"), ("order", "Order")] {
             if tables.iter().any(|t| t.declares_query_param(set, param)) {
                 types.push(name);
@@ -2680,6 +2683,26 @@ impl TableClient<'_> {
                 let _ = writeln!(out, "  /** The bytes behind `{}`. */", file.field);
                 let _ = writeln!(out, "  {}: FileApi<{id_ty}>;", file.field);
             }
+            if self.model.ops.seen_by.is_some() {
+                let _ = writeln!(
+                    out,
+                    "  /** Who read a row: each account, how and when, newest first. */"
+                );
+                let _ = writeln!(
+                    out,
+                    "  seenBy(id: {id_ty}, query?: SeenByOptions): Promise<SeenBy>;"
+                );
+            }
+        }
+        if self.model.ops.seen_by_user.is_some() {
+            let _ = writeln!(
+                out,
+                "  /** The rows of `{name}` one account read, newest first. */"
+            );
+            let _ = writeln!(
+                out,
+                "  seenByUser(user: string, options?: SeenByOptions): Promise<SeenBy>;"
+            );
         }
         if let Some(changes) = changes {
             let _ = writeln!(
@@ -2775,6 +2798,24 @@ impl TableClient<'_> {
                 out.push_str("      },\n");
                 out.push_str("    },\n");
             }
+            if let Some(seen_by) = self.endpoint(set, self.model.ops.seen_by.as_deref()) {
+                let _ = writeln!(
+                    out,
+                    "    async seenBy(id: {id_ty}, query?: SeenByOptions): Promise<SeenBy> {{"
+                );
+                let returns = Returns::Json("SeenBy".to_owned());
+                emit_request(&mut out, seen_by, &Request::new(&returns));
+                out.push_str("    },\n");
+            }
+        }
+        if let Some(rows_seen) = self.endpoint(set, self.model.ops.seen_by_user.as_deref()) {
+            out.push_str(
+                "    async seenByUser(user: string, options?: SeenByOptions): Promise<SeenBy> {\n",
+            );
+            out.push_str("      const query = { ...options, user };\n");
+            let returns = Returns::Json("SeenBy".to_owned());
+            emit_request(&mut out, rows_seen, &Request::new(&returns));
+            out.push_str("    },\n");
         }
         if let Some(changes) = changes {
             let _ = writeln!(out, "    changes: live.{},", changes.stream);
@@ -4305,6 +4346,32 @@ const READ_TYPES: &str = r#"// --- reading a table -----------------------------
 
 /** What a delete answers with. */
 export type Deleted = { deleted: true };
+
+/**
+ * Which hours of access records to read: `since` and `until` are an ISO 8601
+ * time or a date (its midnight, UTC), `limit` the most records to answer.
+ */
+export type SeenByOptions = { since?: string; until?: string; limit?: number };
+
+/** Who read which row (§14.13): one record per account, row, way and hour. */
+export type SeenBy = {
+  records: Array<{
+    user_id: string;
+    user_email: string | null;
+    table: string;
+    row: string;
+    /** How it was read: `list`, `graphql`, `view`, `code`, `live`, `export`, … */
+    way: string;
+    hour: string;
+    first_at: string;
+    last_at: string;
+    reads: number;
+    route: string | null;
+    application_id: string | null;
+  }>;
+  /** Hours some records of were lost: the answer is incomplete there. */
+  incomplete: Array<{ hour: string; lost: number }>;
+};
 
 /** A comparison a filter may name. */
 export type FilterOp =

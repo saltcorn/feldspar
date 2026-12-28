@@ -339,6 +339,29 @@ pub fn table_settings_from_body(obj: &Map<String, Json>) -> Result<schema_edit::
                     Error::invalid("`history_keep_days` must be a whole number of days")
                 })?,
         }),
+        // Absent leaves access records as they are (§14.13), unlike the
+        // settings above: a body from before they existed, or a client that
+        // does not know them, must not switch off a table's records.
+        access_records_enabled: obj
+            .get("access_records_enabled")
+            .filter(|v| !v.is_null())
+            .map(|_| bool_field(obj, "access_records_enabled"))
+            .transpose()?,
+        access_records_min_role: obj
+            .get("access_records_min_role")
+            .filter(|v| !v.is_null())
+            .map(|_| role_field(obj, "access_records_min_role"))
+            .transpose()?,
+        access_records_keep_days: match obj.get("access_records_keep_days") {
+            None | Some(Json::Null) => None,
+            Some(days) => Some(
+                days.as_u64()
+                    .and_then(|d| u32::try_from(d).ok())
+                    .ok_or_else(|| {
+                        Error::invalid("`access_records_keep_days` must be a whole number of days")
+                    })?,
+            ),
+        },
     })
 }
 
@@ -1855,6 +1878,11 @@ pub fn table_json(catalog: &Catalog, table: &Table, rls_available: bool, locale:
         // Row history needs the same one-column key on Saltcorn's own database.
         "history_available": sc_catalog::change_log_key(catalog, table, sc_catalog::ChangeLogFeature::History)
             .is_ok(),
+        // Access records (§14.13): who read which row. Off by default.
+        "access_records_enabled": sc_catalog::access_records::access_records_enabled(&table.attributes),
+        "access_records_min_role": sc_catalog::access_records::access_records_min_role(&table.attributes),
+        "access_records_keep_days": sc_catalog::access_records::access_records_keep_days(&table.attributes),
+        "access_records_available": sc_catalog::access_records::access_records_key(table).is_ok(),
         // The backend's capability *and* whose database this is: RLS is DDL
         // against the primary driver, so it is never available on a table a
         // connection contributed, nor on a **provided** table, whose rows are

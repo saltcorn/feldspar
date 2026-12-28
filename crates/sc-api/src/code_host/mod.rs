@@ -127,6 +127,7 @@
 //! is refused naming `.rows()`, which can decide row by row.
 
 use sc_types::Role;
+mod access_records;
 mod files;
 mod history;
 mod llm;
@@ -373,6 +374,16 @@ impl<'a> TableHost<'a> {
     pub fn viewer_only(mut self) -> TableHost<'a> {
         self.viewer_only = true;
         self
+    }
+
+    /// How this host's reads are recorded (§14.13): a view's as `view`,
+    /// every other body's as `code`.
+    fn read_way(&self) -> sc_catalog::access_records::Way {
+        if self.viewer_only {
+            sc_catalog::access_records::Way::View
+        } else {
+            sc_catalog::access_records::Way::Code
+        }
     }
 
     /// Give delegated operations the formula engine, for an ownership formula the
@@ -727,6 +738,13 @@ impl<'a> TableHost<'a> {
             &format!("reading `{}` returned", read.table.name),
             "add a `.limit()` or narrow the `.where()`",
         )?;
+        sc_catalog::access_records::record_rows(
+            self.catalog,
+            &read.table,
+            actor.reader(),
+            self.read_way(),
+            &values,
+        );
         let mut values = values;
         for row in &mut values {
             self.secrets_of(&read.table, row)?;
@@ -836,6 +854,13 @@ impl<'a> TableHost<'a> {
             "this `db.sql()` returned",
             "add a `LIMIT` to the statement",
         )?;
+        sc_catalog::access_records::record_sql_rows(
+            self.catalog,
+            &plan.sql,
+            actor.reader(),
+            self.read_way(),
+            &rows,
+        );
         Ok(crate::rest::custom::rows_to_json(&rows))
     }
 
@@ -1295,6 +1320,20 @@ impl Actor {
             Actor::Caller { principal, .. } => principal.role(),
         }
     }
+
+    /// The account the body reads for, as access records name it (§14.13):
+    /// the event's user, whether the body runs as them or as the admin in
+    /// their name. `None` for an event that carries nobody.
+    fn reader(&self) -> Option<uuid::Uuid> {
+        let principal = match self {
+            Actor::Caller {
+                user: Some(user), ..
+            } => return Some(user.id()),
+            Actor::Caller { principal, .. } => principal,
+            Actor::Admin(admin) => admin.principal(),
+        };
+        principal.user_id()?.parse().ok()
+    }
 }
 
 /// What stands behind a code body's admin actor (an undelegated plan, or
@@ -1394,6 +1433,11 @@ impl TableHost<'_> {
         // API, at the plan's authority.
         if request.get("op").and_then(Json::as_str) == Some("history") {
             return history::answer(self, request).await;
+        }
+        // Access records (§14.13): who read a row, what an account read,
+        // through the admin API's reader at the plan's authority.
+        if request.get("op").and_then(Json::as_str) == Some("access_records") {
+            return access_records::answer(self, request).await;
         }
         if request.get("op").and_then(Json::as_str) == Some("batch") {
             return self.batch(request).await;

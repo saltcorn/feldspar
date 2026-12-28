@@ -322,6 +322,9 @@ fn backup_contents_schema() -> TypeSchema {
         StructField::new("ssl", TypeSchema::bool()),
         // Every other settings section: email, localisation, development.
         StructField::new("settings", TypeSchema::bool()),
+        // Access records (§14.13). Optional: a backup from before them has
+        // none, and the dialog never ticks them by itself.
+        StructField::new("access_records", TypeSchema::optional(TypeSchema::int())),
     ])
 }
 
@@ -353,5 +356,8 @@ fn backup_selection_schema() -> TypeSchema {
         StructField::new("pages", TypeSchema::bool()),
         StructField::new("ssl", TypeSchema::bool()),
         StructField::new("settings", TypeSchema::bool()),
+        // Who read which row (§14.13): personal data, so off unless ticked.
+        // Optional, so a client from before it still sends a whole selection.
+        StructField::new("access_records", TypeSchema::optional(TypeSchema::bool())),
     ])
 }

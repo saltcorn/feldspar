@@ -547,6 +547,12 @@ mod tests {
                 // grants their writes need.
                 "restoreRow",
                 "revertRow",
+                // Access records (SM10.5), read-only and in the same area: who
+                // read a row, and what an account read, are row data about
+                // people, and "did anyone look at this record?" is a question
+                // an admin asks an agent. Deleting them is not an agent's.
+                "getRowSeenBy",
+                "listRowsSeen",
                 "undoChangeset",
                 // The LLM providers and their models, read-only (the Paddi
                 // field report): an agent creating an agent needs the names

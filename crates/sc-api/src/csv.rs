@@ -95,8 +95,26 @@ pub async fn export_table(
     table: &Table,
     context: Unchecked<'_>,
 ) -> Result<String> {
+    export_table_for(catalog, table, context, None).await
+}
+
+/// [`export_table`] for the account `reader`, whose export is recorded on a
+/// table that keeps access records (§14.13).
+pub async fn export_table_for(
+    catalog: &Catalog,
+    table: &Table,
+    context: Unchecked<'_>,
+    reader: Option<uuid::Uuid>,
+) -> Result<String> {
     let columns: Vec<&str> = stored_columns(table);
     let mut rows = rows::list_rows(catalog, table, context).await?;
+    sc_catalog::access_records::record_json(
+        catalog,
+        table,
+        reader,
+        sc_catalog::access_records::Way::Export,
+        &rows,
+    );
     // A secret is exported as its sentinel, which an import of the same file
     // reads as "leave it as it is" (TODO-imap M2).
     sc_catalog::secrets::redact_json(table, &mut rows);

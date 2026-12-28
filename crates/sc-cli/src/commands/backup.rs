@@ -44,7 +44,8 @@ pub(crate) fn file_argument(
 /// script's backup is not the admin saying what the next one should include.
 ///
 /// `--password` or `FELDSPAR_BACKUP_PASSWORD` encrypts it with AES-256 (see
-/// [`sc_cli::backup_password`]).
+/// [`sc_cli::backup_password`]). The access records go only with
+/// `--access-records`.
 pub(crate) async fn backup_command(args: &[String]) -> Result<()> {
     if args.iter().any(|a| a == STRUCTURE_ONLY) {
         let args: Vec<String> = args
@@ -62,6 +63,8 @@ pub(crate) async fn backup_command(args: &[String]) -> Result<()> {
         }
     };
     let (password, rest) = sc_cli::backup_password::extract(rest)?;
+    let with_records = rest.iter().any(|a| a == ACCESS_RECORDS);
+    let rest: Vec<String> = rest.into_iter().filter(|a| a != ACCESS_RECORDS).collect();
     let (db, leftover) = DbConfig::extract(rest)?;
     if let Some(unknown) = leftover.first() {
         return Err(sc_error::Error::config(format!(
@@ -97,7 +100,8 @@ pub(crate) async fn backup_command(args: &[String]) -> Result<()> {
     let available = sc_backup::available(&catalog).await?;
     let selection = sc_backup::Selection {
         ssl: false,
-        ..sc_backup::Selection::everything(&available)
+        access_records: with_records && available.access_records > 0,
+        ..sc_backup::Selection::everything_to_back_up(&available)
     };
     let written = match &file {
         Some(file) => {
@@ -146,6 +150,10 @@ pub(crate) async fn backup_command(args: &[String]) -> Result<()> {
 }
 
 const STRUCTURE_ONLY: &str = "--structure-only";
+
+/// Include the access records (§14.13), which a backup leaves out unless asked:
+/// they are personal data about who read which row.
+const ACCESS_RECORDS: &str = "--access-records";
 
 /// `feldspar backup --structure-only FILE|- [database flags]` — the
 /// structure, as the files a Source control commit holds, in a zip

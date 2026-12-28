@@ -464,6 +464,9 @@ fn create_table(decl: &TableDecl) -> Operation {
             history_enabled: None,
             history_min_role: None,
             history_keep_days: None,
+            access_records_enabled: None,
+            access_records_min_role: None,
+            access_records_keep_days: None,
         },
         fields,
     }

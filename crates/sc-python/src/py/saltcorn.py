@@ -607,6 +607,47 @@ class Query:
             "revert", key=self._row_key("revert", key), version=version
         )
 
+    # -- access records (§14.13), on a table that keeps them ----------------
+
+    def _access(self, method, what, since, until, limit, **extra):
+        plan = {
+            "op": "access_records",
+            "what": what,
+            "table": self._table,
+            "authority": self._authority,
+        }
+        for name, value in (("since", since), ("until", until)):
+            if value is None:
+                continue
+            if hasattr(value, "isoformat"):
+                value = value.isoformat()
+            if not isinstance(value, str):
+                raise TypeError(f"{method}(): `{name}` is a time or a date")
+            plan[name] = value
+        if limit is not None:
+            plan["limit"] = limit
+        plan.update(extra)
+        return _call_db(plan)
+
+    def seen_by(self, key, since=None, until=None, limit=None):
+        """Who read the row, newest first, as ``{"records": [...],
+        "incomplete": [...]}``: each account (id and email), how, in which
+        hour, how many times. The table must keep access records."""
+        return self._access(
+            "seen_by", "seen_by", since, until, limit, key=self._row_key("seen_by", key)
+        )
+
+    def seen_by_user(self, user, since=None, until=None, limit=None):
+        """The rows of this table the account `user` (an id, or a user dict)
+        read, newest first, in the shape :meth:`seen_by` answers."""
+        if isinstance(user, dict):
+            user = user.get("id")
+        if not isinstance(user, str):
+            raise TypeError("seen_by_user() takes the account's id, or a user with an id")
+        return self._access(
+            "seen_by_user", "seen_by_user", since, until, limit, user=user
+        )
+
     def insert(self, values=None, **fields):
         """Write a row, or a list of rows.
 

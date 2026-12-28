@@ -429,6 +429,14 @@ pub struct TableSettings {
     /// How many days the table's history keeps an entry; `0` keeps it
     /// forever, the default (§14.12). Kept only while history is on.
     pub history_keep_days: Option<u32>,
+    /// Whether access records note who reads the table's rows (§14.13).
+    pub access_records_enabled: Option<bool>,
+    /// The least-privileged role that may read the table's access records; the
+    /// admin's by default. Kept only while they are on.
+    pub access_records_min_role: Option<Role>,
+    /// How many days the table keeps its access records; `0` is the instance's
+    /// default. Kept only while they are on.
+    pub access_records_keep_days: Option<u32>,
 }
 
 impl TableSettings {
@@ -437,6 +445,7 @@ impl TableSettings {
     pub fn touches_access(&self) -> bool {
         self.min_role_read.is_some()
             || self.history_min_role.is_some()
+            || self.access_records_min_role.is_some()
             || self.min_role_write.is_some()
             || self.ownership_formula.is_some()
             || self.rls_enabled.is_some()
@@ -448,6 +457,8 @@ impl TableSettings {
             && self.sync_enabled.is_none()
             && self.history_enabled.is_none()
             && self.history_keep_days.is_none()
+            && self.access_records_enabled.is_none()
+            && self.access_records_keep_days.is_none()
             && !self.touches_access()
     }
 }
@@ -808,6 +819,7 @@ pub async fn apply(
         .map(SchemaChanged::table)
         .collect();
     sc_catalog::touch_tables(catalog, &edited).await?;
+    report_access_records_switches(catalog, &plan.was_recorded, &plan.access_records_dirty);
 
     let mut applied = plan.applied;
     for change in &plan.changes {
@@ -830,6 +842,31 @@ pub async fn apply(
         }
     }
     Ok(applied)
+}
+
+/// An `access_records_changed` security event for each table whose access
+/// records a batch switched on or off (§14.13): who, which table, which way.
+fn report_access_records_switches(
+    catalog: &Catalog,
+    before: &BTreeSet<String>,
+    named: &BTreeSet<String>,
+) {
+    for table in named {
+        let now = catalog
+            .get(table)
+            .ok()
+            .flatten()
+            .is_some_and(|t| sc_catalog::access_records::access_records_enabled(&t.attributes));
+        if now != before.contains(table) {
+            sc_events::emit_by(
+                "access_records_changed",
+                sc_events::fields! {
+                    "table" => table,
+                    "enabled" => now,
+                },
+            );
+        }
+    }
 }
 
 /// Whether `table` has row-level security now, before the batch.
@@ -877,7 +914,10 @@ async fn refuse_rls_access_change(
             .is_some_and(|on| on != meta.rls_enabled())
         || settings
             .history_min_role
-            .is_some_and(|r| r != sc_catalog::history::history_min_role(&meta.attributes));
+            .is_some_and(|r| r != sc_catalog::history::history_min_role(&meta.attributes))
+        || settings.access_records_min_role.is_some_and(|r| {
+            r != sc_catalog::access_records::access_records_min_role(&meta.attributes)
+        });
     if differs {
         return Err(sc_query::rls_refusal(table));
     }
@@ -1101,6 +1141,12 @@ struct Plan {
     /// end: sync or history switched on or off, or a recorded table's key
     /// changed.
     change_log_dirty: BTreeSet<String>,
+    /// Which tables kept access records *before* the batch, so a switch turned
+    /// on or off is reported (`access_records_changed`, §14.13).
+    was_recorded: BTreeSet<String>,
+    /// Tables whose access-records switch a setting named, checked at the end
+    /// against the key the table ends up with.
+    access_records_dirty: BTreeSet<String>,
     /// Statements that keep the change log (`_fd_changes`) in step with the
     /// schema, run in the batch's transaction after its DDL: a renamed column's
     /// key rewritten in the entries, a dropped table's entries removed
@@ -1152,10 +1198,18 @@ impl Plan {
             .filter(|t| t.change_log_enabled())
             .map(|t| t.name.clone())
             .collect();
+        let was_recorded = projection
+            .tables()
+            .iter()
+            .filter(|t| sc_catalog::access_records::access_records_enabled(&t.attributes))
+            .map(|t| t.name.clone())
+            .collect();
         Ok(Plan {
             projection,
             was_rls,
             was_logged,
+            was_recorded,
+            access_records_dirty: BTreeSet::new(),
             change_log_dirty: BTreeSet::new(),
             change_log_edits: Vec::new(),
             ddl: Vec::new(),
@@ -1535,6 +1589,18 @@ impl Plan {
         }
         if let Some(days) = settings.history_keep_days {
             sc_catalog::retention::set_history_keep_days(&mut meta.attributes, days);
+        }
+        if let Some(enabled) = settings.access_records_enabled {
+            // Checked at the end of the batch, against the key the table ends
+            // up with.
+            sc_catalog::access_records::set_access_records_enabled(&mut meta.attributes, enabled);
+            self.access_records_dirty.insert(table.to_owned());
+        }
+        if let Some(role) = settings.access_records_min_role {
+            sc_catalog::access_records::set_access_records_min_role(&mut meta.attributes, role);
+        }
+        if let Some(days) = settings.access_records_keep_days {
+            sc_catalog::access_records::set_access_records_keep_days(&mut meta.attributes, days);
         }
         let meta = meta.clone();
 
@@ -3067,6 +3133,14 @@ impl Plan {
             }
             if table.history_enabled() {
                 sc_catalog::change_log_key(catalog, table, ChangeLogFeature::History)?;
+            }
+        }
+        for name in &self.access_records_dirty {
+            let Some(table) = self.projection.get(name) else {
+                continue;
+            };
+            if sc_catalog::access_records::access_records_enabled(&table.attributes) {
+                sc_catalog::access_records::access_records_key(table)?;
             }
         }
         Ok(notes)

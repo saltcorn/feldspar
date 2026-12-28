@@ -249,6 +249,7 @@ fn describe_table(table: &Table, all: &[Table], rls_available: bool, roles: &[Ro
         "history_enabled": table.history_enabled(),
         "history_min_role": sc_catalog::history::history_min_role(&table.attributes),
         "history_keep_days": sc_catalog::retention::history_keep_days(&table.attributes),
+        "access_records_enabled": sc_catalog::access_records::access_records_enabled(&table.attributes),
         "fields": fields,
         // Every constraint, so a schema copied from this output keeps its rules:
         // a jointly-unique key, an index and a row formula are the table's, not
@@ -691,6 +692,31 @@ fn edit_parameters() -> Json {
                                 "How many days the table's history keeps a change \
                                  (and a deleted row's files); 0, the default, keeps \
                                  it forever. Kept only while history is on.",
+                        },
+                        "access_records_enabled": {
+                            "type": "boolean",
+                            "description":
+                                "Record which account read which row (not the \
+                                 values), one record per account, row and way per \
+                                 hour. Off by default; needs a primary key of one \
+                                 column.",
+                        },
+                        "access_records_min_role": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100,
+                            "description":
+                                "The least-privileged role that may read the \
+                                 table's access records; 1 (admin only) by default. \
+                                 Each row is still checked against the read rule. \
+                                 Needs the access-rules permission.",
+                        },
+                        "access_records_keep_days": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description":
+                                "How many days the table's access records are kept; \
+                                 0 uses the instance's retention (90 days by default).",
                         },
                     },
                     "required": ["op", "table"],
@@ -1138,6 +1164,9 @@ const TABLE_SETTINGS: &[&str] = &[
     "history_enabled",
     "history_min_role",
     "history_keep_days",
+    "access_records_enabled",
+    "access_records_min_role",
+    "access_records_keep_days",
 ];
 
 /// A field's settings, on `add_field` and `alter_field` (and, less `field`, on
@@ -1365,6 +1394,18 @@ fn parse_table_settings(obj: &Map<String, Json>) -> Result<TableSettings> {
                     .and_then(|d| u32::try_from(d).ok())
                     .ok_or_else(|| {
                         Error::invalid("`history_keep_days` must be a whole number of days")
+                    })?,
+            ),
+        },
+        access_records_enabled: obj.optional_bool("access_records_enabled")?,
+        access_records_min_role: optional_role(obj, "access_records_min_role")?,
+        access_records_keep_days: match obj.get("access_records_keep_days") {
+            None | Some(Json::Null) => None,
+            Some(days) => Some(
+                days.as_u64()
+                    .and_then(|d| u32::try_from(d).ok())
+                    .ok_or_else(|| {
+                        Error::invalid("`access_records_keep_days` must be a whole number of days")
                     })?,
             ),
         },

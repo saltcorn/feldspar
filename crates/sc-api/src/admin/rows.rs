@@ -300,6 +300,85 @@ pub(super) fn register(set: &mut EndpointSet) {
         ),
     );
 
+    // Access records (§14.13, SM10.5): who read which row. The answer is
+    // `sc_api::access_records::AccessReader`'s, which also reports the read.
+    let window = || {
+        [
+            QueryParam::new("since", ValueType::Text),
+            QueryParam::new("until", ValueType::Text),
+            QueryParam::new("limit", ValueType::Int),
+        ]
+    };
+    set.register(
+        Endpoint::new(
+            ids::GET_ROW_SEEN_BY,
+            Method::Get,
+            api()
+                .lit("tables")
+                .param("table", ValueType::Text)
+                .lit("rows")
+                .param("id", ValueType::Text)
+                .lit("seen-by"),
+        )
+        .query(window())
+        .output(crate::access_records::answer_schema())
+        .mcp(
+            McpTag::new(
+                "Read who has seen one row of a table that keeps access records: \
+                 each account (id and email) that read it, how (`way`: list, \
+                 graphql, view, code, custom_query, live, sync, export, download, \
+                 admin or agent), in which UTC hour, how many times and when first \
+                 and last, newest first. `id` is the row's primary key; `since` and \
+                 `until` are times or dates. `incomplete` lists hours some records \
+                 of were lost. Reading this is itself recorded as a security event.",
+            )
+            .in_area(Area::History),
+        ),
+    );
+    set.register(
+        Endpoint::new(
+            ids::LIST_ROWS_SEEN,
+            Method::Get,
+            api()
+                .lit("users")
+                .param("id", ValueType::Uuid)
+                .lit("rows-seen"),
+        )
+        .query({
+            let mut q = vec![QueryParam::new("table", ValueType::Text)];
+            q.extend(window());
+            q
+        })
+        .output(crate::access_records::answer_schema())
+        .mcp(
+            McpTag::new(
+                "Read the rows one account has seen, in the tables that keep access \
+                 records (or in `table` alone): each table and row key, how it was \
+                 read (`way`), in which UTC hour, how many times, newest first. \
+                 `since` and `until` are times or dates. `incomplete` lists hours \
+                 some records of were lost. Reading this is itself recorded as a \
+                 security event.",
+            )
+            .in_area(Area::History),
+        ),
+    );
+    // Deleting records is the admin's, by hand: never an agent's.
+    set.register(
+        Endpoint::new(
+            ids::DELETE_ACCESS_RECORDS,
+            Method::Delete,
+            api().lit("access-records"),
+        )
+        .query([
+            QueryParam::new("table", ValueType::Text),
+            QueryParam::new("user", ValueType::Uuid),
+        ])
+        .output(TypeSchema::struct_of([StructField::new(
+            "deleted",
+            TypeSchema::int(),
+        )])),
+    );
+
     set.register(
         Endpoint::new(
             ids::UNDO_CHANGESET,

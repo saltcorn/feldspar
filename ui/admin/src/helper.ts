@@ -147,6 +147,32 @@ export function requestHeaders(method: string, hasBody: boolean): Record<string,
 /** What a delete answers with. */
 export type Deleted = { deleted: true };
 
+/**
+ * Which hours of access records to read: `since` and `until` are an ISO 8601
+ * time or a date (its midnight, UTC), `limit` the most records to answer.
+ */
+export type SeenByOptions = { since?: string; until?: string; limit?: number };
+
+/** Who read which row (§14.13): one record per account, row, way and hour. */
+export type SeenBy = {
+  records: Array<{
+    user_id: string;
+    user_email: string | null;
+    table: string;
+    row: string;
+    /** How it was read: `list`, `graphql`, `view`, `code`, `live`, `export`, … */
+    way: string;
+    hour: string;
+    first_at: string;
+    last_at: string;
+    reads: number;
+    route: string | null;
+    application_id: string | null;
+  }>;
+  /** Hours some records of were lost: the answer is incomplete there. */
+  incomplete: Array<{ hour: string; lost: number }>;
+};
+
 /** A comparison a filter may name. */
 export type FilterOp =
   | "eq"

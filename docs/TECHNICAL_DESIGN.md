@@ -359,7 +359,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-events` | `sc-log` |
 | `sc-config-file` | `sc-error` |
 | `sc-dns` | `sc-error` |
-| `sc-net` | `sc-error` |
+| `sc-net` | `sc-error` `sc-events` |
 | `sc-proc` | `sc-error` `sc-events` `sc-log` |
 | `sc-http` | — (nothing in the workspace) |
 | `sc-ratelimit` | `sc-types` |
@@ -369,19 +369,19 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-docs` | `sc-error` |
 | `sc-types` | `sc-error` `sc-i18n` `sc-query` |
 | `sc-db` | `sc-error` `sc-log` `sc-query` |
-| `sc-db-postgres` | `sc-db` `sc-error` `sc-log` `sc-query` |
-| `sc-db-sqlite` | `sc-db` `sc-error` `sc-log` `sc-query` |
+| `sc-db-postgres` | `sc-db` `sc-error` `sc-events` `sc-log` `sc-query` |
+| `sc-db-sqlite` | `sc-db` `sc-error` `sc-events` `sc-log` `sc-query` |
 | `sc-migrate` | `sc-db` `sc-error` `sc-query` |
 | `sc-expr` | `sc-error` `sc-query` `sc-ratelimit` `sc-types` |
 | `sc-files` | `sc-error` `sc-proc` `sc-types` |
-| `sc-catalog` | `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-error` `sc-expr` `sc-files` `sc-log` `sc-proc` `sc-query` `sc-types` |
+| `sc-catalog` | `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-log` `sc-proc` `sc-query` `sc-types` |
 | `sc-config` | `sc-catalog` `sc-db` `sc-error` `sc-events` `sc-i18n` `sc-log` `sc-query` `sc-types` |
 | `sc-email` | `sc-catalog` `sc-config` `sc-error` `sc-net` |
-| `sc-auth` | `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-http` `sc-log` `sc-query` `sc-types` |
+| `sc-auth` | `sc-catalog` `sc-db` `sc-error` `sc-events` `sc-expr` `sc-http` `sc-log` `sc-query` `sc-types` |
 | `sc-llm` | `sc-catalog` `sc-config` `sc-db` `sc-error` `sc-log` `sc-net` `sc-query` `sc-types` |
 | `sc-access` | `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-files` `sc-llm` `sc-query` `sc-types` |
 | `sc-mcp` | `sc-catalog` `sc-db` `sc-error` `sc-net` `sc-query` `sc-types` |
-| `sc-action` | `sc-access` `sc-catalog` `sc-db` `sc-email` `sc-error` `sc-expr` `sc-query` `sc-types` |
+| `sc-action` | `sc-access` `sc-catalog` `sc-db` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-query` `sc-types` |
 | `sc-dataset` | `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-query` `sc-types` |
 | `sc-model` | `sc-catalog` `sc-dataset` `sc-db` `sc-error` `sc-expr` `sc-query` `sc-types` |
 | `sc-analytics` | `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-db-sqlite` `sc-error` `sc-model` `sc-query` `sc-types` |
@@ -391,7 +391,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-agent` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-llm` `sc-log` `sc-query` `sc-types` |
 | `sc-workflow` | `sc-action` `sc-agent` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-log` `sc-query` `sc-types` |
 | `sc-api` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-docs` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-model` `sc-net` `sc-query` `sc-ratelimit` `sc-types` |
-| `sc-app` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-proc` `sc-query` `sc-stream` `sc-types` |
+| `sc-app` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-proc` `sc-query` `sc-stream` `sc-types` |
 | `sc-live` | `sc-access` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-log` `sc-query` `sc-stream` `sc-types` |
 | `sc-action-builtins` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-config` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-model` `sc-net` `sc-query` `sc-types` |
 | `sc-viewpattern` | `sc-access` `sc-action` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-query` `sc-types` |
@@ -2641,6 +2641,8 @@ a sparse value goes into `attributes`.**
 | `_fd_runs` | workflow & agent runs | current context + state, updated after each step; `kind` discriminates `agent` from `workflow`, so a chat session and a durable run are one mechanism (§11.4) |
 | `_fd_run_traces` | per-step context + timing | one row per completed step attempt: when it ran, which attempt it was, how it came out, and the context **after** it. Written only when tracing is enabled for that workflow, and in the same batch as the run's own advance (§10.3) |
 | `_fd_llm_usage` | LLM usage log | one row per LLM provider call, from anywhere: `at`, `provider`, `model`, `kind`, `application_id` and `user_id` (nullable, **not** foreign keys: a record of money spent outlives both), `source_kind` (`agent` \| `code` \| `trigger` \| `vector` \| `translation` \| `admin`) and `source` (an agent's run id, a trigger chain, `table.field`), tokens, `units`, `cost` (NULL when unpriced, never 0), `credits_charged`, `elapsed_ms`, `ok`, `error`; indexes on `(at)`, `(application_id, at)`, `(user_id, at)`, `(model, at)`. Append-only, written in the background, pruned after `llm_usage_retention_days`; a runtime stream, **not cached** (§11.1 "The usage log") |
+| `_fd_access_records` | who read which row | one row per account, row, way and hour of a table that keeps access records (off by default): `hour`, `user_id` (**not** a foreign key: the records outlive the account), `application_id`, `table_name`, `row_key`, `way`, `route`, `request_id`, `reads`, `first_at`, `last_at`; unique on `(hour, user_id, table_name, row_key, way)`, indexed by `(user_id, hour)`. Written in the background, pruned by retention; a runtime stream, **not cached** (§14.13) |
+| `_fd_access_record_gaps` | hours of lost access records | `hour`, `lost`: the reads the recorder had no room for, so a report can say its hour is incomplete (§14.13) |
 | `_fd_errors` | error log | one row per logged error; `kind` = Application \| System (§16); message, source chain, and context (app/route/table/run/step/role); a runtime stream, **not cached** |
 | `_fd_config` | configuration | key + JSON value, one row per setting. Every key is **declared** as a `FormField` in `sc-config` (§6.2's vocabulary), which is what types it: a write is validated against the declaration and an undeclared key is refused, so the admin UI renders the settings screen from the declarations and knows nothing about any particular setting. Per-application scope is not built yet — today's keys are all installation-wide (§13.5). `feldspar get-cfg` / `set-cfg` read and write the same rows from a terminal — the value a terminal supplies is a string, so the declaration is what types it — for the reason `feldspar api` exists: a setting reachable only from a browser is unreachable from a deploy script |
 | `_fd_acme_cache` | ACME account + issued certificates | not configuration and not admin-visible: opaque bytes keyed by the digest of the domain list and the CA directory URL (§13.5), in the database so a renewal survives a restart and a second node does not order its own |
@@ -2948,6 +2950,24 @@ erDiagram
     bool ok
     text error
     json attributes
+  }
+  ACCESSRECORDS["_fd_access_records"] {
+    uuid id PK
+    timestamp hour "the hour the reads fell in"
+    uuid user_id "deliberately NOT a foreign key"
+    uuid application_id
+    text table_name UK "unique with hour, user_id, row_key, way"
+    text row_key
+    text way "list | graphql | view | code | export | ..."
+    text route
+    text request_id
+    int reads
+    timestamp first_at
+    timestamp last_at
+  }
+  ACCESSRECORDGAPS["_fd_access_record_gaps"] {
+    timestamp hour PK "an hour some reads of were not recorded"
+    int lost
   }
   SECONDFACTOR["_fd_second_factor"] {
     uuid user_id PK "deliberately NOT a foreign key"
@@ -14928,6 +14948,193 @@ the cleanup job and the rename rewrite have SQLite spellings (`json_each`, `json
 CTE, numbered placeholders), and sync's watermark on SQLite is the last `seq` (`n:n:`), with the
 changed keys those of entries after it. `SqliteTransaction` now also turns `query_only` off when a
 read-only transaction commits, which it had left on the pooled connection.
+
+### 14.13 Access records: who saw which row (`TODO-security-monitoring.md` SM10, decision D8)
+
+Row history (§14.12) says who **changed** a row. An access record says who **saw** one: which
+account read which row of which table, how, and when. It is off unless an admin turns it on for a
+table, and an upgrade never turns it on. It is modelled on row history: the same kind of per-table
+switch, the same `min_role` for reading, and the same row-by-row read check. A record never holds
+the row's values. It is personal data about the reader, so retention, backups and the docs treat
+it as such.
+
+#### What one record is
+
+One row of `_fd_access_records` (a new table, so the bootstrap makes it; additive):
+
+| column | |
+|---|---|
+| `id` | uuid key |
+| `hour` | the start of the UTC hour the reads were in |
+| `user_id` | the account that read; required |
+| `application_id` | the application the request came through, when there was one |
+| `table_name`, `row_key` | the row, its key as text |
+| `way` | how it was read: `list`, `graphql`, `view`, `code`, `custom_query`, `live`, `sync`, `export`, `download`, `admin` or `agent` |
+| `route`, `request_id` | the first read's request in the hour |
+| `reads` | how many reads of the row, by this account and way, in the hour |
+| `first_at`, `last_at` | the first and the last of them |
+
+**Deduplication.** One record per account, row and way per hour. Reads are merged in memory, and
+the database merges what arrives in later batches: the table has a unique key on (`table_name`,
+`row_key`, `user_id`, `way`, `hour`), and a batch is one `INSERT … ON CONFLICT … DO UPDATE` that
+adds `reads` and moves `last_at`. So a list of 1,000 rows read ten times in an hour is 1,000
+records with `reads = 10`, not 10,000, and two servers on one database still write one record.
+The unique key leads with the row, which serves "who saw this row"; an index on (`user_id`,
+`hour`) serves "what did this account see".
+
+**Whose reads count.** A signed-in account's, an app user's and an admin's alike, including the
+admin's reads of table data in the admin interface (`admin`) and an agent's `query_table` for the
+person chatting (`agent`). A read with no account is not recorded: background work (a trigger
+run by the schedule, a workflow step) and an anonymous visitor reading a public table. Nothing is
+recorded for an aggregate (`count()`, `sum`), which shows no row, nor for the checks the server
+makes on a row before writing it.
+
+#### How it is written
+
+`sc_catalog::access_records`. A read path calls `record(catalog, table, user, way, keys)`. It
+returns at once if the table's switch is off, so a table without it costs one attribute lookup.
+Otherwise the keys go into an in-memory buffer keyed as above, under one mutex, and the call
+returns. The buffer is **bounded** (`BUFFER_CAPACITY`, 100,000 distinct records). A record that
+does not fit is counted as lost in its hour. A writer task drains the buffer every few seconds (and
+sooner when it is half full) in batches of 500, outside any caller's transaction, through the
+catalog's own system access. Lost records are written to `_fd_access_record_gaps` (`hour`, `lost`),
+so a report can say "incomplete between 10:00 and 11:00" instead of being wrong in silence; so is
+a batch the database refused. The recorder is a typed extension of the catalog, so
+`Catalog::teardown` drops it, and it holds the catalog weakly.
+
+**The instance switch.** `access_records_enabled` (Settings → Development, on by default) is the
+switch that turns all of it off: off, nothing is recorded whatever the tables say. It is pushed
+into the recorder when it is saved and read at start.
+
+**Cost.** On a table with the switch off: one attribute lookup per read. On: one mutex per read
+and one hash-map entry per row: 0.6 µs per row on a debug build, so a 1,000-row list adds well
+under a millisecond, and a release build is faster. A test
+(`recording_a_row_costs_microseconds`) fails above 10 µs, a bound loose enough for a loaded
+machine. The write itself is off the request path: 500 records per statement.
+
+**SQLite and Postgres** both: the upsert and the indexes have the same spelling on both.
+
+#### The switch
+
+`attributes.access_records` on the table, `{ "enabled": true, "min_role": 40, "keep_days": 30 }`,
+set like history's: `access_records_enabled`, `access_records_min_role` and
+`access_records_keep_days` in the table settings (admin API `PATCH`, the admin table screen,
+and MCP `alter_table`; there is no command-line setter). Off removes the key, so a table that never kept
+records and one that stopped look the same, and an old schema reads as off. Turning it on or off
+emits `access_records_changed` (who, which table, on or off), and the security check (SM8.1) lists
+the tables that keep records. It cannot be turned on for the two tables it writes to, nor for a
+table without a single-column key.
+
+Turning it off keeps the records until retention removes them. An admin can delete a table's
+records (`DELETE /api/admin/tables/{table}/access-records`) or one account's.
+
+#### What is not recorded
+
+Every read path that knows the rows' keys records them: the REST list (and the client's `get`,
+which is a list), GraphQL, an agent's `query_table`, server-rendered views, a code body's `db`
+reads (`view` when the body is a view's, `code` otherwise), a custom query whose result has the
+table's key column, live subscriptions (each row pushed; a subscription has no snapshot of its
+own, the client's first read is a REST list), an offline client's sync pull (`sync`), CSV
+exports and file downloads. These are not:
+
+- A custom SQL query or `db.sql()` whose result has no column named like the table's key, or
+  whose `FROM` names more than one table it cannot attribute rows to. The table's settings say
+  so, and so does OPERATIONS.md.
+- An aggregate, which shows no row.
+- A live change pushed as its key only (a subscription that asked for keys), or a delete or a
+  row leaving the subscription, which show no row's contents.
+- A sync pull's own conflict check for the admin, which shows the client nothing.
+- A read with no account (above).
+- A read straight from the database, outside Feldspar.
+
+#### Retention, backups and erasure
+
+**Retention**: `access_records_retention_days` (90 by default; 0 keeps them forever), and per
+table `keep_days`, which wins when set. Pruned hourly beside the LLM usage log. Gap rows go with
+the default retention.
+
+**Backups**: the records are left out of a backup unless the admin ticks "Access records" in the
+backup dialog, as the pseudonym key never goes. A restore takes them only when the backup has them
+and the tick is on.
+- The dialog's starting choice is stored like the others, as `access_records` in the backup
+  preferences, and is false unless the admin ticked it last time.
+- A backup that names no selection leaves them out: `POST /backup/create` with no `include`,
+  `feldspar backup` without `--access-records`, a sync deploy's safety copy, and a scheduled
+  backup unless its stored selection ticks them.
+- In the zip they are `access-records/records.ndjson` (one stored record, with its id, per line)
+  and `access-records/gaps.ndjson`, with their count in the manifest's `contents.access_records`.
+- A restore keeps a record already there, by id or by account, table, row, way and hour, so
+  restoring one file twice adds nothing. A record's account is moved to the id the account has on
+  the new installation, as its rows' references are. A gap already there keeps the larger count.
+
+**Erasure** (the rule SM10.4 asks for): deleting a user **keeps** their records until retention
+removes them. The records are a security log of what the account saw, kept for a bounded time, and
+erasing them when the account goes would let whoever deletes an account erase what it read
+(GDPR Art. 17(3)(b) and (e): a legal obligation, and the defence of legal claims). The account's
+name goes with the user row: after the user is deleted the records show only the id. An admin who
+decides an erasure request does cover them deletes them explicitly (`DELETE
+/api/access-records?user={id}`, optionally `&table=`, or the Delete button in the user's "Rows
+seen"); the deletion is itself the security event `access_records_deleted`. The privacy note in
+OPERATIONS.md says so.
+
+#### Reading
+
+`sc_api::access_records::AccessReader`, the one place every surface asks, with
+`sc_api::history`'s rules:
+
+- A table's records are the admin's unless `access_records.min_role` opens them to a wider role.
+  A role below it is refused.
+- A caller below the admin sees a row's records only while they may read that row now (§7.3's
+  read rule), and a user's records only for the rows among them they may read now.
+- Accounts are named: `user_id` and the account's email.
+- Each read of the records is itself a security event, `access_records_read`.
+
+Both answer one shape, newest first: `{ records: [{ user_id, user_email, table, row, way, hour,
+first_at, last_at, reads, route, application_id, request_id }], incomplete: [{ hour, lost }] }`.
+`incomplete` lists the hours in the window in which reads past the recorder's cap were dropped
+(§ "How it is written"), so an answer never looks complete when it is not. `request_id` is shown
+to the admin only; the account's email to every caller allowed to read the records, since naming
+the reader is what they are for. `since` and `until` take RFC 3339 or a bare `YYYY-MM-DD`
+(midnight UTC); `limit` is capped at `READ_CAP`.
+
+The admin may read the records of a table whose switch is now off: switching recording off does
+not delete what was recorded, and an erasure or an investigation still needs to reach it. Every
+other caller is refused on such a table.
+
+The surfaces:
+
+- **Admin API** (`sc-api/src/admin/rows.rs`): `GET /api/tables/{table}/rows/{id}/seen-by`
+  (`getRowSeenBy`), `GET /api/users/{id}/rows-seen?table=&since=&until=&limit=` (`listRowsSeen`),
+  and `DELETE /api/access-records?table=&user=` (`deleteAccessRecords`, which needs at least one of
+  the two). All admin-only.
+- **Admin interface**: a row's "Seen by" tab in the row form on the table data screen (account,
+  way, when, route), and a user's "Rows seen" from the users screen's menu (table, row, way, when;
+  filtered by table and dates), with a CSV download built in the browser from what is shown and a
+  Delete button for an erasure.
+- **Code bodies**: `db.<table>.seenBy(key, { since, until, limit })` and
+  `db.<table>.seenByUser(userId, { since, until, limit })` in JavaScript, `seen_by` and
+  `seen_by_user` in Python: `op: "access_records"` requests at the plan's authority, as history's
+  are. Refused in the agent sandbox, as history is.
+- **React apps**: for a table with records on and a single-column key, the REST projection adds
+  `GET {mount}/{table}/{id}/seen-by` (operation `seenBy{Table}`) and `GET
+  {mount}/{table}/seen-by?user=&since=&until=&limit=` (`rowsSeen{Table}`), gated by
+  `AuthRequirement::MinRole(min_role)`: 401 with no user, 403 below the role or on a row the caller
+  may not read now. The generated client has `api.<table>.seenBy(id, { since })` and
+  `.seenByUser(user, { since })`, both answering `SeenBy`, and the scaffold's hooks a
+  `use{Table}SeenBy(id)`.
+- **MCP**: the admin API's two reads are tools, `getRowSeenBy` and `listRowsSeen`, in the History
+  area. The delete is not a tool: erasing a security log is a decision for a person at the admin
+  screens.
+- **CLI**: `feldspar report access --user USER --since TIME [--until TIME] [--table T] [--json]`
+  and `feldspar report access --table T --row ID` (SM10.6, `sc_cli::report`). USER is an email,
+  an account id (a deleted account's too) or an `h:…` pseudonym. It reads through the same
+  `AccessReader`, as the console's administrator, with surface `cli`. `--json` is a stable shape
+  versioned by `format` (now 1): `report`, `format`, `subject` (`{user:{id,email}}` or
+  `{row:{table,key}}`), `table`, `since`, `until`, `records`, `incomplete`.
+
+Every read through any of them is the security event `access_records_read`, with the surface
+(`admin`, `mcp`, `code`, `rest`, `cli`), the table, the row's key or the pseudonym of the account
+read about, the number of records answered, and the pseudonym of who asked.
 
 ## 15. Code adapters and polyglot plugins (`sc-module`, `sc-python`)
 

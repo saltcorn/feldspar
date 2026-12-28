@@ -18,6 +18,7 @@ pub(crate) mod migrate;
 pub(crate) mod module;
 pub(crate) mod python;
 pub(crate) mod registry;
+pub(crate) mod report;
 pub(crate) mod serve;
 pub(crate) mod sync;
 pub(crate) mod trigger;

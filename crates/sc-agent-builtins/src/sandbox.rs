@@ -223,9 +223,12 @@ struct SandboxTables<'a> {
 impl CodeHost for SandboxTables<'_> {
     async fn call(&self, request: Json) -> Result<Json> {
         // Only plans over tables: raw SQL bypasses the row layer, and model
-        // handles and row history are not part of the grant.
+        // handles, row history and access records are not part of the grant.
         let op = request.get("op").and_then(Json::as_str).unwrap_or_default();
-        if matches!(op, "sql" | "models" | "history" | "transaction") {
+        if matches!(
+            op,
+            "sql" | "models" | "history" | "access_records" | "transaction"
+        ) {
             return Err(Error::auth(format!(
                 "`db.{op}` is not available to this code; read and write tables through \
                  db.<table>"

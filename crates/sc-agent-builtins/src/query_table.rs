@@ -201,6 +201,15 @@ impl AgentTrait for QueryTable {
         let mut rows: Vec<Json> = found.as_array().cloned().unwrap_or_default();
         let more = rows.len() as u64 > limit;
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        // The person chatting saw these rows, through the model or on screen
+        // (§14.13), whatever the projection below leaves of them.
+        sc_catalog::access_records::record_json_rows(
+            ctx.catalog,
+            &table,
+            me.user_id().and_then(|id| id.parse().ok()),
+            sc_catalog::access_records::Way::Agent,
+            &rows,
+        );
         let rows: Vec<Json> = rows.iter().map(|row| project(row, &visible)).collect();
         if shows_results(config)? {
             return show(&table, config, &visible, rows, more, ctx);

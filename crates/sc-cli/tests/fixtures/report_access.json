@@ -1,0 +1,193 @@
+{
+  "by_email": {
+    "report": "access",
+    "format": 1,
+    "subject": {
+      "user": {
+        "id": "<ann>",
+        "email": "ann@example.com"
+      }
+    },
+    "table": null,
+    "since": "2026-03-01T00:00:00Z",
+    "until": null,
+    "records": [
+      {
+        "user_id": "<ann>",
+        "user_email": "ann@example.com",
+        "table": "notes",
+        "row": "3",
+        "way": "view",
+        "hour": "2026-03-02T14:00:00+00:00",
+        "first_at": "2026-03-02T14:05:00+00:00",
+        "last_at": "2026-03-02T14:40:00+00:00",
+        "reads": 1,
+        "route": "/api/notes",
+        "application_id": null,
+        "request_id": null
+      },
+      {
+        "user_id": "<ann>",
+        "user_email": "ann@example.com",
+        "table": "notes",
+        "row": "7",
+        "way": "list",
+        "hour": "2026-03-02T14:00:00+00:00",
+        "first_at": "2026-03-02T14:05:00+00:00",
+        "last_at": "2026-03-02T14:40:00+00:00",
+        "reads": 2,
+        "route": "/api/notes",
+        "application_id": null,
+        "request_id": null
+      },
+      {
+        "user_id": "<ann>",
+        "user_email": "ann@example.com",
+        "table": "notes",
+        "row": "3",
+        "way": "list",
+        "hour": "2026-03-01T09:00:00+00:00",
+        "first_at": "2026-03-01T09:05:00+00:00",
+        "last_at": "2026-03-01T09:40:00+00:00",
+        "reads": 4,
+        "route": "/api/notes",
+        "application_id": null,
+        "request_id": null
+      }
+    ],
+    "incomplete": [
+      {
+        "hour": "2026-03-02T14:00:00+00:00",
+        "lost": 12
+      }
+    ]
+  },
+  "by_pseudonym_in_notes": {
+    "report": "access",
+    "format": 1,
+    "subject": {
+      "user": {
+        "id": "<ann>",
+        "email": "ann@example.com"
+      }
+    },
+    "table": "notes",
+    "since": "2026-03-01T00:00:00Z",
+    "until": "2026-03-02T00:00:00Z",
+    "records": [
+      {
+        "user_id": "<ann>",
+        "user_email": "ann@example.com",
+        "table": "notes",
+        "row": "3",
+        "way": "list",
+        "hour": "2026-03-01T09:00:00+00:00",
+        "first_at": "2026-03-01T09:05:00+00:00",
+        "last_at": "2026-03-01T09:40:00+00:00",
+        "reads": 4,
+        "route": "/api/notes",
+        "application_id": null,
+        "request_id": null
+      }
+    ],
+    "incomplete": []
+  },
+  "deleted_by_id": {
+    "report": "access",
+    "format": 1,
+    "subject": {
+      "user": {
+        "id": "<gone>",
+        "email": null
+      }
+    },
+    "table": null,
+    "since": "2026-02-01T00:00:00Z",
+    "until": null,
+    "records": [
+      {
+        "user_id": "<gone>",
+        "user_email": null,
+        "table": "notes",
+        "row": "3",
+        "way": "export",
+        "hour": "2026-03-01T11:00:00+00:00",
+        "first_at": "2026-03-01T11:05:00+00:00",
+        "last_at": "2026-03-01T11:40:00+00:00",
+        "reads": 1,
+        "route": "/api/notes",
+        "application_id": null,
+        "request_id": null
+      }
+    ],
+    "incomplete": [
+      {
+        "hour": "2026-03-02T14:00:00+00:00",
+        "lost": 12
+      }
+    ]
+  },
+  "row": {
+    "report": "access",
+    "format": 1,
+    "subject": {
+      "row": {
+        "table": "notes",
+        "key": "3"
+      }
+    },
+    "table": "notes",
+    "since": "2026-03-01T00:00:00Z",
+    "until": null,
+    "records": [
+      {
+        "user_id": "<ann>",
+        "user_email": "ann@example.com",
+        "table": "notes",
+        "row": "3",
+        "way": "view",
+        "hour": "2026-03-02T14:00:00+00:00",
+        "first_at": "2026-03-02T14:05:00+00:00",
+        "last_at": "2026-03-02T14:40:00+00:00",
+        "reads": 1,
+        "route": "/api/notes",
+        "application_id": null,
+        "request_id": null
+      },
+      {
+        "user_id": "<gone>",
+        "user_email": null,
+        "table": "notes",
+        "row": "3",
+        "way": "export",
+        "hour": "2026-03-01T11:00:00+00:00",
+        "first_at": "2026-03-01T11:05:00+00:00",
+        "last_at": "2026-03-01T11:40:00+00:00",
+        "reads": 1,
+        "route": "/api/notes",
+        "application_id": null,
+        "request_id": null
+      },
+      {
+        "user_id": "<ann>",
+        "user_email": "ann@example.com",
+        "table": "notes",
+        "row": "3",
+        "way": "list",
+        "hour": "2026-03-01T09:00:00+00:00",
+        "first_at": "2026-03-01T09:05:00+00:00",
+        "last_at": "2026-03-01T09:40:00+00:00",
+        "reads": 4,
+        "route": "/api/notes",
+        "application_id": null,
+        "request_id": null
+      }
+    ],
+    "incomplete": [
+      {
+        "hour": "2026-03-02T14:00:00+00:00",
+        "lost": 12
+      }
+    ]
+  }
+}

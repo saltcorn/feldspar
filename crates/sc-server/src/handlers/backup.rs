@@ -54,7 +54,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     // No selection at all means everything, which is the default
                     // the screen starts from and what a script with no opinion
                     // should get.
-                    None => sc_backup::Selection::everything(&available),
+                    None => sc_backup::Selection::everything_to_back_up(&available),
                 };
                 // Checked before the selection is remembered, so a refused
                 // password changes nothing. It is not remembered itself: the

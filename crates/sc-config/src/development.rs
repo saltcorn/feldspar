@@ -62,6 +62,15 @@ pub const ADMIN_SUBDOMAIN: &str = "admin_subdomain";
 pub const LLM_USAGE_RETENTION_DAYS: &str = "llm_usage_retention_days";
 /// [`LLM_USAGE_RETENTION_DAYS`] when it is not set: a year.
 pub const DEFAULT_LLM_USAGE_RETENTION_DAYS: i64 = 365;
+/// The instance switch for access records (§14.13): off, nothing is recorded
+/// whatever the tables say. On by default, so a table an admin switches on
+/// records; no table records until one is.
+pub const ACCESS_RECORDS_ENABLED: &str = "access_records_enabled";
+/// How many days access records are kept when a table does not say; 0 keeps
+/// them forever.
+pub const ACCESS_RECORDS_RETENTION_DAYS: &str = "access_records_retention_days";
+/// [`ACCESS_RECORDS_RETENTION_DAYS`] when it is not set.
+pub const DEFAULT_ACCESS_RECORDS_RETENTION_DAYS: i64 = 90;
 /// The subdomain an application gives to be served on the base domain itself,
 /// which it may do only once the admin UI has moved to [`ADMIN_SUBDOMAIN`].
 pub const ROOT_SUBDOMAIN: &str = "@";
@@ -171,6 +180,23 @@ pub fn development_section() -> ConfigSection {
                 "How long the record of every LLM call (its tokens, cost and who made it) is \
                  kept. 0 keeps it forever.",
             ),
+            // Pushed to the recorder on save; tables switch themselves on.
+            ConfigDef::help(
+                FormField::new(ACCESS_RECORDS_ENABLED, BasicType::Bool)
+                    .label("Access records")
+                    .default_value(true),
+                "Record which account read which row, for the tables whose settings ask for it \
+                 (none do until an admin turns it on for one). Off stops all recording.",
+            ),
+            // Read by the hourly cleanup, so a change applies within the hour.
+            ConfigDef::help(
+                FormField::new(ACCESS_RECORDS_RETENTION_DAYS, BasicType::Int)
+                    .label("Keep access records for (days)")
+                    .default_value(DEFAULT_ACCESS_RECORDS_RETENTION_DAYS)
+                    .show_if(ACCESS_RECORDS_ENABLED, vec![Json::Bool(true)]),
+                "How long a record of who read a row is kept, unless the table's settings say \
+                 otherwise. 0 keeps them forever.",
+            ),
         ],
     }
 }
@@ -263,7 +289,8 @@ pub fn log_sql_stamp(
     if !turning_on {
         return None;
     }
-    let running = stored_on && stored_since.is_some_and(|since| now < log_sql_until(Some(since), now));
+    let running =
+        stored_on && stored_since.is_some_and(|since| now < log_sql_until(Some(since), now));
     (!running).then_some(now)
 }
 
@@ -520,6 +547,33 @@ pub fn check_admin_subdomain(raw: &str) -> Result<Option<String>> {
 
 /// Read the stored development settings and make them this process's own — the
 /// one call the boot path makes.
+/// Whether the instance records access at all ([`ACCESS_RECORDS_ENABLED`]):
+/// on when unset, or when there is no settings table yet.
+pub async fn access_records_on(catalog: &Catalog) -> Result<bool> {
+    if catalog.get(crate::CONFIG_TABLE)?.is_none() {
+        return Ok(true);
+    }
+    Ok(crate::config_value(catalog, ACCESS_RECORDS_ENABLED)
+        .await?
+        .as_bool()
+        .unwrap_or(true))
+}
+
+/// How many days access records are kept when a table does not say: the
+/// [`ACCESS_RECORDS_RETENTION_DAYS`] setting, its default when unset, `None`
+/// for 0 (forever).
+pub async fn access_records_retention_days(catalog: &Catalog) -> Result<Option<u64>> {
+    let days = if catalog.get(crate::CONFIG_TABLE)?.is_some() {
+        crate::config_value(catalog, ACCESS_RECORDS_RETENTION_DAYS)
+            .await?
+            .as_i64()
+            .unwrap_or(DEFAULT_ACCESS_RECORDS_RETENTION_DAYS)
+    } else {
+        DEFAULT_ACCESS_RECORDS_RETENTION_DAYS
+    };
+    Ok(u64::try_from(days).ok().filter(|d| *d > 0))
+}
+
 pub async fn apply_development_settings(catalog: &Catalog) -> Result<DevelopmentSettings> {
     let settings = development_settings(catalog).await?;
     settings.apply();
@@ -628,6 +682,8 @@ mod tests {
                 CLAUDE_CODE_PATH,
                 INSTALL_SCRIPTS_ON_SAVE,
                 LLM_USAGE_RETENTION_DAYS,
+                ACCESS_RECORDS_ENABLED,
+                ACCESS_RECORDS_RETENTION_DAYS,
             ]
         );
         let retention = section
@@ -876,9 +932,17 @@ mod tests {
     #[test]
     fn turning_sql_logging_on_records_when_unless_it_is_already_running() {
         assert_eq!(log_sql_stamp(true, false, None, 10), Some(10));
-        assert_eq!(log_sql_stamp(true, true, Some(5), 10), None, "running: kept");
+        assert_eq!(
+            log_sql_stamp(true, true, Some(5), 10),
+            None,
+            "running: kept"
+        );
         let later = 5 + LOG_SQL_LIFETIME_SECS + 1;
-        assert_eq!(log_sql_stamp(true, true, Some(5), later), Some(later), "expired: restarted");
+        assert_eq!(
+            log_sql_stamp(true, true, Some(5), later),
+            Some(later),
+            "expired: restarted"
+        );
         assert_eq!(log_sql_stamp(true, true, None, 10), Some(10));
         assert_eq!(log_sql_stamp(false, true, Some(5), 10), None);
     }
@@ -893,6 +957,10 @@ mod tests {
         .unwrap();
         assert!(settings.log_sql_values);
         assert_eq!(settings.log_sql_since, Some(42));
-        assert!(!development_settings_from(&Attrs::new()).unwrap().log_sql_values);
+        assert!(
+            !development_settings_from(&Attrs::new())
+                .unwrap()
+                .log_sql_values
+        );
     }
 }

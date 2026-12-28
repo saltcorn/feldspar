@@ -175,6 +175,13 @@ impl ChildLoader {
             self.ctx.evaluator(),
         )
         .await?;
+        sc_catalog::access_records::record_rows(
+            &self.ctx.catalog,
+            &table,
+            self.ctx.user().map(sc_auth::User::id),
+            sc_catalog::access_records::Way::Graphql,
+            &rows,
+        );
 
         // Without a per-parent bound the cap is shared between the parents, so
         // reaching it means somebody's list was cut short and nobody can tell

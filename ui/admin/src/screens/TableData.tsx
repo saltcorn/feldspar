@@ -36,6 +36,7 @@ import type { BrowseFilesResponse, ListFieldsResponse, ListTablesResponse } from
 import { T, useT } from "../i18n";
 import { DeletedRows } from "./DeletedRows";
 import { RowHistory } from "./RowHistory";
+import { RowSeenBy } from "./AccessRecords";
 
 /**
  * Best-effort parse of a form input into JSON: `5` → number, `true` → boolean,
@@ -67,6 +68,8 @@ export function TableData({ table }: { table: string }) {
   // Whether the table keeps row history (§14.12): then the screen has a Deleted
   // tab, and the row form a History tab.
   const [history, setHistory] = useState(false);
+  // Whether the table keeps access records (§14.13): then a row has a Seen by tab.
+  const [seenBy, setSeenBy] = useState(false);
   const [tab, setTab] = useState<"rows" | "deleted">("rows");
   const [error, setError] = useState<string | null>(null);
   // The row the form is open on: an existing row, `null` for a new one, and
@@ -87,6 +90,7 @@ export function TableData({ table }: { table: string }) {
         setWrites(writesOf(summary?.provider));
         setProvider(summary?.provider ? summary.provider.provider : null);
         setHistory(summary?.history_enabled ?? false);
+        setSeenBy(summary?.access_records_enabled ?? false);
       })
       .catch(() => {
         if (live) setError("Could not load the table.");
@@ -170,6 +174,7 @@ export function TableData({ table }: { table: string }) {
           writes={writes}
           row={formRow}
           history={history}
+          seenBy={seenBy}
           onClose={() => setFormRow(undefined)}
           onSaved={() => {
             setFormRow(undefined);
@@ -197,6 +202,7 @@ function RowForm({
   writes,
   row,
   history,
+  seenBy,
   onClose,
   onSaved,
 }: {
@@ -206,6 +212,8 @@ function RowForm({
   row: RowRecord | null;
   /** The table keeps row history, so an existing row has a History tab. */
   history: boolean;
+  /** The table keeps access records, so an existing row has a Seen by tab. */
+  seenBy: boolean;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -233,7 +241,7 @@ function RowForm({
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"row" | "history">("row");
+  const [tab, setTab] = useState<"row" | "history" | "seen">("row");
 
   const editingId = row === null || pk === null ? null : display(row[pk]);
   const submittable = canSubmit(writes, editingId !== null);
@@ -276,21 +284,29 @@ function RowForm({
       </Modal.Header>
       <Form onSubmit={submit}>
         <Modal.Body>
-          {history && editingId !== null && (
+          {(history || seenBy) && editingId !== null && (
             <Nav
               variant="tabs"
               className="mb-3"
               activeKey={tab}
-              onSelect={(key) => setTab(key === "history" ? "history" : "row")}
+              onSelect={(key) => setTab(key === "history" || key === "seen" ? key : "row")}
             >
               <Nav.Item>
                 <Nav.Link eventKey="row"><T text="Row" /></Nav.Link>
               </Nav.Item>
-              <Nav.Item>
-                <Nav.Link eventKey="history"><T text="History" /></Nav.Link>
-              </Nav.Item>
+              {history && (
+                <Nav.Item>
+                  <Nav.Link eventKey="history"><T text="History" /></Nav.Link>
+                </Nav.Item>
+              )}
+              {seenBy && (
+                <Nav.Item>
+                  <Nav.Link eventKey="seen"><T text="Seen by" /></Nav.Link>
+                </Nav.Item>
+              )}
             </Nav>
           )}
+          {tab === "seen" && editingId !== null && <RowSeenBy table={table} id={editingId} />}
           {tab === "history" && editingId !== null && (
             // Setting the row back is a save: the form's values are stale after
             // it, so the form closes and the grid reloads as after Save.

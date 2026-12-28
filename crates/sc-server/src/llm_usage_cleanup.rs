@@ -1,6 +1,11 @@
 //! The LLM usage log's retention, on a timer (TODO LU1.5): the rows older than
 //! `llm_usage_retention_days` go, every hour. The work is
 //! [`sc_llm::prune_llm_usage`].
+//!
+//! Access records (§14.13) are pruned beside it, by the same hour's pass: their
+//! retention is `access_records_retention_days`, or a table's own `keep_days`.
+//! The pass also reads the instance switch again, so a change made with
+//! `feldspar set-cfg` (or by another server) applies within the hour.
 
 use std::sync::Arc;
 
@@ -30,7 +35,27 @@ pub(crate) fn spawn_llm_usage_cleanup(apps: Arc<crate::apps::AppMounts>) {
                     ),
                     Err(e) => log_failure("pruning the LLM usage log", &e),
                 }
+                if let Err(e) = prune_access_records(catalog).await {
+                    log_failure("pruning the access records", &e);
+                }
             }
         }
     });
+}
+
+/// One hour's pass over the access records: the instance switch read again,
+/// then what retention says may go.
+pub(crate) async fn prune_access_records(
+    catalog: &Arc<sc_catalog::Catalog>,
+) -> sc_error::Result<u64> {
+    sc_catalog::access_records::set_instance_enabled(
+        catalog,
+        sc_config::access_records_on(catalog).await?,
+    );
+    let days = sc_config::access_records_retention_days(catalog).await?;
+    let gone = sc_catalog::access_records::prune(catalog, chrono::Utc::now(), days).await?;
+    if gone > 0 {
+        sc_log::log_info!("access records cleanup: removed {gone} records past their retention");
+    }
+    Ok(gone)
 }

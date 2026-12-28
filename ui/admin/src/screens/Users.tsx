@@ -91,6 +91,7 @@ import {
   type UserRow,
 } from "../userForm";
 import { T, useT } from "../i18n";
+import { RowsSeenDialog } from "./AccessRecords";
 
 /** Which user the dialog is editing, or `"new"` for one that does not exist yet. */
 type Editing = { mode: "new" } | { mode: "edit"; user: UserRow };
@@ -113,6 +114,8 @@ export function Users() {
   const [credentials, setCredentials] = useState<Credentials | null>(null);
   const [granting, setGranting] = useState<UserRow | null>(null);
   const [crediting, setCrediting] = useState<UserRow | null>(null);
+  // Access records (§14.13): the rows this account has read.
+  const [seeing, setSeeing] = useState<UserRow | null>(null);
   const [linking, setLinking] = useState<Linking | null>(null);
   const [invited, setInvited] = useState<Invited | null>(null);
   const [busy, setBusy] = useState(false);
@@ -384,6 +387,9 @@ export function Users() {
                             <Dropdown.Item onClick={() => setCrediting(u)}>
                               <T text="LLM credits" />
                             </Dropdown.Item>
+                            <Dropdown.Item onClick={() => setSeeing(u)}>
+                              <T text="Rows seen" />
+                            </Dropdown.Item>
                             <Dropdown.Item onClick={() => setCheckUser(u, !u.check_user)}>
                               {u.check_user ? t("Not a check user") : t("Make check user")}
                             </Dropdown.Item>
@@ -429,6 +435,7 @@ export function Users() {
         <RoleGrantsDialog user={granting} roles={roles} onClose={() => setGranting(null)} />
 
         <CreditsDialog user={crediting} onClose={() => setCrediting(null)} />
+        <RowsSeenDialog user={seeing} onClose={() => setSeeing(null)} />
       </PageBody>
     </>
   );

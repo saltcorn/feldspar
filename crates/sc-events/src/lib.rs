@@ -81,6 +81,9 @@ pub const EVENT_TYPES: &[&str] = &[
     "outbound",
     "statement_slow",
     "row_budget_exceeded",
+    "access_records_changed",
+    "access_records_read",
+    "access_records_deleted",
 ];
 
 /// How many lines may wait for the writer thread. Past it a line is dropped

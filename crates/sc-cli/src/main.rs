@@ -32,6 +32,7 @@ use commands::migrate::migrate_command;
 use commands::module::module_command;
 use commands::python::python_command;
 use commands::registry::registry_command;
+use commands::report::report_command;
 use commands::serve::serve_command;
 use commands::sync::sync_command;
 use commands::trigger::trigger_command;
@@ -134,6 +135,7 @@ async fn run(args: &[String]) -> Result<()> {
         Some("backup") => backup_command(&args[1..]).await,
         Some("restore") => restore_command(&args[1..]).await,
         Some("registry") => registry_command(&args[1..]).await,
+        Some("report") => report_command(&args[1..]).await,
         Some("sync") => sync_command(&args[1..]).await,
         Some("app") => app_command(&args[1..]).await,
         Some("check") => check_command(&args[1..]).await,

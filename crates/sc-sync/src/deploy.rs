@@ -481,7 +481,7 @@ impl<'a> Deployer<'a> {
             }
         }
         let available = sc_backup::available(catalog).await?;
-        let mut selection = sc_backup::Selection::everything(&available);
+        let mut selection = sc_backup::Selection::everything_to_back_up(&available);
         selection.table_data.retain(|t| dropping.contains(t));
         // Structure and the rows about to go, not the installation: no
         // accounts, no store files, no fits.

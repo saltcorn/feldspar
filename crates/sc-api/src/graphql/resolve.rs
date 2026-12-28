@@ -688,6 +688,13 @@ async fn read(
         rc.evaluator(),
     )
     .await?;
+    sc_catalog::access_records::record_rows(
+        &rc.catalog,
+        table,
+        rc.user().map(sc_auth::User::id),
+        sc_catalog::access_records::Way::Graphql,
+        &rows,
+    );
     Ok(rows
         .into_iter()
         .map(|values| FieldValue::owned_any(RowValue::new(&table.name, values)))

@@ -82,6 +82,10 @@ export function everything(contents: BackupContents): BackupSelection {
     pages: contents.pages > 0,
     ssl: contents.ssl,
     settings: contents.settings,
+    // Here, where the dialog restores what a file holds: a backup carries the
+    // access records only if the admin ticked them when it was made. A backup
+    // starts from the server's stored choice, which leaves them out.
+    access_records: (contents.access_records ?? 0) > 0,
   };
 }
 
@@ -193,5 +197,6 @@ export function summarise(selection: BackupSelection, contents: BackupContents):
   if (selection.triggers) parts.push("triggers");
   if (selection.ssl) parts.push("SSL settings");
   if (selection.settings) parts.push("other settings");
+  if (selection.access_records) parts.push("access records");
   return parts.length === 0 ? "Nothing selected." : `${parts.join(", ")}.`;
 }

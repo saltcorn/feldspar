@@ -159,11 +159,12 @@ const SERVER_WRITTEN: [&str; 4] = [
 
 /// Keys of a table's JSON that are read off this server rather than stored: what
 /// the screen needs to draw a switch, not what the table is.
-const TABLE_DERIVED: [&str; 7] = [
+const TABLE_DERIVED: [&str; 8] = [
     "configured",
     "ownership_error",
     "sync_available",
     "history_available",
+    "access_records_available",
     "rls_available",
     "metadata",
     "module_fields",

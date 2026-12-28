@@ -46,8 +46,8 @@ use serde_json::{Map, Value as Json};
 use super::archive::{Archive, RowReader};
 use super::values;
 use super::{
-    AGENT_MEMORY_FILE, Available, CREDIT_ROWS_FILES, MANIFEST_FILE, ROLE_GRANT_ROWS_FILE,
-    SSL_SECTION, Selection, USER_ROWS_FILE, USERS_FILE,
+    ACCESS_RECORD_GAPS_FILE, ACCESS_RECORDS_FILE, AGENT_MEMORY_FILE, Available, CREDIT_ROWS_FILES,
+    MANIFEST_FILE, ROLE_GRANT_ROWS_FILE, SSL_SECTION, Selection, USER_ROWS_FILE, USERS_FILE,
 };
 use crate::RestoreHost;
 use crate::codec::{
@@ -400,7 +400,128 @@ pub async fn restore_backup(
         }
     }
 
+    // --- access records, only when the backup has them and they are ticked --
+    if selection.access_records && archive.contains(ACCESS_RECORDS_FILE) {
+        restore_access_records(catalog, &archive, &user_ids, &mut report).await;
+    }
+
     Ok(report)
+}
+
+/// The access records (§14.13) and their incomplete hours. A record already
+/// here, by id or by account, row, way and hour, is kept as it is, so a second
+/// restore of one backup adds nothing; an account with another id here has its
+/// records moved to that id, as its rows' references are.
+async fn restore_access_records(
+    catalog: &Catalog,
+    archive: &Archive,
+    repointed: &BTreeMap<String, String>,
+    report: &mut RestoreReport,
+) {
+    use sc_catalog::access_records as ar;
+    if let Err(e) = ar::bootstrap_access_records(catalog).await {
+        report.skipped(format!("access records: {}", e.causes()));
+        return;
+    }
+    let mut added = 0;
+    let mut lines = 0;
+    let mut reader = archive.rows(ACCESS_RECORDS_FILE);
+    while let Some(batch) = reader.next_batch().await {
+        let batch = match batch {
+            Ok(batch) => batch,
+            Err(e) => {
+                report.skipped(format!("access records: {}", e.causes()));
+                break;
+            }
+        };
+        lines += batch.lines;
+        for bad in &batch.bad {
+            report.skipped(format!(
+                "an access record in `{ACCESS_RECORDS_FILE}`, {bad}"
+            ));
+        }
+        let mut ids = Vec::with_capacity(batch.rows.len());
+        let mut records = Vec::with_capacity(batch.rows.len());
+        for row in &batch.rows {
+            match access_record_of(row) {
+                Some((id, record)) => {
+                    ids.push(id);
+                    records.push(record);
+                }
+                None => report.skipped(format!(
+                    "an access record in `{ACCESS_RECORDS_FILE}` that is not one"
+                )),
+            }
+        }
+        match ar::restore_records(catalog, &records, &ids, repointed).await {
+            Ok(n) => added += n,
+            Err(e) => {
+                report.skipped(format!("access records: {}", e.causes()));
+                break;
+            }
+        }
+    }
+    let kept = lines.saturating_sub(added);
+    report.did(format!(
+        "{} into the access records{}",
+        counted(
+            usize::try_from(added).unwrap_or(usize::MAX),
+            "record",
+            "records"
+        ),
+        if kept > 0 {
+            format!(", {kept} already here or not read")
+        } else {
+            String::new()
+        }
+    ));
+
+    if archive.contains(ACCESS_RECORD_GAPS_FILE) {
+        let mut reader = archive.rows(ACCESS_RECORD_GAPS_FILE);
+        while let Some(batch) = reader.next_batch().await {
+            let Ok(batch) = batch else { break };
+            let gaps: Vec<_> = batch
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let hour = row.get("hour")?.as_str()?.parse().ok()?;
+                    let lost = row.get("lost")?.as_u64()?;
+                    Some((hour, lost))
+                })
+                .collect();
+            if let Err(e) = ar::restore_gaps(catalog, &gaps).await {
+                report.skipped(format!(
+                    "incomplete hours of the access records: {}",
+                    e.causes()
+                ));
+                break;
+            }
+        }
+    }
+}
+
+/// One backed-up record row, as its id and the record.
+fn access_record_of(row: &Json) -> Option<(uuid::Uuid, sc_catalog::access_records::AccessRecord)> {
+    let text = |key: &str| row.get(key).and_then(Json::as_str);
+    let opt = |key: &str| text(key).map(str::to_owned);
+    let time = |key: &str| -> Option<chrono::DateTime<chrono::Utc>> { text(key)?.parse().ok() };
+    let id = text("id")?.parse().ok()?;
+    Some((
+        id,
+        sc_catalog::access_records::AccessRecord {
+            hour: time("hour")?,
+            user_id: text("user_id")?.parse().ok()?,
+            application_id: text("application_id").and_then(|a| a.parse().ok()),
+            table: opt("table_name")?,
+            row_key: opt("row_key")?,
+            way: sc_catalog::access_records::Way::parse(text("way")?)?,
+            route: opt("route"),
+            request_id: opt("request_id"),
+            reads: row.get("reads").and_then(Json::as_u64)?,
+            first_at: time("first_at")?,
+            last_at: time("last_at")?,
+        },
+    ))
 }
 
 // --- the parts -----------------------------------------------------------------
@@ -919,6 +1040,10 @@ async fn restore_table(
         // Kept only while history is on, so it follows the switch.
         history_min_role: settings.history_min_role.take(),
         history_keep_days: settings.history_keep_days.take(),
+        // Access records name a row by its key, added with the columns.
+        access_records_enabled: settings.access_records_enabled.take(),
+        access_records_min_role: settings.access_records_min_role.take(),
+        access_records_keep_days: settings.access_records_keep_days.take(),
         ..Default::default()
     };
     let exists = catalog.get(name)?.is_some();
@@ -954,7 +1079,8 @@ async fn restore_table(
             .is_empty()
         && access.rls_enabled != Some(true)
         && access.sync_enabled != Some(true)
-        && access.history_enabled != Some(true);
+        && access.history_enabled != Some(true)
+        && access.access_records_enabled != Some(true);
     Ok((line, (!nothing_to_apply).then_some(access)))
 }
 

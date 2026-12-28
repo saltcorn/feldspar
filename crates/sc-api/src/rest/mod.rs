@@ -53,6 +53,7 @@
 //! to **admin** when it has none — a trigger whose access nobody has thought
 //! about must not be the one that turns out to be public.
 
+use sc_catalog::access_records::{self, Way};
 use sc_types::Role;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -268,6 +269,10 @@ enum RestOp {
         /// The `File` field the upload lands in.
         field: String,
     },
+    /// `GET /{table}/{id}/seen-by` — who read the row (§14.13).
+    SeenBy,
+    /// `GET /{table}/seen-by?user=` — the rows of the table an account read.
+    SeenByUser,
 }
 
 /// A projected table endpoint: the operation and the table it runs against.
@@ -700,6 +705,50 @@ impl RestProvider {
                     .handler(HandlerRef::named(op_name("upload", &scoped))),
                 );
             }
+            // Access records (§14.13), for a table that keeps them: gated by
+            // their own `min_role`, the reader checking each row on top.
+            if access_records::access_records_enabled(&table.attributes) {
+                let gate = AuthRequirement::MinRole(access_records::access_records_min_role(
+                    &table.attributes,
+                ));
+                let window = || {
+                    vec![
+                        QueryParam::new("since", ValueType::Text),
+                        QueryParam::new("until", ValueType::Text),
+                        QueryParam::new("limit", ValueType::Int),
+                    ]
+                };
+                resource.ops.seen_by = Some(op_name("seenBy", name));
+                resource.ops.seen_by_user = Some(op_name("rowsSeen", name));
+                add(
+                    RestOp::SeenBy,
+                    Endpoint::projected(
+                        op_name("seenBy", name),
+                        Method::Get,
+                        item().lit("seen-by"),
+                        gate.clone(),
+                    )
+                    .query(window())
+                    .output(crate::access_records::answer_schema())
+                    .handler(HandlerRef::named(op_name("seenBy", name))),
+                );
+                add(
+                    RestOp::SeenByUser,
+                    Endpoint::projected(
+                        op_name("rowsSeen", name),
+                        Method::Get,
+                        collection().lit("seen-by"),
+                        gate,
+                    )
+                    .query({
+                        let mut q = vec![QueryParam::new("user", ValueType::Uuid).required()];
+                        q.extend(window());
+                        q
+                    })
+                    .output(crate::access_records::answer_schema())
+                    .handler(HandlerRef::named(op_name("rowsSeen", name))),
+                );
+            }
             resources.push(resource);
         }
 
@@ -1048,6 +1097,14 @@ impl RestProvider {
         } else {
             sc_catalog::run_in_context(cat, access, &statement).await
         }?;
+        // Rows of the one table the query reads, by its key column (§14.13).
+        access_records::record_sql_rows(
+            cat,
+            &query.code,
+            user.map(User::id),
+            Way::CustomQuery,
+            &rows,
+        );
         Ok(ApiResponse::ok(custom::rows_to_json(&rows)))
     }
 
@@ -1415,6 +1472,11 @@ impl RestProvider {
         // caller-context transaction and the generated policies decide. "You no
         // longer have to check" (GOALS), and joinfields are not refetched — the
         // policies' correlated subselects do that in the database.
+        // Access records: the reader decides, the same way on a table with
+        // row-level security as without (it checks the row as the caller).
+        if matches!(route.op, RestOp::SeenBy | RestOp::SeenByUser) {
+            return self.seen_by(route, params, req, cat, user).await;
+        }
         if table.rls_enabled {
             return self.run_rls(route, &table, params, req, cat, user).await;
         }
@@ -1460,6 +1522,10 @@ impl RestProvider {
                 Err(()) => forbidden(user),
                 Ok(_) => self.list(cat, &table, req, user).await?,
             },
+            // Answered above; here only so the match is whole.
+            RestOp::SeenBy | RestOp::SeenByUser => {
+                self.seen_by(route, params, req, cat, user).await?
+            }
             RestOp::Create | RestOp::Update | RestOp::Delete => {
                 let executor = rows::Executor::Pooled;
                 let writer = write_as::Caller {
@@ -1507,7 +1573,7 @@ impl RestProvider {
                 }
                 let ctx = ownership::principal_of(user);
                 let answer = download_ctx(cat, &table, field, id()?, &role, &ctx).await?;
-                downloaded(&table, user, id()?);
+                downloaded(cat, &table, user, id()?);
                 answer
             }
             RestOp::Upload { field } => {
@@ -1611,6 +1677,8 @@ impl RestProvider {
             let user_id = user.map(|u| u.id().to_string());
             sc_events::rows_read(&table.name, user_id.as_deref(), &ids);
         }
+        // Who saw which row, on a table that keeps access records (§14.13).
+        access_records::record_rows(cat, table, user.map(User::id), Way::List, &rows);
         let mut resp = ApiResponse::ok(plan.render(table, &rows));
         resp.headers
             .push((HEADER_ROW_CAP.to_owned(), self.row_cap.to_string()));
@@ -1661,6 +1729,53 @@ impl RestProvider {
         }
     }
 
+    /// `GET {table}/{id}/seen-by` and `GET {table}/seen-by?user=`: through
+    /// [`AccessReader`](crate::access_records::AccessReader), at the caller's
+    /// role, as the `rest` surface. A refusal is the 401/403 the endpoint's
+    /// own gate would have answered.
+    async fn seen_by(
+        &self,
+        route: &TableRoute,
+        params: &Params,
+        req: &ApiRequest,
+        cat: &Catalog,
+        user: Option<&User>,
+    ) -> Result<ApiResponse> {
+        use crate::access_records::{AccessReader, Surface, Window};
+        let reader = AccessReader::new(cat, user, self.evaluator.as_ref());
+        let given = |name: &str| req.query_get(name).filter(|v| !v.is_empty());
+        let limit = given("limit")
+            .map(|l| {
+                l.parse::<u64>()
+                    .map_err(|_| Error::invalid("`limit` must be a whole number"))
+            })
+            .transpose()?;
+        let window = Window::parse(given("since"), given("until"), limit)?;
+        let answer = if route.op == RestOp::SeenBy {
+            let id = params
+                .get("id")
+                .ok_or_else(|| Error::invalid("missing path parameter `id`"))?;
+            reader
+                .seen_by(&route.table, id, &window, Surface::Rest)
+                .await
+        } else {
+            let account = given("user")
+                .and_then(|u| u.parse().ok())
+                .ok_or_else(|| Error::invalid("`user` must be an account's id (a UUID)"))?;
+            reader
+                .seen_by_user(account, Some(&route.table), &window, Surface::Rest)
+                .await
+        };
+        match answer {
+            Ok(answer) => Ok(ApiResponse::ok(answer)),
+            Err(e) if matches!(e.repr(), Repr::Auth(_)) => Ok(match user {
+                None => ApiResponse::error(401, "authentication required"),
+                Some(_) => ApiResponse::error(403, e.to_string()),
+            }),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Run a row operation on an **RLS-enabled** table (§6): the database's
     /// policies do all the gating, so there is no formula translation, no
     /// evaluator, and no fetch-then-check here. Every statement runs through a
@@ -1690,6 +1805,10 @@ impl RestProvider {
             // itself through a caller-context transaction because the *table*
             // says to, so the policies decide exactly as they do everywhere else.
             RestOp::List => self.list(cat, table, req, user).await?,
+            // Answered before the split; here only so the match is whole.
+            RestOp::SeenBy | RestOp::SeenByUser => {
+                self.seen_by(route, params, req, cat, user).await?
+            }
             RestOp::Create => {
                 let row =
                     rows::create_row(cat, table, body, Unchecked::vouched(&ctx, RLS_RULE)).await?;
@@ -1720,7 +1839,7 @@ impl RestProvider {
             }
             RestOp::Download { field } => {
                 let answer = download_ctx(cat, table, field, id()?, &role, &ctx).await?;
-                downloaded(table, user, id()?);
+                downloaded(cat, table, user, id()?);
                 answer
             }
             RestOp::Upload { field } => {
@@ -2082,9 +2201,11 @@ fn record_id(value: &Value) -> String {
 }
 
 /// Count a file served from a row's field: an export (SM6.7).
-fn downloaded(table: &Table, user: Option<&User>, id: &str) {
+/// And, on a table that keeps access records, a read of the row (§14.13).
+fn downloaded(cat: &Catalog, table: &Table, user: Option<&User>, id: &str) {
     let user_id = user.map(|u| u.id().to_string());
     sc_events::file_downloaded(&table.name, user_id.as_deref(), id);
+    access_records::record(cat, table, user.map(User::id), Way::Download, [id]);
 }
 
 async fn download_ctx(

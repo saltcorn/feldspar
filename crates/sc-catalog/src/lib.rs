@@ -29,6 +29,7 @@
 //! guard by importing it.
 #![warn(unreachable_pub)]
 
+pub mod access_records;
 mod admin_host;
 mod calc;
 mod caller;
