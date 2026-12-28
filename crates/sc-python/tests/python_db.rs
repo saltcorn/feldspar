@@ -499,7 +499,7 @@ async fn the_bodys_own_sql_sends_its_text_and_its_binds_apart() {
         r#"
 db.sql("select 1", [], as_user=True)
 db.as_user().sql("select 1")
-db.as_user().sql("select 1", as_user=False)
+db.as_user().sql("select 1", as_user=False, arrays=True)
 "#,
     )
     .await;
@@ -509,6 +509,9 @@ db.as_user().sql("select 1", as_user=False)
         .map(|p| p["authority"].as_str().unwrap_or("?"))
         .collect();
     assert_eq!(authorities, vec!["user", "user", "admin"]);
+    // A Postgres array is answered as a list only when that is asked for.
+    let arrays: Vec<bool> = plans.iter().map(|p| p["arrays"] == json!(true)).collect();
+    assert_eq!(arrays, vec![false, false, true]);
 }
 
 // ---------------------------------------------------------------------------

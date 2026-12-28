@@ -530,6 +530,8 @@ pub(crate) mod tests {
             json!({ "board": { "nin": [6, 7] } }),
             unset.clone()
         ));
+        // Nothing is in an empty list.
+        assert!(!matches(json!({ "board": { "in": [] } }), seven.clone()));
         // `true OR unknown` is true; `false OR unknown` is unknown.
         assert!(matches(
             json!({ "or": [{ "id": 2 }, { "board": 7 }] }),

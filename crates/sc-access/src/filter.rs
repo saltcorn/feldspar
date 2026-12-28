@@ -164,6 +164,11 @@ pub(crate) fn comparison_on(on: &Operand, col: Expr, op: &str, operand: &Json) -
                     on.qualified()
                 )));
             };
+            // Nothing is in an empty list, and everything (a null too) is
+            // outside it. Said as a constant, because Postgres has no `IN ()`.
+            if items.is_empty() {
+                return Ok(Expr::lit(Value::Bool(op == "nin")));
+            }
             let set = InSet::List(items.iter().map(&lit).collect::<Result<Vec<_>>>()?);
             let member = Expr::In {
                 e: Box::new(col),
@@ -396,11 +401,12 @@ fn combined(
 /// operator) makes a `Json` column unfilterable, and a caller that means equality
 /// can always say `{"eq": …}`.
 ///
-/// Two readings are this function's own rather than [`comparison`]'s, and both
-/// are about a caller writing JSON rather than a URL: `eq`/`ne` against **null**
-/// mean the null tests (`{"eq": null}` is "unset", and SQL's `=` is never true of
-/// one), and an **empty** `in` list is refused rather than lowered to a
-/// membership test nothing can satisfy.
+/// Two readings are this function's own rather than [`comparison`]'s: `eq`/`ne`
+/// against **null** mean the null tests (`{"eq": null}` is "unset", and SQL's `=`
+/// is never true of one), and an **empty** `nin` list is refused. It would match
+/// every row, and this filter also picks the rows an update or a delete writes,
+/// where a list that came out empty by accident would be all of them. An empty
+/// `in` list matches none, so it needs no such care.
 pub fn condition_on(on: &Operand, column: Expr, condition: &Json) -> Result<Expr> {
     let col = || column.clone();
     let name = on.name();
@@ -413,9 +419,10 @@ pub fn condition_on(on: &Operand, column: Expr, condition: &Json) -> Result<Expr
             parts.push(match (op.as_str(), operand) {
                 ("eq", Json::Null) => Expr::unary(UnOp::IsNull, col()),
                 ("ne", Json::Null) => Expr::unary(UnOp::IsNotNull, col()),
-                ("in" | "nin", Json::Array(items)) if items.is_empty() => {
+                ("nin", Json::Array(items)) if items.is_empty() => {
                     return Err(Error::invalid(format!(
-                        "`{name}`: `{op}` needs at least one value"
+                        "`{name}`: `nin` needs at least one value: an empty list would match \
+                         every row"
                     )));
                 }
                 (op, operand) => comparison_on(on, col(), op, operand)?,
@@ -620,7 +627,18 @@ mod tests {
             "{sql}"
         );
         // Every operator still has its own refusals.
-        let err = where_of(serde_json::json!({ "priority": { "gte": 1, "in": [] } })).unwrap_err();
+        let err = where_of(serde_json::json!({ "priority": { "gte": 1, "in": 2 } })).unwrap_err();
+        assert!(format!("{err}").contains("takes a list"), "{err}");
+    }
+
+    #[test]
+    fn an_empty_in_list_matches_no_row_and_an_empty_nin_is_refused() {
+        let (sql, binds) =
+            where_of(serde_json::json!({ "priority": { "in": [] } })).expect("an empty list");
+        assert_eq!(sql, "$1");
+        assert_eq!(binds, vec![Value::Bool(false)]);
+        // It would be every row, and a delete is filtered by this too.
+        let err = where_of(serde_json::json!({ "priority": { "nin": [] } })).unwrap_err();
         assert!(
             format!("{err}").contains("needs at least one value"),
             "{err}"

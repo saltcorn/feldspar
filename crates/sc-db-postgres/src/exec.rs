@@ -11,7 +11,7 @@ use sc_db::{DescribedColumn, Row, RowStream, SchemaChange};
 use sc_error::{Error, Result};
 use sc_query::{SqlDialect, Statement};
 use tokio_postgres::Client;
-use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::types::{Kind, ToSql, Type};
 
 use crate::dialect::PgDialect;
 use crate::value::{PgParam, decode, decodes};
@@ -119,12 +119,13 @@ pub(crate) async fn run_query(
         None => client.prepare(sql).await,
     };
     let mut prepared = prepare(&sql).await.map_err(|e| failed(&e, &sql))?;
-    // A column of a type this driver cannot decode (an extension's `halfvec`,
-    // `interval`, an array) is read as its text instead: the same statement,
-    // wrapped, with that column cast. Only such a statement pays the second
-    // prepare.
+    // A column of a type this driver cannot decode (`sparsevec`, `interval`, an
+    // array) is read as its text instead, or an array as JSON when the
+    // statement asks for that: the same statement, wrapped, with that column
+    // cast. Only such a statement pays the second prepare.
     if prepared.columns().iter().any(|c| !decodes(c.type_())) {
-        let wrapped = read_as_text(dialect, &sql, prepared.columns())?;
+        let arrays = matches!(stmt, Statement::Raw { arrays: true, .. });
+        let wrapped = read_as_text(dialect, &sql, prepared.columns(), arrays)?;
         sc_log::log_sql(&wrapped, &binds);
         prepared = prepare(&wrapped).await.map_err(|e| failed(&e, &wrapped))?;
     }
@@ -156,6 +157,7 @@ pub(crate) async fn run_query(
 /// `sql` wrapped so that each of its result `columns` of a type [`decodes`] does
 /// not cover comes back as text, in the same order and under the same name:
 /// `WITH "_fd_q" AS (<sql>) SELECT "_fd_q"."id", "_fd_q"."vec"::text AS "vec" FROM "_fd_q"`.
+/// With `arrays`, a column of an array type comes back as `to_jsonb` of it.
 ///
 /// A CTE rather than a subquery, so a data-modifying statement with `RETURNING`
 /// wraps too (Postgres allows one in a top-level `WITH`). The rows keep their
@@ -168,6 +170,7 @@ fn read_as_text(
     dialect: &PgDialect,
     sql: &str,
     columns: &[tokio_postgres::Column],
+    arrays: bool,
 ) -> Result<String> {
     const INNER: &str = "_fd_q";
     let inner = dialect.quote_ident(INNER);
@@ -176,7 +179,7 @@ fn read_as_text(
         if columns[..i].iter().any(|c| c.name() == column.name()) {
             let text = columns.iter().find(|c| !decodes(c.type_()));
             return Err(Error::database(format!(
-                "the result has a column `{}` of type `{}`, which is read as text, and two \
+                "the result has a column `{}` of type `{}`, which has to be converted, and two \
                  columns named `{}`; give them different names",
                 text.map_or("", |c| c.name()),
                 text.map_or(String::new(), |c| c.type_().to_string()),
@@ -186,6 +189,8 @@ fn read_as_text(
         let name = dialect.quote_ident(column.name());
         list.push(if decodes(column.type_()) {
             format!("{inner}.{name}")
+        } else if arrays && matches!(column.type_().kind(), Kind::Array(_)) {
+            format!("to_jsonb({inner}.{name}) AS {name}")
         } else {
             format!("{inner}.{name}::text AS {name}")
         });

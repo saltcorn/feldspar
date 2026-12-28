@@ -241,6 +241,15 @@ fn guests_app() -> Application {
             )
             .language(QueryLanguage::Javascript)
             .min_role(Role::PUBLIC),
+            // One bind more than the statement has placeholders.
+            CustomQuery::new(
+                "miscount",
+                Method::Get,
+                "/js/miscount",
+                "const n = 1;\nreturn await db.sql('select 1 as miscounted where 1 = $1', [n, 2]);",
+            )
+            .language(QueryLanguage::Javascript)
+            .min_role(Role::PUBLIC),
             CustomQuery::new(
                 "peekCaught",
                 Method::Get,
@@ -585,6 +594,29 @@ async fn a_code_body_chooses_its_status_and_never_shows_its_stack() -> sc_error:
     let (status, body, _) = send(r, "GET", "/api/js/peek-caught", None, &[], None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(body["error"], json!("internal error"), "{body}");
+
+    // A statement the database refused: an administrator is told which one, and
+    // which line of the body sent it. Nobody else is shown either.
+    let (status, body, _) = send(r, "GET", "/api/js/miscount", None, &[], None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"], json!("internal error"), "{body}");
+    let (session, csrf) = server.session_of(ADMIN).await;
+    let jar = [
+        (SESSION_COOKIE, session.as_str()),
+        (CSRF_COOKIE, csrf.as_str()),
+    ];
+    let (status, body, _) = send(r, "GET", "/api/js/miscount", None, &jar, None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let message = body["error"].as_str().unwrap_or_default();
+    for part in [
+        "`miscount`",
+        "expected 1 parameters but got 2",
+        "as miscounted",
+        "sc_code.js:",
+    ] {
+        assert!(message.contains(part), "no {part}: {message}");
+    }
+    assert!(!message.contains("sc_code_setup.js"), "{message}");
 
     // An exposed trigger is the same contract.
     let (status, body, _) =

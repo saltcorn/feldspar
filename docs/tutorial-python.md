@@ -212,7 +212,8 @@ ranked = db.sql("select title, rank() over (order by id) as r from tasks where i
 
 No ownership formula filters raw SQL, values are not coerced against their columns, and a write
 inside one fires no triggers. `db.sql(…, as_user=True)` runs it at the caller's role, which is
-what row-level security reads.
+what row-level security reads. A Postgres array in the answer is its text (`"{1,2}"`), unless
+`arrays=True` asks for a list.
 
 ---
 

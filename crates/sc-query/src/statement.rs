@@ -68,6 +68,12 @@ pub enum Statement {
         /// backend by construction.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         param_types: Vec<String>,
+        /// Whether a result column of an array type is read as a JSON array.
+        /// `false` reads it as the backend's text of it (`{1,2}`), which is what
+        /// code written before this could be asked for parses. A backend
+        /// without array types ignores it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        arrays: bool,
     },
 }
 
@@ -80,7 +86,18 @@ impl Statement {
             sql: sql.into(),
             binds,
             param_types: Vec::new(),
+            arrays: false,
         }
+    }
+
+    /// This statement with a [`Raw`](Statement::Raw)'s
+    /// [`arrays`](Statement::Raw::arrays) set to `on`; any other kind is
+    /// returned as it is.
+    pub fn with_arrays(mut self, on: bool) -> Statement {
+        if let Statement::Raw { arrays, .. } = &mut self {
+            *arrays = on;
+        }
+        self
     }
 
     /// [`raw`](Statement::raw) with each placeholder's type stated — see
@@ -94,6 +111,7 @@ impl Statement {
             sql: sql.into(),
             binds,
             param_types,
+            arrays: false,
         }
     }
 }

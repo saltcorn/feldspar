@@ -348,7 +348,8 @@ Conditions (`.where()`, `.having()`): an object — `{ status: "open", pages: { 
 id: { in: [1, 2] }, due: { gte: start, lt: end } }`, operators `eq ne gt gte lt lte in nin like
 ilike is_null` (several on one field must all hold, so two make a range), nested with
 `{ or: [...] }`, `{ and: [...] }`, `{ not: {...} }` — or a formula string,
-`'status === "open" && pages > 100'`.
+`'status === "open" && pages > 100'`. An empty `in` list matches no row; an empty `nin` list,
+which would match every row, is refused.
 
 Joins ride in a read: `"customerⱵemail"` is a column of the row a key field points at, and
 `{ n: "remindersↃinvoice.length" }` in `.select()` counts child rows.
@@ -426,6 +427,12 @@ await db.sql("update books b set pages = r.pages from jsonb_to_recordset($1::jso
 
 More than 1000 returned rows are refused, `returning` included; to count what a statement changed, use
 `with gone as (delete from t where … returning 1) select count(*) as n from gone`.
+
+A Postgres array in the answer is its text (`"{1,2}"`), unless the call asks for arrays:
+
+```js
+await db.sql("select owner, array_agg(id) as ids from books group by owner", [], { arrays: true }); // ids: [1, 2]
+```
 
 A string bound to `jsonb` is read as JSON text, so a plain string goes through `JSON.stringify`.
 

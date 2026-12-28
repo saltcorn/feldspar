@@ -687,7 +687,7 @@ class Db:
         as its caller unless it says this."""
         return Db("admin")
 
-    def sql(self, sql, params=None, as_user=None):
+    def sql(self, sql, params=None, as_user=None, arrays=False):
         """The body's own SQL, for the question the chain does not ask — a window
         function, a recursive CTE, an ``ON CONFLICT``::
 
@@ -703,6 +703,9 @@ class Db:
         layer, so no ownership formula filters it, no rich type coerces it, and a
         write inside one **raises no table event**. The row cap, the call budget
         and the caller's transaction all still apply.
+
+        A Postgres array in the answer is its text, ``"{1,2}"``, unless
+        ``arrays=True`` asks for a list.
         """
         if not isinstance(sql, str):
             raise TypeError('sql() takes the SQL text, e.g. db.sql("select 1 as n")')
@@ -719,9 +722,10 @@ class Db:
             authority = self._authority
         else:
             authority = "user" if as_user else "admin"
-        return _call_db(
-            {"op": "sql", "authority": authority, "sql": sql, "params": params}
-        )
+        plan = {"op": "sql", "authority": authority, "sql": sql, "params": params}
+        if arrays:
+            plan["arrays"] = True
+        return _call_db(plan)
 
     def __getattr__(self, name):
         # Only reached for names this handle does not have of its own. A private

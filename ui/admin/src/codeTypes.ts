@@ -314,6 +314,9 @@ interface ScSqlOptions {
   /** Run the statement as the person who caused the event, rather than as the
    * server: the caller's role and user are what row-level security reads. */
   asUser?: boolean;
+  /** Answer a Postgres array (\`array_agg(…)\`, a \`text[]\` column) as an array.
+   * Without it, it is the database's text of it: \`"{1,2}"\`. */
+  arrays?: boolean;
 }
 
 /** The signed-in person who caused the event, or null.

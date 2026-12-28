@@ -191,6 +191,10 @@ pub struct SqlPlan {
     /// [`Plan::import`].
     #[serde(default)]
     pub import: bool,
+    /// Whether an array column is answered as an array (`{ arrays: true }`)
+    /// rather than as the database's text of it.
+    #[serde(default)]
+    pub arrays: bool,
 }
 
 /// The one operation a [`SqlPlan`] may be — a unit enum rather than an ignored
@@ -1270,7 +1274,8 @@ pub(crate) fn statement(cat: &Catalog, plan: &SqlPlan) -> Result<Statement> {
     Ok(Statement::raw(
         sc_query::TrustedSql::admin_authored(plan.sql.clone()),
         binds,
-    ))
+    )
+    .with_arrays(plan.arrays))
 }
 
 // ---------------------------------------------------------------------------

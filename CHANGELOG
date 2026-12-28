@@ -2,6 +2,25 @@
 
 Changes in reverse chronological order.
 
+## `db.sql` arrays, empty `in` lists, and the line a database error came from
+
+- `db.sql(text, params, { arrays: true })` answers a Postgres array (`array_agg(…)`, a `text[]`
+  column) as an array; in Python, `db.sql(…, arrays=True)`. **Without the option nothing changes**: an
+  array is still its text, `"{1,2}"`, which code in use may parse.
+- A filter's empty `in` list matches no row, on every surface. It was refused in code bodies, live
+  filters and agent tools, and an SQL error over REST on Postgres. An empty `nin` list, which would
+  match every row, is still refused there, because the same filter picks the rows of a delete.
+- When a `db` call in JavaScript fails, the error's stack names the lines of the body that made the call,
+  instead of the runtime's own. An administrator sees it in the answer, beside the statement, and it is in
+  the log.
+- `run_as` in `save_checklist` and `propose_step_change` takes a check user's id as well as an email.
+- `view_app`'s description says that a call without `user` is the administrator again.
+- Code: `Statement::Raw` in `crates/sc-query/src/statement.rs`, `exec.rs` in
+  `crates/sc-db-postgres/src`, `filter.rs` in `crates/sc-access/src`, `code.rs` in `crates/sc-expr/src`,
+  `code_host/plan.rs` in `crates/sc-api/src`, `saltcorn.py` in `crates/sc-python/src/py`, `tools.rs` in
+  `crates/sc-check/src`, `terminal_view.rs` in `crates/sc-server/src`. Tests in `code_host_sql.rs`,
+  `app_public_endpoints.rs`, `checklists.rs`, `python_db.rs` and beside the code.
+
 ## Search in code bodies, `ClientError`, and trying out more in `run_code`
 
 - Formulas: a comparison with a value that is null for this caller (`user.role <= 80` with nobody

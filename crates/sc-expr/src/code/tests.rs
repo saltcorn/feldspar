@@ -946,6 +946,22 @@ async fn the_bodys_own_sql_is_a_request_of_its_own_and_says_whose_authority_it_r
 }
 
 #[tokio::test]
+async fn sql_asks_for_arrays_only_when_told_to() {
+    let host = FakeHost::rows(json!([]));
+    CodeRuntime::new()
+        .run(with_host(
+            r#"await db.sql("select 1", [], { arrays: true });
+               await db.sql("select 1", [], { arrays: false });"#,
+            &*host,
+        ))
+        .await
+        .unwrap();
+    let plans = host.plans();
+    assert_eq!(plans[0]["arrays"], json!(true));
+    assert_eq!(plans[1].get("arrays"), None);
+}
+
+#[tokio::test]
 async fn a_malformed_sql_call_is_refused_before_anything_is_sent() {
     let host = FakeHost::rows(json!([]));
     let rt = CodeRuntime::new();

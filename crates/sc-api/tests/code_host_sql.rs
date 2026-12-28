@@ -317,3 +317,66 @@ async fn both_spellings_of_delegation_reach_the_same_statement() -> Result<()> {
     assert!(refused.to_string().contains("SQL text"), "{refused}");
     Ok(())
 }
+
+/// `{ arrays: true }` answers a Postgres array as an array. Without it the answer
+/// is the text it has always been, which bodies in use parse.
+#[tokio::test]
+async fn an_array_column_is_an_array_when_the_body_asks() -> Result<()> {
+    let db = TestDb::new().await?;
+    let cat = setup(&db).await?;
+    db.on_teardown(cat.teardown_hook());
+    let host = as_reader(&cat, "ada@example.com");
+    let ask = "select 7 as n, array_agg(id order by id) as ids, array_agg(title order by id) as titles, \
+               array[[1, 2], [3, 4]] as grid, array['a,b', null, 'NULL', '{x}'] as odd, \
+               '{}'::int[] as none, null::int[] as missing, interval '1 day' as span \
+               from books where owner = $1";
+
+    let asked = host
+        .call(json!({
+            "op": "sql", "sql": ask, "params": ["ada@example.com"], "arrays": true,
+        }))
+        .await?;
+    assert_eq!(
+        asked,
+        json!([{
+            "n": 7,
+            "ids": [1, 3],
+            "titles": ["Dune", "Ilium"],
+            "grid": [[1, 2], [3, 4]],
+            "odd": ["a,b", null, "NULL", "{x}"],
+            "none": [],
+            "missing": null,
+            "span": "1 day",
+        }])
+    );
+
+    let plain = host
+        .call(json!({ "op": "sql", "sql": ask, "params": ["ada@example.com"] }))
+        .await?;
+    assert_eq!(plain[0]["ids"], json!("{1,3}"));
+
+    // A write's `returning` is read the same way, and a filter's empty list is
+    // no rows, in the database itself.
+    let written = host
+        .call(json!({
+            "op": "sql", "arrays": true,
+            "sql": "update books set pages = 1 where id = 2 returning array[id, pages] as pair",
+        }))
+        .await?;
+    assert_eq!(written, json!([{ "pair": [2, 1] }]));
+    let none = CodeRuntime::new()
+        .run(CodeCall {
+            code: r#"return [
+                await db.asAdmin().books.where({ id: { in: [] } }).rows(),
+                await db.asAdmin().books.where({ id: { in: [] } }).count(),
+                await db.asAdmin().books.where({ or: [{ id: { in: [] } }, { id: 1 }] }).count(),
+                await db.asAdmin().books.where({ not: { id: { in: [] } } }).count(),
+            ];"#
+            .to_owned(),
+            host: Some(&host),
+            ..CodeCall::default()
+        })
+        .await?;
+    assert_eq!(none, json!([[], 0, 1, 4]));
+    Ok(())
+}

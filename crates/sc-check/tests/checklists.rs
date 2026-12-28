@@ -910,3 +910,44 @@ async fn browser_steps_on_a_host_without_chromium_make_the_run_incomplete() -> R
     );
     Ok(())
 }
+
+/// `run_as` takes the id that `describe_checklists` shows as well as an email.
+#[tokio::test]
+async fn the_tools_name_a_check_user_by_email_or_by_id() -> Result<()> {
+    use sc_check::tools::{TOOL_SAVE_CHECKLIST, ToolCall, call_tool};
+    let env = setup("runasid").await?;
+    let id = set_check_user(&env.catalog, env.member.id(), true)
+        .await?
+        .id()
+        .to_string();
+    let call = ToolCall {
+        env: env.env(),
+        editor: agent("run-1", ChecklistGrant::Full),
+        role: Role::ADMIN,
+    };
+    for (name, run_as) in [
+        ("By email", "check-member@example.com"),
+        ("By id", id.as_str()),
+    ] {
+        let args = json!({ "name": name, "run_as": run_as });
+        let saved = call_tool(TOOL_SAVE_CHECKLIST, &args, &call).await?;
+        assert_eq!(saved["run_as"], json!(id), "{name}");
+    }
+
+    // An id nobody has is refused, and so is one that is not a check user's.
+    let nobody = "00000000-0000-4000-8000-000000000000";
+    let args = json!({ "name": "Nobody", "run_as": nobody });
+    let err = call_tool(TOOL_SAVE_CHECKLIST, &args, &call)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("no user with email or id"),
+        "{err}"
+    );
+    let args = json!({ "name": "Admin", "run_as": env.admin.id().to_string() });
+    let err = call_tool(TOOL_SAVE_CHECKLIST, &args, &call)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("check user"), "{err}");
+    Ok(())
+}

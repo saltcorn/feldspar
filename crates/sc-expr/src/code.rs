@@ -1270,7 +1270,8 @@ Object.defineProperty(globalThis, "__scMakeDb", {
   // `db.sql(text, params, options)`: the body's own SQL. The authority is the
   // handle's, unless the options object says otherwise — `{ asUser: true }` is
   // the third argument, and `db.asUser().sql(...)` is the same thing said
-  // fluently. Unknown option keys are refused rather than ignored, because an
+  // fluently. `{ arrays: true }` answers a Postgres array as an array; without it
+  // the answer is its text, `{1,2}`, which bodies already in use parse. Unknown option keys are refused rather than ignored, because an
   // option that silently does nothing is the worst way to learn it was spelled
   // wrong.
   const sql = (authority, imp, text, params, options, sender) => {
@@ -1283,16 +1284,20 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       );
     }
     let asUser = null;
+    let arrays = false;
     if (options !== undefined && options !== null) {
       if (typeof options !== "object" || Array.isArray(options)) {
         throw new Error("sql()'s third argument is an options object, e.g. { asUser: true }");
       }
       Object.keys(options).forEach((key) => {
-        if (key !== "asUser") {
-          throw new Error("`" + key + "` is not an option of sql(); the options are: asUser");
+        if (key !== "asUser" && key !== "arrays") {
+          throw new Error(
+            "`" + key + "` is not an option of sql(); the options are: asUser, arrays"
+          );
         }
       });
       if (options.asUser !== undefined) asUser = !!options.asUser;
+      arrays = !!options.arrays;
     }
     const p = {
       op: "sql",
@@ -1301,6 +1306,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       params: params === undefined || params === null ? [] : params,
     };
     if (imp) p.import = true;
+    if (arrays) p.arrays = true;
     return sender(p);
   };
   // `db.table("x")` is the general form; `db.x` is a Proxy over the same call.
@@ -3683,8 +3689,23 @@ const SETUP: &str = r#"
   // with its own message, so a run that lets it escape ends as that refusal
   // (`failed` below), which a transport answers with a 403 naming it.
   const REFUSED = Symbol("sc.refused");
-  const hostError = (reply) => {
+  //
+  // The error is made when the answer comes, where the stack is this script's
+  // alone. `at`, taken by `callSite` when the call was made, has the body's own
+  // line, which is the one worth showing.
+  const callSite = () => {
+    const at = {};
+    Error.captureStackTrace(at, callSite);
+    return at;
+  };
+  const hostError = (reply, at) => {
     const e = new Error(reply.error);
+    if (at !== undefined && typeof at.stack === "string") {
+      const lines = at.stack.split("\n").filter(
+        (line) => /^\s+at /.test(line) && !line.includes("sc_code_setup.js")
+      );
+      if (lines.length > 0) e.stack = "Error: " + reply.error + "\n" + lines.join("\n");
+    }
     if (typeof reply.refused === "string") e[REFUSED] = reply.refused;
     return e;
   };
@@ -3714,6 +3735,7 @@ const SETUP: &str = r#"
   // says which run is asking — a body may only pass its own, because that is
   // the only one in its scope.
   fixed("__scDbCall", (token, plan) => new DbPromise((resolve, reject) => {
+    const at = callSite();
     let request;
     try {
       request = JSON.stringify(plan);
@@ -3727,7 +3749,7 @@ const SETUP: &str = r#"
       // trigger an overrun should name. One sync op, once per host call.
       mark(token);
       const reply = JSON.parse(answer);
-      if (reply.error !== undefined) reject(hostError(reply));
+      if (reply.error !== undefined) reject(hostError(reply, at));
       else resolve(reply.ok);
     }, reject);
   }));

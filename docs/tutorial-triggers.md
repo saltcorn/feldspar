@@ -426,8 +426,9 @@ const ranked = await db.sql(
 await db.sql("select * from tasks", [], { asUser: true });   // or db.asUser().sql(…)
 ```
 
-The third argument is an options object — today it takes `asUser`, and it is an object so that
-what it can say may grow. Be aware of what you are stepping outside of: raw SQL does not go
+The third argument is an options object — it takes `asUser`, and `arrays`: with
+`{ arrays: true }` a Postgres array (`array_agg(…)`) is answered as an array rather than as its
+text, `"{1,2}"`. Be aware of what you are stepping outside of: raw SQL does not go
 through the row layer, so ownership formulas do not filter it, values are not coerced against
 their columns, and **a write inside it fires no triggers**. `asUser` here means the statement
 runs at that person's role and identity, which is what row-level security reads — if the table

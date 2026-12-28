@@ -117,8 +117,8 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             format!(
                 "Create a checklist: an ordered list of steps run as one user, each doing \
                  something and asserting something. Write one for what the user asked to work, \
-                 so later changes can be checked against it. `run_as` is the email of a check \
-                 user (leave it out to run as an anonymous visitor). {STEP_SCHEMA_NOTE}"
+                 so later changes can be checked against it. `run_as` is the email or id of a \
+                 check user (leave it out to run as an anonymous visitor). {STEP_SCHEMA_NOTE}"
             ),
             json!({
                 "type": "object",
@@ -126,7 +126,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "name": { "type": "string" },
                     "description": { "type": "string" },
                     "application": { "type": "string", "description": "A subdomain; leave out for a data-only checklist." },
-                    "run_as": { "type": "string", "description": "A check user's email." },
+                    "run_as": { "type": "string", "description": "A check user's email or id." },
                     "steps": { "type": "array", "items": step_item_schema() },
                 },
                 "required": ["name"],
@@ -167,7 +167,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "step": { "type": "string", "description": "The step's id." },
                     "new_step": step_item_schema(),
                     "order": { "type": "array", "items": { "type": "string" } },
-                    "run_as": { "type": ["string", "null"], "description": "A check user's email, or null." },
+                    "run_as": { "type": ["string", "null"], "description": "A check user's email or id, or null." },
                     "reason": { "type": "string" },
                 },
                 "required": ["checklist", "change", "reason"],
@@ -224,13 +224,19 @@ async fn application_id(cx: &ToolCall<'_>, subdomain: Option<String>) -> Result<
     Ok(Some(app.id.0))
 }
 
-async fn user_id(cx: &ToolCall<'_>, email: Option<&str>) -> Result<Option<Uuid>> {
-    let Some(email) = email.map(str::trim).filter(|e| !e.is_empty()) else {
+/// The user `named` names, by email or by the id `describe_checklists` shows.
+async fn user_id(cx: &ToolCall<'_>, named: Option<&str>) -> Result<Option<Uuid>> {
+    let Some(email) = named.map(str::trim).filter(|e| !e.is_empty()) else {
         return Ok(None);
     };
+    if let Ok(id) = email.parse::<Uuid>()
+        && let Some(user) = sc_auth::load_user(cx.env.catalog, id).await?
+    {
+        return Ok(Some(user.id()));
+    }
     let user = sc_auth::load_user_by_email(cx.env.catalog, email)
         .await?
-        .ok_or_else(|| Error::not_found(format!("no user with email `{email}`")))?;
+        .ok_or_else(|| Error::not_found(format!("no user with email or id `{email}`")))?;
     Ok(Some(user.id()))
 }
 

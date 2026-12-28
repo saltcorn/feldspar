@@ -174,7 +174,8 @@ pub(crate) fn spec() -> ToolSpec {
          `session` name: each of up to 3 names is an independent page. To see what a role other \
          than yours sees, pass `user`, on every call that needs it: a check user's email, or a \
          role's name for that role's check user (accounts an administrator set aside for \
-         testing; a wrong name answers with the ones there are). A page is closed after five minutes without a call, and the next call \
+         testing; a wrong name answers with the ones there are). A call without `user` is you, the \
+         admin, again, in the same `session` too. A page is closed after five minutes without a call, and the next call \
          opens a new one.",
         parameters,
     )
