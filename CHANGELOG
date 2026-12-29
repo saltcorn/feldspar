@@ -2,6 +2,14 @@
 
 Changes in reverse chronological order.
 
+## The reason for a switch-off stays internal
+
+- **The 503 of a switched-off application** (`feldspar app disable`, `app read-only`,
+  `route disable`, or the admin interface) no longer includes the operator's reason, which could
+  name an incident or a security tool. It keeps its general sentence. The reason is still shown in
+  the admin interface, on the command line and in the `app_switch_changed` security event.
+- **Test:** `a_switchs_reason_is_shown_to_admins_and_never_to_visitors` covers all three switches.
+
 ## Test fixes
 
 - **`feldspar report access`** is in the system-authority inventory

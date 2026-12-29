@@ -2562,6 +2562,95 @@ async fn an_admin_lists_and_undoes_a_switch_over_the_api() -> sc_error::Result<(
     Ok(())
 }
 
+/// The operator's reason is an internal note: the 503 of each of the three
+/// switches leaves it out, headers included, while an admin still reads it.
+#[tokio::test]
+async fn a_switchs_reason_is_shown_to_admins_and_never_to_visitors() -> sc_error::Result<()> {
+    const REASON: &str = "BoxKeeper r-d1ebd56f68";
+    let Harness {
+        mut client,
+        router,
+        catalog,
+        apps,
+        _db,
+        ..
+    } = setup_with(ServerConfig {
+        base_domain: Some("example.test".to_owned()),
+        ..ServerConfig::default()
+    })
+    .await?;
+    let shop = mount_shop(&catalog, &apps, &[]).await?;
+    let id = shop.id.0.to_string();
+
+    for (switch, route, method, path, message) in [
+        (
+            "disabled",
+            None,
+            "GET",
+            "/",
+            "this application is switched off by its administrator",
+        ),
+        (
+            "read_only",
+            None,
+            "POST",
+            "/api/x",
+            "this application is read-only for now",
+        ),
+        (
+            "route",
+            Some("/api/export"),
+            "GET",
+            "/api/export/all",
+            "`/api/export` is switched off by the administrator",
+        ),
+    ] {
+        let set = |on: bool| json!({ "app": id, "switch": switch, "route": route, "on": on, "reason": REASON });
+        let (status, body) = client
+            .send("POST", "/api/app-switches", Some(set(true)))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{switch}: {body}");
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("host", "shop.example.test")
+                    // The CSRF pair, or the write is refused before its switch.
+                    .header(header::COOKIE, format!("{CSRF_COOKIE}=visitor"))
+                    .header(CSRF_HEADER, "visitor")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{switch}"
+        );
+        let headers = format!("{:?}", response.headers());
+        assert!(!headers.contains("BoxKeeper"), "{switch}: {headers}");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, json!({ "error": message }), "{switch}");
+
+        let (_, listed) = client.send("GET", "/api/app-switches", None).await;
+        assert_eq!(listed[0]["switch"], json!(switch), "{listed}");
+        assert_eq!(listed[0]["reason"], json!(REASON), "{listed}");
+
+        let (status, body) = client
+            .send("POST", "/api/app-switches", Some(set(false)))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{switch}: {body}");
+    }
+    Ok(())
+}
+
 /// `run_code` runs a body once, in one transaction: committed when it succeeds,
 /// rolled back when it fails or when the caller asked for a trial run; and
 /// committing needs `allow_edit` where a trial run needs nothing.

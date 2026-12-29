@@ -2307,6 +2307,10 @@ feldspar app enable shop                            # and back; --json shows the
 feldspar user end-sessions alice@example.com --revoke-tokens
 ```
 
+The reason is an internal note: administrators see it, on the command line and in
+the security log too, but the 503 a visitor gets only says that the application is
+switched off or read-only, or which route is switched off.
+
 Each is idempotent and emits a security event (`app_switch_changed`,
 `sessions_revoked`). None of them reaches the admin interface, so an operator
 cannot lock themselves out with one.

@@ -13,7 +13,8 @@
 //!   path, a page.
 //!
 //! Each carries the reason the operator gave, when and by whom, so the admin
-//! interface can show why the application is off and offer the undo.
+//! interface can show why the application is off and offer the undo. The reason
+//! is an internal note: the 503 a visitor gets never carries it.
 //!
 //! They are stored in the configuration under [`APP_SWITCHES`], keyed by the
 //! application's **id** (a renamed subdomain keeps its switches), so they
@@ -93,22 +94,18 @@ impl SwitchKind {
     }
 }
 
-/// Why a request was refused, for its 503.
+/// What a refused request is told, in its 503. Anybody can read it, so it has
+/// no operator's reason: that may name an incident or a security tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     /// What is switched off, in words.
     pub what: String,
-    /// The operator's reason, if they gave one.
-    pub reason: Option<String>,
 }
 
 impl Refusal {
     /// The message the 503 carries.
     pub fn message(&self) -> String {
-        match &self.reason {
-            Some(reason) => format!("{} ({reason})", self.what),
-            None => self.what.clone(),
-        }
+        self.what.clone()
     }
 }
 
@@ -137,29 +134,26 @@ impl AppSwitches {
         self.0.get(app)
     }
 
-    /// Whether a request to application `app` for `path` is refused, and why.
-    /// `writes` is whether its method could write.
+    /// Whether a request to application `app` for `path` is refused, and what
+    /// to answer. `writes` is whether its method could write.
     pub fn refusal(&self, app: &str, writes: bool, path: &str) -> Option<Refusal> {
         let switch = self.get(app)?;
-        if let Some(off) = &switch.disabled {
+        if switch.disabled.is_some() {
             return Some(Refusal {
                 what: "this application is switched off by its administrator".to_owned(),
-                reason: off.reason.clone(),
             });
         }
-        if writes && let Some(off) = &switch.read_only {
+        if writes && switch.read_only.is_some() {
             return Some(Refusal {
                 what: "this application is read-only for now".to_owned(),
-                reason: off.reason.clone(),
             });
         }
         switch
             .routes
-            .iter()
-            .find(|(route, _)| route_covers(route, path))
-            .map(|(route, off)| Refusal {
+            .keys()
+            .find(|route| route_covers(route, path))
+            .map(|route| Refusal {
                 what: format!("`{route}` is switched off by the administrator"),
-                reason: off.reason.clone(),
             })
     }
 
@@ -330,9 +324,10 @@ mod tests {
             "already on"
         );
         assert!(s.refusal(id, false, "/api/x").is_none(), "reads go on");
-        let refused = s.refusal(id, true, "/api/x").unwrap();
+        assert!(s.refusal(id, true, "/api/x").is_some());
+        let read_only = s.get(id).unwrap().read_only.as_ref().unwrap();
         assert_eq!(
-            refused.reason.as_deref(),
+            read_only.reason.as_deref(),
             Some("incident 7"),
             "the first reason stays"
         );
