@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 
 # The runtime rides behind `python-host`, **off by default**, exactly as
 # `sc-module`'s `deno-host` does — and for a sharper reason than that one. PyO3

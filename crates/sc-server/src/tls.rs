@@ -54,6 +54,7 @@ use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use rustls::ServerConfig;
+use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls_acme::{AcmeConfig, AcmeState};
 use sc_config::{AcmeCache, SslMode, SslSettings};
@@ -320,7 +321,7 @@ pub fn certificate_config(certificate: &str, private_key: &str) -> Result<Server
     install_crypto_provider();
 
     let certs: Vec<CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut certificate.trim().as_bytes())
+        CertificateDer::pem_slice_iter(certificate.trim().as_bytes())
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| Error::invalid(format!("the certificate is not valid PEM: {e}")))?;
     if certs.is_empty() {
@@ -330,15 +331,14 @@ pub fn certificate_config(certificate: &str, private_key: &str) -> Result<Server
         ));
     }
 
-    let key: PrivateKeyDer<'static> =
-        rustls_pemfile::private_key(&mut private_key.trim().as_bytes())
-            .map_err(|e| Error::invalid(format!("the private key is not valid PEM: {e}")))?
-            .ok_or_else(|| {
-                Error::invalid(
-                    "no private key found: expected a PKCS#8 (`BEGIN PRIVATE KEY`), \
-                     PKCS#1 (`BEGIN RSA PRIVATE KEY`) or SEC1 (`BEGIN EC PRIVATE KEY`) block",
-                )
-            })?;
+    let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_slice(private_key.trim().as_bytes())
+        .map_err(|e| match e {
+            pem::Error::NoItemsFound => Error::invalid(
+                "no private key found: expected a PKCS#8 (`BEGIN PRIVATE KEY`), \
+                 PKCS#1 (`BEGIN RSA PRIVATE KEY`) or SEC1 (`BEGIN EC PRIVATE KEY`) block",
+            ),
+            e => Error::invalid(format!("the private key is not valid PEM: {e}")),
+        })?;
 
     let mut config = ServerConfig::builder()
         .with_no_client_auth()
@@ -530,7 +530,7 @@ pub struct PastedCertificate {
 impl PastedCertificate {
     /// The certificate whose chain is `pem` (the leaf first, as pasted).
     pub fn new(pem: &str) -> PastedCertificate {
-        let leaf = rustls_pemfile::certs(&mut pem.trim().as_bytes())
+        let leaf = CertificateDer::pem_slice_iter(pem.trim().as_bytes())
             .next()
             .and_then(|cert| cert.ok());
         PastedCertificate { leaf }
@@ -1129,6 +1129,33 @@ mod tests {
             mode,
             ..SslSettings::default()
         }
+    }
+
+    /// What an admin pastes: a key is found with other blocks and stray text
+    /// around it, and a paste without one is told so rather than called invalid.
+    #[test]
+    fn a_pasted_chain_and_key_are_read_and_a_missing_one_is_named() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let chain = rcgen::CertificateParams::new(vec!["example.com".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap()
+            .pem();
+        let key = key.serialize_pem();
+
+        certificate_config(&chain, &key).unwrap();
+        certificate_config(&format!("\n{chain}\n"), &format!("my key:\n{chain}\n{key}")).unwrap();
+
+        let refused = |chain: &str, key: &str| certificate_config(chain, key).unwrap_err();
+        for no_key in ["", "not a key", chain.as_str()] {
+            let error = refused(&chain, no_key).to_string();
+            assert!(error.contains("no private key found"), "{error}");
+        }
+        let error = refused(&key, &key).to_string();
+        assert!(error.contains("no certificate found"), "{error}");
+        let other = rcgen::KeyPair::generate().unwrap().serialize_pem();
+        let error = refused(&chain, &other).to_string();
+        assert!(error.contains("do not match"), "{error}");
     }
 
     #[test]

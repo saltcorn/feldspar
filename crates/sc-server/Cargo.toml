@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 # One integration-test binary per crate rather than one per file: every test
 # target in this workspace statically links V8, so ~400 MB of binary and a
 # multi-second link were being paid per *file*. `tests/it.rs` aggregates them.
@@ -142,11 +143,10 @@ sc-sync.workspace = true
 zip.workspace = true
 axum.workspace = true
 # TLS termination (§13.5). `axum-server` is the acceptor seam both certificate
-# sources reach the listener through; `rustls` + `rustls-pemfile` build a config
-# from a pasted certificate; `rustls-acme` obtains and renews one from a CA.
+# sources reach the listener through; `rustls` builds a config from
+# a pasted certificate; `rustls-acme` obtains and renews one from a CA.
 axum-server.workspace = true
 rustls.workspace = true
-rustls-pemfile.workspace = true
 webpki.workspace = true
 rustls-acme.workspace = true
 # The headless browser's loopback listener has a certificate made at startup, and

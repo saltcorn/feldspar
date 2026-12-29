@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 
 # The in-process runtime (TODO "Modules in-process", phase 1) rides behind
 # `deno-host`, **off by default**, and `sc-server` turns it on. Off is what keeps
@@ -145,10 +146,14 @@ sys_traits = { workspace = true, optional = true }
 # build-dependency features with ordinary ones, so this is a second compilation
 # of the deno tree: the price of a snapshot, and what Deno's own build pays.
 [build-dependencies]
-deno_runtime = { version = "0.263", features = [
+deno_runtime = { version = "0.270", features = [
     "snapshot",
     "transpile",
 ], optional = true }
+# Named only for its default features: they choose V8 as the engine, which
+# `deno_runtime` leaves to whoever depends on it. The dependency above does not
+# do it here, because build-dependency features are resolved separately.
+deno_core = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

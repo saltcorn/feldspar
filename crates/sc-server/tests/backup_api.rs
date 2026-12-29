@@ -2818,7 +2818,7 @@ pub(crate) fn with_pack(archive: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8
     let mut edit = Some(edit);
     for i in 0..source.len() {
         let mut file = source.by_index(i).unwrap();
-        let name = file.name().to_owned();
+        let name = file.name().unwrap().into_owned();
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).unwrap();
         if name == "pack.json" {
@@ -2839,7 +2839,7 @@ fn without_entries(archive: &[u8], drop: impl Fn(&str) -> bool) -> Vec<u8> {
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for i in 0..source.len() {
         let file = source.by_index_raw(i).unwrap();
-        if !drop(file.name()) {
+        if !drop(&file.name().unwrap()) {
             out.raw_copy_file(file).unwrap();
         }
     }
@@ -5126,7 +5126,7 @@ fn without_entry(archive: &[u8], drop: &str) -> Vec<u8> {
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for i in 0..zip.len() {
         let file = zip.by_index(i).unwrap();
-        if file.name() != drop {
+        if file.name().unwrap() != drop {
             out.raw_copy_file(file).unwrap();
         }
     }

@@ -267,6 +267,14 @@ impl NodeRequireLoader for ModuleRequireLoader {
         if path.starts_with(&self.root) {
             return Ok(path);
         }
+        // `require` looks for a `node_modules` in every directory up to `/`. A
+        // denial there would hide "Cannot find module" (and its
+        // `MODULE_NOT_FOUND` code, which packages with optional dependencies
+        // catch), so looking for the directory is allowed. What is in one is
+        // still checked, and so is a file of that name.
+        if path.ends_with("node_modules") && !path.is_file() {
+            return Ok(path);
+        }
         permissions
             .check_open(path, OpenAccessKind::Read, Some("require"))
             .map(|checked| checked.into_path())

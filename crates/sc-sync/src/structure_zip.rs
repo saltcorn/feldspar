@@ -14,6 +14,7 @@
 //!   **additively** ([`additive_target`]): it creates and updates, and never
 //!   deletes — a backup restore's rule.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, Write};
 use std::path::Path;
@@ -81,7 +82,13 @@ pub fn read_zip_from<R: Read + Seek>(reader: R) -> Result<StructureTree> {
              --structure-only` writes"
         ))
     })?;
-    let names: Vec<String> = zip.file_names().map(str::to_owned).collect();
+    let unreadable_name =
+        |e| Error::invalid(format!("a file name in the zip cannot be read ({e})"));
+    let names = zip
+        .file_names()
+        .map(|name| name.map(Cow::into_owned))
+        .collect::<std::result::Result<Vec<String>, _>>()
+        .map_err(unreadable_name)?;
     if !names.iter().any(|n| n == FORMAT_FILE) {
         return Err(Error::invalid(
             if names.iter().any(|n| n == BACKUP_MANIFEST) {
@@ -105,14 +112,13 @@ pub fn read_zip_from<R: Read + Seek>(reader: R) -> Result<StructureTree> {
         if entry.is_dir() {
             continue;
         }
+        let name = entry.name().map_err(unreadable_name)?.into_owned();
         if entry.encrypted() {
             return Err(Error::invalid(format!(
-                "`{}` in the zip is encrypted; a structure zip is never protected by a \
-                 password",
-                entry.name()
+                "`{name}` in the zip is encrypted; a structure zip is never protected by a \
+                 password"
             )));
         }
-        let name = entry.name().to_owned();
         let mut bytes = Vec::new();
         let limit = MAX_ZIP_BYTES - total;
         (&mut entry)

@@ -729,7 +729,10 @@ async fn a_posterior_is_bound_fitted_read_by_key_and_written_back() -> Result<()
         "{headers:?}"
     );
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
-    let mut names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    let mut names: Vec<String> = archive
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect();
     names.sort();
     assert_eq!(
         names,

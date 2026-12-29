@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 # No integration-test target of its own: the client is tested against this
 # server's own MCP endpoint in `sc-server`'s tests, and against small stubs in
 # the unit tests here.

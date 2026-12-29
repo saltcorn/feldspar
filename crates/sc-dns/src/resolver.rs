@@ -22,8 +22,10 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use hickory_resolver::TokioResolver;
-use hickory_resolver::config::{LookupIpStrategy, NameServerConfigGroup, ResolverConfig};
-use hickory_resolver::name_server::TokioConnectionProvider;
+use hickory_resolver::config::{LookupIpStrategy, NameServerConfig, ResolverConfig};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::net::{DnsError, NetError};
+use hickory_resolver::proto::op::ResponseCode;
 use sc_error::{Error, Result};
 
 /// How long [`lookup`] waits for the resolver thread before giving up.
@@ -178,7 +180,13 @@ fn run(
     };
 
     runtime.block_on(async move {
-        let resolver = build_resolver();
+        let resolver = match build_resolver() {
+            Ok(resolver) => resolver,
+            Err(error) => {
+                let _ = ready.send(Err(format!("building the resolver: {error}")));
+                return;
+            }
+        };
         let _ = ready.send(Ok(()));
         // Each lookup is its own task, so a slow name does not hold up the next
         // caller: hickory shares one connection pool across them.
@@ -205,16 +213,24 @@ async fn resolve(
                 Ok(addresses)
             }
         }
-        Err(error) if error.is_nx_domain() || error.is_no_records_found() => {
-            Err(LookupError::NotFound)
-        }
-        Err(_) => Err(LookupError::Temporary),
+        Err(error) => Err(classify(&error)),
+    }
+}
+
+/// Which of the two failures an error is: the servers said the name is not
+/// there, or nobody gave an answer.
+fn classify(error: &NetError) -> LookupError {
+    match error {
+        NetError::Dns(
+            DnsError::NoRecordsFound(_) | DnsError::ResponseCode(ResponseCode::NXDomain),
+        ) => LookupError::NotFound,
+        _ => LookupError::Temporary,
     }
 }
 
 /// The resolver: the system's configuration where there is one, loopback where
 /// there is not.
-fn build_resolver() -> TokioResolver {
+fn build_resolver() -> std::result::Result<TokioResolver, NetError> {
     let mut builder = match TokioResolver::builder_tokio() {
         Ok(builder) => builder,
         Err(error) => {
@@ -222,9 +238,9 @@ fn build_resolver() -> TokioResolver {
                 "feldspar: no usable DNS configuration ({error}); \
                  resolving through {FALLBACK_NAMESERVER} instead"
             );
-            let servers = NameServerConfigGroup::from_ips_clear(&[FALLBACK_NAMESERVER], 53, true);
-            let config = ResolverConfig::from_parts(None, vec![], servers);
-            TokioResolver::builder_with_config(config, TokioConnectionProvider::default())
+            let servers = vec![NameServerConfig::udp_and_tcp(FALLBACK_NAMESERVER)];
+            let config = ResolverConfig::from_name_servers(servers);
+            TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
         }
     };
     // Both families, rather than hickory's default of "IPv4, and IPv6 only if
@@ -263,6 +279,25 @@ mod tests {
             Err(LookupError::Temporary | LookupError::Unavailable) => {}
             Ok(addresses) => panic!("`.invalid` resolved to {addresses:?}"),
         }
+    }
+
+    /// The same distinction without a network: a server's "no such name" and "no
+    /// address records" are answers, and a failing server or a timeout is not.
+    #[test]
+    fn only_an_answer_makes_a_name_not_found() {
+        use hickory_resolver::net::NoRecords;
+        use hickory_resolver::proto::op::Query;
+
+        for code in [ResponseCode::NXDomain, ResponseCode::NoError] {
+            let none = NoRecords::new(Query::default(), code);
+            let error = NetError::Dns(DnsError::NoRecordsFound(none));
+            assert_eq!(classify(&error), LookupError::NotFound, "{code}");
+        }
+        for code in [ResponseCode::ServFail, ResponseCode::Refused] {
+            let error = NetError::Dns(DnsError::ResponseCode(code));
+            assert_eq!(classify(&error), LookupError::Temporary, "{code}");
+        }
+        assert_eq!(classify(&NetError::Timeout), LookupError::Temporary);
     }
 
     #[test]

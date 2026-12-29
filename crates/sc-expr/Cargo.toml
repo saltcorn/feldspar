@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 
 # The reified evaluator (Phase 3) rides behind the `eval` feature so that
 # consumers which only parse/validate/translate — `sc-catalog` merging stored

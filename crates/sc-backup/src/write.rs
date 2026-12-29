@@ -1417,7 +1417,10 @@ struct ZipBuilder<W: Write + Seek> {
 /// every backup — whose `manifest.json` begins `{"format"` — would hand an
 /// attacker. Each entry gets its own random salt, so its own key, and an HMAC
 /// that a reader checks before trusting a byte of it.
-fn entry_options(password: Option<&str>, method: zip::CompressionMethod) -> FileOptions<'_, ()> {
+fn entry_options(
+    password: Option<&str>,
+    method: zip::CompressionMethod,
+) -> FileOptions<'_, 'static, ()> {
     let options = SimpleFileOptions::default().compression_method(method);
     match password {
         Some(password) => options.with_aes_encryption(zip::AesMode::Aes256, password),
@@ -1874,7 +1877,7 @@ mod tests {
             let bytes = protected_archive(streamed, "pässwörd");
             let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
             for i in 0..zip.len() {
-                let name = zip.by_index_raw(i).unwrap().name().to_owned();
+                let name = zip.by_index_raw(i).unwrap().name().unwrap().into_owned();
                 assert!(
                     zip.by_index_raw(i).unwrap().encrypted(),
                     "{name} is not encrypted"

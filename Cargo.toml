@@ -184,6 +184,9 @@ license = "MIT"
 authors = ["Saltcorn contributors"]
 repository = "https://github.com/saltcorn/feldspar"
 rust-version = "1.85"
+# None of these crates goes to crates.io: Feldspar is released as a binary. This
+# is also what lets `deny.toml` tell a path dependency from a wildcard one.
+publish = false
 
 # Internal crates are referenced by path so the strict layering in the technical
 # design (§2) is expressed directly in the dependency graph.
@@ -352,7 +355,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 similar = "2"
 # Bounded LRU for the session cache (§7.2): capacity bounds memory, and the
 # store's own freshness TTL bounds staleness.
-lru = "0.12"
+lru = "0.18.2"
 # Postgres driver + pool. `with-*` features light up ToSql/FromSql for the
 # `Value` variants the driver maps in later phases.
 tokio-postgres = { version = "0.7", features = [
@@ -403,7 +406,7 @@ stacker = "0.1"
 # with no extensions and no ops — the sandbox has no I/O to reach. Pulls the
 # prebuilt static rusty_v8 lib on the big platforms; FreeBSD builds V8 from
 # source (upstream carries the ports patches but publishes no binary).
-deno_core = "0.408"
+deno_core = "0.415"
 # **The Python code adapter** (TODO "The Python code adapter"), behind
 # `sc-python`'s `python-host` feature and linked by nothing else. PyO3 embeds
 # CPython by *linking* it, so this dependency is what decides whether a build
@@ -449,13 +452,13 @@ pyo3 = { version = "0.29.2" }
 # extensions reach `rusqlite/session` → `buildtime_bindgen`. The snapshot build
 # adds a second compilation of the same tree for the host, because cargo's v3
 # resolver does not unify build-dependency features with ordinary ones.
-deno_runtime = { version = "0.263" }
+deno_runtime = { version = "0.270" }
 # The three resolver crates `deno_runtime`'s node compatibility layer is wired
 # from. `ByonmNpmResolver` — "bring your own node_modules" — is the whole reason
 # the installer does not change: npm puts the directory there and this only
 # resolves out of it. No Deno npm cache, no lockfile, no registry client.
-deno_resolver = { version = "0.86", features = ["sync"] }
-node_resolver = { version = "0.93", features = ["sync"] }
+deno_resolver = { version = "0.93", features = ["sync"] }
+node_resolver = { version = "0.100", features = ["sync"] }
 deno_path_util = "0.6.4"
 # `deno_error`'s version is pinned exactly because `JsErrorBox` crosses the
 # `NodeRequireLoader` trait boundary: a second copy of the crate in the tree is
@@ -495,7 +498,7 @@ csv = "1"
 # reader might not have. `aes-crypto` is there for a password-protected backup:
 # WinZip AES-256 (AE-x), what 7-Zip, WinZip, Keka and `7z x` open — the
 # standard, unlike ZipCrypto, which is broken and is never written.
-zip = { version = "8", default-features = false, features = [
+zip = { version = "9.0.5", default-features = false, features = [
     "deflate-flate2-zlib-rs",
     "aes-crypto",
 ] }
@@ -557,10 +560,6 @@ rustls = { version = "0.23", default-features = false, features = [
     "std",
     "tls12",
 ] }
-# Parsing the admin's pasted PEM. Deliberately a parser rather than a
-# hand-rolled base64 splitter: "which of PKCS#8, PKCS#1 and SEC1 is this key?"
-# is not a question to answer with `starts_with`.
-rustls-pemfile = "2"
 # Whether a pasted certificate names a host — what the admin UI's move to a new
 # subdomain asks before it lets the admin follow it. The verifier rustls itself
 # uses, so already in the tree; no crypto feature, as nothing is signed here.
@@ -577,10 +576,12 @@ rustls-acme = { version = "0.15", features = ["tokio", "axum"] }
 # glibc's own resolver `dlopen`s a shared object per module on the `hosts:` line
 # of `/etc/nsswitch.conf`, which drags a second, dynamic `libc.so.6` into a
 # statically linked binary and kills it — so this process resolves names in Rust
-# instead (see `crates/sc-dns`). `hickory-resolver` is already in the tree as
-# `deno_net`'s dependency, so the switch costs no new vendor: `system-config`
-# reads `/etc/resolv.conf`, `tokio` is the runtime the queries run on.
-hickory-resolver = { version = "0.25", features = ["system-config", "tokio"] }
+# instead (see `crates/sc-dns`). `hickory-resolver` is a vendor already in the
+# tree through `deno_net`, but not the same version: `deno_net` still asks for
+# 0.25, whose advisories are only fixed in 0.26 (see `deny.toml`), and this
+# process's own lookups do not wait for it. `system-config` reads
+# `/etc/resolv.conf`, `tokio` is the runtime the queries run on.
+hickory-resolver = { version = "0.26.2", features = ["system-config", "tokio"] }
 libc = "0.2"
 # The IDE terminal's pseudo-terminal (`sc-server`'s `terminal.rs`): `openpty`,
 # the child's session and controlling terminal, and resizing, as a tokio type.
@@ -671,7 +672,7 @@ rustls-native-certs = "0.8"
 # (as `ssh2`/libssh2 would bring). `rsa` stays on because many servers still
 # offer an RSA host key. `russh-sftp` is the SFTP subsystem over any russh
 # channel; it does not depend on russh itself.
-russh = { version = "0.64", default-features = false, features = [
+russh = { version = "0.65", default-features = false, features = [
     "aws-lc-rs",
     "rsa",
 ] }

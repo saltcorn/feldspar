@@ -3063,7 +3063,7 @@ mod tests {
             let mut file = zip.by_index(i).expect("an entry");
             let mut data = Vec::new();
             std::io::Read::read_to_end(&mut file, &mut data).expect("readable");
-            entries.insert(file.name().to_owned(), data);
+            entries.insert(file.name().expect("a name").into_owned(), data);
         }
         entries
     }

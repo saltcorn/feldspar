@@ -380,7 +380,10 @@ async fn a_build_host_takes_the_job_and_its_artifact_lands_in_the_store() -> sc_
         .await;
     assert_eq!(status, StatusCode::OK);
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
-    let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    let names: Vec<String> = archive
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect();
     assert!(names.contains(&"site/bundle.sh".to_owned()), "{names:?}");
     assert!(
         names.contains(&"site/src/feldspar/composables.ts".to_owned()),

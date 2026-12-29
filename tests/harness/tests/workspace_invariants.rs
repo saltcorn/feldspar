@@ -345,8 +345,8 @@ fn the_boundary_crates_warn_on_unreachable_pub() {
     }
 }
 
-/// `cargo deny` runs in CI against a `deny.toml` whose only ignored advisory is
-/// the one with no fix, and every build uses the committed lock file.
+/// `cargo deny` runs in CI against a `deny.toml` that gives a reason for every
+/// advisory it ignores, and every build uses the committed lock file.
 #[test]
 fn ci_checks_dependencies_and_the_lock_file() {
     let root = workspace_root();
@@ -372,6 +372,21 @@ fn ci_checks_dependencies_and_the_lock_file() {
             .any(|e| e.get("id").and_then(toml::Value::as_str) == Some("RUSTSEC-2023-0071")),
         "deny.toml ignores RUSTSEC-2023-0071 (rsa, no fix upstream)"
     );
+    // An ignore covers every version of a crate, so the crates ignored for one
+    // dependent's sake are refused from any other.
+    let banned: Vec<&str> = deny["bans"]["deny"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|ban| ban.get("wrappers").is_some())
+        .filter_map(|ban| ban.get("crate")?.as_str()?.split(':').next())
+        .collect();
+    for krate in ["hickory-proto", "hickory-resolver", "rustls-webpki"] {
+        assert!(
+            banned.contains(&krate),
+            "deny.toml bans the vulnerable versions of {krate} outside their known dependents"
+        );
+    }
     for table in ["bans", "sources", "licenses"] {
         assert!(deny.contains_key(table), "deny.toml has a [{table}] table");
     }

@@ -2,6 +2,34 @@
 
 Changes in reverse chronological order.
 
+## Dependencies with known vulnerabilities are updated
+
+`cargo deny`, which CI runs, reported 92 advisories and yanked crates and failed. It passes now.
+
+- **Updated past their fixes:** TLS (rustls 0.23.48, rustls-webpki 0.103.17, quinn, the root
+  stores), DNS (`sc-dns` is on hickory 0.26), zip 9 (reading backups, Shapefiles and structure
+  zips), lettre, h2, tokio, serde_json, lru, russh and others. Deno pins rustls exactly, so the
+  Deno crates move too (`deno_runtime` 0.263 to 0.270, V8 149 to 158).
+- **Protected backups:** an encrypted entry that was cut short, or an empty one whose
+  authentication code was altered, used to be read without an error. Both are refused now
+  (RUSTSEC-2026-0545). A zip whose file names cannot be decoded is refused too.
+- **`rustls-pemfile`** is unmaintained and no longer used by Feldspar itself; pasted certificates
+  are read by rustls's own PEM parser.
+- **Still ignored, each with its reason in `deny.toml`:** 27 advisories in versions that Deno and
+  rumqttc hold back, or with no fix. Two of them can be reached, by a module that makes its own DNS
+  queries (`Deno.resolveDns`, `dns.resolve*`): a hostile nameserver can cost CPU or memory
+  (RUSTSEC-2026-0119 and 0491). `[bans]` refuses the old hickory and rustls-webpki versions from
+  any other crate.
+- **Optional dependencies of modules** still work: the new Deno asks for permission to look for a
+  `node_modules` above the modules root, which would have turned "Cannot find module" into a
+  permission error. Looking is allowed; reading what is in one is still denied.
+- **Every crate is `publish = false`:** `cargo deny` took their path dependencies for wildcards.
+- **Tests:** an altered empty entry of a protected backup is refused; a pasted certificate and key
+  are read, and a missing one is named; only a DNS answer makes a name "not found"; a
+  module with a missing optional dependency loads, and one outside the root is denied;
+  `ci_checks_dependencies_and_the_lock_file` checks the new bans. `the_definition_of_done` of
+  `sc-sync` runs with the server's 8 MiB stack, as it needs just over 2 MiB in a debug build.
+
 ## The reason for a switch-off stays internal
 
 - **The 503 of a switched-off application** (`feldspar app disable`, `app read-only`,

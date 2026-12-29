@@ -1272,7 +1272,7 @@ async fn a_local_modules_source_travels_in_the_backup() -> sc_error::Result<()> 
     let names: Vec<String> = zip::ZipArchive::new(std::io::Cursor::new(&archive))
         .unwrap()
         .file_names()
-        .map(str::to_owned)
+        .map(|name| name.unwrap().into_owned())
         .collect();
     let id = body["id"].as_str().unwrap();
     let prefix = format!("modules/{id}/files/");

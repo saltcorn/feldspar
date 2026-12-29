@@ -24,6 +24,7 @@
 //! encrypted entry, so a wrong password is refused before anything else is
 //! read rather than as a damaged entry halfway through a restore.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -134,6 +135,13 @@ impl Archive {
     /// encrypted is not needed, and is not an error.
     pub(super) fn open_zip(path: &Path, password: Option<&str>) -> Result<Archive> {
         let mut zip = open_zip_archive(path)?;
+        // Asked once, here: a name that cannot be read is an entry the listings
+        // below would leave out, and a restore must not skip one in silence.
+        if let Some(e) = zip.file_names().find_map(std::result::Result::err) {
+            return Err(Error::invalid(format!(
+                "a file name in this backup cannot be read, so the file is damaged: {e}"
+            )));
+        }
         let Some(first) = first_encrypted(&mut zip) else {
             return Ok(Archive::Zip(zip, None));
         };
@@ -167,8 +175,9 @@ impl Archive {
         match self {
             Archive::Zip(zip, _) => zip
                 .file_names()
+                .flatten()
                 .filter(|name| !name.ends_with('/'))
-                .map(str::to_owned)
+                .map(Cow::into_owned)
                 .collect(),
             Archive::Memory(entries) => entries.keys().cloned().collect(),
         }
@@ -197,8 +206,9 @@ impl Archive {
         let mut names: Vec<String> = match self {
             Archive::Zip(zip, _) => zip
                 .file_names()
+                .flatten()
                 .filter(|name| name.starts_with(prefix) && !name.ends_with('/'))
-                .map(str::to_owned)
+                .map(Cow::into_owned)
                 .collect(),
             Archive::Memory(entries) => entries
                 .keys()
@@ -501,6 +511,40 @@ mod tests {
             batches.push(batch);
         }
         Ok((batches, lines))
+    }
+
+    /// Every entry of a protected backup is authenticated, an empty one too: its
+    /// ten-byte code went unchecked in `zip` before 9 (RUSTSEC-2026-0545), and
+    /// a backup somebody has altered must not restore as if they had not.
+    #[test]
+    fn an_altered_empty_entry_of_a_protected_backup_is_refused() {
+        const PASSWORD: &str = "pässwörd";
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .with_aes_encryption(zip::AesMode::Aes256, PASSWORD);
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(b"{}").unwrap();
+        zip.start_file("empty.txt", options).unwrap();
+        let mut bytes = zip.finish().unwrap().into_inner();
+
+        let read = |bytes: &[u8]| {
+            let spool = super::super::spool::SpoolFile::new("backup");
+            std::fs::write(spool.path(), bytes).unwrap();
+            let archive = Archive::open_zip(spool.path(), Some(PASSWORD)).unwrap();
+            archive.bytes("empty.txt")
+        };
+        assert!(read(&bytes).unwrap().is_empty());
+
+        // The last byte of the entry's data is the last of its code.
+        let end = {
+            let mut zip = ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+            let i = zip.index_for_name("empty.txt").unwrap();
+            let entry = zip.by_index_raw(i).unwrap();
+            entry.data_start().unwrap() + entry.compressed_size()
+        };
+        bytes[usize::try_from(end).unwrap() - 1] ^= 1;
+        read(&bytes).unwrap_err();
     }
 
     #[tokio::test]

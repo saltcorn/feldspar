@@ -132,9 +132,23 @@ async fn save(inst: &Installation, path: &str, change: impl FnOnce(&mut Json)) -
     Ok(())
 }
 
-#[tokio::test]
+/// Runs on a worker with the stack the server gives its workers (`sc-cli`'s
+/// `WORKER_STACK_BYTES`, 8 MiB): a debug build needs a little more than the test
+/// thread's 2 MiB.
+#[test]
+#[allow(clippy::disallowed_methods)] // a test task has no scope to carry
+fn the_definition_of_done() -> Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_stack_size(8 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(async { tokio::spawn(definition_of_done()).await.expect("joined") })
+}
+
 #[allow(clippy::too_many_lines)]
-async fn the_definition_of_done() -> Result<()> {
+async fn definition_of_done() -> Result<()> {
     let a = Installation::new().await?;
     let b = Installation::new().await?;
     let (repo, url) = bare(&a.dir, "structure.git");

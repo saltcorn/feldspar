@@ -445,6 +445,67 @@ async fn a_module_whose_own_dependency_is_missing_says_which_one() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// `require` looks for a `node_modules` in every directory above the module, and
+/// those are outside what it may read. Looking must not be a denial — a package
+/// with an optional dependency catches `MODULE_NOT_FOUND` and nothing else — and
+/// must not let it read a package that happens to be up there.
+#[tokio::test]
+async fn an_optional_dependency_may_be_missing_and_one_outside_the_root_is_denied() {
+    skip_without!(have_npm(), "npm is not on the PATH");
+    let outer = temp_root("host-optional-dep");
+    let root = outer.join("modules");
+    let foreign = outer.join("node_modules/a-package-above-the-root");
+    let installer = Installer::new(&root);
+    let host = ModuleHost::new(&root);
+
+    for (name, wanted) in [
+        ("optional", "some-package-nobody-installed"),
+        ("foreign", "a-package-above-the-root"),
+    ] {
+        if name == "foreign" {
+            std::fs::create_dir_all(&foreign).unwrap();
+            std::fs::write(foreign.join("index.js"), "module.exports = 1;").unwrap();
+        }
+        let checkout = root.join("src").join(name);
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::write(
+            checkout.join("package.json"),
+            format!(r#"{{"name":"@saltcorn-test/{name}","version":"1.0.0","main":"index.js"}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            checkout.join("index.js"),
+            format!(
+                r#"try {{ require("{wanted}"); }}
+                   catch (e) {{ if (e.code !== "MODULE_NOT_FOUND") throw e; }}
+                   module.exports = {{ actions: () => ({{}}) }};"#
+            ),
+        )
+        .unwrap();
+        let package = installer
+            .install(ModuleSource::Local, &checkout.display().to_string())
+            .await
+            .unwrap();
+        let loaded = host
+            .load(
+                &package.name,
+                &installer.package_dir(&package.name),
+                &json!({}),
+                &closed(),
+            )
+            .await;
+        if name == "optional" {
+            loaded.unwrap();
+        } else {
+            let msg = loaded.unwrap_err().to_string();
+            assert!(msg.contains("denied read access"), "{msg}");
+        }
+    }
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&outer);
+}
+
 #[tokio::test]
 async fn reloading_a_module_picks_up_a_new_configuration() {
     skip_without!(have_npm(), "npm is not on the PATH");

@@ -82,7 +82,7 @@ pub fn unpack_project(archive: &[u8], root: &Path) -> Result<()> {
         let Some(relative) = file.enclosed_name() else {
             return Err(Error::invalid(format!(
                 "the project archive names `{}`, which is outside the workspace",
-                file.name()
+                String::from_utf8_lossy(file.name_raw())
             )));
         };
         let path = root.join(relative);
@@ -96,7 +96,7 @@ pub fn unpack_project(archive: &[u8], root: &Path) -> Result<()> {
             }
             let mut bytes = Vec::with_capacity(usize::try_from(file.size()).unwrap_or(0));
             file.read_to_end(&mut bytes).map_err(|e| {
-                Error::invalid(format!("reading {} from the archive: {e}", file.name()))
+                Error::invalid(format!("reading {} from the archive: {e}", path.display()))
             })?;
             std::fs::write(&path, bytes)
                 .map_err(|e| Error::msg(format!("writing {}: {e}", path.display())))?;

@@ -24,6 +24,70 @@ ignore = [
     # only RSA a module can reach is Node's `crypto` over a key the module
     # itself supplied.
     { id = "RUSTSEC-2023-0071", reason = "no fix upstream; Feldspar does not decrypt with RSA" },
+
+    # --- hickory 0.25, through Deno -------------------------------------------
+    #
+    # deno_net and deno_fetch ask for ^0.25; the fixes are in 0.26. Only a
+    # module's own `Deno.resolveDns` / Node `dns.resolve*` reaches this copy:
+    # `fetch` in a module resolves through getaddrinfo, so through `sc-dns`, and
+    # `sc-dns` is on 0.26 (`[bans]` below keeps it there).
+    #
+    # DNSSEC validation, which is behind a feature nothing here turns on:
+    { id = "RUSTSEC-2026-0118", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0504", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0505", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0511", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0512", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0530", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0531", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0532", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0549", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0550", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0551", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    { id = "RUSTSEC-2026-0514", reason = "DNSSEC validation only; hickory 0.25 is built without it" },
+    # Zone files and records in their text form, which a resolver never parses:
+    { id = "RUSTSEC-2026-0487", reason = "zone-file text parsing only; Deno uses hickory as a resolver" },
+    { id = "RUSTSEC-2026-0489", reason = "zone-file text parsing only; Deno uses hickory as a resolver" },
+    { id = "RUSTSEC-2026-0490", reason = "zone-file text parsing only; Deno uses hickory as a resolver" },
+    # These two do reach a module that makes its own DNS queries: a nameserver it
+    # asks (or somebody forging its answers) can cost the server CPU, or about
+    # 18 MB for a moment per answer. Nothing leaks and nothing is written. Kept
+    # because Deno has no release on 0.26: drop them with the first that is.
+    { id = "RUSTSEC-2026-0119", reason = "no Deno release on hickory 0.26; costs CPU, only for a module making its own DNS queries" },
+    { id = "RUSTSEC-2026-0491", reason = "no Deno release on hickory 0.26; costs memory briefly, only for a module making its own DNS queries" },
+
+    # --- rustls-webpki 0.102, through rumqttc ----------------------------------
+    #
+    # rumqttc 0.25 names this version only for the `webpki::Error` in its error
+    # enum. The certificate of an `mqtts://` broker is verified by rustls 0.23,
+    # with the fixed rustls-webpki 0.103. An ignore covers every version of a
+    # crate, so `[bans]` below refuses an old one from anywhere but rumqttc.
+    { id = "RUSTSEC-2026-0049", reason = "rumqttc uses rustls-webpki 0.102 for an error type only; it verifies nothing" },
+    { id = "RUSTSEC-2026-0098", reason = "rumqttc uses rustls-webpki 0.102 for an error type only; it verifies nothing" },
+    { id = "RUSTSEC-2026-0099", reason = "rumqttc uses rustls-webpki 0.102 for an error type only; it verifies nothing" },
+    { id = "RUSTSEC-2026-0104", reason = "rumqttc uses rustls-webpki 0.102 for an error type only; it verifies nothing" },
+    { id = "RUSTSEC-2026-0382", reason = "rumqttc uses rustls-webpki 0.102 for an error type only; it verifies nothing" },
+
+    # --- Other versions Deno holds ---------------------------------------------
+    #
+    # crypto-bigint 0.5, under the elliptic-curve 0.13 of Deno's Web Crypto and
+    # Node `crypto`. Feldspar's own keys are used through aws-lc-rs and
+    # ed25519-dalek, so what is exposed is an EC key a module itself signs with.
+    { id = "RUSTSEC-2026-0387", reason = "timing variation in Deno's EC arithmetic; no compatible fix, and Feldspar's own keys do not use it" },
+    # curve25519-dalek 4 picks its AVX-512 backend only when compiled by a nightly
+    # rustc; CI and the release build use stable.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only, which needs a nightly compiler; Feldspar builds on stable" },
+    # zstd 0.13.2, which deno_node pins exactly.
+    { id = "RUSTSEC-2026-0391", reason = "only the `with_context` constructors, which deno_node does not call" },
+    # SQLite 3.53, held by deno_node_sqlite's rusqlite ^0.40. It takes a database
+    # *and* a `-wal` beside it from an attacker. The one database file Feldspar
+    # opens for a user is an uploaded GeoPackage: a single file, written under a
+    # random name (sc-api, `geo_import/gpkg.rs`), so nothing can be beside it.
+    { id = "RUSTSEC-2026-0459", reason = "needs an attacker's -wal file beside the database; an upload is one file under a random name" },
+
+    # chrono: no known defect, but nobody maintains it. Feldspar, tokio-postgres
+    # and Deno all use it, so replacing it is a project and not an update.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, with no known vulnerability; replacing it is separate work" },
 ]
 
 [bans]
@@ -35,6 +99,11 @@ allow-wildcard-paths = true
 deny = [
     { name = "fancy-regex", reason = "backtracking regular expressions; use regex or regex-lite" },
     { name = "openssl-sys", reason = "one TLS stack: rustls over aws-lc-rs" },
+    # The versions whose advisories are ignored above, held to the crates the
+    # reasons are about: the same version reached another way is an error.
+    { crate = "hickory-proto:<0.26.2", wrappers = ["deno_net", "hickory-resolver"], reason = "vulnerable; only Deno may still use it" },
+    { crate = "hickory-resolver:<0.26.2", wrappers = ["deno_net", "deno_fetch"], reason = "vulnerable; only Deno may still use it" },
+    { crate = "rustls-webpki:<0.103.17", wrappers = ["rumqttc"], reason = "vulnerable; rumqttc names its error type and nothing else" },
 ]
 
 [sources]
@@ -66,3 +135,11 @@ allow = [
     "bzip2-1.0.6",
 ]
 confidence-threshold = 0.9
+
+# Its manifest names a licence file and no SPDX expression. The file is libuv's:
+# MIT, over parts that are BSD-2-Clause and ISC. The hash makes a changed text
+# an error again.
+[[licenses.clarify]]
+crate = "libuv-sys-lite"
+expression = "MIT AND BSD-2-Clause AND ISC"
+license-files = [{ path = "LICENSE", hash = 0xc2efc575 }]

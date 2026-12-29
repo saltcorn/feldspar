@@ -954,7 +954,10 @@ async fn radon_is_bound_sampled_labelled_by_county_and_written_back() -> Result<
         .await;
     assert_eq!(status, StatusCode::OK);
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
-    let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    let names: Vec<String> = archive
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect();
     for expected in [
         "chain-1.csv",
         "chain-4.csv",

@@ -68,10 +68,12 @@ pub(super) fn read(bytes: &[u8], layer: Option<&str>) -> Result<GeoFile> {
     // Every member by lower-cased name, ignoring the folders macOS adds.
     let mut members: BTreeMap<String, String> = BTreeMap::new();
     for name in zip.file_names() {
+        let name = name
+            .map_err(|e| Error::invalid(format!("a file name in the zip cannot be read ({e})")))?;
         if name.starts_with("__MACOSX/") || name.ends_with('/') {
             continue;
         }
-        members.insert(name.to_ascii_lowercase(), name.to_owned());
+        members.insert(name.to_ascii_lowercase(), name.into_owned());
     }
     let stems: Vec<String> = members
         .keys()
