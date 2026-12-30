@@ -48,7 +48,7 @@ pub(super) fn register(set: &mut EndpointSet) {
             Method::Put,
             api().lit("applications").param("id", ValueType::Uuid),
         )
-        .input(application_input_schema())
+        .input(application_update_schema())
         .output(application_schema()),
     );
 
@@ -245,6 +245,10 @@ pub(super) fn register(set: &mut EndpointSet) {
             StructField::new("git_repo", TypeSchema::bool()),
             // The settings it set, as now stored, secrets masked.
             StructField::new("settings", TypeSchema::json()),
+            // The application's revision before and after, so a form open on
+            // it can go on saving.
+            StructField::new("revision_before", TypeSchema::text()),
+            StructField::new("revision", TypeSchema::text()),
         ])),
     );
 
@@ -791,6 +795,8 @@ fn application_fields() -> Vec<StructField> {
 fn application_schema() -> TypeSchema {
     let mut fields = vec![StructField::new("id", TypeSchema::uuid())];
     fields.extend(application_fields());
+    // Which version of the stored record this is, to send back on an update.
+    fields.push(StructField::new("revision", TypeSchema::text()));
     // Whether the application is an OpenID Connect identity provider (TODO
     // IP1). Optional in the input, where leaving it out keeps it as it is.
     fields.push(StructField::new("identity_provider", TypeSchema::bool()));
@@ -944,6 +950,20 @@ fn application_input_schema() -> TypeSchema {
     fields.push(StructField::new(
         "identity_provider",
         TypeSchema::optional(TypeSchema::bool()),
+    ));
+    TypeSchema::Struct(fields)
+}
+
+/// The body of an update: [`application_input_schema`], and the revision the
+/// caller loaded. An update sent with one that is no longer the stored one is
+/// answered `409` and changes nothing; without one it is not checked.
+fn application_update_schema() -> TypeSchema {
+    let TypeSchema::Struct(mut fields) = application_input_schema() else {
+        unreachable!("application_input_schema is a struct")
+    };
+    fields.push(StructField::new(
+        "revision",
+        TypeSchema::optional(TypeSchema::text()),
     ));
     TypeSchema::Struct(fields)
 }

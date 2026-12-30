@@ -330,7 +330,10 @@ async fn build_app_with(
 /// reads files off a disk, so both need a store that *is* a directory; an
 /// object-store-backed app is refused here with one message rather than two
 /// (§13.3).
-fn store_root(store: &Arc<dyn sc_files::FileStore>, source: &AppSource) -> Result<PathBuf> {
+pub(crate) fn store_root(
+    store: &Arc<dyn sc_files::FileStore>,
+    source: &AppSource,
+) -> Result<PathBuf> {
     store
         .local_path(&sc_files::StorePath::root())?
         .ok_or_else(|| {
@@ -596,7 +599,7 @@ pub async fn build_application_if_changed(
 ///
 /// Returns the client's path, when the app declares one, and every path
 /// written.
-async fn emit_generated(
+pub(crate) async fn emit_generated(
     cat: &Catalog,
     app: &Application,
     source: &AppSource,
@@ -1388,6 +1391,23 @@ pub fn target_log_tail(cat: &Catalog, app: &Application, log_path: &str) -> Stri
 /// [`BuildReport::git_repo`] is always `false` here — only the store knows.
 pub async fn run_build(spec: &BuildSpec, root: &Path) -> Result<BuildReport> {
     run_build_with(spec, root, Limits::DEFAULT, InstallScripts::Run).await
+}
+
+/// The install step of a build of `spec` on its own, in the project at `source_dir`: what
+/// [`run_build`] does before the bundler. Answers the installer's output when it ran.
+pub(crate) async fn install_dependencies(
+    spec: &BuildSpec,
+    source_dir: &Path,
+) -> Result<Option<String>> {
+    let _serialised = BUILD_LOCK.lock().await;
+    run_install(
+        spec.install.as_ref(),
+        source_dir,
+        &BTreeMap::new(),
+        InstallScripts::Run,
+        Limits::DEFAULT.install,
+    )
+    .await
 }
 
 /// [`run_build`] with each step's time limit and whether the install runs the

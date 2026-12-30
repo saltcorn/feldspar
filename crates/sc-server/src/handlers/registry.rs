@@ -198,6 +198,10 @@ fn editor_schema(entry: &sc_sync::RegistryEntry) -> Option<Json> {
         return None;
     }
     let mut schema = sc_api::mcp::json_schema(input);
+    // The form's concurrency check, which is no part of an entry.
+    if let Some(properties) = schema.get_mut("properties").and_then(Json::as_object_mut) {
+        properties.remove("revision");
+    }
     open_schema(&mut schema);
     Some(schema)
 }

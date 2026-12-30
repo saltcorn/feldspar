@@ -2,6 +2,66 @@
 
 Changes in reverse chronological order.
 
+## Claude Code in the IDE can preview a build, call the API and list assets
+
+- **`preview_application`** builds an application from its source and serves the result to that
+  terminal alone, or returns the compiler's diagnostics. `view_app`, `call_api` and `run_checklists`
+  take `preview: true` to use it; with no preview mounted they say so and never answer from the live
+  application. `buildApplication` is unchanged and still publishes. Only the built pages are held
+  back: rows are the live ones, and a change to the schema, a trigger or an API query is live at once.
+  A preview goes when its terminal closes, or after the server's idle time for previews. It is built
+  in a temporary copy of the project, so the published output is not touched.
+- **`call_api`** sends one request, with any method, to any path of an application, as the terminal's
+  admin, a check user or `"public"`. The data is live and nothing is rolled back; `run_code` with
+  `rollback: true` stays the way to try out writes. It needs a base domain.
+- **`list_assets`** gives the exact URL, type and size of the files an application serves.
+- These are for the IDE's terminals only. An API token is offered none of them. The terminal's
+  prompt now says: preview, look, run the checklists, then `buildApplication`. A terminal that is
+  already open has to be reopened.
+- Code: `sc-server/src/terminal_tools.rs`, `sc-app/src/preview_build.rs`; `call_api` and
+  `list_assets` share the built-in coding agent's code. Tests in `ide_terminal.rs`, `app_preview.rs`.
+
+## Fixes and small improvements from building a large application
+
+- **Upgrade note: rows that were wrongly hidden will now appear.** An ownership formula that looks at
+  related rows in a way SQL cannot express, such as a string `includes` or `indexOf` inside
+  `.some(…)`, was decided row by row without those related rows on reads, so every row was denied,
+  silently. Reads now load them, as writes did. Check formulas of that kind before upgrading: what
+  they say is now what users see.
+- **A read that leaves rows out because its formula failed is logged**, once an hour per formula.
+- **`includes` on a text column is translated to SQL**, so such a formula also works for row-level
+  security and is no longer decided row by row. Where a null could turn into a grant, it still is.
+- **An application's settings are not undone by a stale form.** The form saves the whole record, so a
+  tab opened before another change reset it. It now sends the revision it loaded; if the application
+  has changed since, the save is refused (409) and the form offers to reload. A setting a client does
+  not send is kept. Clients that send no revision work as before.
+- **`text_mirror` of a rich-text document is well-formed XML**: text and attribute values are escaped,
+  and characters not allowed in a mark's or element's name become `_`. A stored mirror changes when
+  its document is next saved.
+- **`live.document` on a row that is not committed yet** now says to commit it first.
+- **`HEAD` is answered for an application's pages and files**, as `GET` without the body, not 405.
+  API routes are as before.
+- **A page that never finishes loading no longer blocks the browser's next page.** The error names
+  the step and what the page was waiting for. Checklists and `view_app` hold the shared browser's
+  lock for less time, and a full browser says that it is busy.
+- **Checklists:** `data.expect_denied` without the `id` or `row` its operation needs is refused when
+  it is saved; an edited or inserted step's new id is returned; a replaced draft numbers its steps
+  from 1; a locator that finds nothing suggests close matches; `visible` and `hidden` are explained.
+- **`feldspar i18n lint` works inside an application's project**, on its own `src/`.
+- **`db.t.find()`, `.list()`, `.getRows()` and `.findOne()`** say what to write instead.
+- **The code documentation** says that `run_code` is one transaction and that other code needs
+  `db.transaction` for writes that must land together.
+- **New projects' `AGENTS.md` and `README.md` are corrected.** Existing projects keep their files. In
+  an existing `AGENTS.md`, replace the sentence that lists the tables, or says there are none yet, with:
+
+      The application may read and write the tables an administrator connected to it — and nothing
+      else. The tables it has now, with their columns, are in `src/feldspar/schema.sql`, which each
+      build brings up to date.
+
+- **Tests** for each of these, and for three reports that did not reproduce: `_read === true` in an
+  ownership formula, row-level security for `_read || _insert`, and a checklist that disturbs a
+  `view_app` run at the same time.
+
 ## Claude Code in the IDE builds what it changed before saying it is done
 
 - The terminal's prompt now says that a change to an application's source is not visible until

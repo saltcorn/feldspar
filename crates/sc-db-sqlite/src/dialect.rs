@@ -64,12 +64,13 @@ impl SqlDialect for SqliteDialect {
         true
     }
 
-    /// The JSON functions SQLite names differently from Postgres. SQLite's
+    /// The functions SQLite names differently from Postgres. SQLite's
     /// `json_group_array` is `[]` over no rows, where `jsonb_agg` is null.
     fn function_name<'a>(&self, name: &'a str) -> &'a str {
         match name {
             "jsonb_agg" => "json_group_array",
             "jsonb_build_array" => "json_array",
+            "strpos" => "instr",
             other => other,
         }
     }

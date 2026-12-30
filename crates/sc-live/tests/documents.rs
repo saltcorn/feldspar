@@ -444,6 +444,9 @@ async fn live_document_reads_and_writes_from_the_server() -> Result<()> {
         .unwrap_err()
         .to_string();
     assert!(missing.contains("99"), "{missing}");
+    // A row this run inserted and has not committed is as absent as one that
+    // was never there; the refusal says what to do about it.
+    assert!(missing.contains("commit it first"), "{missing}");
     assert!(hub.document("nope", "1", DocRequest::Read).await.is_err());
     drop(editor);
 

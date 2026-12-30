@@ -9256,6 +9256,7 @@ dependencies = [
  "sc-expr",
  "sc-files",
  "sc-llm",
+ "sc-log",
  "sc-query",
  "sc-test-harness",
  "sc-types",

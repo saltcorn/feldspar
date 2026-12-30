@@ -92,6 +92,7 @@ pub mod marketing;
 pub mod mcp;
 // The framework with no UI and no build: APIs, static directories and streams.
 mod none;
+mod preview_build;
 mod react;
 mod scaffold;
 pub mod server_render;
@@ -200,6 +201,7 @@ pub use i18n::{
 };
 pub use location::{app_project_dir, app_source_location, store_dir};
 pub use none::{NONE_FRAMEWORK, NoneFramework, none_config_spec, none_source_dir};
+pub use preview_build::{PreviewBuild, build_application_preview};
 pub use react::{
     CFG_PROJECT, REACT_BUILD_ARGS, REACT_BUILD_COMMAND, REACT_CLIENT_FILE, REACT_FRAMEWORK,
     REACT_OUTPUT_SUBDIR, REACT_RUNTIME_SUBDIR, check_project_name, project_description,

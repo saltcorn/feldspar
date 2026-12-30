@@ -97,7 +97,10 @@ pub(crate) fn usage() -> String {
         out,
         "  feldspar i18n extract|lint|check [--domain core|admin|builder|analytics] [--locale TAG]"
     );
-    let _ = writeln!(out, "  feldspar i18n lint PATH…");
+    let _ = writeln!(
+        out,
+        "  feldspar i18n lint [PATH…]          in an application's project too: its own src/"
+    );
     let _ = writeln!(
         out,
         "  feldspar i18n translate --domain NAME --locale TAG [--provider NAME] [--model NAME]"

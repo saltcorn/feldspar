@@ -161,6 +161,11 @@ pub use ask_user::{
     CFG_DISCUSS_PROMPT, DEFAULT_ASK_TOOL, DISCUSS_VALUE,
 };
 pub use build_application::{BuildApplication, CFG_APPLICATION};
+/// What the IDE terminal's MCP tools of the same names share with `call_api` and `list_assets`.
+pub use coding::assets::list as list_app_assets;
+pub use coding::call_api::{
+    OFFERED as CALL_API_METHODS, PUBLIC as CALL_API_PUBLIC, Request as CallApiRequest,
+};
 /// The halves of `view_app` the IDE terminal's MCP tool shares: its arguments,
 /// the action they ask for, and how a page's report reads.
 pub use coding::view_app::{

@@ -105,6 +105,56 @@ async fn enable_creates_four_forced_policies_and_disable_removes_them() -> Resul
     Ok(())
 }
 
+/// Bare operation flags, with no column in the formula, have policies like any
+/// other formula: "anybody may read and add rows, nobody may change them".
+#[tokio::test]
+async fn a_formula_of_bare_operation_flags_becomes_policies() -> Result<()> {
+    let db = TestDb::new().await?;
+    db.client()
+        .await?
+        .batch_execute(
+            "CREATE TABLE posts (id bigint primary key, owner text); \
+             CREATE TABLE notes (id bigint primary key, owner text)",
+        )
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    let catalog = Arc::new(catalog(&db).await?);
+    db.on_teardown(catalog.teardown_hook());
+    catalog.reload().await?;
+    for (name, formula) in [
+        ("posts", "_read || _insert"),
+        ("notes", "_read === true || _insert === true"),
+    ] {
+        configure_formula(&catalog, name, formula).await?;
+        let table = catalog.require(name)?;
+        enable_rls(&catalog, &table).await?;
+        assert_eq!(policies(&db, name).await.len(), 4, "{formula}");
+        assert_eq!(rls_flags(&db, name).await, (true, true));
+
+        let client = db.client().await?;
+        let rows = client
+            .query(
+                "SELECT policyname, coalesce(qual, with_check) FROM pg_policies \
+                 WHERE tablename = $1 ORDER BY policyname",
+                &[&name],
+            )
+            .await
+            .map_err(|e| sc_error::Error::database(e.to_string()))?;
+        // What each policy lets a row through on, evaluated by Postgres.
+        for row in rows {
+            let (name, sql): (String, String) = (row.get(0), row.get(1));
+            let allows: bool = client
+                .query_one(&format!("SELECT coalesce(({sql}), false)"), &[])
+                .await
+                .map_err(|e| sc_error::Error::database(e.to_string()))?
+                .get(0);
+            let expected = matches!(name.as_str(), "sc_owner_select" | "sc_owner_insert");
+            assert_eq!(allows, expected, "{formula}: {name} is {sql}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn run_in_context_sets_the_caller_gucs_a_policy_reads() -> Result<()> {
     let db = TestDb::new().await?;
@@ -284,7 +334,7 @@ async fn enabling_rls_refuses_an_untranslatable_calc_definition() -> Result<()> 
     bootstrap_field_meta(&catalog).await?;
     catalog.reload().await?;
     // A method call has no SQL form: the calc field is valid but untranslatable.
-    add_calc(&catalog, "docs", "tagged", "tags.includes(\"x\")").await?;
+    add_calc(&catalog, "docs", "tagged", "tags.indexOf(\"x\") >= 0").await?;
     configure_formula(&catalog, "docs", "tagged").await?;
 
     let docs = catalog.require("docs")?;

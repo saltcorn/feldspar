@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 
 use sc_expr::{
-    Ambient, AmbientValues, DenoEvaluator, Env, Formula, FormulaCall, JsEvaluator, Operation,
-    SchemaShape, TableShape, UserEnv, translate,
+    Ambient, AmbientValues, DenoEvaluator, Env, FieldKind, Formula, FormulaCall, JsEvaluator,
+    Operation, SchemaShape, TableShape, UserEnv, translate,
 };
 use sc_query::{Expr as QExpr, Select, Source, SqlDialect, Statement, Value};
 use sc_test_harness::TestDb;
@@ -39,7 +39,7 @@ fn shape() -> SchemaShape {
             TableShape::new()
                 .field("owner")
                 .field("pages")
-                .field("title")
+                .typed_field("title", FieldKind::Text)
                 .key_field("publisher", "publishers", "id"),
         )
         .table(
@@ -408,6 +408,19 @@ async fn symbolic_and_reified_agree_on_the_translatable_subset() {
         false,
     )
     .await;
+    // The same flag spelled as a comparison.
+    let f = "_read === true || owner === user.id";
+    check(&client, &ev, f, read, owner(Some("zz")), None, true).await;
+    check(
+        &client,
+        &ev,
+        f,
+        Operation::Update,
+        owner(Some("zz")),
+        None,
+        false,
+    )
+    .await;
     check(
         &client,
         &ev,
@@ -427,6 +440,31 @@ async fn symbolic_and_reified_agree_on_the_translatable_subset() {
     let f = "(title ?? 'anon') === 'anon'";
     check(&client, &ev, f, read, titled(None), None, true).await;
     check(&client, &ev, f, read, titled(Some("x")), None, false).await;
+
+    // `includes` on text: case-sensitive, no pattern characters, and an empty
+    // needle is in everything.
+    for (f, title, expect) in [
+        ("title.includes('ik')", "wiki", true),
+        ("title.includes('IK')", "wiki", false),
+        ("title.includes('%')", "wiki", false),
+        ("title.includes('')", "wiki", true),
+        ("!title.includes('ik')", "wiki", false),
+        ("!title.includes('x')", "wiki", true),
+        ("title.includes(user.id)", "by u1", true),
+        ("title.includes(user.id)", "by u2", false),
+    ] {
+        check(
+            &client,
+            &ev,
+            f,
+            read,
+            titled(Some(title)),
+            Some(&u1),
+            expect,
+        )
+        .await;
+    }
+
     let f = "title === 'wiki' ? true : owner === user.id";
     check(&client, &ev, f, read, titled(Some("wiki")), None, true).await;
     // A non-wiki title falls to the ownership branch (owner set so the

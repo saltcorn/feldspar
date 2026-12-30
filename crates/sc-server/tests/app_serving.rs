@@ -613,3 +613,43 @@ async fn a_built_apps_assets_are_cacheable() -> sc_error::Result<()> {
     }
     Ok(())
 }
+
+/// `HEAD` of a page or a file is its `GET` without the body (RFC 9110). Field
+/// report (governance app): `curl -I` of a built asset answered 405.
+#[tokio::test]
+async fn head_answers_as_get_does_without_the_body() -> sc_error::Result<()> {
+    let tmp = TempDir::new("head");
+    let (router, _catalog, _db) = setup(&tmp).await?;
+    let ask = async |method: &str, path: &str| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, APP_HOST)
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let body = axum::body::to_bytes(body, 64 * 1024).await.unwrap();
+        (parts.status, parts.headers, body)
+    };
+    for path in ["/assets/index-Z092cT04.js", "/", "/posts/42"] {
+        let (status, got, body) = ask("GET", path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(!body.is_empty(), "{path}");
+        let (status, headers, empty) = ask("HEAD", path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(empty.is_empty(), "{path}");
+        for name in [header::CONTENT_TYPE, header::CACHE_CONTROL, header::ETAG] {
+            assert_eq!(headers.get(&name), got.get(&name), "{path}: {name}");
+        }
+        assert_eq!(
+            headers[header::CONTENT_LENGTH],
+            body.len().to_string().as_str(),
+            "{path}"
+        );
+    }
+    // An endpoint is not run for its headers.
+    let (status, ..) = ask("HEAD", "/api/posts").await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    Ok(())
+}

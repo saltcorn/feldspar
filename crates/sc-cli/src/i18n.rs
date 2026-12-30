@@ -249,11 +249,36 @@ pub fn find_root(start: &Path) -> Result<PathBuf> {
         if !here.pop() {
             return Err(Error::config(format!(
                 "no Saltcorn checkout at or above {} — `feldspar i18n` reads this \
-                 repository's own sources, so run it inside one or name it with --root",
+                 repository's own sources, so run it inside one or name it with --root. In an \
+                 application's project, `feldspar i18n lint` works; its catalogues are on the \
+                 application's Translations screen",
                 start.display()
             )));
         }
     }
+}
+
+/// The application project `start` is in: the nearest ancestor holding the
+/// directory the server generates in every one of them.
+///
+/// What lets `feldspar i18n lint` run where an application's strings are
+/// written, with no Saltcorn checkout in sight.
+pub fn find_app_project(start: &Path) -> Option<PathBuf> {
+    let here = std::fs::canonicalize(start).ok()?;
+    here.ancestors()
+        .find(|dir| {
+            dir.join("package.json").is_file() && dir.join(sc_app::REACT_RUNTIME_SUBDIR).is_dir()
+        })
+        .map(Path::to_path_buf)
+}
+
+/// The literals nobody wrapped in an application project's own source: all of
+/// `src/` but the generated directory, which is not the developer's to change.
+pub fn scan_app_project(root: &Path) -> Result<Vec<Finding>> {
+    let generated = format!("{}/", sc_app::REACT_RUNTIME_SUBDIR);
+    let (_, mut findings) = scan_tree(root, &root.join("src"), Kind::Js)?;
+    findings.retain(|finding| !finding.file.starts_with(&generated));
+    Ok(findings)
 }
 
 /// Directory names never walked.

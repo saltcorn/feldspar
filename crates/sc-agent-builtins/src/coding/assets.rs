@@ -128,7 +128,21 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
     let pattern = args.string_or_empty(ARG_PATTERN)?;
     let rel_dir = args.string_or_empty(ARG_DIR)?;
     let app = application(ctx.catalog, config).await?;
+    let caller = crate::files::file_caller(ctx.caller);
+    list(ctx.catalog, &app, &caller, &pattern, &rel_dir, ceiling).await
+}
 
+/// The assets `app` serves that `caller` may read, at most `ceiling` of them: those that match the
+/// glob `pattern` under `rel_dir` of a static directory. The IDE terminal's `list_assets` is this
+/// too, over MCP.
+pub async fn list(
+    catalog: &Catalog,
+    app: &Application,
+    caller: &sc_files::FileCaller,
+    pattern: &str,
+    rel_dir: &str,
+    ceiling: usize,
+) -> Result<Json> {
     let mut found: Vec<Asset> = Vec::new();
     let mut walk_stopped = false;
     for dir in &app.static_dirs {
@@ -142,14 +156,13 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
         // A store that is not connected, a directory that is not there and a
         // directory this caller may not open are all "nothing here": one mount
         // must not fail the listing of the others.
-        let Ok((store, floor)) = scope.connect(ctx.catalog).await else {
+        let Ok((store, floor)) = scope.connect(catalog).await else {
             continue;
         };
-        let Ok(under) = scope.resolve(&rel_dir) else {
+        let Ok(under) = scope.resolve(rel_dir) else {
             continue;
         };
-        let caller = crate::files::file_caller(ctx.caller);
-        if sc_files::check_access(store.as_ref(), floor, &under, &caller)
+        if sc_files::check_access(store.as_ref(), floor, &under, caller)
             .await
             .is_err()
         {
@@ -158,7 +171,7 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
         let Ok(walked) = walk_store(
             store.as_ref(),
             floor,
-            &caller,
+            caller,
             &under,
             &DEFAULT_EXCLUDED_DIRS,
         )
@@ -177,7 +190,7 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
                 continue;
             }
             let within = entry.path.strip_prefix(&prefix).unwrap_or(&entry.path);
-            if !glob_matches(&pattern, within, &entry.name) {
+            if !glob_matches(pattern, within, &entry.name) {
                 continue;
             }
             let Some(url) = dir.url_for(&entry.path) else {

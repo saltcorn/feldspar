@@ -39,7 +39,7 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
     Doc, GetString, OffsetKind, Options, ReadTxn, StateVector, Text, TextRef, Transact, Update,
-    XmlElementPrelim, XmlFragmentRef, XmlTextPrelim,
+    Xml, XmlElementPrelim, XmlFragmentRef, XmlTextPrelim,
 };
 
 use crate::yjs_scan;
@@ -295,14 +295,20 @@ impl CollabDoc {
     }
 
     /// `JSON.stringify(root.toJSON())` as Yjs computes it: the string of a
-    /// `text` root, the XML serialisation of an `xml` root.
+    /// `text` root, the XML serialisation of an `xml` root — except that text
+    /// and attribute values are escaped, which Yjs (and `yrs`) leaves out, so
+    /// that the answer is XML whatever was typed.
     pub fn json(&self) -> String {
         let s = match self.shape.kind {
             RootKind::Text => self.text(),
             RootKind::Xml => {
                 let xml = self.xml_ref();
                 let txn = self.doc.transact();
-                xml.get_string(&txn)
+                let mut out = String::new();
+                for child in xml.children(&txn) {
+                    write_xml(&child, &txn, &mut out);
+                }
+                out
             }
         };
         serde_json::Value::String(s).to_string()
@@ -485,6 +491,118 @@ fn inline_text<T: ReadTxn>(node: &XmlOut, txn: &T, out: &mut String) {
     }
 }
 
+/// Write `node` as XML: as `yrs` does (no indentation, a mark is an element
+/// around its text, the marks of one text in name order), with what was typed
+/// escaped. Attributes are in name order, so one document is always written the
+/// same way.
+fn write_xml<T: ReadTxn>(node: &XmlOut, txn: &T, out: &mut String) {
+    match node {
+        XmlOut::Text(t) => {
+            for chunk in t.diff(txn, YChange::identity) {
+                let mut marks: Vec<(String, &yrs::Any)> = chunk
+                    .attributes
+                    .iter()
+                    .flat_map(|marks| marks.iter())
+                    .map(|(name, value)| (xml_name(name), value))
+                    .collect();
+                marks.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, value) in &marks {
+                    let attributes = match value {
+                        yrs::Any::Map(map) => map
+                            .iter()
+                            .map(|(k, v)| (xml_name(k), v.to_string()))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    open_tag(name, attributes, out);
+                }
+                if let yrs::Out::Any(any) = &chunk.insert {
+                    escape_xml(&any.to_string(), false, out);
+                }
+                for (name, _) in marks.iter().rev() {
+                    close_tag(name, out);
+                }
+            }
+        }
+        XmlOut::Element(e) => {
+            let name = xml_name(e.tag());
+            let attributes = e
+                .attributes(txn)
+                .map(|(k, v)| (xml_name(k), v.to_string(txn)))
+                .collect();
+            open_tag(&name, attributes, out);
+            for child in e.children(txn) {
+                write_xml(&child, txn, out);
+            }
+            close_tag(&name, out);
+        }
+        XmlOut::Fragment(f) => {
+            for child in f.children(txn) {
+                write_xml(&child, txn, out);
+            }
+        }
+    }
+}
+
+fn open_tag(name: &str, mut attributes: Vec<(String, String)>, out: &mut String) {
+    attributes.sort();
+    // Two names that are the same once made valid would not be XML.
+    attributes.dedup_by(|a, b| a.0 == b.0);
+    out.push('<');
+    out.push_str(name);
+    for (key, value) in &attributes {
+        out.push(' ');
+        out.push_str(key);
+        out.push_str("=\"");
+        escape_xml(value, true, out);
+        out.push('"');
+    }
+    out.push('>');
+}
+
+fn close_tag(name: &str, out: &mut String) {
+    out.push_str("</");
+    out.push_str(name);
+    out.push('>');
+}
+
+/// `name` as an XML name: a character one cannot hold becomes `_`. (The editor
+/// binding names overlapping marks `comment--` and a base64 hash.)
+fn xml_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| match c {
+            '_' | '-' | '.' | ':' => c,
+            c if c.is_alphanumeric() => c,
+            _ => '_',
+        })
+        .collect();
+    if !out.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        out.insert(0, '_');
+    }
+    out
+}
+
+/// Append `s` escaped for XML text, or for a double-quoted attribute value,
+/// where line breaks and tabs would otherwise be read back as spaces. The
+/// control characters XML cannot hold at all are left out.
+fn escape_xml(s: &str, attribute: bool, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if attribute => out.push_str("&quot;"),
+            '\n' if attribute => out.push_str("&#10;"),
+            '\t' if attribute => out.push_str("&#9;"),
+            '\r' => out.push_str("&#13;"),
+            '\n' | '\t' => out.push(c),
+            c if c < ' ' || matches!(c, '\u{fffe}' | '\u{ffff}') => {}
+            c => out.push(c),
+        }
+    }
+}
+
 /// Merge two stored states (or any two updates) into one. CRDT merging is
 /// commutative and idempotent, which is what makes two processes persisting
 /// one document safe: each merges what is stored with what it has.
@@ -565,6 +683,40 @@ mod tests {
         // And a text edit on an xml root is refused, saying why.
         let err = d.edit_text(0, 0, "x").unwrap_err().to_string();
         assert!(err.contains("is xml, not text"), "{err}");
+    }
+
+    /// Field report (governance app): a document with `&` or `<` in it had a
+    /// `json` mirror no XML parser reads.
+    #[test]
+    fn what_was_typed_is_escaped_in_the_xml_mirror() {
+        let d = CollabDoc::empty(DocShape::new("default", RootKind::Xml));
+        {
+            let xml = d.xml_ref();
+            let mut txn = d.doc.transact_mut();
+            let p = xml.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            p.insert_attribute(&mut txn, "title", "a \"b\" & <c>\nd");
+            p.insert_attribute(&mut txn, "align", "left");
+            let t = p.push_back(&mut txn, XmlTextPrelim::new("R&D <b> \"q\"\u{1} link"));
+            let href = yrs::Any::from(std::collections::HashMap::from([(
+                "href".to_owned(),
+                yrs::Any::from("/x?a=1&b=2"),
+            )]));
+            let marks = yrs::types::Attrs::from([
+                ("link".into(), href),
+                ("comment--a+/=".into(), yrs::Any::Bool(true)),
+            ]);
+            let len = t.len(&txn);
+            t.format(&mut txn, len - 4, 4, marks);
+        }
+        let xml: String = serde_json::from_str(&d.json()).unwrap();
+        assert_eq!(
+            xml,
+            "<paragraph align=\"left\" title=\"a &quot;b&quot; &amp; &lt;c&gt;&#10;d\">\
+             R&amp;D &lt;b&gt; \"q\" <comment--a___><link href=\"/x?a=1&amp;b=2\">link</link>\
+             </comment--a___></paragraph>"
+        );
+        // The plain text is what was typed.
+        assert_eq!(d.text(), "R&D <b> \"q\"\u{1} link");
     }
 
     /// Field report (PaddiPad): a bullet list `eins / zwei / drei` was

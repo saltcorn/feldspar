@@ -134,7 +134,8 @@ pub struct DriverConfig {
 /// The browser process, the task pumping its protocol connection, and the
 /// watchdog that cleans up after it.
 struct Launched {
-    browser: Browser,
+    /// Shared, so a call on it does not keep the driver's lock while it waits.
+    browser: Arc<Browser>,
     handler: tokio::task::JoinHandle<()>,
     /// Kills the browser if this process dies without dropping it, and removes
     /// its profile once it has gone either way.
@@ -290,6 +291,9 @@ fn user_label(user: &sc_auth::User) -> String {
 struct RunPage {
     context: BrowserContextId,
     page: Page,
+    /// The page's latest load, until chromiumoxide has seen it through. It
+    /// starts no other on the page before then ([`ChromiumDriver::navigate`]).
+    loading: Option<Loading>,
     /// The session and whose it is, made on the first call for that user.
     session: Option<(uuid::Uuid, String)>,
     /// The token the run's previews accept from this context.
@@ -438,7 +442,7 @@ impl ChromiumDriver {
         clippy::disallowed_methods,
         reason = "tokio::spawn: an I/O pump for a child process or connection; it writes no rows, so there is no task scope to carry"
     )]
-    async fn launched(&self) -> Result<tokio::sync::MutexGuard<'_, Option<Launched>>> {
+    async fn launched(&self) -> Result<Arc<Browser>> {
         let mut guard = self.browser.lock().await;
         let dead = match guard.as_mut() {
             Some(launched) => launched.handler.is_finished(),
@@ -484,12 +488,15 @@ impl ChromiumDriver {
                 .and_then(|child| child.inner.id())
                 .and_then(|pid| watchdog(pid, &profile));
             *guard = Some(Launched {
-                browser,
+                browser: Arc::new(browser),
                 handler,
                 watchdog,
             });
         }
-        Ok(guard)
+        guard
+            .as_ref()
+            .map(|launched| launched.browser.clone())
+            .ok_or_else(|| Error::msg("no browser"))
     }
 
     /// The requests the run's page has in flight, for a call that ran out of
@@ -513,45 +520,35 @@ impl ChromiumDriver {
         &self,
         request: &BrowserRequest<'_>,
         deadline: Instant,
+        stage: &Stage,
     ) -> Result<Arc<tokio::sync::Mutex<RunPage>>> {
         if let Some(page) = self.runs_lock().get(&request.context) {
             return Ok(page.clone());
         }
-        let left = deadline.saturating_duration_since(Instant::now());
+        // Up before the call's own time is, so this is what the caller reads.
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(Duration::from_millis(500));
         let permit = tokio::time::timeout(left, self.permits.clone().acquire_owned())
             .await
             .map_err(|_| {
                 Error::invalid(format!(
-                    "every browser context ({}) is in use by other runs; try again shortly",
+                    "the browser is busy: every browser context ({}) is in use by other runs \
+                     (checklists, agents or terminals looking at an application); try again \
+                     shortly",
                     self.config.contexts
                 ))
             })?
             .map_err(|_| Error::msg("the browser is shutting down"))?;
 
-        let (context, page) = {
-            let guard = self.launched().await?;
-            let browser = &guard
-                .as_ref()
-                .ok_or_else(|| Error::msg("no browser"))?
-                .browser;
-            let context = browser
-                .create_browser_context(CreateBrowserContextParams::default())
-                .await
-                .map_err(cdp)?;
-            let target = CreateTargetParams::builder()
-                .url("about:blank")
-                .browser_context_id(context.clone())
-                .build()
-                .map_err(Error::msg)?;
-            let page = browser.new_page(target).await.map_err(cdp)?;
-            // Only one page of a browser has the focus. Each of these acts as
-            // if it had: a page without it is told nothing of `focus` and may
-            // not use the clipboard.
-            page.execute(SetFocusEmulationEnabledParams::new(true))
-                .await
-                .map_err(cdp)?;
-            (context, page)
-        };
+        stage.set("starting the browser");
+        let browser = self.launched().await?;
+        stage.set("making a page in the browser, which other runs may be keeping busy");
+        let context = browser
+            .create_browser_context(CreateBrowserContextParams::default())
+            .await
+            .map_err(cdp)?;
+        let page = blank_page(&browser, &context).await?;
 
         let pass = new_csrf_token();
         self.allow(request.target, &pass);
@@ -560,6 +557,7 @@ impl ChromiumDriver {
         let run_page = Arc::new(tokio::sync::Mutex::new(RunPage {
             context,
             page,
+            loading: None,
             session: None,
             pass,
             viewer: None,
@@ -573,6 +571,128 @@ impl ChromiumDriver {
         Ok(run_page)
     }
 
+    /// Open `url` in the run's page and wait for it to load. A note when it was
+    /// opened and has not finished loading: what it still waits for.
+    ///
+    /// chromiumoxide runs one load of a page at a time and lets none be given
+    /// up: a load whose caller stopped waiting keeps the next one from starting,
+    /// for the 30 seconds it allows, and the next then fails as "Request timed
+    /// out". So the load is a task of its own here, remembered until it is over,
+    /// and a page that still has one is replaced before the next.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "tokio::spawn: one protocol call to the browser; it writes no rows, so there is no task scope to carry"
+    )]
+    async fn navigate(
+        &self,
+        run: &mut RunPage,
+        url: &str,
+        deadline: Instant,
+    ) -> Result<Option<String>> {
+        if run.loading.take().is_some_and(|load| !load.is_finished()) {
+            self.replace_page(run).await?;
+        }
+        let answered_before = {
+            let mut seen = run.seen.lock().unwrap_or_else(|e| e.into_inner());
+            seen.document.take()
+        };
+        let began = Instant::now();
+        let limit = (began + LOAD_LIMIT).min(
+            deadline
+                .checked_sub(Duration::from_millis(1500))
+                .unwrap_or(began),
+        );
+        let (page, to) = (run.page.clone(), url.to_owned());
+        let load = run
+            .loading
+            .insert(tokio::spawn(async move { page.goto(to).await.map(|_| ()) }));
+
+        let mut complete_since: Option<Instant> = None;
+        let loaded = loop {
+            match tokio::time::timeout(Duration::from_millis(500), &mut *load).await {
+                Ok(done) => {
+                    run.loading = None;
+                    match done.map_err(|e| Error::msg(e.to_string()))? {
+                        Ok(()) => break true,
+                        Err(chromiumoxide::error::CdpError::Timeout) => break false,
+                        Err(e) => {
+                            return Err(Error::msg(format!(
+                                "the browser could not open {url}: {e}"
+                            )));
+                        }
+                    }
+                }
+                Err(_) if Instant::now() >= limit => break false,
+                Err(_) => {}
+            }
+            let answered = run
+                .seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .document
+                .is_some();
+            if answered && ready_state(&run.page).await.as_deref() == Some("complete") {
+                let since = *complete_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= COMPLETE_FOR {
+                    break true;
+                }
+            } else {
+                complete_since = None;
+            }
+        };
+        let (answered, waiting) = {
+            let mut seen = run.seen.lock().unwrap_or_else(|e| e.into_inner());
+            let answered = seen.document.is_some();
+            if loaded && !answered {
+                // A move within the document, which no response answers.
+                seen.document = answered_before;
+            }
+            let requests = in_flight(&seen);
+            let waiting = if requests.is_empty() {
+                "no request to this server is still in flight".to_owned()
+            } else {
+                format!("still in flight: {}", requests.join(", "))
+            };
+            (answered, waiting)
+        };
+        if loaded {
+            settle(&run.page).await;
+            return Ok(None);
+        }
+        let took = began.elapsed().as_secs();
+        if !answered {
+            return Err(Error::invalid(format!(
+                "the browser could not open {url}: it had no answer after {took} seconds \
+                 ({waiting})"
+            )));
+        }
+        // The document is there, and may be all the caller came for; but a
+        // script that blocks it leaves nothing to read.
+        Ok(Some(format!(
+            "the page had not finished loading after {took} seconds ({waiting})"
+        )))
+    }
+
+    /// Give the run a new page in its own context: signed in as before, since
+    /// cookies and local storage are the context's.
+    async fn replace_page(&self, run: &mut RunPage) -> Result<()> {
+        let browser = self.launched().await?;
+        let page = blank_page(&browser, &run.context).await?;
+        for listener in run.listeners.drain(..) {
+            listener.abort();
+        }
+        {
+            // The old page's requests end unheard, so none may be waited for.
+            let mut seen = run.seen.lock().unwrap_or_else(|e| e.into_inner());
+            seen.in_flight.clear();
+        }
+        run.listeners = listen(&page, &run.seen, &self.config.base_domain).await?;
+        run.refs = Refs::default();
+        let old = std::mem::replace(&mut run.page, page);
+        old.close().await.map_err(cdp)?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_lines)]
     async fn act_in(
         &self,
@@ -580,8 +700,8 @@ impl ChromiumDriver {
         deadline: Instant,
         stage: &Stage,
     ) -> Result<BrowserReport> {
-        stage.set("getting the run's browser page (starting the browser, if it is not running)");
-        let page = self.run_page(request, deadline).await?;
+        stage.set("waiting for a browser context, all of which other runs are using");
+        let page = self.run_page(request, deadline, stage).await?;
         stage.set("waiting for the run's page, which another call is still using");
         let mut page = page.lock().await;
         let host = self.host(request.target);
@@ -664,7 +784,9 @@ impl ChromiumDriver {
             BrowserAction::Goto { path } => {
                 let path = preview_path(path)?;
                 stage.set(format!("loading {path}"));
-                navigate(&page.page, &format!("{origin}{path}")).await?;
+                note = self
+                    .navigate(&mut page, &format!("{origin}{path}"), deadline)
+                    .await?;
                 quiet(&page.seen, deadline).await;
             }
             action => {
@@ -673,11 +795,13 @@ impl ChromiumDriver {
                 // one opened in the other mode is loaded again in this one.
                 if !on_preview {
                     stage.set("loading / (no page of this application was open yet)");
-                    navigate(&page.page, &format!("{origin}/")).await?;
+                    note = self
+                        .navigate(&mut page, &format!("{origin}/"), deadline)
+                        .await?;
                     quiet(&page.seen, deadline).await;
                 } else if switched {
                     stage.set("loading the page again for the other user");
-                    navigate(&page.page, &current).await?;
+                    note = self.navigate(&mut page, &current, deadline).await?;
                     quiet(&page.seen, deadline).await;
                 }
                 stage.set(format!("`{}` on the page", action.name()));
@@ -769,7 +893,8 @@ impl ChromiumDriver {
         stage.set("reading the page");
         let now = page.page.url().await.map_err(cdp)?.unwrap_or_default();
         if host_of(&now) != Some(host.as_str()) {
-            navigate(&page.page, &format!("{origin}/")).await?;
+            self.navigate(&mut page, &format!("{origin}/"), deadline)
+                .await?;
             note = Some(format!(
                 "the page tried to leave {host} for {now}; only this application is shown, \
                  so it was taken back to /"
@@ -796,6 +921,9 @@ impl ChromiumDriver {
                 let tree = Tree::new(&nodes);
                 if let Some(locator) = locator {
                     let found = find(&page.page, &tree, locator).await?;
+                    if !found.iter().any(|(_, info)| info.visible) {
+                        report.near = tree.near(locator);
+                    }
                     report.elements = Some(found.into_iter().map(|(_, info)| info).collect());
                 }
                 report.text = Some(tree.visible_text());
@@ -876,11 +1004,9 @@ impl BrowserDriver for ChromiumDriver {
             {
                 sc_log::log_warn!("{context}: its browser session could not be deleted: {e}");
             }
-            if let Some(launched) = browser.lock().await.as_ref() {
-                let _ = launched
-                    .browser
-                    .dispose_browser_context(page.context.clone())
-                    .await;
+            let browser = browser.lock().await.as_ref().map(|l| l.browser.clone());
+            if let Some(browser) = browser {
+                let _ = browser.dispose_browser_context(page.context.clone()).await;
             }
         });
     }
@@ -1006,13 +1132,39 @@ fn preview_path(path: &str) -> Result<String> {
     Ok(path.to_owned())
 }
 
-/// Open `url` and wait for it to load.
-async fn navigate(page: &Page, url: &str) -> Result<()> {
-    page.goto(url)
+/// A load under way, run by a task of its own.
+type Loading = tokio::task::JoinHandle<Result<(), chromiumoxide::error::CdpError>>;
+
+/// How long a page may take to load before the call goes on without the rest
+/// of it: what chromiumoxide itself allows a load.
+const LOAD_LIMIT: Duration = Duration::from_secs(29);
+
+/// How long a document may have been complete without chromiumoxide having said
+/// that its load is over. It waits for every frame of the page too, and does
+/// not always hear of one that came or went while it did.
+const COMPLETE_FOR: Duration = Duration::from_secs(2);
+
+/// A new page in `context`.
+async fn blank_page(browser: &Browser, context: &BrowserContextId) -> Result<Page> {
+    let target = CreateTargetParams::builder()
+        .url("about:blank")
+        .browser_context_id(context.clone())
+        .build()
+        .map_err(Error::msg)?;
+    let page = browser.new_page(target).await.map_err(cdp)?;
+    // Only one page of a browser has the focus. Each of these acts as if it
+    // had: a page without it is told nothing of `focus` and may not use the
+    // clipboard.
+    page.execute(SetFocusEmulationEnabledParams::new(true))
         .await
-        .map_err(|e| Error::msg(format!("the browser could not open {url}: {e}")))?;
-    settle(page).await;
-    Ok(())
+        .map_err(cdp)?;
+    Ok(page)
+}
+
+/// How far the page's document is, when it answers.
+async fn ready_state(page: &Page) -> Option<String> {
+    let asked = tokio::time::timeout(Duration::from_secs(1), page.evaluate("document.readyState"));
+    asked.await.ok()?.ok()?.into_value::<String>().ok()
 }
 
 /// Give an action's consequences a moment: a navigation it started, a render.
@@ -1472,7 +1624,15 @@ async fn resolve(page: &Page, locator: &Locator, deadline: Instant) -> Result<i6
             }
         }
         if Instant::now() >= until {
-            return Err(Error::invalid(format!("no element matches `{locator}`")));
+            let near = Tree::new(&nodes).near(locator);
+            let meant = if near.is_empty() {
+                String::new()
+            } else {
+                format!("; did you mean {}?", near.join(" or "))
+            };
+            return Err(Error::invalid(format!(
+                "no element matches `{locator}`{meant}"
+            )));
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }

@@ -29,7 +29,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sc_auth::{COL_ID, COL_ROLE, User};
-use sc_catalog::{Catalog, Principal, Table, Unchecked, prefetch_bindings, prefetch_bindings_in};
+use sc_catalog::{
+    Catalog, Principal, Table, Unchecked, prefetch_bindings, prefetch_bindings_in,
+    prefetch_relations,
+};
 use sc_db::Row;
 use sc_error::{Error, Result};
 use sc_expr::{
@@ -320,28 +323,67 @@ pub(crate) async fn read_row_values_by(
             let mut counted: BTreeMap<String, u64> = BTreeMap::new();
             let mut passed = 0_u64;
             let mut granted = Vec::new();
-            for values in fetched {
-                if granted.len() as u64 >= limit {
+            let mut failed: Option<Error> = None;
+            let analysis = formula.validate(&shape, &table.name)?;
+            let mut fetched = fetched.into_iter();
+            'pages: loop {
+                // What the formula reads beyond the row and its Ⱶ-joins, a page
+                // of rows at a time, so a bounded read stops early.
+                let page: Vec<_> = fetched.by_ref().take(DECIDED_AT_ONCE).collect();
+                if page.is_empty() {
                     break;
                 }
-                if !allowed(evaluator, formula, Operation::Read, user, &values, now).await {
-                    continue;
-                }
-                if let Some(part) = &query.partition {
-                    let n = counted
-                        .entry(rows::group_key(values.get(&part.by)))
-                        .or_insert(0);
-                    *n += 1;
-                    let skip = part.offset.unwrap_or(0);
-                    let last = skip.saturating_add(part.limit.unwrap_or(u64::MAX));
-                    if *n <= skip || *n > last {
-                        continue;
+                let related =
+                    prefetch_relations(cat, &analysis, &shape, &page, executor.shared()).await?;
+                for (values, related) in page.into_iter().zip(related) {
+                    if granted.len() as u64 >= limit {
+                        break 'pages;
+                    }
+                    let mut bound = values.clone();
+                    bound.extend(related);
+                    let verdict = match prefetch_bindings_in(
+                        cat,
+                        table,
+                        &analysis,
+                        &shape,
+                        &mut bound,
+                        executor.shared(),
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            verdict(evaluator, formula, Operation::Read, user, &bound, None, now)
+                                .await
+                        }
+                        Err(e) => Err(e),
+                    };
+                    match verdict {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(e) => {
+                            failed.get_or_insert(e);
+                            continue;
+                        }
+                    }
+                    if let Some(part) = &query.partition {
+                        let n = counted
+                            .entry(rows::group_key(values.get(&part.by)))
+                            .or_insert(0);
+                        *n += 1;
+                        let skip = part.offset.unwrap_or(0);
+                        let last = skip.saturating_add(part.limit.unwrap_or(u64::MAX));
+                        if *n <= skip || *n > last {
+                            continue;
+                        }
+                    }
+                    passed += 1;
+                    if passed > offset {
+                        granted.push(values);
                     }
                 }
-                passed += 1;
-                if passed > offset {
-                    granted.push(values);
-                }
+            }
+            if let Some(e) = failed {
+                log_read_failure(table, formula, user, &e);
             }
             Ok(granted)
         }
@@ -1441,9 +1483,8 @@ pub fn table_row_json(table: &Table, values: &BTreeMap<String, Value>) -> Json {
 /// caller is told only "no row with id = …" (a denial must read as an absence),
 /// while the same caller's reads, translated to SQL, never reach the evaluator
 /// and still work — so without the log an owner refused by a failing evaluator
-/// looks exactly like a wrong formula (TODO-imap M11.3). Reads are not logged:
-/// a list evaluates row by row, and a formula that throws for some rows is
-/// ordinary there.
+/// looks exactly like a wrong formula (TODO-imap M11.3). A read that denied
+/// rows this way is logged once per formula and hour ([`log_read_failure`]).
 async fn allowed(
     evaluator: &Arc<dyn JsEvaluator>,
     formula: &Formula,
@@ -1466,20 +1507,7 @@ async fn allowed_with_old(
     old: Option<&BTreeMap<String, Value>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> bool {
-    // An ownership formula has no triggering event, so no `row` is in scope —
-    // validation refuses naming one (§7.3's scope is the row's own fields,
-    // `user`, `session`, `old` and the flags).
-    let mut ambient = session_values();
-    ambient.insert(sc_expr::Ambient::Old, old.cloned());
-    let call = FormulaCall {
-        formula: formula.clone(),
-        op,
-        row: values.clone(),
-        user: user_values(user),
-        ambient,
-        now,
-    };
-    match evaluator.eval(call).await {
+    match verdict(evaluator, formula, op, user, values, old, now).await {
         Ok(granted) => granted,
         Err(e) => {
             if op != Operation::Read {
@@ -1493,6 +1521,74 @@ async fn allowed_with_old(
             false
         }
     }
+}
+
+/// How many rows a read the evaluator decides reads the related rows of at once.
+const DECIDED_AT_ONCE: usize = 500;
+
+/// How long a formula whose reads fail is not logged again.
+const READ_FAILURE_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Say that a read left out rows because `formula` could not be evaluated on
+/// them, which the caller sees only as rows that are not there.
+///
+/// Once per formula and [`READ_FAILURE_EVERY`]: a list is read over and over,
+/// and a formula that throws for some rows does so every time. Not for an
+/// anonymous caller, for whom `user.id` throws in every formula that reads it.
+fn log_read_failure(table: &Table, formula: &Formula, user: Option<&User>, error: &Error) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    use std::time::Instant;
+    static LOGGED: OnceLock<Mutex<HashMap<(String, String), Instant>>> = OnceLock::new();
+
+    if user.is_none() {
+        return;
+    }
+    let key = (table.name.clone(), formula.source().to_owned());
+    {
+        let mut logged = LOGGED
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        logged.retain(|_, at| at.elapsed() < READ_FAILURE_EVERY);
+        if logged.contains_key(&key) {
+            return;
+        }
+        logged.insert(key, Instant::now());
+    }
+    sc_log::log_error!(
+        "rows of `{}` were left out of a read because its ownership formula `{}` could not be \
+         evaluated on them (logged once an hour): {}",
+        table.name,
+        formula.source(),
+        sc_error::format_chain(error)
+    );
+}
+
+/// The formula's verdict, or why it has none.
+async fn verdict(
+    evaluator: &Arc<dyn JsEvaluator>,
+    formula: &Formula,
+    op: Operation,
+    user: Option<&User>,
+    values: &BTreeMap<String, Value>,
+    old: Option<&BTreeMap<String, Value>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<bool> {
+    // An ownership formula has no triggering event, so no `row` is in scope —
+    // validation refuses naming one (§7.3's scope is the row's own fields,
+    // `user`, `session`, `old` and the flags).
+    let mut ambient = session_values();
+    ambient.insert(sc_expr::Ambient::Old, old.cloned());
+    let call = FormulaCall {
+        formula: formula.clone(),
+        op,
+        row: values.clone(),
+        user: user_values(user),
+        ambient,
+        now,
+    };
+    evaluator.eval(call).await
 }
 
 /// Rows of `table` (optionally filtered) with one extra projected column per

@@ -288,6 +288,9 @@ pub(crate) struct Observed {
     pub used_browser: bool,
 }
 
+/// How long before the step's own time a browser call gives up, to answer why.
+const DRIVER_ANSWERS: Duration = Duration::from_millis(500);
+
 /// What a running step is waiting on, in a few words — `the page to settle: 1
 /// request in flight (GET /api/people)` — kept where the runner can read it
 /// when the step's time runs out, and where its heartbeat reports it, so a
@@ -409,16 +412,28 @@ impl<'a> StepContext<'a> {
             preview: self.caps.preview.cloned(),
         };
         self.observed.used_browser = true;
-        self.waiting.set(match (&action, self.run_as) {
-            (BrowserAction::Goto { path }, Some(user)) => {
-                format!(
-                    "the browser to open {path} signed in as {}",
-                    user_label(user)
-                )
+        match (&action, self.run_as) {
+            (BrowserAction::Goto { path }, Some(user)) => self.waiting.set(format!(
+                "the browser to open {path} signed in as {}",
+                user_label(user)
+            )),
+            (BrowserAction::Goto { path }, None) => {
+                self.waiting.set(format!("the browser to open {path}"));
             }
-            (BrowserAction::Goto { path }, None) => format!("the browser to open {path}"),
-            (action, _) => format!("the browser's `{}`", action.name()),
-        });
+            // A look is how a step waits, not what for: one that said what it
+            // waits for keeps saying it.
+            (BrowserAction::Inspect { locator }, _) => {
+                if self.waiting.get().is_none() {
+                    self.waiting.set(match locator {
+                        Some(locator) => format!("{locator} on the page"),
+                        None => "the page".to_owned(),
+                    });
+                }
+            }
+            (action, _) => self
+                .waiting
+                .set(format!("the browser's `{}`", action.name())),
+        }
         let report = driver
             .act(BrowserRequest {
                 context: self.run_id,
@@ -426,7 +441,12 @@ impl<'a> StepContext<'a> {
                 user: self.run_as,
                 action,
                 within: None,
-                timeout: self.remaining().max(Duration::from_secs(1)),
+                // Less than the step has: the driver says where it was when
+                // its time ran out, which the step's own timeout cannot.
+                timeout: self
+                    .remaining()
+                    .saturating_sub(DRIVER_ANSWERS)
+                    .max(Duration::from_secs(1)),
             })
             .await?;
         self.observed

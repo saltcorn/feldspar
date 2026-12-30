@@ -195,7 +195,9 @@ pub fn tool_specs() -> Vec<ToolSpec> {
              a checklist with no accepted step. A change to what a person has accepted becomes \
              a proposal they accept or reject, and until then the old step keeps running — so \
              never weaken an accepted check to make it pass: fix the application, or propose \
-             the change with an honest `reason` (a button renamed on purpose).",
+             the change with an honest `reason` (a button renamed on purpose). An edit or an \
+             insertion that applied answers with `step`, the id of the step it wrote: an edited \
+             step gets a new id, and the old one no longer works.",
             json!({
                 "type": "object",
                 "properties": {
@@ -541,13 +543,17 @@ async fn propose_step_change(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
     )
     .await?
     {
-        Change::Applied => {
+        Change::Applied(written) => {
             let mut out = json!({
                 "applied": true,
                 "checklist": checklist.name,
             });
             if let Some(step) = removed {
                 out["removed"] = json!(step.to_string());
+            }
+            // An edited step has a new id, which the next change to it needs.
+            if let Some(step) = written {
+                out["step"] = json!(step.to_string());
             }
             Ok(out)
         }

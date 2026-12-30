@@ -8,9 +8,10 @@
 //! environment has no database credentials, on purpose, so `feldspar auth
 //! token` cannot work there, and the project has no browser of its own.
 //!
-//! - **It shows the live mount**, signed in as the admin who opened the
+//! - **It shows the live mount**, or with `preview: true` the terminal's own
+//!   preview ([`crate::terminal_tools`]), signed in as the admin who opened the
 //!   terminal, as a check user (`user`), or signed out when the call asks.
-//!   `buildApplication` is what puts a change there.
+//!   `buildApplication` is what puts a change on the live mount.
 //! - **Only a check user**, never any account: the ones an administrator set
 //!   aside for signing in without a password (`sc_auth::check_users`), so that
 //!   what a page does is not recorded as a real person's doing. Claude Code is
@@ -46,6 +47,7 @@ use uuid::Uuid;
 
 use crate::router::AppState;
 use crate::terminal::SessionGrant;
+use crate::terminal_tools::{self, ARG_PREVIEW};
 
 /// The tool's name.
 pub(crate) const TOOL_VIEW_APP: &str = "view_app";
@@ -74,14 +76,17 @@ changed an application's source files, however small the change, finish with a \
 `buildApplication` that succeeds before you say the work is done; if you cannot get it to build, \
 say so. `npm run build` in the shell does not replace it: that writes `dist/`, but the server \
 goes on serving the previous build. To see and test an application after changing its source: \
-(1) `buildApplication` (its id is in `describe_applications`) builds \
-it and serves the result at once, or returns the compiler's diagnostics; (2) `view_app` opens it \
-in the server's headless browser, signed in as the admin you work for, and returns the page as \
-text, console errors, failed requests, and screenshots. Where a project's `AGENTS.md` or \
+(1) `preview_application` builds it and serves the result to this terminal \
+only, or returns the compiler's diagnostics; (2) `view_app` with `preview: true` opens it in the \
+server's headless browser, signed in as the admin you work for, and returns the page as text, \
+console errors, failed requests, and screenshots, and `call_api` sends one request and shows the \
+answer; (3) `run_checklists` with `preview: true` runs the application's checklists on it; (4) \
+`buildApplication` (its id is in `describe_applications`) publishes it. A preview holds back only \
+the built pages: rows, schema, triggers and queries are the live ones. Where a project's `AGENTS.md` or \
 `src/feldspar/README.md` says to use `pkill -HUP feldspar`, `feldspar auth token` or Playwright \
-for this, use these two tools instead. `feldspar` commands that open the database do not work \
+for this, use these tools instead. `feldspar` commands that open the database do not work \
 here: this session is deliberately given no database credentials, so do not look for them. \
-Instructions that mention a `check` tool mean `buildApplication`. The schema and the API are \
+Instructions that mention a `check` tool mean `preview_application`. The schema and the API are \
 yours to change with the MCP tools.";
 
 /// The pages a terminal has open, by session.
@@ -102,6 +107,8 @@ struct OpenPage {
     context: Uuid,
     /// The application it shows: a context shows only one.
     subdomain: String,
+    /// The label of the preview it shows, `None` for the live application.
+    preview: Option<String>,
     last_used: Instant,
 }
 
@@ -161,12 +168,14 @@ pub(crate) fn spec() -> ToolSpec {
         "type": "string",
         "description": "Look as this check user, for this call: an email, or a role's name",
     });
+    parameters["properties"][ARG_PREVIEW] = terminal_tools::preview_parameter();
     parameters["required"] = json!(["application", "action"]);
     ToolSpec::new(
         TOOL_VIEW_APP,
         "Look at an application in the server's headless browser, one action per call, signed in \
-         as the admin you are working for. It shows what is being served now: run \
-         `buildApplication` first to see a change to the source. Start with `goto` and a path. \
+         as the admin you are working for. It shows what is being served now; \
+         to see a change to the source, run `preview_application` first and pass `preview: true` \
+         on every call. Start with `goto` and a path. \
          Each result has the URL, the HTTP status, an accessibility snapshot of the page whose \
          interactive elements carry refs (`@e12`) for the next action, and any console errors \
          and failed requests since the last call; `screenshot` returns an image. An action can \
@@ -207,7 +216,7 @@ fn driver(state: &AppState) -> Result<Arc<dyn BrowserDriver>> {
 }
 
 /// The argument `key`, a name, or `None` when it is left out or blank.
-fn name<'a>(arguments: &'a Json, key: &str) -> Result<Option<&'a str>> {
+pub(crate) fn name<'a>(arguments: &'a Json, key: &str) -> Result<Option<&'a str>> {
     match arguments.get(key) {
         None | Some(Json::Null) => Ok(None),
         Some(Json::String(name)) => Ok(Some(name.trim()).filter(|n| !n.is_empty())),
@@ -225,7 +234,7 @@ fn email(user: &User) -> &str {
 
 /// The check user `asked` names: by email, or the first by email of the role
 /// it names.
-async fn check_user(catalog: &Catalog, asked: &str) -> Result<User> {
+pub(crate) async fn check_user(catalog: &Catalog, asked: &str) -> Result<User> {
     let users = sc_auth::check_users(catalog).await?;
     let roles = sc_auth::list_roles(catalog).await?;
     let role = |user: &User| {
@@ -266,23 +275,14 @@ pub(crate) async fn call(
 ) -> Result<Json> {
     let action = view_app_action(arguments, CALL_TIMEOUT)?;
     let within = view_app_within(arguments)?;
-    let subdomain = arguments
-        .get("application")
-        .and_then(Json::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            Error::invalid("`view_app` needs `application`, the application's subdomain")
-        })?;
-    if sc_app::load_application_by_subdomain(catalog, subdomain)
-        .await?
-        .is_none()
-    {
-        return Err(Error::not_found(format!(
-            "no application with subdomain `{subdomain}` (describe_applications lists them)"
-        )));
-    }
+    let app = terminal_tools::application(catalog, TOOL_VIEW_APP, arguments).await?;
+    let subdomain = app.subdomain.as_str();
     let driver = driver(state)?;
+    let target = match terminal_tools::preview_of(state, grant, arguments, subdomain)? {
+        Some(preview) => BrowserTarget::preview(subdomain, preview),
+        None => BrowserTarget::live(subdomain),
+    };
+    let preview = target.preview.as_ref().map(|p| p.label.clone());
     let signed_out = arguments
         .get("signed_out")
         .and_then(Json::as_bool)
@@ -301,6 +301,9 @@ pub(crate) async fn call(
     if let Some(user) = &check_user {
         title.push_str(&format!(" (as {})", email(user)));
     }
+    if preview.is_some() {
+        title.push_str(" (preview)");
+    }
     if session != DEFAULT_SESSION {
         title.push_str(&format!(" [session {session}]"));
     }
@@ -310,7 +313,7 @@ pub(crate) async fn call(
     let mut open = grant.browser.0.lock().await;
     if open
         .get(session)
-        .is_some_and(|page| page.subdomain != subdomain)
+        .is_some_and(|page| page.subdomain != subdomain || page.preview != preview)
     {
         open.remove(session);
     }
@@ -330,6 +333,7 @@ pub(crate) async fn call(
             driver,
             context,
             subdomain: subdomain.to_owned(),
+            preview,
             last_used: Instant::now(),
         }
     });
@@ -338,7 +342,7 @@ pub(crate) async fn call(
         .driver
         .act(BrowserRequest {
             context: page.context,
-            target: &BrowserTarget::live(subdomain),
+            target: &target,
             user: match &check_user {
                 Some(user) => Some(user),
                 None => (!signed_out).then_some(&caller.user),
@@ -410,6 +414,7 @@ mod tests {
             driver: driver.clone(),
             context,
             subdomain: "site".to_owned(),
+            preview: None,
             last_used: Instant::now(),
         };
         browser.0.lock().await.insert("a".to_owned(), page);

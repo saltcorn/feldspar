@@ -11,7 +11,7 @@ use sc_error::Result;
 /// and which provider that is is a stored row — so the other three run in a
 /// checkout with nothing else standing up.
 pub(crate) async fn i18n_command(args: &[String]) -> Result<()> {
-    use sc_cli::i18n::{Command, I18nArgs, find_root};
+    use sc_cli::i18n::{Command, I18nArgs, find_app_project, find_root};
 
     // The database flags belong to `translate` alone. Extracting them for the
     // other three as well would mean `feldspar i18n check --root /tmp/x` in a
@@ -32,9 +32,19 @@ pub(crate) async fn i18n_command(args: &[String]) -> Result<()> {
     }
     let root = match &parsed.root {
         Some(root) => root.clone(),
-        None => find_root(&std::env::current_dir().map_err(|e| {
-            sc_error::Error::config(format!("reading the working directory: {e}"))
-        })?)?,
+        None => {
+            let here = std::env::current_dir().map_err(|e| {
+                sc_error::Error::config(format!("reading the working directory: {e}"))
+            })?;
+            match find_root(&here) {
+                Ok(root) => root,
+                // An application's project: only `lint` reads one.
+                Err(e) => match find_app_project(&here) {
+                    Some(project) if parsed.command == Command::Lint => project,
+                    _ => return Err(e),
+                },
+            }
+        }
     };
     match parsed.command {
         Command::Extract => i18n_extract(&root, &parsed),
@@ -133,8 +143,21 @@ pub(crate) fn i18n_extract(root: &std::path::Path, parsed: &sc_cli::i18n::I18nAr
 /// `feldspar i18n lint [PATH…]` — the literals nobody wrapped (task 2.2).
 pub(crate) fn i18n_lint(root: &std::path::Path, parsed: &sc_cli::i18n::I18nArgs) -> Result<()> {
     let mut total = 0usize;
-    for (name, dir, kind) in i18n_trees(root, parsed) {
-        let (_, findings) = sc_cli::i18n::scan_tree(root, &dir, kind)?;
+    let mut scanned = Vec::new();
+    // `--root` may name a project too, so this asks the directory and not how
+    // it was found. Paths and domains given by name are read as given.
+    let project = !root.join("crates/sc-i18n/Cargo.toml").is_file()
+        && sc_cli::i18n::find_app_project(root).is_some();
+    if project && parsed.paths.is_empty() {
+        let findings = sc_cli::i18n::scan_app_project(root)?;
+        scanned.push(("src".to_owned(), findings));
+    } else {
+        for (name, dir, kind) in i18n_trees(root, parsed) {
+            let (_, findings) = sc_cli::i18n::scan_tree(root, &dir, kind)?;
+            scanned.push((name, findings));
+        }
+    }
+    for (name, findings) in scanned {
         for finding in &findings {
             if parsed.json {
                 // One object per line, so the output streams and `jq` reads it

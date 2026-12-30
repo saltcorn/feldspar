@@ -456,6 +456,25 @@ impl StepType for ExpectDenied {
         ]
     }
 
+    /// `config_spec` cannot say that which of the others is required depends
+    /// on `operation`. Without this the step is saved and fails when it runs.
+    fn check(&self, params: &Json) -> Result<()> {
+        let given = |key: &str| match params.get(key) {
+            None | Some(Json::Null) => false,
+            Some(Json::String(s)) => !s.trim().is_empty(),
+            Some(_) => true,
+        };
+        match params.get("operation").and_then(Json::as_str) {
+            Some(op @ ("update" | "delete")) if !given("id") => Err(Error::invalid(format!(
+                "`operation: {op}` needs `id`: the row that must not be open to it"
+            ))),
+            Some("insert") if !given("row") => Err(Error::invalid(
+                "`operation: insert` needs `row`: the row that must not be let in",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn needs(&self) -> Needs {
         Needs::DATA
     }

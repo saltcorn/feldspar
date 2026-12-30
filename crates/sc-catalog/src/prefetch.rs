@@ -14,9 +14,10 @@
 //! path that resolves in one and binds null in the other is a formula that grants
 //! in one place and denies in the other.
 //!
-//! The read path does not use this: a `SELECT` can project a join path as a
-//! correlated subselect alongside the row (`sc_expr::join_path_expr`), which is
-//! one query instead of one per row. This is for the rows a query cannot project
+//! The read path projects a join path as a correlated subselect alongside the
+//! row (`sc_expr::join_path_expr`), which is one query instead of one per row,
+//! and reads its Ↄ-relations a page at a time ([`prefetch_relations`]).
+//! [`prefetch_bindings`] is for the rows a query cannot project
 //! from — a **proposed** row on the write path, and an event's row after the fact.
 
 use std::collections::BTreeMap;
@@ -24,7 +25,7 @@ use std::collections::BTreeMap;
 use sc_db::Row;
 use sc_error::{Error, Result};
 use sc_expr::{AggUse, Analysis, ModelCall, ModuleArg, ModuleCall, SchemaShape};
-use sc_query::{Expr, Projection, Select, Source, Statement, Value};
+use sc_query::{Expr, InSet, Projection, Select, Source, Statement, Value};
 use sc_types::{value_from_json, value_to_script_json};
 use serde_json::{Map, Value as Json};
 
@@ -100,6 +101,71 @@ pub async fn prefetch_bindings_in(
         }
     }
     Ok(())
+}
+
+/// The Ↄ-relations `analysis` names, for each of `rows`: what
+/// [`prefetch_bindings`] would bind for them, one map per row, read with one
+/// query per relation rather than one per row. For a read whose formula the
+/// evaluator decides.
+///
+/// Each of `rows` must already carry its Ⱶ-join values, which a `SELECT`
+/// projects beside the row: a relation anchored at another row is correlated by
+/// one.
+pub async fn prefetch_relations(
+    cat: &Catalog,
+    analysis: &Analysis,
+    shape: &SchemaShape,
+    rows: &[BTreeMap<String, Value>],
+    tx: Option<&SharedTx>,
+) -> Result<Vec<BTreeMap<String, Value>>> {
+    let mut bound = vec![BTreeMap::new(); rows.len()];
+    for agg in &analysis.agg_uses {
+        let parents: Vec<Option<Value>> = rows
+            .iter()
+            .map(|row| {
+                let value = row.get(&agg_parent_field(shape, agg)?)?;
+                (!value.is_null()).then(|| value.clone())
+            })
+            .collect();
+        let mut keys: BTreeMap<String, Value> = BTreeMap::new();
+        for value in parents.iter().flatten() {
+            keys.insert(correlation_key(value), value.clone());
+        }
+        let mut children: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+        if !keys.is_empty() {
+            let child = cat.require(&agg.child_table)?;
+            let select = Select::from(Source::table(child.name.clone()))
+                .columns(vec![Projection::all()])
+                .filter(Expr::In {
+                    e: Box::new(Expr::col(agg.key_field.clone())),
+                    set: InSet::List(keys.into_values().map(Expr::lit).collect()),
+                });
+            for row in read_related(cat, &child, select, tx).await? {
+                let parent = row
+                    .columns()
+                    .iter()
+                    .position(|name| *name == agg.key_field)
+                    .and_then(|at| row.values().get(at))
+                    .map(correlation_key)
+                    .unwrap_or_default();
+                children.entry(parent).or_default().push(child_json(&row));
+            }
+        }
+        for (parent, bound) in parents.iter().zip(&mut bound) {
+            let rows = parent
+                .as_ref()
+                .and_then(|value| children.get(&correlation_key(value)))
+                .cloned()
+                .unwrap_or_default();
+            bound.insert(agg.relation_ident(), Value::Json(Json::Array(rows)));
+        }
+    }
+    Ok(bound)
+}
+
+/// A key's value as something to group by.
+fn correlation_key(value: &Value) -> String {
+    value_to_script_json(value).to_string()
 }
 
 /// How long a formula's hoisted module call may take.
@@ -272,18 +338,7 @@ async fn resolve_agg_relation(
     tx: Option<&SharedTx>,
 ) -> Result<Value> {
     let empty = Value::Json(Json::Array(Vec::new()));
-    // The parent column the child key references (the correlation target), or,
-    // for a relation anchored at another row, the field or Ⱶ-path whose value
-    // it is compared with: bound already, as the analysis records it as a
-    // field or a join path (resolved above).
-    let Some(parent_field) = agg.anchor.clone().or_else(|| {
-        shape
-            .tables
-            .get(&agg.child_table)
-            .and_then(|t| t.fields.get(&agg.key_field))
-            .and_then(|f| f.key.as_ref())
-            .map(|k| k.target_field.clone())
-    }) else {
+    let Some(parent_field) = agg_parent_field(shape, agg) else {
         return Ok(empty);
     };
     let parent_value = values.get(&parent_field).cloned().unwrap_or(Value::Null);
@@ -295,19 +350,34 @@ async fn resolve_agg_relation(
         .columns(vec![Projection::all()])
         .filter(Expr::col(agg.key_field.clone()).eq(Expr::lit(parent_value)));
     let fetched = read_related(cat, &child, select, tx).await?;
-    let rows: Vec<Json> = fetched
-        .iter()
-        .map(|row| {
-            let obj: Map<String, Json> = row
-                .columns()
-                .iter()
-                .zip(row.values().iter())
-                .map(|(name, value)| (name.clone(), value_to_script_json(value)))
-                .collect();
-            Json::Object(obj)
-        })
-        .collect();
+    let rows: Vec<Json> = fetched.iter().map(child_json).collect();
     Ok(Value::Json(Json::Array(rows)))
+}
+
+/// The parent column the child key references (the correlation target), or, for
+/// a relation anchored at another row, the field or Ⱶ-path whose value it is
+/// compared with: bound already, as the analysis records it as a field or a
+/// join path.
+fn agg_parent_field(shape: &SchemaShape, agg: &AggUse) -> Option<String> {
+    agg.anchor.clone().or_else(|| {
+        shape
+            .tables
+            .get(&agg.child_table)
+            .and_then(|t| t.fields.get(&agg.key_field))
+            .and_then(|f| f.key.as_ref())
+            .map(|k| k.target_field.clone())
+    })
+}
+
+/// A child row as the evaluator's prelude aggregates it.
+fn child_json(row: &Row) -> Json {
+    let obj: Map<String, Json> = row
+        .columns()
+        .iter()
+        .zip(row.values().iter())
+        .map(|(name, value)| (name.clone(), value_to_script_json(value)))
+        .collect();
+    Json::Object(obj)
 }
 
 /// Resolve one Ⱶ-join path from a row's values by walking the Key links — the

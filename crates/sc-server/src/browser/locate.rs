@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use sc_agent::{ElementInfo, Locator};
+use sc_agent::{ElementInfo, Locator, TextMatch};
 use serde_json::Value as Json;
 
 use super::snapshot::{AxNode, text_of};
@@ -38,6 +38,12 @@ const CHECKABLE: &[&str] = &[
     "menuitemcheckbox",
     "menuitemradio",
 ];
+
+/// The shortest name suggested for being part of the text a locator wanted.
+const MIN_NEAR: usize = 4;
+
+/// The longest name suggested: a whole paragraph is not what was meant.
+const MAX_NEAR: usize = 120;
 
 /// The tree, indexed.
 pub struct Tree<'a> {
@@ -91,6 +97,60 @@ impl<'a> Tree<'a> {
             }
         }
         out
+    }
+
+    /// Locators for shown elements close to one that found nothing, the closest
+    /// first: the same role with a longer or shorter name (a heading with a
+    /// badge in it is named with the badge's text), then the same name on
+    /// another role. Empty for a locator with no text to go by.
+    pub fn near(&self, locator: &Locator) -> Vec<String> {
+        let (wanted_role, wanted) = match locator {
+            Locator::Role {
+                role,
+                name: Some(name),
+            } => (Some(role.as_str()), &name.text),
+            Locator::Label(text) | Locator::Text(text) => (None, &text.text),
+            Locator::Role { name: None, .. } | Locator::TestId(_) | Locator::Css(_) => {
+                return Vec::new();
+            }
+        };
+        let part = TextMatch::contains(wanted.as_str());
+        let mut close: Vec<(u8, String)> = Vec::new();
+        for node in self.nodes.iter().filter(|n| !n.ignored) {
+            let role = text_of(node.role.as_ref());
+            let name = collapse(&text_of(node.name.as_ref()));
+            // A text run repeats the element it is in, which is what to name.
+            if name.is_empty()
+                || matches!(
+                    role.as_str(),
+                    "RootWebArea" | "WebArea" | "InlineTextBox" | "StaticText"
+                )
+            {
+                continue;
+            }
+            let same_role = match wanted_role {
+                Some(want) => role.eq_ignore_ascii_case(want),
+                None => matches!(locator, Locator::Text(_)) || LABELLED.contains(&role.as_str()),
+            };
+            // One word of a longer name is no hint: "a" is in every sentence.
+            let shorter = name.chars().count() >= MIN_NEAR
+                && TextMatch::contains(name.as_str()).matches(wanted);
+            let rank = match (same_role, part.matches(&name), shorter) {
+                (true, true, _) => 0,
+                (true, _, true) => 1,
+                (false, true, _) => 2,
+                _ => continue,
+            };
+            if name.chars().count() > MAX_NEAR {
+                continue;
+            }
+            let said = format!("`{role} \"{}\"`", name.replace('"', "\\\""));
+            if !close.iter().any(|(_, other)| *other == said) {
+                close.push((rank, said));
+            }
+        }
+        close.sort_by_key(|(rank, _)| *rank);
+        close.into_iter().take(3).map(|(_, said)| said).collect()
     }
 
     /// The nearest element at or above a text node: the node itself is a text
@@ -234,6 +294,34 @@ mod tests {
         assert_eq!(find(r#"text="Save""#), vec![3]);
         assert_eq!(find("text=total: 42"), vec![11]);
         assert!(find("text=Secret").is_empty());
+    }
+
+    #[test]
+    fn a_locator_that_finds_nothing_is_told_what_is_close() {
+        let mut nodes = nodes();
+        nodes.extend(
+            serde_json::from_value::<Vec<AxNode>>(json!([
+                {"nodeId": "13", "role": {"value": "heading"}, "parentId": "1",
+                 "name": {"value": "Diversity information Restricted"}, "backendDOMNodeId": 13},
+            ]))
+            .unwrap(),
+        );
+        let near = |raw: &str| Tree::new(&nodes).near(&raw.parse().unwrap());
+        // A badge inside a heading is part of its name.
+        assert_eq!(
+            near(r#"heading "Diversity information""#),
+            [r#"`heading "Diversity information Restricted"`"#]
+        );
+        // The same name on another role, after the same role with another name.
+        assert_eq!(near(r#"link "Save draft""#), [r#"`button "Save draft"`"#]);
+        assert_eq!(
+            near(r#"button "Save draft now""#),
+            [r#"`button "Save"`"#, r#"`button "Save draft"`"#]
+        );
+        assert_eq!(near(r#"label="email""#), [r#"`textbox "Customer email"`"#]);
+        assert!(near(r#"button "Delete""#).is_empty());
+        assert!(near("css=.gone").is_empty());
+        assert!(near(r#"text="Secret""#).is_empty(), "hidden text");
     }
 
     #[test]

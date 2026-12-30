@@ -400,6 +400,7 @@ impl StepType for Open {
         }
         // Errors a page throws once its first data has arrived come a moment
         // after the load: one more look collects them.
+        cx.waiting_for(format!("{path} to settle"));
         tokio::time::sleep(SETTLE).await;
         if let Err(e) = cx.browser(BrowserAction::Inspect { locator: None }).await {
             return e.into();
@@ -869,7 +870,10 @@ impl StepType for ExpectElement {
         "browser.expect_element",
         "Assert the elements a locator finds, waiting until they match: visible (at least one, or \
          exactly `count`), hidden (none visible), enabled, disabled, checked or unchecked, and \
-         optionally that each has `value`."
+         optionally that each has `value`. An element is visible when assistive technology is \
+         shown it: scrolled out of view, moved off screen by its style (a \"skip to content\" \
+         link) or transparent still counts as visible, and `display: none`, `visibility: hidden` \
+         and `aria-hidden` as hidden."
     );
 
     fn config_spec(&self) -> Vec<FormField> {
@@ -925,7 +929,13 @@ impl StepType for ExpectElement {
                     "`{locator}` is not {}: {}",
                     expected.describe(),
                     if seen.is_empty() {
-                        "no visible element matches".to_owned()
+                        match report.near.as_slice() {
+                            [] => "no visible element matches".to_owned(),
+                            near => format!(
+                                "no visible element matches; did you mean {}?",
+                                near.join(" or ")
+                            ),
+                        }
                     } else {
                         format!("it finds {}", seen.join(", "))
                     }

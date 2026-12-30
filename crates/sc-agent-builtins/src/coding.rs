@@ -77,8 +77,8 @@
 //! directories and the same directory twice is a collision refused on save
 //! (§11.2).
 
-mod assets;
-mod call_api;
+pub(crate) mod assets;
+pub(crate) mod call_api;
 mod change;
 mod check;
 mod checklists;

@@ -1104,3 +1104,181 @@ fn console(admin: sc_auth::User) -> RunCaller {
         sc_catalog::ConsoleAdmin::at_console(Some(admin.fields_json()), "test: an admin session");
     RunCaller::console(admin, proof)
 }
+
+/// One call on the driver itself, as `alice`, with a time limit of the test's.
+async fn drive(
+    env: &Env,
+    context: uuid::Uuid,
+    action: sc_agent::BrowserAction,
+    seconds: u64,
+) -> Result<sc_agent::BrowserReport> {
+    let target = sc_agent::BrowserTarget::live("notes");
+    env.driver
+        .act(sc_agent::BrowserRequest {
+            context,
+            target: &target,
+            user: Some(&env.alice),
+            action,
+            within: None,
+            timeout: Duration::from_secs(seconds),
+        })
+        .await
+}
+
+fn goto(path: &str) -> sc_agent::BrowserAction {
+    sc_agent::BrowserAction::Goto {
+        path: path.to_owned(),
+    }
+}
+
+/// A page's image never arrives, so its `load` never comes. The call says which
+/// request it waited for, and the page opened next is not held up by it — nor is
+/// another run's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_never_finishes_loading_does_not_block_the_next() -> Result<()> {
+    let Some(executable) = browser("a_page_that_never_finishes_loading_does_not_block_the_next")
+    else {
+        return Ok(());
+    };
+    let env = setup("stuck", executable).await?;
+    // Beside the build's own files before it is mounted: mounting reads the
+    // output into memory, and a file written later is never served.
+    let dist = env._tmp.0.join("web/dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    for (name, text) in [
+        ("quick.html", "<h1>Quick</h1>"),
+        ("stuck.html", "<h1>Stuck</h1><img src=\"/api/notes\">"),
+        (
+            "held.html",
+            "<script src=\"/api/notes\"></script><h1>Held</h1>",
+        ),
+    ] {
+        std::fs::write(dist.join(name), text).unwrap();
+    }
+    // Served live, which is what a call with no preview looks at.
+    sc_server::build_and_mount(&env.apps, notes_app()).await?;
+
+    let (run, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    drive(&env, run, goto("/quick.html"), 60).await?;
+
+    // Every read of `notes` waits for this lock.
+    let mut client = env.db.client().await?;
+    let lock = client
+        .transaction()
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    lock.batch_execute("LOCK TABLE notes IN ACCESS EXCLUSIVE MODE")
+        .await
+        .map_err(|e| sc_error::Error::database(e.to_string()))?;
+
+    for path in ["/stuck.html", "/held.html"] {
+        let began = std::time::Instant::now();
+        let said = match drive(&env, run, goto(path), 6).await {
+            Ok(report) => format!("{:?} {:?}", report.note, report.in_flight),
+            Err(e) => e.to_string(),
+        };
+        eprintln!("{path}: {said} ({:?})", began.elapsed());
+        assert!(said.contains("GET /api/notes"), "{path}: {said}");
+
+        let began = std::time::Instant::now();
+        let quick = drive(&env, run, goto("/quick.html"), 25).await?;
+        assert!(quick.snapshot.unwrap().contains("Quick"));
+        assert_eq!(quick.status, Some(200));
+        assert_eq!(quick.note, None);
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "after {path} the next page took {:?}",
+            began.elapsed()
+        );
+    }
+
+    // While one run waits on its page, another opens its own.
+    let (stuck, quick) = tokio::join!(drive(&env, run, goto("/stuck.html"), 8), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let began = std::time::Instant::now();
+        let report = drive(&env, other, goto("/quick.html"), 8).await;
+        (report, began.elapsed())
+    });
+    drop(stuck);
+    assert!(quick.0?.snapshot.unwrap().contains("Quick"));
+    assert!(quick.1 < Duration::from_secs(6), "{:?}", quick.1);
+
+    // A third has no context to have, and is told so.
+    let busy = drive(&env, uuid::Uuid::new_v4(), goto("/quick.html"), 2)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(busy.contains("in use by other runs"), "{busy}");
+
+    drop(lock);
+    for context in [run, other] {
+        BrowserDriver::close(env.driver.as_ref(), context);
+    }
+    env.driver.shutdown();
+    Ok(())
+}
+
+/// A checklist's browser steps and `view_app` at the same time, each in its own
+/// context: neither changes what the other sees, and both finish.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checklist_and_view_app_use_the_browser_together() -> Result<()> {
+    let Some(executable) = browser("a_checklist_and_view_app_use_the_browser_together") else {
+        return Ok(());
+    };
+    let env = setup("together", executable).await?;
+    sc_check::bootstrap_checklists(&env.catalog).await?;
+    sc_server::build_and_mount(&env.apps, notes_app()).await?;
+    let app = sc_app::load_application_by_subdomain(&env.catalog, "notes")
+        .await?
+        .expect("the notes application");
+    let registry = sc_check::StepRegistry::builtin();
+    let mut input = sc_check::ChecklistInput::new("Bob sees his notes");
+    input.application = Some(app.id.0);
+    input.run_as = Some(env.bob.id());
+    input.attributes = json!({"implicit_clean": false, "timeout": 10})
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut steps = Vec::new();
+    for _ in 0..4 {
+        steps.push(sc_check::StepDraft::new("browser.open").param("path", "/"));
+        steps.push(sc_check::StepDraft::new("browser.expect_text").param("text", "bob note"));
+        steps.push(sc_check::StepDraft::new("browser.expect_no_text").param("text", "alice note"));
+    }
+    let admin = sc_auth::load_user_by_email(&env.catalog, "admin@example.com")
+        .await?
+        .expect("the admin");
+    let checklist = sc_check::edit::create_checklist(
+        &env.catalog,
+        &registry,
+        &sc_check::Editor::Human(admin.id()),
+        input,
+        steps,
+    )
+    .await?;
+    let check =
+        sc_check::CheckEnv::new(&env.catalog, &registry).with_browser(Some(env.driver.as_ref()));
+
+    let terminal = uuid::Uuid::new_v4();
+    let looks = async {
+        let mut slowest = Duration::ZERO;
+        for _ in 0..6 {
+            let began = std::time::Instant::now();
+            let seen = drive(&env, terminal, goto("/"), 30).await?;
+            slowest = slowest.max(began.elapsed());
+            let snapshot = seen.snapshot.unwrap_or_default();
+            assert!(snapshot.contains("alice note"), "{snapshot}");
+            assert!(!snapshot.contains("bob note"), "{snapshot}");
+        }
+        Ok::<_, sc_error::Error>(slowest)
+    };
+    let (run, slowest) = tokio::join!(sc_check::run_checklist(&check, &checklist, "manual"), looks);
+    let run = run?;
+    assert_eq!(run.status, sc_check::RunStatus::Passed, "{run:?}");
+    let slowest = slowest?;
+    assert!(slowest < Duration::from_secs(15), "{slowest:?}");
+
+    BrowserDriver::close(env.driver.as_ref(), terminal);
+    env.driver.shutdown();
+    Ok(())
+}

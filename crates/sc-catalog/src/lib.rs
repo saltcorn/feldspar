@@ -133,7 +133,7 @@ pub use observer::{
     ApplicationHook, ReprojectedApp, SchemaChanged, SchemaObserver, TableRenameHook,
 };
 pub use origin::{PublicBaseUrl, PublicOrigin, TrustedHost, is_valid_host};
-pub use prefetch::{prefetch_bindings, prefetch_bindings_in};
+pub use prefetch::{prefetch_bindings, prefetch_bindings_in, prefetch_relations};
 pub use projection::SchemaProjection;
 pub use provider::{
     DriverTableProvider, ProvidedTableProvider, ProvidedWrites, TableProvider, TableProviderHost,

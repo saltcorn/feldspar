@@ -502,12 +502,12 @@ async fn an_untranslatable_ownership_formula_refuses_the_aggregate_by_name() -> 
         &TableMeta::new("departments").access(Role::PUBLIC, Role::ADMIN),
     )
     .await?;
-    // `.includes(…)` is a function call, so the formula cannot become SQL. A
+    // `.indexOf(…)` is a function call, so the formula cannot become SQL. A
     // read of rows can still answer it one row at a time in the evaluator; a
     // *count* cannot, because the database does the counting. The honest
     // answer is a refusal naming the table (docs/GRAPHQL_API.md §5).
     let mut employees = TableMeta::new("employees");
-    employees.set_ownership_formula(Some("name.includes('a')"));
+    employees.set_ownership_formula(Some("name.indexOf('a') >= 0"));
     save_table_meta(&cat, &employees).await?;
     let api = provider(&cat)?;
     let public = User::new(uuid::Uuid::new_v4(), Role::PUBLIC);

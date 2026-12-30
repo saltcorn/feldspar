@@ -994,6 +994,29 @@ Object.defineProperty(globalThis, "__scMakeDb", {
   };
   const query = (state) => {
     const derive = (patch) => query(Object.assign({}, state, patch));
+    // The names other libraries give a read, which this chain has not got:
+    // each answers what to write instead of "is not a function".
+    const elsewhere = (chain) => {
+      const at = /^[A-Za-z_$][\w$]*$/.test(state.table)
+        ? "db." + state.table
+        : "db.table(" + JSON.stringify(state.table) + ")";
+      const instead = {
+        find: ".where({ … }).rows()",
+        list: ".where({ … }).rows()",
+        getRows: ".where({ … }).rows()",
+        findOne: ".where({ … }).first()",
+      };
+      for (const name of Object.keys(instead)) {
+        Object.defineProperty(chain, name, {
+          value: () => {
+            throw new TypeError(
+              "a table has no " + name + "(); use " + at + instead[name]
+            );
+          },
+        });
+      }
+      return chain;
+    };
     const plan = (op, extra) => {
       const p = { op: op, table: state.table, authority: state.authority };
       // Repeated .where() calls AND; one is itself, so the common plan is flat.
@@ -1176,7 +1199,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
       }
       return key;
     };
-    return {
+    return elsewhere({
       where: (c) => derive({ where: state.where.concat([condition(c)]) }),
       // `.search("words")`: full-text search, as REST's `?search=`. The best
       // match comes first unless `.orderBy()` says otherwise, which may name
@@ -1295,7 +1318,7 @@ Object.defineProperty(globalThis, "__scMakeDb", {
         return state.send(plan("update_many", { values: args[0] }));
       },
       delete: (...args) => { byWhere("delete", args); bounded("delete"); return state.send(plan("delete")); },
-    };
+    });
   };
   const table = (authority, name, imp, sender) =>
     query({

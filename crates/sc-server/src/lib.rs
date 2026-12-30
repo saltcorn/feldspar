@@ -122,6 +122,7 @@ mod systemd;
 mod table_rename;
 mod terminal;
 #[cfg(unix)]
+mod terminal_tools;
 mod terminal_view;
 mod terminal_watch;
 mod visitor;

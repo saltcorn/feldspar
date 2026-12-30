@@ -337,6 +337,8 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     "files": outcome.files,
                     "git_repo": outcome.git_repo,
                     "settings": Json::Object(settings),
+                    "revision_before": application_revision(&app),
+                    "revision": application_revision(&outcome.app),
                 })))
             }
         }
@@ -1324,7 +1326,7 @@ pub(crate) async fn build_now(
 }
 
 /// The bundler's combined output, for the build log: stdout then stderr.
-fn build_log(report: &sc_app::BuildReport) -> String {
+pub(crate) fn build_log(report: &sc_app::BuildReport) -> String {
     let mut log = String::new();
     // The first build of a scaffolded app is mostly the install, and an admin
     // watching a build that takes a minute needs to see why (§2.3).
@@ -1652,14 +1654,24 @@ pub(crate) async fn update_application(
     let Some(stored) = load_application(&catalog, id).await? else {
         return Err(Error::not_found(format!("no application with id {id}")));
     };
+    // The form saves the whole record as it is edited, so one opened before
+    // somebody else's change (an agent's, another tab's) would undo it. It says
+    // which revision it loaded; a client that does not is not checked.
+    if let Some(loaded) = body.get("revision").and_then(Json::as_str) {
+        let current = application_revision(&stored);
+        if loaded != current {
+            return Ok(HandlerResponse::ok(json!({
+                "error": "this application has been changed since the form was opened. \
+                          Reload it to see the change, then make your edit again.",
+                "revision": current,
+            }))
+            .with_status(409));
+        }
+    }
+    let body = with_unsent_settings(&stored, &body)?;
     // The id is the path's, not the body's — the row's identity is not
     // something a payload gets to reassign.
     let mut updated = application_from_body(id, &body)?;
-    // A client that does not send the identity-provider switch (one that
-    // predates it) leaves it as it is, rather than turning it off (TODO IP1).
-    if body.get("identity_provider").is_none() {
-        updated.identity_provider = stored.identity_provider;
-    }
     // A slot not naming its readers keeps the stored ones, so a client that
     // predates `read_role` does not widen a slot it sends back (UP1).
     if let Some(Json::Array(sent)) = body.get("uploads") {

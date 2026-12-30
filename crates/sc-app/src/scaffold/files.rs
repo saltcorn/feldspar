@@ -574,13 +574,15 @@ fn testing_section(ctx: &ProjectContext<'_>) -> String {
          ### In the server's IDE\n\
          \n\
          A coding agent in the terminal of the Saltcorn IDE needs none of the \
-         steps below. It has two MCP tools instead: **`buildApplication`** builds \
-         this application and serves the result, or returns the compiler's \
-         diagnostics, and **`view_app`** opens it in the server's own headless \
-         browser, already signed in, and returns the page as text, its console \
-         errors and failed requests, and screenshots. That terminal has no \
+         steps below. It has MCP tools instead: **`preview_application`** builds \
+         this application and serves the result to that terminal only, or returns \
+         the compiler's diagnostics; **`view_app`** opens it in the server's own \
+         headless browser, already signed in, and returns the page as text, its \
+         console errors and failed requests, and screenshots (`preview: true` for \
+         the preview); **`call_api`** sends one request and shows the answer; and \
+         **`buildApplication`** builds it and publishes the result. That terminal has no \
          database credentials, on purpose, so `feldspar auth token` does not work \
-         in it.\n\
+         in it; nor is Playwright installed, or `pkill -HUP feldspar` needed.\n\
          \n\
          The rest of this section is for a shell on the server that has the \
          database configured, and for a script of your own.\n\
@@ -770,15 +772,17 @@ fn testing_summary(ctx: &ProjectContext<'_>) -> String {
          This application is served at **{url}**{where_from}.\n\
          \n\
          **If you have the `view_app` MCP tool** (you do in the terminal of the \
-         Saltcorn IDE), use it: `buildApplication` builds this application and \
-         serves the result, and `view_app` opens it in the server's own browser, \
-         already signed in, and returns the page, its errors and screenshots. \
-         Nothing below is needed, and `feldspar auth token` does not work there: \
-         that terminal has no database credentials, on purpose.\n\
+         Saltcorn IDE), use it: `preview_application` builds this application for \
+         you alone, `view_app` with `preview: true` opens it in the server's own \
+         browser, already signed in, and returns the page, its errors and \
+         screenshots, and `buildApplication` publishes it. \
+         Then skip the rest of this section: in that terminal `pkill -HUP \
+         feldspar` is not needed, `feldspar auth token` does not work (it has no \
+         database credentials, on purpose), and Playwright is not installed.\n\
          \n\
-         **Otherwise**, from a shell on the server that has the database \
-         configured, two things stand between an edit and a screenshot of it, \
-         and neither is obvious:\n\
+         **Only without that tool**, from a shell on the server that has the \
+         database configured, two things stand between an edit and a screenshot \
+         of it, and neither is obvious:\n\
          \n\
          ```sh\n\
          npm run build && pkill -HUP feldspar    # the server serves a cached bundle until this\n\
@@ -1101,19 +1105,16 @@ fn accounts_section(endpoints: &EndpointSet) -> String {
 /// scaffold's job is to give them a correct starting point, not to own it.
 #[allow(clippy::too_many_lines)]
 fn agents_md(ctx: &ProjectContext<'_>) -> String {
-    let tables = if ctx.tables.is_empty() {
-        "This application declares no tables yet; add them in the Saltcorn admin \
-         UI, and the generated directory will have them at the next build.\n"
-            .to_owned()
-    } else {
-        format!(
-            "The application may read and write {} — and nothing else. That subset \
-             is enforced by the server, not by this project: an endpoint for a \
-             table the application does not declare does not exist. The columns \
-             are in `{REACT_RUNTIME_SUBDIR}/{RUNTIME_SCHEMA_FILE}`.\n",
-            names_list(ctx.tables)
-        )
-    };
+    // This file is written once, so it does not say which tables there are: the
+    // generated directory does, and is rewritten when they change.
+    let tables = format!(
+        "The application may read and write the tables an administrator connected \
+         to it — and nothing else. That subset is enforced by the server, not by \
+         this project: an endpoint for a table the application does not declare \
+         does not exist. The tables it has now, with their columns, are in \
+         `{REACT_RUNTIME_SUBDIR}/{RUNTIME_SCHEMA_FILE}`, which each build brings \
+         up to date.\n"
+    );
     format!(
         "# {name}\n\
          \n\
@@ -1413,7 +1414,8 @@ fn agents_md(ctx: &ProjectContext<'_>) -> String {
          table fires about every 2 s while someone types**, so do not hang an \
          e-mail on one. A trigger's code can read and append to a document with \
          `live.document(stream, rowKey)` (`await doc.text()`, `await \
-         doc.append(text)`).\n\
+         doc.append(text)`), once the row is committed: not inside the \
+         transaction that inserts it.\n\
          \n\
          **Share links for people who are not signed in.** The stream decides \
          who may open a document by role and ownership rule, which a share token \
@@ -6407,6 +6409,14 @@ export function Board({ id }: { id: number }) {
         assert!(readme.contains("live credential"), "{readme}");
         let agents = file(&files, "AGENTS.md");
         assert!(!agents.contains("--format netscape"), "{agents}");
+        // It is written once, so it must not say which tables there are now.
+        assert!(!agents.contains("no tables yet"), "{agents}");
+        assert!(agents.contains("which each build brings"), "{agents}");
+        // An agent in the IDE's terminal is told what does not apply there.
+        assert!(
+            agents.contains("`feldspar auth token` does not work"),
+            "{agents}"
+        );
         assert!(agents.contains("has the whole procedure"), "{agents}");
         assert!(
             agents.contains("](src/feldspar/README.md)"),

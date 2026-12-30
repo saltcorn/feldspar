@@ -500,9 +500,9 @@ async fn a_delegated_aggregate_over_an_untranslatable_formula_says_where_to_put_
 -> Result<()> {
     let db = TestDb::new().await?;
     let cat = setup(&db).await?;
-    // `.includes(…)` is a function call, so this formula cannot become SQL: it has
+    // `.indexOf(…)` is a function call, so this formula cannot become SQL: it has
     // to be decided row by row, in the evaluator.
-    own_books(&cat, "owner.includes(user.email)", false).await?;
+    own_books(&cat, "owner.indexOf(user.email) >= 0", false).await?;
     let host = with_engine(as_reader(&cat, "ada@example.com"));
 
     // The read is fine — the formula runs per row.
@@ -646,7 +646,7 @@ async fn a_query_bodys_db_acts_as_the_caller_unless_it_says_as_admin() -> Result
 async fn a_delegated_read_that_needs_the_formula_engine_completes_from_a_code_body() -> Result<()> {
     let db = TestDb::new().await?;
     let cat = setup(&db).await?;
-    own_books(&cat, "owner.includes(user.email)", false).await?;
+    own_books(&cat, "owner.indexOf(user.email) >= 0", false).await?;
     let host = with_engine(as_reader(&cat, "bob@example.com"));
 
     // The regression test for decision 1. This body runs on a **code** isolate
@@ -684,7 +684,7 @@ async fn a_delegated_read_that_needs_the_formula_engine_completes_from_a_code_bo
 async fn a_delegated_stream_is_refused_when_the_formula_decides_row_by_row() -> Result<()> {
     let db = TestDb::new().await?;
     let cat = setup(&db).await?;
-    own_books(&cat, "owner.includes(user.email)", false).await?;
+    own_books(&cat, "owner.indexOf(user.email) >= 0", false).await?;
     let host = with_engine(as_reader(&cat, "bob@example.com"));
 
     // §5's asymmetry, in the place it bites a stream. This formula only the

@@ -190,8 +190,9 @@ impl ChecklistInput {
 /// What an agent's change came to: applied, or stored for a person.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
-    /// It took effect.
-    Applied,
+    /// It took effect; with the id of the step it wrote, for an edit or an
+    /// insertion: an edited step is a new version, under a new id.
+    Applied(Option<Uuid>),
     /// It waits for a person.
     Proposed(Box<Proposal>),
 }
@@ -347,7 +348,8 @@ pub async fn replace_draft_checklist(
     for step in store::current_steps(catalog, checklist.id).await? {
         remove_step(catalog, registry, editor, step.id).await?;
     }
-    append_steps(catalog, registry, editor, checklist.id, steps).await?;
+    // Numbered from 1 again: none of the old steps is left to come after.
+    append_steps_after(catalog, registry, editor, checklist.id, steps, 0.0).await?;
     store::require_checklist(catalog, checklist.id).await
 }
 
@@ -418,17 +420,30 @@ pub async fn append_steps(
     checklist: Uuid,
     drafts: Vec<StepDraft>,
 ) -> Result<Vec<Step>> {
+    // After removed steps too, so one brought back is where it was.
+    let last = store::step_history(catalog, checklist)
+        .await?
+        .iter()
+        .map(|s| s.position)
+        .fold(0.0_f64, f64::max);
+    append_steps_after(catalog, registry, editor, checklist, drafts, last).await
+}
+
+/// [`append_steps`], at the whole positions after `position`.
+async fn append_steps_after(
+    catalog: &Catalog,
+    registry: &StepRegistry,
+    editor: &Editor,
+    checklist: Uuid,
+    drafts: Vec<StepDraft>,
+    mut position: f64,
+) -> Result<Vec<Step>> {
     editor.require_append("add steps to a checklist")?;
     let checklist = store::require_checklist(catalog, checklist).await?;
     let application = application_of(catalog, &checklist).await?;
     for draft in &drafts {
         validate_draft(registry, &checklist, application.as_ref(), draft)?;
     }
-    let mut position = store::step_history(catalog, checklist.id)
-        .await?
-        .iter()
-        .map(|s| s.position)
-        .fold(0.0_f64, f64::max);
     let mut written = Vec::new();
     for draft in drafts {
         position = position.floor() + 1.0;
@@ -663,8 +678,8 @@ pub async fn request_change(
             ProposalChange::RunAs { .. } => is_draft(catalog, list.id).await?,
         };
     if direct {
-        apply(catalog, registry, editor, &list, change).await?;
-        return Ok(Change::Applied);
+        let written = apply(catalog, registry, editor, &list, change).await?;
+        return Ok(Change::Applied(written));
     }
     let reason = reason.trim();
     if reason.is_empty() {
@@ -740,19 +755,23 @@ struct AcceptedAs {
     author: Author,
 }
 
+/// Make `change`, returning the id of the step it wrote for an edit or an
+/// insertion.
 async fn apply(
     catalog: &Catalog,
     registry: &StepRegistry,
     editor: &Editor,
     checklist: &Checklist,
     change: ProposalChange,
-) -> Result<()> {
+) -> Result<Option<Uuid>> {
     match change {
         ProposalChange::Edit { step, draft } => {
-            edit_step(catalog, registry, editor, step, draft).await?;
+            let step = edit_step(catalog, registry, editor, step, draft).await?;
+            return Ok(Some(step.id));
         }
         ProposalChange::InsertBefore { before, draft } => {
-            insert_step_before(catalog, registry, editor, before, draft).await?;
+            let step = insert_step_before(catalog, registry, editor, before, draft).await?;
+            return Ok(Some(step.id));
         }
         ProposalChange::Remove { step } => {
             remove_step(catalog, registry, editor, step).await?;
@@ -768,7 +787,7 @@ async fn apply(
             store::write_checklist(catalog, &updated).await?;
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 async fn apply_accepted(
@@ -804,7 +823,9 @@ async fn apply_accepted(
             };
             store::insert_step(catalog, &new).await?;
         }
-        other => apply(catalog, registry, editor, checklist, other).await?,
+        other => {
+            apply(catalog, registry, editor, checklist, other).await?;
+        }
     }
     refresh_mutates(catalog, registry, checklist.id).await
 }

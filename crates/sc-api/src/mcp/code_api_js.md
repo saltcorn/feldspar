@@ -291,7 +291,8 @@ await db.tasks.updateMany([
 ```
 
 There is **no** `db.t.update(id, values)`, `db.t.delete(id)`, `db.t.find()`,
-`db.t.findOne()`, `db.t.getRows()` or `db.t.updateRow()`. `.update()` takes exactly one
+`db.t.findOne()`, `db.t.list()`, `db.t.getRows()` or `db.t.updateRow()`: a read is
+`db.t.where({ … }).rows()`. `.update()` takes exactly one
 argument (the new values) and `.delete()` takes none; without a `.where()` both throw rather
 than touch every row. To read one row by id, use `db.t.get(id)`.
 
@@ -341,6 +342,9 @@ const id = await db.transaction(async (tx) => {
   update", [id])`; add `skip locked` or `nowait` for a queue. To let one run at a time do a job
   without locking rows: `await tx.sql("select pg_advisory_xact_lock(42)::text")`.
 - After an SQL error the whole transaction is lost: do not catch it inside and go on.
+- `live.document(stream, key)` is not part of the transaction: it opens committed rows only and
+  saves what it writes at once. Commit a new row first; in `run_code`, whose body is one
+  transaction, append to its document in a second run.
 - One at a time in a run, and not nested. In a workflow step or `run_code`, whose body is one
   transaction already, it is a savepoint of it, and takes no `isolation`.
 
@@ -446,7 +450,8 @@ trigger and reaches no `table_changes` stream**. Prefer the chain for writes. Ro
 
 **A query is not one transaction.** Each `db` call in a query or trigger commits on its own, so
 a body that throws half way leaves what it had written, unless it was made in `db.transaction` or
-`db.atomically`; one `db.sql` statement is atomic, and so is a workflow step. (`run_code` runs its body in one.) A schema change through
+`db.atomically`; one `db.sql` statement is atomic, and so is a workflow step. (`run_code` runs its body in one, so there
+`db.asUser(id)` sees the rows the body has already written. In any other body, writes that must land together need `db.transaction`.) A schema change through
 `@feldspar/schema` always commits on its own, whatever it is called from: inside a transaction,
 make it before the run reads or writes that table, or it is refused.
 

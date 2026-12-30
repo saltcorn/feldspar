@@ -336,3 +336,49 @@ fn the_pipeline_runs_the_check() {
         "whale-ci.yml no longer runs `feldspar i18n check`"
     );
 }
+
+/// `feldspar i18n lint` run anywhere inside an application's project reads that
+/// project's own source, and not the directory the server generates in it.
+#[test]
+fn lint_runs_in_an_applications_project() {
+    let dir = TempDir::new("project");
+    let write = |path: &str, text: &str| {
+        let path = dir.0.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    };
+    write("package.json", "{}");
+    write(
+        "src/pages/Home.tsx",
+        "export const Home = () => <h1>Not wrapped</h1>;\n",
+    );
+    write(
+        "src/feldspar/live.tsx",
+        "export const X = () => <p>Generated text</p>;\n",
+    );
+    let lint = |command: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_feldspar"))
+            .args(["i18n", command])
+            .current_dir(dir.0.join("src/pages"))
+            .output()
+            .expect("running feldspar")
+    };
+    let found = lint("lint");
+    let out = String::from_utf8_lossy(&found.stdout);
+    assert!(!found.status.success(), "a finding fails the lint");
+    assert!(out.contains("src/pages/Home.tsx:1"), "{out}");
+    assert!(!out.contains("src/feldspar/"), "{out}");
+
+    write(
+        "src/pages/Home.tsx",
+        "export const Home = () => <h1>{t(\"Wrapped\")}</h1>;\n",
+    );
+    let clean = lint("lint");
+    assert!(clean.status.success(), "{clean:?}");
+
+    // The other commands read this repository's catalogues, and say so.
+    let refused = lint("check");
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(err.contains("Translations screen"), "{err}");
+}

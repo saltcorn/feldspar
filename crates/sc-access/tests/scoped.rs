@@ -253,3 +253,35 @@ async fn a_scope_decides_with_the_loaded_user_and_refuses_anyone_elses() -> Resu
     assert!(mixed.read(&table, &RowQuery::new()).await.is_err());
     Ok(())
 }
+
+/// `includes` on text is translated, for SQLite too: no engine here. A null
+/// title grants nothing, whether the test is negated or not.
+#[tokio::test]
+async fn a_formula_looks_for_text_inside_a_column() -> Result<()> {
+    let (catalog, _teardown) = notes().await?;
+    let mut table = staff_only(&catalog)?;
+    let system = Scoped::system(&catalog, "test: seed");
+    for (title, owner) in [
+        ("one", Some("a@x,b@x")),
+        ("two", Some("b@x")),
+        ("three", None),
+    ] {
+        system
+            .insert(&table, &json!({ "title": title, "owner": owner }))
+            .await?;
+    }
+    let alice = caller(Role::of(80), "a@x");
+    let scoped = Scoped::new(&catalog, Authority::Caller(&alice));
+    for (formula, seen) in [
+        ("owner.includes(user.email)", "one"),
+        ("!owner.includes('a@x')", "two"),
+    ] {
+        table.ownership = Some(sc_expr::Formula::parse(formula)?);
+        assert_eq!(
+            titles(&scoped.read(&table, &RowQuery::new()).await?),
+            [seen],
+            "{formula}"
+        );
+    }
+    Ok(())
+}

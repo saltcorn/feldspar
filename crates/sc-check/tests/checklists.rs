@@ -420,6 +420,38 @@ async fn mail_sent_during_a_run_is_kept_on_the_run_and_not_sent() -> Result<()> 
     Ok(())
 }
 
+/// Which parameter `data.expect_denied` needs depends on its operation, and it
+/// is refused as it is saved, not found out by the run.
+#[tokio::test]
+async fn expect_denied_without_its_row_is_refused_when_saved() -> Result<()> {
+    let env = setup("denied-params").await?;
+    let save = async |name: &str, step: StepDraft| {
+        edit::create_checklist(
+            &env.catalog,
+            &env.registry,
+            &env.human(),
+            ChecklistInput::new(name),
+            vec![step],
+        )
+        .await
+    };
+    let step = |operation: &str| {
+        StepDraft::new("data.expect_denied")
+            .param("table", "orders")
+            .param("operation", operation)
+    };
+    for (operation, missing) in [("update", "`id`"), ("delete", "`id`"), ("insert", "`row`")] {
+        let err = save(operation, step(operation))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(missing), "{operation}: {err}");
+    }
+    save("read", step("read")).await?;
+    save("captured", step("update").param("id", "{{ order.id }}")).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn expect_denied_fails_once_the_tables_role_is_loosened() -> Result<()> {
     let env = setup("denied").await?;
@@ -517,7 +549,7 @@ async fn an_agent_changes_drafts_freely_and_proposes_changes_to_accepted_steps()
         "",
     )
     .await?;
-    assert_eq!(change, Change::Applied);
+    assert!(matches!(change, Change::Applied(_)), "{change:?}");
     // ...and so does another run, which may also delete it; not one without
     // the grant.
     let draft = store::current_steps(&env.catalog, checklist.id).await?[1].clone();
@@ -537,7 +569,7 @@ async fn an_agent_changes_drafts_freely_and_proposes_changes_to_accepted_steps()
         "",
     )
     .await?;
-    assert_eq!(change, Change::Applied);
+    assert!(matches!(change, Change::Applied(_)), "{change:?}");
     assert_eq!(
         store::current_steps(&env.catalog, checklist.id)
             .await?
@@ -1268,7 +1300,7 @@ async fn an_agent_replaces_and_reorders_any_draft_until_a_person_accepts_a_step(
         "",
     )
     .await?;
-    assert_eq!(change, Change::Applied);
+    assert!(matches!(change, Change::Applied(_)), "{change:?}");
     let labels = |steps: Vec<sc_check::Step>| -> Vec<String> {
         steps.into_iter().map(|s| s.draft.label).collect()
     };
@@ -1298,6 +1330,9 @@ async fn an_agent_replaces_and_reorders_any_draft_until_a_person_accepts_a_step(
         labels(store::current_steps(&env.catalog, checklist.id).await?),
         ["wait 9"]
     );
+    // Numbered from 1 again, whatever the removed steps' positions were.
+    let position = store::current_steps(&env.catalog, checklist.id).await?[0].position;
+    assert!((position - 1.0).abs() < f64::EPSILON, "{position}");
 
     // Another agent may too, inserting and removing as it goes: a later session
     // is often the one that fixes a new checklist.
@@ -1325,6 +1360,21 @@ async fn an_agent_replaces_and_reorders_any_draft_until_a_person_accepts_a_step(
         labels(store::current_steps(&env.catalog, checklist.id).await?),
         ["wait 6"]
     );
+    // An edit answers with the new version's id, so it can be edited again
+    // without describing the checklist first.
+    let mut step = store::current_steps(&env.catalog, checklist.id).await?[0].id;
+    for ms in [5, 6] {
+        let answer = sc_check::tools::call_tool(
+            "propose_step_change",
+            &json!({ "checklist": "Draft", "change": "edit", "step": step.to_string(),
+                     "new_step": { "type": "core.wait", "params": { "ms": ms },
+                                   "label": format!("wait {ms}") } }),
+            &tools(me.clone()),
+        )
+        .await?;
+        step = store::current_steps(&env.catalog, checklist.id).await?[0].id;
+        assert_eq!(answer["step"], json!(step.to_string()), "{answer}");
+    }
     // Who it runs as is part of the draft.
     let change = edit::request_change(
         &env.catalog,
@@ -1335,7 +1385,7 @@ async fn an_agent_replaces_and_reorders_any_draft_until_a_person_accepts_a_step(
         "",
     )
     .await?;
-    assert_eq!(change, Change::Applied);
+    assert!(matches!(change, Change::Applied(_)), "{change:?}");
 
     // Once a person has accepted a step of it, none of that is direct.
     let current = store::current_steps(&env.catalog, checklist.id).await?;

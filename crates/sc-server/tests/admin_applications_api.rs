@@ -967,6 +967,79 @@ async fn a_static_directory_added_by_an_edit_serves_without_a_rebuild() -> sc_er
     Ok(())
 }
 
+/// A form saves the whole record it was loaded with, so one opened before
+/// somebody else's change must not undo it: a save naming a revision that is no
+/// longer the stored one is a `409` that changes nothing. A client that sends
+/// no revision is not checked, and a setting it does not mention is kept.
+#[tokio::test]
+async fn a_save_from_an_outdated_form_is_refused_and_unsent_settings_are_kept()
+-> sc_error::Result<()> {
+    let tmp = TempDir::new("revision");
+    let (router, catalog, _db) = setup(&tmp).await?;
+    create_user(&catalog, "admin@example.com", "correct-horse", Role::ADMIN).await?;
+    let mut admin = Client::new(router.clone(), BASE_DOMAIN);
+    admin.login("admin@example.com", "correct-horse").await;
+    write_bundler(tmp.path(), "before", true);
+
+    let mut body = blog_body();
+    // Keys out of order: the database hands them back in its own.
+    body["attributes"] = json!({ "zeta": { "b": 1, "a": 2 }, "alpha": true });
+    let (status, created) = admin
+        .send("POST", "/api/applications", Some(body.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_owned();
+    let path = format!("/api/applications/{id}");
+
+    // What the form loads is what the last save answered.
+    let (_, listed) = admin.send("GET", "/api/applications", None).await;
+    let loaded = listed[0]["revision"].clone();
+    assert!(loaded.is_string(), "{listed}");
+    assert_eq!(loaded, created["revision"]);
+
+    // An agent changes the application meanwhile.
+    let app_id = sc_app::AppId(id.parse().unwrap());
+    let mut app = sc_app::load_application(&catalog, app_id).await?.unwrap();
+    app.max_role = Role::of(40);
+    app.tables.clear();
+    sc_app::save_application(&catalog, &app).await?;
+
+    let mut stale = body.clone();
+    stale["name"] = json!("Renamed");
+    stale["revision"] = loaded;
+    let (status, refused) = admin.send("PUT", &path, Some(stale.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("Reload"),
+        "{refused}"
+    );
+    let now = sc_app::load_application(&catalog, app_id).await?.unwrap();
+    assert_eq!(now.name, "Blog", "a refused save changes nothing");
+    assert_eq!(now.max_role, Role::of(40));
+    assert!(now.tables.is_empty());
+
+    // Reloaded, the same edit goes through, and so does the one after it.
+    stale["revision"] = refused["revision"].clone();
+    let (status, saved) = admin.send("PUT", &path, Some(stale.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved["max_role"],
+        json!(40),
+        "a setting the body does not mention is kept"
+    );
+    assert_eq!(saved["tables"], json!(["posts"]), "one it does is saved");
+    stale["revision"] = saved["revision"].clone();
+    stale["name"] = json!("Again");
+    let (status, saved) = admin.send("PUT", &path, Some(stale)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    // A client that sends no revision is served as before.
+    let (status, saved) = admin.send("PUT", &path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["name"], json!("Blog"));
+    Ok(())
+}
+
 /// UP1: an upload slot the admin API is sent without `read_role` is its
 /// uploader's when it is new, and keeps the stored setting when it is not — so
 /// a client from before the setting neither widens nor narrows a slot it sends

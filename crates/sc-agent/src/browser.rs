@@ -179,6 +179,9 @@ pub struct BrowserReport {
     pub screenshot: Option<Vec<u8>>,
     /// For an inspection: what its locator found.
     pub elements: Option<Vec<ElementInfo>>,
+    /// For an inspection whose locator found nothing: locators for what the
+    /// page shows that is close to it.
+    pub near: Vec<String>,
     /// For an inspection: the page's visible text, one accessible name or text
     /// run per line — what a person can read, hidden text left out.
     pub text: Option<String>,

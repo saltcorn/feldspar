@@ -1845,13 +1845,29 @@ async fn dispatch_app(
     body: &Bytes,
 ) -> Response {
     let csp = state.apps.app_csp(&app.app);
-    let Some(api_method) = map_method(method.as_str()) else {
-        return with_csp(
+    let path = uri.path();
+    let unsupported = || {
+        with_csp(
             json_error(StatusCode::METHOD_NOT_ALLOWED, "unsupported method"),
             &csp,
-        );
+        )
     };
-    let path = uri.path();
+    // `HEAD` of a page or a file is a `GET` whose body the HTTP layer drops
+    // (RFC 9110 §9.3.2): link checkers, uptime monitors and proxies ask it. An
+    // endpoint is not one: a code query run for its headers would do its work
+    // for nobody.
+    let api_method = match map_method(method.as_str()) {
+        Some(method) => method,
+        None if method == axum::http::Method::HEAD
+            && !sc_app::is_live_path(&app.app, path)
+            && sc_app::agent_route(&app.app, path).is_none()
+            && app.provider_for(path).is_none()
+            && !is_analytics_api(app, path) =>
+        {
+            sc_api::Method::Get
+        }
+        None => return unsupported(),
+    };
 
     // Switched off by an operator (SM7.5): the whole app, its writes or one
     // route. First, so nothing below answers for an app that is off. Only
@@ -2095,9 +2111,7 @@ async fn dispatch_app(
     // application's role floor and with what it allows handed to the handler.
     // After the providers and the static directories, which the admin stated
     // and so win; before the framework, whose document would otherwise answer.
-    if app.app.framework.name == sc_analytics::app::ANALYTICS_FRAMEWORK
-        && (path == "/api" || path.starts_with("/api/"))
-    {
+    if is_analytics_api(app, path) {
         return with_csp(
             dispatch_analytics_api(
                 state, app, api_method, uri, headers, jar, anonymous, client_ip, body,
@@ -4233,6 +4247,12 @@ fn map_method(method: &str) -> Option<ApiMethod> {
         "DELETE" => Some(ApiMethod::Delete),
         _ => None,
     }
+}
+
+/// Whether `path` is an Analytics application's API.
+fn is_analytics_api(app: &MountedApp, path: &str) -> bool {
+    app.app.framework.name == sc_analytics::app::ANALYTICS_FRAMEWORK
+        && (path == "/api" || path.starts_with("/api/"))
 }
 
 /// Map a domain error to an HTTP status.

@@ -415,6 +415,7 @@ fn translator<'a>(
         root: table,
         aliases: 0,
         child_scopes: Vec::new(),
+        null_may_grant: 0,
         op: None,
         old_root: None,
     })
@@ -467,6 +468,7 @@ pub fn join_path_expr_rooted(
         root: root_alias,
         aliases: 0,
         child_scopes: Vec::new(),
+        null_may_grant: 0,
         op: None,
         old_root: None,
     };
@@ -594,6 +596,10 @@ struct Translator<'a> {
     /// bound to the aliased child table it ranges over (Phase 7). While one is
     /// on the stack, `param.field` resolves to a child column instead of failing.
     child_scopes: Vec<ChildScope>,
+    /// How many enclosing constructs may turn a condition that is SQL `NULL`
+    /// into a grant (a negation, a `?:` test, an aggregation's `filter`). See
+    /// [`text_includes`](Self::text_includes).
+    null_may_grant: usize,
 }
 
 /// One active aggregation arrow scope: its parameter name, the child-table alias
@@ -627,12 +633,18 @@ impl<'a> Translator<'a> {
                 ))
             };
         }
+        if let Some((text, needle)) = self.text_includes_of(ast) {
+            return self.text_includes(text, needle, false);
+        }
         match ast {
             Ast::Bool(b) => Ok(QExpr::lit(*b)),
             Ast::Unary {
                 op: UnaryOp::Not,
                 expr,
-            } => Ok(not_pred(self.predicate(expr)?)),
+            } => match self.text_includes_of(expr) {
+                Some((text, needle)) => self.text_includes(text, needle, true),
+                None => Ok(not_pred(self.null_sensitive_predicate(expr)?)),
+            },
             Ast::Binary { op, l, r } => match op {
                 BinaryOp::And => Ok(self.predicate(l)?.and(self.predicate(r)?)),
                 BinaryOp::Or => Ok(self.predicate(l)?.or(self.predicate(r)?)),
@@ -660,7 +672,7 @@ impl<'a> Translator<'a> {
                 Ok(QExpr::Case {
                     operand: None,
                     arms: vec![sc_query::CaseArm {
-                        when: self.predicate(test)?,
+                        when: self.null_sensitive_predicate(test)?,
                         then: typed(self.predicate(cons)?),
                     }],
                     else_result: Some(Box::new(typed(self.predicate(alt)?))),
@@ -692,6 +704,87 @@ impl<'a> Translator<'a> {
             ),
             other => untranslatable(format!("{} as a condition", describe(other))),
         }
+    }
+
+    /// [`predicate`](Self::predicate), where a SQL `NULL` may end up granting.
+    fn null_sensitive_predicate(&mut self, ast: &Ast) -> Result<QExpr, TranslateError> {
+        self.null_may_grant += 1;
+        let translated = self.predicate(ast);
+        self.null_may_grant -= 1;
+        translated
+    }
+
+    /// The text column and the string looked for, when `ast` is
+    /// `<text column>.includes(<string>)`: the string a literal, another text
+    /// column, or a field of the caller. On anything else `includes` may be an
+    /// array's, and stays JavaScript's.
+    fn text_includes_of<'b>(&self, ast: &'b Ast) -> Option<(&'b Ast, &'b Ast)> {
+        // Not `name?.includes(…)`, which is `undefined` for a null, not a throw.
+        let Ast::Call {
+            callee,
+            args,
+            optional: false,
+        } = ast
+        else {
+            return None;
+        };
+        let (
+            Ast::Member {
+                obj,
+                prop: MemberProp::Static(method),
+                optional: false,
+            },
+            [needle],
+        ) = (&**callee, args.as_slice())
+        else {
+            return None;
+        };
+        let is_text = |ast: &Ast| self.column_kind(ast) == Some(crate::FieldKind::Text);
+        (method == "includes"
+            && is_text(obj)
+            && (matches!(needle, Ast::Str(_))
+                || is_text(needle)
+                || self.caller_field_of(needle).is_some()))
+        .then_some((&**obj, needle))
+    }
+
+    /// `text.includes(needle)`, or its negation: the position SQL finds the
+    /// needle at. Case-sensitive, with no pattern characters, and true for an
+    /// empty needle, as in JavaScript.
+    ///
+    /// A null `text` is SQL `NULL`, which grants nothing, negated or not, where
+    /// JavaScript throws, which denies too. So this is refused where a `NULL`
+    /// could turn into a grant (`!(a.includes("x") || b)`), and the evaluator
+    /// decides, as it did before this was translated.
+    fn text_includes(
+        &mut self,
+        text: &Ast,
+        needle: &Ast,
+        negated: bool,
+    ) -> Result<QExpr, TranslateError> {
+        // A null needle is the text `null` to JavaScript, so a negation of one
+        // that may be null is the evaluator's too.
+        if self.null_may_grant > 0 || (negated && !matches!(needle, Ast::Str(_))) {
+            return untranslatable("`includes` on text inside a negation, a `?:` test or a filter");
+        }
+        let position = QExpr::Func {
+            name: "strpos".into(),
+            args: vec![
+                self.value(text)?,
+                QExpr::Cast {
+                    expr: Box::new(self.value(needle)?),
+                    type_name: "text".into(),
+                },
+            ],
+        };
+        let op = if negated { QBinOp::Eq } else { QBinOp::Gt };
+        // `strpos` is an `int4` and the bound zero an `int8`, which Postgres
+        // takes for the operand's type unless told.
+        let zero = QExpr::Cast {
+            expr: Box::new(QExpr::lit(0_i64)),
+            type_name: "bigint".into(),
+        };
+        Ok(QExpr::binary(op, position, zero))
     }
 
     /// `a === b` / `a !== b` (and their loose spellings) — JavaScript's
@@ -896,7 +989,7 @@ impl<'a> Translator<'a> {
                     Ast::Num(n) => Ok(QExpr::Lit(num_value(-n))),
                     _ => Ok(QExpr::unary(QUnOp::Neg, self.value(expr)?)),
                 },
-                UnaryOp::Not => Ok(not_pred(self.predicate(expr)?)),
+                UnaryOp::Not => Ok(not_pred(self.null_sensitive_predicate(expr)?)),
                 UnaryOp::Pos => untranslatable("unary `+` (numeric coercion)"),
                 UnaryOp::TypeOf => untranslatable("`typeof`"),
             },
@@ -933,7 +1026,7 @@ impl<'a> Translator<'a> {
             Ast::Cond { test, cons, alt } => Ok(QExpr::Case {
                 operand: None,
                 arms: vec![sc_query::CaseArm {
-                    when: self.predicate(test)?,
+                    when: self.null_sensitive_predicate(test)?,
                     then: self.value(cons)?,
                 }],
                 else_result: Some(Box::new(self.value(alt)?)),
@@ -1338,8 +1431,11 @@ impl<'a> Translator<'a> {
         // correlation back to the parent is the builder's own business.
         let mut extra: Option<QExpr> = None;
         for f in &chain.filters {
-            let p = self.child_predicate(&alias, &rel.child_table, f)?;
-            extra = and_opt(extra, p);
+            // A child the filter drops may be what grants (`.length === 0`).
+            self.null_may_grant += 1;
+            let p = self.child_predicate(&alias, &rel.child_table, f);
+            self.null_may_grant -= 1;
+            extra = and_opt(extra, p?);
         }
         match &chain.terminal {
             Terminal::Length => {
@@ -2712,6 +2808,76 @@ mod tests {
                 panic!("{src}: expected Untranslatable, got {err:?}");
             };
             assert!(msg.contains(names), "{src}: expected `{names}` in: {msg}");
+        }
+    }
+
+    /// `includes` on a text column is a position in SQL; where a null column
+    /// could turn into a grant, and on what may be an array, it stays
+    /// JavaScript's.
+    #[test]
+    fn includes_on_text_is_a_position() {
+        let env = UserEnv::Inline(None);
+        let shape = SchemaShape::new()
+            .table(
+                "groups",
+                crate::TableShape::new()
+                    .primary_key("id")
+                    .field("id")
+                    .typed_field("name", crate::FieldKind::Text)
+                    .typed_field("tags", crate::FieldKind::Other),
+            )
+            .table(
+                "members",
+                crate::TableShape::new()
+                    .primary_key("id")
+                    .field("id")
+                    .key_field("group", "groups", "id")
+                    .typed_field("perms", crate::FieldKind::Text),
+            )
+            .user_fields(["id"]);
+        let go = |src: &str| {
+            translate(
+                &Formula::parse(src).unwrap(),
+                Operation::Read,
+                &Env::new(&env),
+                &shape,
+                "groups",
+            )
+            .map(|p| {
+                Pg.render(&Select::from(Source::table("groups")).filter(p).into())
+                    .unwrap()
+                    .0
+            })
+        };
+        let sql = go("name.includes('x')").unwrap();
+        assert!(
+            sql.contains("(strpos(\"groups\".\"name\", CAST($1 AS text)) > CAST($2 AS bigint))"),
+            "{sql}"
+        );
+        // Null text is `NULL = 0`: denied, as JavaScript's throw denies.
+        let sql = go("!name.includes('x')").unwrap();
+        assert!(sql.contains(" = CAST($2 AS bigint))"), "{sql}");
+        for src in [
+            "membersↃgroup.some(m => m.perms.includes('read'))",
+            "membersↃgroup.some(m => m.perms.includes(user.id))",
+        ] {
+            assert!(go(src).unwrap().contains("strpos"), "{src}");
+        }
+        for src in [
+            "tags.includes('x')",
+            "name.includes('x', 2)",
+            "name.includes(id)",
+            "!name?.includes('x')",
+            "!name.includes(user.id)",
+            "!(name.includes('x') || id === 1)",
+            "name.includes('x') ? false : true",
+            "membersↃgroup.filter(m => m.perms.includes('x')).length === 0",
+            "name.includes('x') === false",
+        ] {
+            assert!(
+                matches!(go(src), Err(TranslateError::Untranslatable(_))),
+                "{src}"
+            );
         }
     }
 

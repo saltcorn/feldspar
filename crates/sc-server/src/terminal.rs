@@ -76,6 +76,7 @@ use uuid::Uuid;
 
 use crate::admin_session::{AdminSession, AdminWatch};
 use crate::lsp::{fit_close_reason, refuse};
+use crate::terminal_tools::TerminalPreviews;
 use crate::terminal_view::{SEEING_THE_APP, TerminalBrowser};
 
 /// The route the IDE opens a terminal on. `{store}` is the store the workbench
@@ -155,6 +156,8 @@ pub(crate) struct SessionGrant {
     /// The page its `view_app` has open ([`crate::terminal_view`]), closed when
     /// the last copy of this grant goes.
     pub(crate) browser: Arc<TerminalBrowser>,
+    /// The previews it has mounted ([`crate::terminal_tools`]), which go the same way.
+    pub(crate) previews: Arc<TerminalPreviews>,
 }
 
 impl SessionTokens {
@@ -171,6 +174,7 @@ impl SessionTokens {
             session: Uuid::new_v4(),
             opened: Utc::now(),
             browser: Arc::default(),
+            previews: Arc::default(),
         };
         self.lock().insert(secret.clone(), grant);
         SessionToken {

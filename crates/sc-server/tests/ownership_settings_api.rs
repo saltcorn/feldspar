@@ -228,7 +228,7 @@ async fn the_rls_flag_is_refused_when_it_could_never_be_honoured() -> sc_error::
 
     // An untranslatable formula is fine *without* RLS — the reified evaluator
     // exists exactly for it (§5)…
-    let untranslatable = "owner.includes(user.email)";
+    let untranslatable = "owner.indexOf(user.email) >= 0";
     let (status, saved) = client
         .send(
             "PUT",

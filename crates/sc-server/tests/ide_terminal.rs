@@ -73,6 +73,7 @@ struct Server {
     addr: SocketAddr,
     /// The same routes, for a request from a peer the test makes up.
     router: Router,
+    apps: Arc<AppMounts>,
     admin: String,
     admin_id: Uuid,
     public: String,
@@ -91,6 +92,8 @@ type BrowserCall = (Uuid, String, Option<Uuid>, String);
 #[derive(Default)]
 struct FakeBrowser {
     calls: Mutex<Vec<BrowserCall>>,
+    /// The host of the preview each call looked at, `None` for the live application.
+    previews: Mutex<Vec<Option<String>>>,
     closed: Mutex<Vec<Uuid>>,
 }
 
@@ -103,6 +106,8 @@ impl BrowserDriver for FakeBrowser {
             request.user.map(User::id),
             request.action.name().to_owned(),
         ));
+        let preview = request.target.preview.as_ref().map(|p| p.host.clone());
+        self.previews.lock().unwrap().push(preview);
         let shot = matches!(request.action, BrowserAction::Screenshot { .. });
         Ok(BrowserReport {
             url: "http://site.example.com/prototype".to_owned(),
@@ -160,6 +165,15 @@ async fn serve(program: &Path, enabled: bool) -> Result<Server> {
 /// [`serve`] with `--claude-cli` given only when `program` is: without it the
 /// server looks for Claude Code (the Development setting, then `PATH`).
 async fn serve_with(program: Option<&Path>, enabled: bool) -> Result<Server> {
+    serve_at(program, enabled, None).await
+}
+
+/// [`serve_with`] on `base_domain`, where the applications can be sent requests.
+async fn serve_at(
+    program: Option<&Path>,
+    enabled: bool,
+    base_domain: Option<&str>,
+) -> Result<Server> {
     let db = TestDb::new().await?;
     // The template carries a `users` table of its own; the platform's replaces it.
     db.client()
@@ -179,6 +193,7 @@ async fn serve_with(program: Option<&Path>, enabled: bool) -> Result<Server> {
     sc_auth::bootstrap(&catalog).await?;
     sc_app::bootstrap(&catalog).await?;
     sc_config::bootstrap(&catalog).await?;
+    sc_check::bootstrap_checklists(&catalog).await?;
     sc_llm::bootstrap_llm_providers(&catalog).await?;
     sc_mcp::bootstrap_mcp_servers(&catalog).await?;
     let admin = sc_auth::create_first_user(&catalog, "admin@example.com", "hunter2pass").await?;
@@ -196,18 +211,32 @@ async fn serve_with(program: Option<&Path>, enabled: bool) -> Result<Server> {
     let agents = sc_server::install_agents_on(&catalog, Default::default()).await?;
     let browser = Arc::new(FakeBrowser::default());
     agents.view_services().set_browser(browser.clone());
-    let apps = Arc::new(AppMounts::new(Arc::clone(&catalog)).with_agents(agents));
+    let apps = Arc::new(
+        AppMounts::new(Arc::clone(&catalog))
+            .with_agents(agents)
+            .with_base_domain(base_domain.map(str::to_owned)),
+    );
+    let config = ServerConfig {
+        addr,
+        base_domain: base_domain.map(str::to_owned),
+        claude_cli: program.map(Path::to_path_buf),
+        ..ServerConfig::default()
+    };
+    // The real ones, for the applications list's "Build with Claude".
+    let handlers = || sc_server::admin_handlers(Arc::clone(&catalog), Arc::clone(&apps));
+    sc_server::install_app_requests(
+        &config,
+        &sc_api::admin_endpoints(),
+        &handlers(),
+        &sessions,
+        &apps,
+    )?;
     let router = build_router_with_apps(
         &sc_api::admin_endpoints(),
-        // The real ones, for the applications list's "Build with Claude".
-        sc_server::admin_handlers(Arc::clone(&catalog), Arc::clone(&apps)),
+        handlers(),
         sessions.clone(),
-        &ServerConfig {
-            addr,
-            claude_cli: program.map(Path::to_path_buf),
-            ..ServerConfig::default()
-        },
-        apps,
+        &config,
+        Arc::clone(&apps),
     )?;
     let served = router.clone();
     tokio::spawn(async move {
@@ -221,6 +250,7 @@ async fn serve_with(program: Option<&Path>, enabled: bool) -> Result<Server> {
     Ok(Server {
         addr,
         router,
+        apps,
         admin_id: admin.id(),
         admin: sessions.login(admin).await?,
         public: sessions
@@ -613,19 +643,23 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
     save_app(&server, "other", "code", "other").await?;
     let mut socket = server.open("").await;
     let (_, url, token) = claude.mcp().await;
-    let offers = |listed: &Value| {
-        listed["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "view_app")
+    let terminal_only = ["view_app", "preview_application", "call_api", "list_assets"];
+    let offered = |listed: &Value| {
+        let tools = listed["tools"].as_array().unwrap().clone();
+        let named = |name: &&str| tools.iter().any(|tool| tool["name"] == *name);
+        let preview = tools.iter().any(|tool| {
+            tool["name"] == "run_checklists"
+                && !tool["inputSchema"]["properties"]["preview"].is_null()
+        });
+        (terminal_only.iter().filter(|n| named(n)).count(), preview)
     };
     let look = async |arguments: Value| {
         let params = json!({ "name": "view_app", "arguments": arguments });
         rpc(&url, &token, "tools/call", params).await
     };
 
-    assert!(offers(&rpc(&url, &token, "tools/list", json!({})).await));
+    let listed = rpc(&url, &token, "tools/list", json!({})).await;
+    assert_eq!(offered(&listed), (4, true));
     let hello = rpc(&url, &token, "initialize", json!({})).await;
     assert!(
         hello["instructions"]
@@ -716,9 +750,15 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
         },
     )
     .await?;
-    assert!(!offers(
-        &rpc(&url, &table.secret, "tools/list", json!({})).await
-    ));
+    let listed = rpc(&url, &table.secret, "tools/list", json!({})).await;
+    assert_eq!(offered(&listed), (0, false));
+    for name in ["preview_application", "call_api", "list_assets"] {
+        let arguments = json!({ "application": "site", "path": "/" });
+        let params = json!({ "name": name, "arguments": arguments });
+        let refused = rpc(&url, &table.secret, "tools/call", params).await;
+        let said = refused["message"].as_str().unwrap();
+        assert!(said.contains("no tool called"), "{refused}");
+    }
     let refused = rpc(
         &url,
         &table.secret,
@@ -750,6 +790,176 @@ async fn a_terminal_can_look_at_an_application_and_a_token_cannot() -> Result<()
     let mut open = vec![second, a, b, c, d];
     open.sort();
     assert_eq!(closed, open);
+    Ok(())
+}
+
+/// The round a terminal's Claude Code works in: preview a change, look at it, ask its API, run the
+/// checklists on it, and only then publish. Until then nobody else gets the change, and the
+/// preview goes with the terminal.
+#[tokio::test]
+async fn a_terminal_previews_a_build_and_uses_it() -> Result<()> {
+    let claude = StandIn::new();
+    let server = serve_at(Some(&claude.program), true, Some("example.com")).await?;
+    let web = server.root.join("web");
+    std::fs::create_dir_all(web.join("src")).unwrap();
+    std::fs::create_dir_all(server.root.join("images/icons")).unwrap();
+    std::fs::write(server.root.join("images/icons/a b.png"), b"png").unwrap();
+    std::fs::write(server.root.join("images/notes.txt"), b"text").unwrap();
+    let write = |marker: &str| {
+        let script = format!(
+            "#!/bin/sh\nset -e\nmkdir -p dist\nprintf '<title>{marker}</title>' > dist/index.html\n"
+        );
+        std::fs::write(web.join("build.sh"), script).unwrap();
+    };
+    write("published");
+    let framework = FrameworkRef::new("code")
+        .with("store", "code")
+        .with("source", "web")
+        .with("output", "web/dist")
+        .with("command", "sh build.sh")
+        .with("client", "web/src/client.ts");
+    let mut app = Application::new("Site", "site", framework)
+        .with_file_store(sc_catalog::FileStoreId("code".to_owned()))
+        .with_api(sc_app::ApiConfig::new("rest", "/api"));
+    app = app.with_static_dir(sc_app::StaticDir::new(
+        "/images",
+        sc_catalog::FileStoreId("code".to_owned()),
+        "images",
+    ));
+    sc_app::save_application(&server.catalog, &app).await?;
+    sc_server::build_and_mount(&server.apps, app).await?;
+
+    let mut socket = server.open("").await;
+    let (_, url, token) = claude.mcp().await;
+    let call = async |name: &str, arguments: Value| {
+        let params = json!({ "name": name, "arguments": arguments });
+        let answer = rpc(&url, &token, "tools/call", params).await;
+        let failed = answer["isError"].as_bool().unwrap_or(true);
+        let text = answer["content"][0]["text"].as_str().unwrap_or_default();
+        (
+            failed,
+            format!("{text}{}", answer["message"].as_str().unwrap_or_default()),
+        )
+    };
+    let page = async |preview: bool| {
+        let arguments = json!({ "application": "site", "path": "/", "preview": preview });
+        call("call_api", arguments).await
+    };
+
+    // The exact URL, with its space encoded.
+    let (failed, assets) = call(
+        "list_assets",
+        json!({ "application": "site", "pattern": "**/*.png" }),
+    )
+    .await;
+    assert!(
+        !failed && assets.contains("/images/icons/a%20b.png"),
+        "{assets}"
+    );
+    assert!(!assets.contains("notes.txt"), "{assets}");
+
+    // With no preview mounted, each says so rather than answering from the live application.
+    let look = json!({ "application": "site", "action": "snapshot", "preview": true });
+    let lists = json!({ "application": "site", "preview": true });
+    for (failed, said) in [
+        page(true).await,
+        call("view_app", look.clone()).await,
+        call("run_checklists", lists.clone()).await,
+    ] {
+        assert!(failed && said.contains("no preview of `site`"), "{said}");
+    }
+    assert!(server.browser.calls.lock().unwrap().is_empty());
+
+    // A build that fails says why and mounts nothing.
+    std::fs::write(
+        web.join("build.sh"),
+        "echo 'App.tsx: unexpected end' >&2; exit 1\n",
+    )
+    .unwrap();
+    let site = json!({ "application": "site" });
+    let (failed, said) = call("preview_application", site.clone()).await;
+    assert!(failed && said.contains("App.tsx: unexpected end"), "{said}");
+    assert_eq!(server.apps.preview_count(), 0);
+
+    write("previewed");
+    let (failed, said) = call("preview_application", site.clone()).await;
+    assert!(!failed, "{said}");
+    let (_, previewed) = page(true).await;
+    assert!(
+        previewed.contains("<title>previewed</title>"),
+        "{previewed}"
+    );
+    let (_, live) = page(false).await;
+    assert!(live.contains("<title>published</title>"), "{live}");
+
+    // The browser is pointed at the preview, on a page of its own, and back at the live one.
+    let (failed, said) = call("view_app", look.clone()).await;
+    assert!(!failed && said.contains("(preview)"), "{said}");
+    call(
+        "view_app",
+        json!({ "application": "site", "action": "snapshot" }),
+    )
+    .await;
+    let hosts = server.browser.previews.lock().unwrap().clone();
+    let host = hosts[0].clone().expect("the preview's host");
+    assert!(host.ends_with("--site.example.com"), "{hosts:?}");
+    assert_eq!(hosts[1], None);
+    let contexts: Vec<Uuid> = server
+        .browser
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| c.0)
+        .collect();
+    assert_ne!(contexts[0], contexts[1]);
+    assert_eq!(*server.browser.closed.lock().unwrap(), [contexts[0]]);
+
+    // A checklist that holds for the change alone passes on the preview and fails on the live one.
+    let checklist = json!({
+        "name": "title",
+        "application": "site",
+        "steps": [
+            { "type": "http.request", "params": { "path": "/" } },
+            { "type": "http.expect_json", "params": { "json_path": "$", "op": "contains", "value": "previewed" } },
+        ],
+    });
+    let (failed, said) = call("save_checklist", checklist).await;
+    assert!(!failed, "{said}");
+    for (arguments, status) in [
+        (lists.clone(), "passed"),
+        (json!({ "checklist": "title", "preview": true }), "passed"),
+        (json!({ "checklist": "title" }), "failed"),
+    ] {
+        let (failed, said) = call("run_checklists", arguments).await;
+        assert!(
+            !failed && said.contains(&format!("\"status\": \"{status}\"")),
+            "{said}"
+        );
+    }
+
+    // As a visitor, and as nobody but a check user otherwise.
+    let me = json!({ "application": "site", "path": "/api/nothing", "user": "public" });
+    let (failed, said) = call("call_api", me).await;
+    assert!(!failed && said.contains("public"), "{said}");
+    let other = json!({ "application": "site", "path": "/", "user": "admin@example.com" });
+    let (failed, said) = call("call_api", other).await;
+    assert!(failed && said.contains("no check user"), "{said}");
+
+    assert_eq!(server.apps.preview_count(), 1);
+    socket.close(None).await.unwrap();
+    drop(socket);
+    for _ in 0..50 {
+        if server.apps.preview_count() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        server.apps.preview_count(),
+        0,
+        "the preview goes with its terminal"
+    );
     Ok(())
 }
 

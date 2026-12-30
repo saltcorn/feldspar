@@ -383,3 +383,67 @@ async fn a_green_check_mounts_the_runs_preview_and_leaves_the_live_mount() -> sc
     assert_eq!(body, "<div id=root>agent-build</div>");
     Ok(())
 }
+
+/// Every file under `dir` with what is in it.
+fn contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut waiting = vec![dir.to_owned()];
+    while let Some(dir) = waiting.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => waiting.push(path),
+                false => found.push((path.clone(), std::fs::read(path).unwrap())),
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A preview build must not write where the server mounts from: the next restart, reload or save of
+/// the application would publish it.
+#[tokio::test]
+async fn a_preview_build_leaves_the_published_output_alone() -> sc_error::Result<()> {
+    let tmp = TempDir::new("own-output");
+    let env = setup(&tmp, Duration::from_secs(3600)).await?;
+    let dist = tmp.path().join("web/dist");
+    let published = contents(&dist);
+    let run = RunId::new();
+
+    write_bundler(tmp.path(), "previewed");
+    let source = app_source_from_config(&env.app.framework)?;
+    let built = sc_app::build_application_preview(&env.catalog, &env.app, &source, None).await?;
+    let output = built.report.output_dir.clone();
+    let preview = AppPreviewer::mount_preview(env.apps.as_ref(), run, "blog", &output).await?;
+    assert!(output.exists());
+    drop(built);
+    assert!(!output.exists(), "the copy goes with the build");
+
+    let token = env.login().await;
+    env.apps.allow_preview_token(run, &token);
+    let (_, body) = env.get(&preview.host, Some(&token)).await;
+    assert_eq!(body, "<div id=root>previewed</div>");
+    assert_eq!(contents(&dist), published);
+
+    // What a restart mounts is still the published build.
+    sc_server::mount_all(&env.apps).await;
+    let (_, body) = env.get(APP_HOST, None).await;
+    assert_eq!(body, "<div id=root>live</div>");
+    assert_eq!(contents(&dist), published);
+
+    // A build that fails names the project's file, not the copy's, and leaves nothing behind.
+    std::fs::write(
+        tmp.path().join("web/build.sh"),
+        "echo \"$(pwd)/src/App.tsx: no such thing\" >&2; exit 1\n",
+    )
+    .unwrap();
+    let error = sc_app::build_application_preview(&env.catalog, &env.app, &source, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    let file = tmp.path().join("web/src/App.tsx");
+    assert!(error.contains(&*file.to_string_lossy()), "{error}");
+    assert_eq!(contents(&dist), published);
+    Ok(())
+}

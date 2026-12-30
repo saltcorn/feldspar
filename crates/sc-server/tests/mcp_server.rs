@@ -2847,6 +2847,17 @@ async fn run_code_as_a_user_or_a_role_is_held_to_their_access() -> sc_error::Res
     let (failed, out) = run(bobs, json!({ "user": "ann@example.com" })).await;
     assert!(failed, "{out}");
 
+    // An admin's own run reads, as her, a row it wrote a line earlier.
+    let code = format!(
+        "await db.notes.insert({{ id: 4, title: 'd', owner: 'ann@example.com' }});\n\
+         const mine = await db.asUser('{}').notes.select('title').orderBy('id').rows();\n\
+         return mine.map((n) => n.title);",
+        ann.id()
+    );
+    let (failed, out) = run(&code, json!({})).await;
+    assert!(!failed, "{out}");
+    assert_eq!(out["result"], json!(["a", "d"]), "{out}");
+
     // A role is somebody of that role and no account: nobody's rows.
     let count = "return [user, (await db.notes.rows()).length];";
     for role in [json!("staff"), json!(40), json!("40")] {

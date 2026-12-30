@@ -106,6 +106,7 @@ import { IdentityProviderPanel } from "./IdentityProvider";
 import { ApplicationApiTokensPanel } from "./ApplicationApiTokens";
 import { Autosaver, TYPING_DELAY_MS, type SaveState } from "../autosave";
 import { SaveStatus } from "../SaveStatus";
+import { AppRevision, changedElsewhere } from "../appRevision";
 import {
   fieldsOnTab,
   formTab,
@@ -414,6 +415,7 @@ export function ApplicationForm({
         setLlmProviders(llmProviderNames);
         if (existing) {
           setStored(existing);
+          revisionRef.current.loaded(existing.revision);
           setName(existing.name);
           setDescription(existing.description);
           setSubdomain(existing.subdomain);
@@ -601,11 +603,20 @@ export function ApplicationForm({
       (answer) => setSettingsWarnings(answer.warnings),
       () => setSettingsWarnings([]),
     );
+  // Which version of the record the form holds, so that a save does not undo a
+  // change made elsewhere since (`appRevision.ts`).
+  const revisionRef = useRef(new AppRevision());
+  const [outdated, setOutdated] = useState(false);
   const saverRef = useRef<Autosaver<CreateApplicationRequest> | null>(null);
   if (appId && !saverRef.current) {
     saverRef.current = new Autosaver<CreateApplicationRequest>(
       async (b) => {
-        const saved = await api.updateApplication(appId, b);
+        const saved = await api.updateApplication(appId, revisionRef.current.sent(b)).catch((err: unknown) => {
+          setOutdated(changedElsewhere(err));
+          throw err;
+        });
+        revisionRef.current.loaded(saved.revision);
+        setOutdated(false);
         // The listing's extras (Claude Code's availability) are not in the
         // answer, and have not changed.
         setStored((prev) => (prev ? { ...prev, ...saved } : prev));
@@ -1014,6 +1025,7 @@ export function ApplicationForm({
                 spec={selectedFramework?.config_spec ?? []}
                 values={config}
                 onSettings={(changed) => setConfig((c) => ({ ...c, ...changed }))}
+                onSaved={(before, after) => revisionRef.current.moved(before, after)}
               />
             </Card.Body>
           </Card>
@@ -1811,6 +1823,13 @@ export function ApplicationForm({
         {saveState.kind === "error" && (
           <Alert variant="danger">
             {t("Not saved: {reason}", { reason: saveState.message })}
+            {outdated && (
+              <div className="mt-2">
+                <Button size="sm" variant="outline-danger" onClick={() => window.location.reload()}>
+                  <T text="Reload" />
+                </Button>
+              </div>
+            )}
           </Alert>
         )}
         {settingsWarnings.map((warning) => (
@@ -2205,6 +2224,7 @@ function TargetOperationButtons({
   spec,
   values,
   onSettings,
+  onSaved,
 }: {
   appId?: string;
   target: string;
@@ -2212,6 +2232,7 @@ function TargetOperationButtons({
   spec: FieldSpec[];
   values: Record<string, string>;
   onSettings: (changed: Record<string, string>) => void;
+  onSaved: (before: string, after: string) => void;
 }) {
   const { t } = useT();
   const [busy, setBusy] = useState<string | null>(null);
@@ -2235,6 +2256,7 @@ function TargetOperationButtons({
       const done = await api.runApplicationTargetOperation(appId, target, operation, {
         config: buildConfig(spec, values),
       });
+      onSaved(done.revision_before, done.revision);
       onSettings(readConfig(done.settings));
       setResult(done);
     } catch (err) {

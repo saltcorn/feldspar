@@ -25,6 +25,7 @@ sc-auth.workspace = true
 sc-db.workspace = true
 sc-query.workspace = true
 sc-types.workspace = true
+sc-log.workspace = true
 # A `File` field's write is validated against its store/folder/MIME rules.
 sc-files.workspace = true
 # A vector field's embeddings, computed on insert and update.

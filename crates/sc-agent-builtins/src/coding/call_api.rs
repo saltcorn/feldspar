@@ -27,7 +27,9 @@
 
 use std::time::Duration;
 
-use sc_agent::{AppHttpRequest, AppHttpResponse, Elidable, RunMode, TraitContext};
+use sc_agent::{
+    AppHttpRequest, AppHttpResponse, AppRequester, Elidable, PreviewTarget, RunMode, TraitContext,
+};
 use sc_auth::User;
 use sc_error::{Error, Result};
 use sc_llm::ToolSpec;
@@ -46,7 +48,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BODY_CHARS: usize = 12_000;
 
 /// The `user` that sends no session.
-const PUBLIC: &str = "public";
+pub const PUBLIC: &str = "public";
 
 /// The methods that only look: all a `plan` run is offered.
 const LOOKING: [&str; 2] = ["GET", "HEAD"];
@@ -56,7 +58,7 @@ const METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OP
 
 /// The methods the tool's schema names; `HEAD` and `OPTIONS` are accepted
 /// too, and not spent on every request's prefix.
-const OFFERED: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+pub const OFFERED: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
 /// Headers the requester sets itself, which an argument may not.
 const RESERVED_HEADERS: [&str; 3] = ["host", "cookie", "content-length"];
@@ -277,31 +279,70 @@ pub async fn call(config: &Attrs, args: &Json, ctx: &mut TraitContext<'_>) -> Re
             crate::CFG_APPLICATION
         ))
     })?;
-    let method = method(args, ctx.mode)?;
-    let path = path(args)?;
-    let mut headers = headers(args)?;
-    let body = body(args, &mut headers);
+    let request = Request::parse(args, ctx.mode)?;
     let user = sender(config, args, ctx).await?;
-    let who = match &user {
-        None => PUBLIC.to_owned(),
-        Some(user) => email_of(user)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("user {}", user.id())),
-    };
-    let response = ctx
-        .require_requests()?
-        .request(AppHttpRequest {
-            subdomain: &application,
-            preview: None,
-            method: method.clone(),
-            path: path.clone(),
-            headers,
-            body,
-            user: user.as_ref(),
-            timeout: TIMEOUT,
-        })
+    let answer = request
+        .send(ctx.require_requests()?, &application, None, user.as_ref())
         .await?;
-    Ok(Json::String(report(&method, &path, &who, &response)))
+    Ok(Json::String(answer))
+}
+
+/// The request a call's arguments describe, all but whom it is from. The IDE terminal's `call_api`
+/// is this too, over MCP.
+pub struct Request {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Request {
+    /// Read `method`, `path`, `headers` and `body`, with only the looking methods outside `act`.
+    pub fn parse(args: &Json, mode: RunMode) -> Result<Request> {
+        let mut headers = headers(args)?;
+        Ok(Request {
+            method: method(args, mode)?,
+            path: path(args)?,
+            body: body(args, &mut headers),
+            headers,
+        })
+    }
+
+    /// The method and the path without its query, for a log.
+    pub fn title(&self) -> String {
+        let path = self.path.split('?').next().unwrap_or_default();
+        format!("{} {path}", self.method)
+    }
+
+    /// Send it to the application `subdomain`, or to `preview` of it, as `user` (`None` for no
+    /// session), and answer the response as text.
+    pub async fn send(
+        self,
+        requests: &dyn AppRequester,
+        subdomain: &str,
+        preview: Option<&PreviewTarget>,
+        user: Option<&User>,
+    ) -> Result<String> {
+        let who = match user {
+            None => PUBLIC.to_owned(),
+            Some(user) => email_of(user)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("user {}", user.id())),
+        };
+        let response = requests
+            .request(AppHttpRequest {
+                subdomain,
+                preview,
+                method: self.method.clone(),
+                path: self.path.clone(),
+                headers: self.headers,
+                body: self.body,
+                user,
+                timeout: TIMEOUT,
+            })
+            .await?;
+        Ok(report(&self.method, &self.path, &who, &response))
+    }
 }
 
 /// The answer as text: a status line, the headers that say something, and the

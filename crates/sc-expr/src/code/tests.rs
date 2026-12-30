@@ -6340,6 +6340,40 @@ mod ratelimit_tests {
     }
 }
 
+/// The names of other libraries' reads say what this chain calls them.
+#[tokio::test]
+async fn a_read_by_another_librarys_name_is_told_the_right_one() {
+    let host = FakeHost::new(|_| Ok(json!([])));
+    let rt = CodeRuntime::new();
+    let out = rt
+        .run(with_host(
+            r#"const said = [];
+               for (const call of [
+                 () => db.table("books").find({ id: 1 }),
+                 () => db.books.where({ id: 1 }).list(),
+                 () => db.table("my books").getRows(),
+                 () => db.books.findOne({ id: 1 }),
+               ]) { try { call(); } catch (e) { said.push(e.message); } }
+               return { said, keys: Object.keys(db.books).includes("find") };"#,
+            &*host,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        json!({
+            "said": [
+                "a table has no find(); use db.books.where({ … }).rows()",
+                "a table has no list(); use db.books.where({ … }).rows()",
+                "a table has no getRows(); use db.table(\"my books\").where({ … }).rows()",
+                "a table has no findOne(); use db.books.where({ … }).first()",
+            ],
+            "keys": false,
+        })
+    );
+    assert!(host.plans().is_empty(), "nothing was sent");
+}
+
 #[tokio::test]
 async fn update_many_is_one_plan_and_takes_an_array() {
     let host = FakeHost::new(|_| Ok(json!({ "updated": 1, "ids": [7] })));

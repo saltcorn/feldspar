@@ -41,8 +41,10 @@
 //! reason. A token that is not one leaves the four gates exactly as they were:
 //! with the switch off, the token table is still never read.
 //!
-//! A terminal is also offered one tool no token is: `view_app`
-//! ([`crate::terminal_view`]), which shows live rows.
+//! A terminal is also offered tools no token is: `view_app`
+//! ([`crate::terminal_view`]) and `call_api`, which show and write live rows,
+//! `list_assets`, and `preview_application`, whose preview the terminal owns
+//! ([`crate::terminal_tools`]).
 //!
 //! ## Bearer only, and that is the CSRF answer
 //!
@@ -109,6 +111,7 @@ use crate::handler::{Admin, Caller, HandlerCtx, HandlerRegistry};
 use crate::handlers::{self, HandlerState};
 use crate::router::AppState;
 use crate::terminal::SessionGrant;
+use crate::terminal_tools;
 use crate::terminal_view;
 
 /// The route the server listens for MCP on.
@@ -385,14 +388,24 @@ async fn dispatch_rpc(
         "initialize" => initialize(&id, &params, terminal.is_some()),
         "tools/list" => {
             let tools = tool_set(state, caller);
+            let builds = tools.offers(BUILD_TOOL);
             let listed: Vec<Json> = tools
                 .specs(catalog)
                 .into_iter()
                 // The checklist tools (TODO-checklists C1.15): `sc-check`'s,
                 // the same seven the copilot offers.
-                .chain(sc_check::tools::tool_specs())
+                .chain(
+                    sc_check::tools::tool_specs()
+                        .into_iter()
+                        .map(|spec| match terminal {
+                            Some(_) => terminal_tools::with_preview_argument(spec),
+                            None => spec,
+                        }),
+                )
                 .chain([session_tool_spec()])
-                .chain(terminal.map(|_| terminal_view::spec()))
+                .chain(terminal.into_iter().flat_map(|_| {
+                    std::iter::once(terminal_view::spec()).chain(terminal_tools::specs(builds))
+                }))
                 .map(|spec| {
                     json!({
                         "name": spec.name,
@@ -465,6 +478,9 @@ fn initialize(id: &Json, params: &Json, terminal: bool) -> Response {
         }),
     )
 }
+
+/// The tool that publishes a build. Who has it may preview one too.
+const BUILD_TOOL: &str = "buildApplication";
 
 /// What the client is told this server is for, once, at the handshake.
 ///
@@ -564,7 +580,7 @@ async fn call_tool(
     if sc_check::tools::is_tool(name) {
         return json_rpc_result(
             id,
-            tool_result(checklist_tool(state, catalog, caller, name, &arguments).await),
+            tool_result(checklist_tool(state, catalog, caller, terminal, name, arguments).await),
         );
     }
     if name == TOOL_SESSION_FOR_CHECK_USER {
@@ -582,6 +598,12 @@ async fn call_tool(
     }
 
     let tools = tool_set(state, caller);
+    if let Some(grant) = terminal
+        && terminal_tools::is_tool(name, tools.offers(BUILD_TOOL))
+    {
+        let result = terminal_tools::call(state, catalog, caller, grant, name, &arguments).await;
+        return json_rpc_result(id, tool_result(result));
+    }
     // An unknown tool is wrong with the *call*, so it is a JSON-RPC error rather
     // than a result the model reads — there is nothing for the model to correct
     // inside a tool that does not exist.
@@ -869,16 +891,25 @@ async fn checklist_tool(
     state: &AppState,
     catalog: &Arc<Catalog>,
     caller: &ApiCaller,
+    terminal: Option<&SessionGrant>,
     name: &str,
-    arguments: &Json,
+    mut arguments: Json,
 ) -> Result<Json> {
     let flags = sc_api::mcp::token_flags(&caller.token.grants);
+    let preview = match terminal {
+        Some(grant) if name == sc_check::tools::TOOL_RUN_CHECKLISTS => {
+            terminal_tools::checklists_preview(state, catalog, grant, &mut arguments).await?
+        }
+        _ => None,
+    };
     let registry = sc_check::StepRegistry::installed();
     let evaluator = state.apps.evaluator();
-    let env = check_env(state, catalog, &registry, evaluator.as_ref());
+    let env =
+        check_env(state, catalog, &registry, evaluator.as_ref()).with_preview(preview.as_ref());
     let background = McpBackground {
         state: state.clone(),
         catalog: Arc::clone(catalog),
+        preview: preview.clone().zip(terminal.cloned()),
     };
     let call = sc_check::tools::ToolCall {
         env,
@@ -890,7 +921,7 @@ async fn checklist_tool(
         background: Some(&background),
     };
     sc_log::log_info!("MCP [{}] {name}", caller.token.label);
-    sc_check::tools::call_tool(name, arguments, &call).await
+    sc_check::tools::call_tool(name, &arguments, &call).await
 }
 
 /// Who an MCP caller's checklist steps are recorded as written by, which a
@@ -943,6 +974,9 @@ fn check_env<'a>(
 struct McpBackground {
     state: AppState,
     catalog: Arc<Catalog>,
+    /// The preview the runs are against, with the terminal whose it is: a preview goes with the
+    /// last copy of its terminal's grant, so the runs hold one until they end.
+    preview: Option<(sc_agent::PreviewTarget, SessionGrant)>,
 }
 
 impl sc_check::tools::Background for McpBackground {
@@ -952,10 +986,12 @@ impl sc_check::tools::Background for McpBackground {
         trigger: String,
     ) -> sc_check::tools::BackgroundRuns {
         let (state, catalog) = (self.state.clone(), Arc::clone(&self.catalog));
+        let preview = self.preview.clone();
         let task = sc_catalog::spawn_scoped(async move {
             let registry = sc_check::StepRegistry::installed();
             let evaluator = state.apps.evaluator();
-            let env = check_env(&state, &catalog, &registry, evaluator.as_ref());
+            let env = check_env(&state, &catalog, &registry, evaluator.as_ref())
+                .with_preview(preview.as_ref().map(|(target, _)| target));
             let runs = sc_check::run_planned(&env, &planned, &trigger).await;
             if let Err(e) = &runs {
                 sc_log::log_warn!("MCP checklist runs ({trigger}) could not be recorded: {e}");

@@ -7576,13 +7576,13 @@ rewrite every account for the sake of one session. The server already has a brow
 itself in, the built-in coding agent's `view_app` (§11), so a terminal is offered the same tool
 over MCP (`crates/sc-server/src/terminal_view.rs`). No credential leaves the server.
 
-- **It shows the live mount**, as the admin who opened the terminal, or signed out on request.
+- **It shows the live mount**, or the terminal's preview (below), as the admin who opened the
+  terminal, or signed out on request.
 - **Or as a check user**, with `user`: an email, or a role's name for that role's check user. Only
   those accounts, which an administrator marks for signing in without a password
   (`docs/CHECKLISTS.md`), so a page's writes are never recorded as a real person's. The terminal
   is told which there are and cannot make one with the tool. Like `signed_out` it holds for one
   call, and a call for somebody else signs the page out, clears what it stored and loads it again.
-  `buildApplication` builds and serves a change first; there is no preview and no signal to send.
 - **A token is not offered it.** This surface has deliberately no tool that reads rows (§13.6),
   and a page shows them. A terminal already runs commands as the server's user, so it gains
   nothing; a token would, and would need a grant of its own, off by default.
@@ -7596,6 +7596,26 @@ over MCP (`crates/sc-server/src/terminal_view.rs`). No credential leaves the ser
   most: `load` fires before a lazy route's chunk and the rows it reads.
 - **The prompt says so**, in `--append-system-prompt` and at the MCP handshake, because
   `AGENTS.md` is written once and existing projects still carry the old advice.
+
+**Previewing, calling and listing, for a terminal only** (`crates/sc-server/src/terminal_tools.rs`).
+Three more of the built-in coding agent's abilities, over the same code and withheld from a token
+for the same reason:
+
+- **`preview_application`** builds the source and mounts the result beside the live application, for
+  this terminal alone; `view_app`, `call_api` and `run_checklists` take `preview: true` to use it.
+  With none mounted they refuse, and never answer from the live application instead. The terminal's
+  session owns the preview as a coding run owns its own; it goes with the terminal, or when idle
+  (`preview_idle`).
+- **A preview build has an output folder of its own** (`sc_app::build_application_preview`): the
+  project is copied to a temporary folder, with links to its `node_modules` and `.env` files, and
+  built there. The application's own output folder is what the server mounts at boot, at `SIGHUP`
+  and when the application is saved, so a preview written there would publish itself later. The
+  generated client in the project, and missing packages, are still brought up to date in place.
+- **Only the built pages are held back.** Rows, schema, triggers and queries are the live ones, and
+  the tools say so.
+- **`call_api`** sends any method to any path, as the terminal's admin, as a check user or with no
+  session. Nothing is rolled back; `run_code` with `rollback: true` is the way to try writes.
+- **`list_assets`** lists what the application's static directories serve, with the exact URLs.
 
 **The installation's other MCP servers, through a proxy.** The remote MCP servers configured
 for agents (`_fd_mcp_servers`, `sc-mcp`) can be offered to the session too, so the CLI can use

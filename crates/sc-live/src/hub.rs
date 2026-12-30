@@ -306,7 +306,9 @@ impl LiveHub {
         let seat = self.docs.open(&catalog, &target).await.map_err(|e| {
             if matches!(e.repr(), sc_error::Repr::NotFound(_)) {
                 Error::not_found(format!(
-                    "`{}` has no row `{key}` holding a document of `{stream}`",
+                    "`{}` has no row `{key}` holding a document of `{stream}`; a row inserted in \
+                     a transaction that is still open is not there yet: `live.document` sees only \
+                     committed rows, so commit it first and open the document afterwards",
                     target.table
                 ))
             } else {

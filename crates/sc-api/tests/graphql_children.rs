@@ -455,10 +455,10 @@ async fn a_per_parent_limit_waits_for_an_untranslatable_ownership_formula() -> R
         &TableMeta::new("departments").access(Role::PUBLIC, Role::ADMIN),
     )
     .await?;
-    // `.includes(…)` is a function call, so the formula cannot become SQL and
+    // `.indexOf(…)` is a function call, so the formula cannot become SQL and
     // the rows have to be decided one at a time in the evaluator.
     let mut employees = TableMeta::new("employees");
-    employees.set_ownership_formula(Some("name.includes('')"));
+    employees.set_ownership_formula(Some("name.indexOf('') >= 0"));
     save_table_meta(&cat, &employees).await?;
     let api = provider(&cat)?.with_evaluator(Arc::new(WellPaidOnly));
 

@@ -66,6 +66,7 @@ function application(
     name,
     description: "",
     subdomain: name,
+    revision: "r1",
     framework: { name: "react", config: {} },
     extra_frameworks: [],
     tables: [],

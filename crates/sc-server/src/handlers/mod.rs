@@ -255,6 +255,7 @@ pub fn admin_handlers_with(
 /// keeps.
 pub(crate) fn application_api_json(app: &Application) -> Json {
     let mut out = application_json(app);
+    out["revision"] = json!(application_revision(app));
     // Here rather than in the backup codec's `application_json`: it is a fact
     // about this server, not about the application, and has no place in a
     // backup or an export.
@@ -264,6 +265,85 @@ pub(crate) fn application_api_json(app: &Application) -> Json {
             Json::Object(sc_types::redact_attrs(&spec, &app.framework.config));
     }
     out
+}
+
+/// The members of [`application_json`] that are stored, as opposed to derived
+/// from the framework or from this machine.
+const STORED_APPLICATION_FIELDS: &[&str] = &[
+    "name",
+    "description",
+    "subdomain",
+    "framework",
+    "extra_frameworks",
+    "tables",
+    "api_tables",
+    "file_stores",
+    "triggers",
+    "streams",
+    "apis",
+    "static_dirs",
+    "uploads",
+    "agents",
+    "csp",
+    "attributes",
+    "min_role",
+    "max_role",
+    "access_if",
+    "identity_provider",
+];
+
+/// Which version of the stored record `app` is: a digest of what is stored, so
+/// it changes with every change, whoever makes it (the form, an agent, the
+/// command line, a module), and needs no column. A form sends back the one it
+/// loaded, and a save over a record that has changed since is refused
+/// (`updateApplication`).
+///
+/// Keys are sorted first: the database gives a stored object's keys back in
+/// its own order. A secret is digested as its mask, so nothing about its value
+/// leaves the server.
+pub(crate) fn application_revision(app: &Application) -> String {
+    use sha2::{Digest, Sha256};
+
+    fn sorted(value: &Json) -> Json {
+        match value {
+            Json::Object(map) => {
+                let ordered: BTreeMap<&String, Json> =
+                    map.iter().map(|(k, v)| (k, sorted(v))).collect();
+                Json::Object(ordered.into_iter().map(|(k, v)| (k.clone(), v)).collect())
+            }
+            Json::Array(items) => Json::Array(items.iter().map(sorted).collect()),
+            other => other.clone(),
+        }
+    }
+
+    let mut record = application_json(app);
+    if let Ok(spec) = framework_config_spec(&app.framework.name) {
+        record["framework"]["config"] =
+            Json::Object(sc_types::redact_attrs(&spec, &app.framework.config));
+    }
+    let stored: Vec<Json> = STORED_APPLICATION_FIELDS
+        .iter()
+        .map(|field| sorted(&record[*field]))
+        .collect();
+    let digest = Sha256::digest(Json::Array(stored).to_string().as_bytes());
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `body` with every stored setting it does not mention filled in from
+/// `stored`, so a client that does not know of a setting keeps it rather than
+/// resetting it.
+///
+/// `csp` is left out on purpose: a form whose policy box was emptied sends no
+/// `csp`, which means the framework's own default.
+fn with_unsent_settings(stored: &Application, body: &Json) -> Result<Json> {
+    let mut merged = require_object(body)?.clone();
+    let mut record = application_json(stored);
+    for field in STORED_APPLICATION_FIELDS {
+        if *field != "csp" && !merged.contains_key(*field) {
+            merged.insert((*field).to_owned(), record[*field].take());
+        }
+    }
+    Ok(Json::Object(merged))
 }
 
 /// A submitted application's framework settings with every secret the form
