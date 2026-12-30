@@ -3,9 +3,9 @@
 //! A restore used to expand the whole zip into memory first, which made the
 //! largest backup an installation could restore smaller than the largest it
 //! could take. [`Archive`] reads from the file instead: the metadata documents
-//! whole (they are small), and the two things that can be large — a table's
-//! rows and a file store's bytes — as a stream, through a blocking thread that
-//! hands them over a few at a time.
+//! whole (they are small), and the things that can be large — a table's rows, a
+//! file store's bytes and the model fits' document — as a stream, through a
+//! blocking thread that hands them over a few at a time.
 //!
 //! The thread is there because the zip reader is synchronous and borrows the
 //! archive, and the restore is asynchronous: a borrow cannot be held across an
@@ -33,7 +33,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use sc_error::{Error, Result};
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value as Json;
+use serde_json::de::IoRead;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use zip::ZipArchive;
@@ -224,8 +227,7 @@ impl Archive {
     /// which are small.
     pub(super) fn json(&self, path: &str) -> Result<Json> {
         let bytes = self.bytes(path)?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| Error::invalid(format!("`{path}` in the backup is not valid JSON: {e}")))
+        serde_json::from_slice(&bytes).map_err(|e| not_json(path, &e))
     }
 
     /// One entry's bytes, whole. The zip's checksum is checked as the entry is
@@ -252,6 +254,53 @@ impl Archive {
             }
         });
         RowReader { rx }
+    }
+
+    /// Read a JSON entry to its end, keeping nothing: that it is one whole
+    /// document, and that the zip's checksum of it matches. Asked before
+    /// [`array_items`](Archive::array_items), which hands items over before it
+    /// has seen the rest.
+    pub(super) async fn check_json(&self, path: &str) -> Result<()> {
+        let archive = self.clone();
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            with_entry(archive, &path, |reader| {
+                let mut document = json_reader(reader);
+                IgnoredAny::deserialize(&mut document)
+                    .and_then(|_| document.end())
+                    .map_err(|e| not_json(&path, &e))
+            })
+        })
+        .await
+        .map_err(|e| Error::msg(format!("reading the backup: {e}")))?
+    }
+
+    /// The items of the array under `key` in the object that is the JSON entry
+    /// at `path`, one at a time: for a document whose items can each be large.
+    /// The rest of the document is read past, so two of its arrays are two
+    /// calls, whatever order they are in. No array under `key` is no items.
+    pub(super) fn array_items(&self, path: &str, key: &'static str) -> ItemReader {
+        let (tx, rx) = mpsc::channel(1);
+        let archive = self.clone();
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let result = with_entry(archive, &path, |reader| {
+                let mut document = json_reader(reader);
+                let read = document
+                    .deserialize_map(ArrayUnder { key, tx: &tx })
+                    .and_then(|()| document.end());
+                match read {
+                    // Nobody is listening any more, which is not the file's
+                    // fault and has nobody to be told.
+                    Err(_) if tx.is_closed() => Ok(()),
+                    read => read.map_err(|e| not_json(&path, &e)),
+                }
+            });
+            if let Err(e) = result {
+                let _ = tx.blocking_send(Err(e));
+            }
+        });
+        ItemReader { rx }
     }
 
     /// Copy one entry into a file store, a chunk at a time, returning how many
@@ -407,6 +456,89 @@ fn damaged(path: &str, e: &std::io::Error) -> Error {
     ))
 }
 
+/// A document that does not parse, or whose entry could not be read to its end.
+fn not_json(path: &str, e: &serde_json::Error) -> Error {
+    if e.is_io() {
+        return Error::invalid(format!(
+            "`{path}` in the backup is damaged and could not be read to its end: {e}"
+        ));
+    }
+    Error::invalid(format!("`{path}` in the backup is not valid JSON: {e}"))
+}
+
+type JsonReader<'a> = serde_json::Deserializer<IoRead<BufReader<&'a mut dyn Read>>>;
+
+fn json_reader(reader: &mut dyn Read) -> JsonReader<'_> {
+    serde_json::Deserializer::from_reader(BufReader::with_capacity(CHUNK, reader))
+}
+
+/// The consuming end of [`Archive::array_items`].
+pub(super) struct ItemReader {
+    rx: mpsc::Receiver<Result<Json>>,
+}
+
+impl ItemReader {
+    /// The next item, `None` at the end. An `Err` is the end too.
+    pub(super) async fn next(&mut self) -> Option<Result<Json>> {
+        self.rx.recv().await
+    }
+}
+
+/// The reading thread's half of [`Archive::array_items`]: an object, whose
+/// array under `key` is sent item by item and whose other values are dropped
+/// as they are read.
+struct ArrayUnder<'a> {
+    key: &'static str,
+    tx: &'a mpsc::Sender<Result<Json>>,
+}
+
+impl<'de> Visitor<'de> for ArrayUnder<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "an object with a list `{}`", self.key)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            if key == self.key {
+                map.next_value_seed(Items(self.tx))?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An array's items, each sent as soon as it is read.
+struct Items<'a>(&'a mpsc::Sender<Result<Json>>);
+
+impl<'de> DeserializeSeed<'de> for Items<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, value: D) -> std::result::Result<(), D::Error> {
+        value.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Items<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a list")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> std::result::Result<(), A::Error> {
+        while let Some(item) = items.next_element::<Json>()? {
+            self.0
+                .blocking_send(Ok(item))
+                .map_err(|_| serde::de::Error::custom("nobody is reading"))?;
+        }
+        Ok(())
+    }
+}
+
 /// Rows handed over from the reading thread.
 #[derive(Debug, Default)]
 pub(super) struct RowBatch {
@@ -511,6 +643,70 @@ mod tests {
             batches.push(batch);
         }
         Ok((batches, lines))
+    }
+
+    async fn items(archive: &Archive, key: &'static str) -> Result<Vec<Json>> {
+        let mut reader = archive.array_items("d.json", key);
+        let mut items = Vec::new();
+        while let Some(item) = reader.next().await {
+            items.push(item?);
+        }
+        Ok(items)
+    }
+
+    /// Either list of a document, whichever comes first and whatever is around
+    /// them; and a list that is not there is empty, as it always was.
+    #[tokio::test]
+    async fn a_documents_lists_are_read_an_item_at_a_time() {
+        use serde_json::json;
+        let (_spool, archive) = zip_of(&[(
+            "d.json",
+            br#"{ "outputs": [{"n": 0.1}, {"n": [2]}], "more": {"instances": [9]}, "instances": [{"id": "a"}] }
+"#,
+        )]);
+        archive.check_json("d.json").await.unwrap();
+        assert_eq!(
+            items(&archive, "instances").await.unwrap(),
+            [json!({ "id": "a" })]
+        );
+        assert_eq!(
+            items(&archive, "outputs").await.unwrap(),
+            [json!({ "n": 0.1 }), json!({ "n": [2] })]
+        );
+        assert!(items(&archive, "nothing").await.unwrap().is_empty());
+    }
+
+    /// The check sees what reading the items would only find out after handing
+    /// some over: a document cut short, one with something after it, and one
+    /// whose bytes are not the ones that were written.
+    #[tokio::test]
+    async fn a_damaged_document_is_found_before_its_items_are_used() {
+        for text in [
+            &br#"{ "instances": [{"id": "a"}, {"id""#[..],
+            &br#"{ "instances": [{"id": "a"}] } x"#[..],
+        ] {
+            let (_spool, archive) = zip_of(&[("d.json", text)]);
+            let error = archive.check_json("d.json").await.unwrap_err().to_string();
+            assert!(error.contains("`d.json`"), "{error}");
+            assert!(error.contains("not valid JSON"), "{error}");
+            assert!(items(&archive, "instances").await.is_err());
+        }
+
+        // Stored, so its text can be altered in place and still be JSON.
+        let spool = super::super::spool::SpoolFile::new("backup");
+        let mut zip = zip::ZipWriter::new(spool.create().unwrap());
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("d.json", stored).unwrap();
+        zip.write_all(br#"{ "instances": ["before"] }"#).unwrap();
+        zip.finish().unwrap();
+        let mut bytes = std::fs::read(spool.path()).unwrap();
+        let at = bytes.windows(6).position(|w| w == b"before").unwrap();
+        bytes[at..at + 6].copy_from_slice(b"behind");
+        std::fs::write(spool.path(), bytes).unwrap();
+        let archive = Archive::open_zip(spool.path(), None).unwrap();
+        let error = archive.check_json("d.json").await.unwrap_err().to_string();
+        assert!(error.contains("damaged"), "{error}");
     }
 
     /// Every entry of a protected backup is authenticated, an empty one too: its

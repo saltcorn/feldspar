@@ -32,6 +32,24 @@ pub trait DatabaseDriver: Send + Sync {
     /// parameterised by [`sc_query`] rendering, so nothing is interpolated here.
     async fn query(&self, stmt: &Statement) -> Result<RowStream>;
 
+    /// Run a statement whose result may be larger than memory: the rows are
+    /// read **as the caller takes them**, so what is held is a few rows (or a
+    /// small buffer of them) however many there are. [`query`](Self::query)
+    /// reads the whole result before it answers, which is what almost every
+    /// caller wants: it holds no connection while the caller works.
+    ///
+    /// An error, the statement's own included, may come as an item of the
+    /// stream instead of as this method's answer. Dropping the stream early is
+    /// fine.
+    ///
+    /// The default answers [`query`](Self::query), so is **not** bounded. The
+    /// SQLite driver streams here; on Postgres it is the transaction that does
+    /// ([`Transaction::query_streamed`]), which is what a long read goes
+    /// through there ([`begin_snapshot`](Self::begin_snapshot)).
+    async fn query_streamed(&self, stmt: &Statement) -> Result<RowStream> {
+        self.query(stmt).await
+    }
+
     /// Apply a single schema change (create/drop table, add/drop column).
     /// Creating a table adds no implicit primary-key column.
     async fn apply_schema(&self, change: &SchemaChange) -> Result<()>;
@@ -213,6 +231,19 @@ pub struct DbVersion {
 pub trait Transaction: Send {
     /// Run a statement within the transaction.
     async fn query(&mut self, stmt: &Statement) -> Result<RowStream>;
+
+    /// Run a statement whose result may be larger than memory, reading its rows
+    /// **as the caller takes them** ([`DatabaseDriver::query_streamed`]).
+    ///
+    /// The transaction's connection is busy until the stream ends: do not wait
+    /// for another statement of this transaction while holding it, or both
+    /// wait for ever.
+    ///
+    /// The default answers [`query`](Self::query), so is **not** bounded.
+    /// Postgres streams.
+    async fn query_streamed(&mut self, stmt: &Statement) -> Result<RowStream> {
+        self.query(stmt).await
+    }
 
     /// Set a **transaction-local** configuration parameter (`SET LOCAL`), so it
     /// is scoped to this transaction and reverts on commit/rollback — it never

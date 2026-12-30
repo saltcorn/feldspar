@@ -1993,8 +1993,9 @@ sudo -u feldspar feldspar backup - --environment production \
   | aws s3 cp - s3://my-bucket/feldspar/site-$(date +%F).zip
 ```
 
-Memory stays bounded the same way in this mode (one page of rows plus a 256 KB
-buffer), however large the installation. Messages go to stderr, so stdout holds
+Memory stays bounded the same way in this mode (a few rows plus a 256 KB buffer),
+however large the installation. What sets it is the largest single row: a backup
+holds a few copies of the row it is writing. Messages go to stderr, so stdout holds
 only the zip, and the command refuses to run when stdout is a terminal. A failed
 or interrupted backup exits non-zero. The reader has already received part of the
 zip by then, so check the exit status (`set -o pipefail`) before you keep the upload.
@@ -2128,9 +2129,10 @@ HTTPS to the endpoint.
 
   Over SFTP the same means an account that may create files but not remove them,
   which most SFTP servers can only approximate; prefer S3 for this.
-- Each backup is built in memory and sent whole. Over SFTP it is written under a
-  temporary `.partial` name and renamed into place. An S3 upload is a single
-  `PUT`, which limits one backup to 5 GB on Amazon S3.
+- Each backup is written to a temporary file in the data directory first, then sent
+  from there. Over SFTP it is written under a temporary `.partial` name and renamed
+  into place. An S3 upload is a single `PUT`, which limits one backup to 5 GB on
+  Amazon S3.
 
 #### Secret fields, their key, and backups
 

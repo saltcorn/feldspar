@@ -16,6 +16,7 @@ sc-log.workspace = true
 sc-query.workspace = true
 sc-db.workspace = true
 async-trait.workspace = true
+futures.workspace = true
 tokio.workspace = true
 rusqlite.workspace = true
 # Backing types for the `Value` ⇆ SQLite storage-class mapping.

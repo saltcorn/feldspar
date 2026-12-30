@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use futures::{StreamExt, TryStreamExt};
 use sc_db::{DescribedColumn, Row, RowStream, SchemaChange};
 use sc_error::{Error, Result};
 use sc_query::{SqlDialect, Statement};
@@ -74,26 +75,58 @@ pub(crate) fn db_error(e: &tokio_postgres::Error) -> String {
 /// [`sc_log::log_sql`] — DDL, a raw batch, a transaction verb.
 pub(crate) const NO_BINDS: &[sc_query::Value] = &[];
 
-/// Render `stmt` to Postgres SQL, run it on `client`, and materialise the rows.
-///
-/// Any statement kind is accepted; a non-`RETURNING` mutation simply yields no
-/// rows. Rows are buffered into the stream for the MVP — the `RowStream`
-/// signature keeps a later switch to true server-side streaming invisible.
-pub(crate) async fn run_query(
-    client: &Client,
-    dialect: &PgDialect,
-    stmt: &Statement,
-) -> Result<RowStream> {
+/// A statement rendered and prepared on one connection, ready to run.
+struct Ready {
+    sql: String,
+    binds: Vec<sc_query::Value>,
+    /// Whether the statement stated its parameter types ([`Statement::Raw`]).
+    typed: bool,
+    prepared: tokio_postgres::Statement,
+}
+
+impl Ready {
+    fn params(&self) -> Vec<PgParam<'_>> {
+        self.binds.iter().map(PgParam).collect()
+    }
+
+    fn failed(&self, e: &tokio_postgres::Error) -> Error {
+        failed(e, &self.sql, self.binds.len(), self.typed)
+    }
+
+    /// The result's column names, which every row of it shares.
+    fn columns(&self) -> Arc<Vec<String>> {
+        Arc::new(
+            self.prepared
+                .columns()
+                .iter()
+                .map(|c| c.name().to_owned())
+                .collect(),
+        )
+    }
+}
+
+/// `tokio_postgres::Error` displays as a terse "db error"; the real
+/// cause (the server's SQLSTATE + message) is only in its source chain.
+/// The failing SQL is included so the error is actionable; the bind
+/// *values* are not — only their count — because they may hold secrets
+/// (passwords, tokens) and this message is also returned to the client.
+fn failed(e: &tokio_postgres::Error, sql: &str, binds: usize, typed: bool) -> Error {
+    let cause = if typed {
+        sc_error::format_chain(e)
+    } else {
+        db_error(e)
+    };
+    Error::database(format!(
+        "query failed: {cause}\n  sql: {sql}\n  ({binds} bind parameter(s))"
+    ))
+}
+
+/// Render `stmt` to Postgres SQL, log it, and prepare it on `client`.
+async fn prepare(client: &Client, dialect: &PgDialect, stmt: &Statement) -> Result<Ready> {
     let (sql, binds) = dialect.render(stmt)?;
     // Every statement this backend sends passes through here, which is why the
     // echo is here and not at each of the dozen call sites that build one.
     sc_log::log_sql(&sql, &binds);
-
-    // Bind values are wrapped so the whole ordered set can be passed as
-    // `&[&(dyn ToSql + Sync)]`.
-    let params: Vec<PgParam> = binds.iter().map(PgParam).collect();
-    let param_refs: Vec<&(dyn ToSql + Sync)> =
-        params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
 
     // A raw statement may state its parameter types (see `Statement::Raw`).
     // When it does, they are the types it was *described* under, so preparing
@@ -109,22 +142,8 @@ pub(crate) async fn run_query(
         ),
         _ => None,
     };
-    // `tokio_postgres::Error` displays as a terse "db error"; the real
-    // cause (the server's SQLSTATE + message) is only in its source chain.
-    // The failing SQL is included so the error is actionable; the bind
-    // *values* are not — only their count — because they may hold secrets
-    // (passwords, tokens) and this message is also returned to the client.
-    let failed = |e: &tokio_postgres::Error, sql: &str| {
-        let cause = if types.is_some() {
-            sc_error::format_chain(e)
-        } else {
-            db_error(e)
-        };
-        Error::database(format!(
-            "query failed: {cause}\n  sql: {sql}\n  ({} bind parameter(s))",
-            binds.len(),
-        ))
-    };
+    let typed = types.is_some();
+    let failed = |e: &tokio_postgres::Error, sql: &str| failed(e, sql, binds.len(), typed);
     // Preparing first is what running `&str` does anyway (one Parse/Describe
     // round trip), and it says the result's column types before any row comes.
     let prepare = async |sql: &str| match &types {
@@ -142,30 +161,92 @@ pub(crate) async fn run_query(
         sc_log::log_sql(&wrapped, &binds);
         prepared = prepare(&wrapped).await.map_err(|e| failed(&e, &wrapped))?;
     }
+    Ok(Ready {
+        sql,
+        binds,
+        typed,
+        prepared,
+    })
+}
+
+/// One row off the wire as a [`Row`] under `columns`.
+fn decode_row(pg: &tokio_postgres::Row, columns: &Arc<Vec<String>>) -> Result<Row> {
+    let mut values = Vec::with_capacity(pg.len());
+    for i in 0..pg.len() {
+        values.push(decode(pg, i)?);
+    }
+    Row::new(columns.clone(), values)
+}
+
+/// Render `stmt` to Postgres SQL, run it on `client`, and materialise the rows.
+///
+/// Any statement kind is accepted; a non-`RETURNING` mutation simply yields no
+/// rows. The whole result is read before this answers, so the connection is free
+/// again by then; [`run_query_streamed`] is for a result too large for that.
+pub(crate) async fn run_query(
+    client: &Client,
+    dialect: &PgDialect,
+    stmt: &Statement,
+) -> Result<RowStream> {
+    let ready = prepare(client, dialect, stmt).await?;
+    // Bind values are wrapped so the whole ordered set can be passed as
+    // `&[&(dyn ToSql + Sync)]`.
+    let params = ready.params();
+    let param_refs: Vec<&(dyn ToSql + Sync)> =
+        params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
 
     // Timed for `statement_slow` (TODO-security-monitoring SM7.1).
     let started = std::time::Instant::now();
-    let pg_rows = client.query(&prepared, &param_refs).await;
-    sc_events::statement_ran(|| sc_query::sql_shape(&sql), started.elapsed());
-    let pg_rows = pg_rows.map_err(|e| failed(&e, &sql))?;
+    let pg_rows = client.query(&ready.prepared, &param_refs).await;
+    sc_events::statement_ran(|| sc_query::sql_shape(&ready.sql), started.elapsed());
+    let pg_rows = pg_rows.map_err(|e| ready.failed(&e))?;
 
-    // All rows in a result share one column list; build it once.
-    let columns: Arc<Vec<String>> = Arc::new(
-        pg_rows
-            .first()
-            .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-            .unwrap_or_default(),
-    );
-
-    let mut rows = Vec::with_capacity(pg_rows.len());
-    for pg in &pg_rows {
-        let mut values = Vec::with_capacity(pg.len());
-        for i in 0..pg.len() {
-            values.push(decode(pg, i)?);
-        }
-        rows.push(Row::new(columns.clone(), values)?);
-    }
+    let columns = ready.columns();
+    let rows = pg_rows
+        .iter()
+        .map(|pg| decode_row(pg, &columns))
+        .collect::<Result<_>>()?;
     Ok(RowStream::from_rows(rows))
+}
+
+/// [`run_query`] with the rows read off the socket **as the caller takes them**.
+///
+/// `tokio_postgres` stops reading the socket while the caller has not taken what
+/// it read last, so the server, blocked on a full socket, is what waits: a few
+/// rows are in memory here, however many the statement yields.
+///
+/// The connection is busy until the stream ends. Another statement sent on it
+/// meanwhile waits for that, so a caller must not wait for one while it holds
+/// the stream. After a stream dropped early, the next statement waits while the
+/// rest of the result is read and discarded.
+pub(crate) async fn run_query_streamed(
+    client: &Client,
+    dialect: &PgDialect,
+    stmt: &Statement,
+) -> Result<RowStream> {
+    let ready = prepare(client, dialect, stmt).await?;
+    let started = std::time::Instant::now();
+    let first = async {
+        // Fused, because it is read again below: past its end, the stream of a
+        // statement answers that the connection is closed.
+        let rows = client.query_raw(&ready.prepared, ready.params()).await?;
+        let mut rows = Box::pin(rows.fuse());
+        let first = rows.as_mut().try_next().await?;
+        Ok::<_, tokio_postgres::Error>((first, rows))
+    }
+    .await;
+    // Timed to the first row: from there on the time is the caller's.
+    sc_events::statement_ran(|| sc_query::sql_shape(&ready.sql), started.elapsed());
+    let (first, rows) = first.map_err(|e| ready.failed(&e))?;
+
+    let columns = ready.columns();
+    let rows = futures::stream::iter(first.map(Ok))
+        .chain(rows)
+        .map(move |row| match row {
+            Ok(pg) => decode_row(&pg, &columns),
+            Err(e) => Err(ready.failed(&e)),
+        });
+    Ok(RowStream::new(rows.boxed()))
 }
 
 /// `sql` wrapped so that each of its result `columns` of a type [`decodes`] does

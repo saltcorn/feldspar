@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use rusqlite::Connection;
-use rusqlite::types::Value as SqlValue;
+use rusqlite::types::{Value as SqlValue, ValueRef};
 use sc_db::{DescribedColumn, Row, RowStream, SchemaChange};
 use sc_error::{Error, Result};
 use sc_query::{SqlDialect, Statement};
@@ -104,6 +104,56 @@ pub(crate) fn run_query(
     dialect: &SqliteDialect,
     stmt: &Statement,
 ) -> Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    each_row(conn, dialect, stmt, |row, _| {
+        rows.push(row);
+        true
+    })?;
+    Ok(rows)
+}
+
+/// How much row data [`send_rows`] hands over at a time.
+const BATCH_BYTES: usize = 64 * 1024;
+
+/// Run `stmt` on `conn` and send its rows down `out`, blocking while the
+/// receiver is behind: with a channel of one, what is in memory is a few batches
+/// of [`BATCH_BYTES`] (or of one row, where a row is larger), however many rows
+/// there are. Rows go in batches because each hand-over wakes the other side.
+///
+/// A receiver that is gone ends the statement; that is not an error.
+pub(crate) fn send_rows(
+    conn: &Connection,
+    dialect: &SqliteDialect,
+    stmt: &Statement,
+    out: &tokio::sync::mpsc::Sender<Result<Vec<Row>>>,
+) -> Result<()> {
+    let mut batch = Vec::new();
+    let mut held = 0;
+    each_row(conn, dialect, stmt, |row, bytes| {
+        batch.push(row);
+        // A row of numbers and nulls has no bytes to count, and is not free.
+        held += bytes + 64;
+        if held < BATCH_BYTES {
+            return true;
+        }
+        held = 0;
+        out.blocking_send(Ok(std::mem::take(&mut batch))).is_ok()
+    })?;
+    if !batch.is_empty() {
+        // Refused only by a receiver that is gone, and this is the end anyway.
+        let _ = out.blocking_send(Ok(batch));
+    }
+    Ok(())
+}
+
+/// Render `stmt`, run it on `conn`, and give `take` each row with the size of
+/// its text and blobs, until `take` answers `false`.
+fn each_row(
+    conn: &Connection,
+    dialect: &SqliteDialect,
+    stmt: &Statement,
+    mut take: impl FnMut(Row, usize) -> bool,
+) -> Result<()> {
     let (sql, binds) = dialect.render(stmt)?;
     // Every statement this backend sends passes through here, which is why the
     // echo is here and not at each of the call sites that build one.
@@ -127,21 +177,26 @@ pub(crate) fn run_query(
         .collect();
     drop(described);
 
-    let mut rows = Vec::new();
     let mut cursor = prepared
         .query(rusqlite::params_from_iter(params.iter()))
         .map_err(|e| query_failed(e, &sql, &binds))?;
     while let Some(row) = cursor.next().map_err(|e| query_failed(e, &sql, &binds))? {
         let mut values = Vec::with_capacity(columns.len());
+        let mut bytes = 0;
         for (i, decl) in declared.iter().enumerate() {
             let raw = row
                 .get_ref(i)
                 .map_err(|e| Error::database(format!("decode column {i}: {e}")))?;
+            if let ValueRef::Text(data) | ValueRef::Blob(data) = raw {
+                bytes += data.len();
+            }
             values.push(value::decode(raw, *decl)?);
         }
-        rows.push(Row::new(columns.clone(), values)?);
+        if !take(Row::new(columns.clone(), values)?, bytes) {
+            break;
+        }
     }
-    Ok(rows)
+    Ok(())
 }
 
 /// The same, as the [`RowStream`] the trait hands back.

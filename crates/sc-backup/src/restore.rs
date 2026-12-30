@@ -25,8 +25,8 @@
 //!
 //! And one arrangement: **the backup is read as the restore goes**, from the file
 //! ([`Archive`]). Metadata documents are read whole; a table's rows arrive a batch
-//! at a time and go in a multi-row `INSERT` per batch; a store's files are copied
-//! a chunk at a time. So a restore needs about as much memory as one batch, not
+//! at a time and go in a multi-row `INSERT` per batch; model fits arrive one at a
+//! time; a store's files are copied a chunk at a time. So a restore needs about as much memory as one batch, not
 //! as much as the backup, and an installation can restore the largest backup it
 //! can take.
 
@@ -1823,8 +1823,9 @@ async fn restore_file_store(
         .filter_map(|entry| entry.strip_prefix(&prefix).map(str::to_owned))
         .filter(|path| !path.is_empty())
         .collect();
-    // A backup written before `node_modules` was left out still carries it, and
-    // a copy of it does not run here ([`super::is_installed_dependency`]).
+    // A backup written before `node_modules` and npm's cache were left out still
+    // carries them: a copy of the first does not run here, and the second is
+    // only bulk ([`super::is_installed_dependency`]).
     let installed = files
         .iter()
         .filter(|path| super::is_installed_dependency(path))
@@ -1835,8 +1836,8 @@ async fn restore_file_store(
         .collect();
     if installed > 0 {
         report.skipped(format!(
-            "{} in `node_modules` of `{name}`: dependencies are installed by the build, \
-             not restored",
+            "{} in `node_modules` or `.npm/_cacache` of `{name}`: dependencies are installed \
+             by the build, not restored",
             counted(installed, "file", "files")
         ));
     }
@@ -3632,7 +3633,7 @@ async fn restore_analytics(
     if archive.contains("analytics/models.json") {
         restore_models(catalog, apps, archive, &datasets, &mut models, report).await;
     }
-    if selection.fits && archive.contains("analytics/fits.json") {
+    if selection.fits && archive.contains(FITS_FILE) {
         restore_fits(catalog, archive, &models, report).await;
     }
     if archive.contains("analytics/workspaces.json") {
@@ -3789,9 +3790,16 @@ async fn restore_models(
     }
 }
 
+/// The model fits' document: `{ instances, outputs }`.
+const FITS_FILE: &str = "analytics/fits.json";
+
 /// The fits of the models this restore created, as the rows they were — each
-/// with its output frames and its draws. A fit is all or nothing: its rows go
-/// in one after another and a failure is reported against the fit.
+/// with its draws and its output frames. Whatever fails for a fit is reported
+/// against it, once, and the fit is not counted.
+///
+/// A row can be many megabytes, so the document is never in memory whole: it is
+/// read once to see that it is sound, so that a damaged one restores nothing,
+/// and then once for each of its lists, a row at a time.
 async fn restore_fits(
     catalog: &Catalog,
     archive: &Archive,
@@ -3799,23 +3807,18 @@ async fn restore_fits(
     report: &mut RestoreReport,
 ) {
     let result = async {
-        let document = archive.json("analytics/fits.json")?;
+        archive.check_json(FITS_FILE).await?;
         let instances = catalog.require(sc_model::INSTANCES_TABLE)?;
         let outputs = catalog.require(sc_model::OUTPUTS_TABLE)?;
         let draws = catalog.require(sc_model::DRAWS_TABLE)?;
-        let all_outputs = array_field(&document, "outputs");
-        let mut restored = 0;
-        for mut fit in array_field(&document, "instances") {
-            let id = fit
-                .get("id")
-                .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let Some(model) = fit
-                .get("model")
-                .and_then(Json::as_str)
-                .and_then(|m| models.get(m))
-            else {
+        // The ids of the fits that are in, less those that then failed.
+        let mut restored: BTreeSet<String> = BTreeSet::new();
+
+        let mut fits = archive.array_items(FITS_FILE, "instances");
+        while let Some(fit) = fits.next().await {
+            let mut fit = fit?;
+            let id = str_of(&fit, "id").to_owned();
+            let Some(model) = models.get(str_of(&fit, "model")) else {
                 // A fit of a model this restore did not create: the model here
                 // keeps the fits it has.
                 continue;
@@ -3823,37 +3826,62 @@ async fn restore_fits(
             if let Json::Object(map) = &mut fit {
                 map.insert("model".to_owned(), Json::String(model.to_string()));
             }
-            let fit_result = async {
+            let result = async {
                 insert_row(catalog, &instances, &fit).await?;
-                for output in all_outputs
-                    .iter()
-                    .filter(|o| o.get("instance").and_then(Json::as_str) == Some(id.as_str()))
-                {
-                    insert_row(catalog, &outputs, output).await?;
-                }
-                let path = format!("analytics/draws/{id}.ndjson");
-                if archive.contains(&path) {
-                    let mut reader = archive.rows(&path);
-                    while let Some(batch) = reader.next_batch().await {
-                        let batch = batch?;
-                        if let Some(bad) = batch.bad.first() {
-                            return Err(Error::invalid(format!("`{path}`, {bad}")));
-                        }
-                        insert_rows_strictly(catalog, &draws, &batch.rows).await?;
-                    }
-                }
-                Ok::<(), Error>(())
+                restore_draws(catalog, archive, &draws, &id).await
             }
             .await;
-            match fit_result {
-                Ok(()) => restored += 1,
+            match result {
+                Ok(()) => {
+                    restored.insert(id);
+                }
                 Err(e) => report.skipped(format!("fit {id}: {}", e.causes())),
             }
         }
-        Ok(counted(restored, "fit", "fits"))
+
+        let mut frames = archive.array_items(FITS_FILE, "outputs");
+        while let Some(frame) = frames.next().await {
+            let frame = frame?;
+            let id = str_of(&frame, "instance");
+            if !restored.contains(id) {
+                continue;
+            }
+            if let Err(e) = insert_row(catalog, &outputs, &frame).await {
+                report.skipped(format!("fit {id}: {}", e.causes()));
+                restored.remove(id);
+            }
+        }
+        Ok(counted(restored.len(), "fit", "fits"))
     }
     .await;
     report.outcome("model fits", result);
+}
+
+/// The draws of the fit `id`, when the backup has any.
+async fn restore_draws(
+    catalog: &Catalog,
+    archive: &Archive,
+    draws: &Table,
+    id: &str,
+) -> Result<()> {
+    let path = format!("analytics/draws/{id}.ndjson");
+    if !archive.contains(&path) {
+        return Ok(());
+    }
+    let mut reader = archive.rows(&path);
+    while let Some(batch) = reader.next_batch().await {
+        let batch = batch?;
+        if let Some(bad) = batch.bad.first() {
+            return Err(Error::invalid(format!("`{path}`, {bad}")));
+        }
+        insert_rows_strictly(catalog, draws, &batch.rows).await?;
+    }
+    Ok(())
+}
+
+/// A string field of a row, empty when it has none.
+fn str_of<'a>(row: &'a Json, key: &str) -> &'a str {
+    row.get(key).and_then(Json::as_str).unwrap_or_default()
 }
 
 /// Rows into a table a batch at a time, all or an error — a posterior's draws,

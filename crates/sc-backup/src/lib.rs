@@ -716,16 +716,28 @@ impl Available {
 /// named in its `modules.json` item's `package`.
 pub(crate) const MODULE_SOURCES_DIR: &str = "modules/";
 
-/// Whether a store-relative path is in (or is) a `node_modules` directory.
+/// Whether a store-relative path is in (or is) a `node_modules` directory, or
+/// npm's download cache (`.npm/_cacache`).
 ///
-/// Neither written to a backup nor restored from one. An installed dependency
-/// tree is built for the machine it was installed on (native binaries), and its
-/// `.bin` entries are symlinks that a zip read through the store holds as copies
-/// of their targets, where a relative `import` no longer resolves. A build
-/// installs the dependencies when `node_modules` is missing, so leaving it out
-/// is how it comes back working.
+/// Neither written to a backup nor restored from one.
+///
+/// The cache holds copies of what is in the registry, often hundreds of
+/// megabytes of them, and npm fills it again as it installs. Only that pair of
+/// names is the cache: a `_cacache` anywhere else is somebody's own directory,
+/// and the rest of `.npm` is a few logs.
+///
+/// An installed dependency tree is built for the machine it was installed on
+/// (native binaries), and its `.bin` entries are symlinks that a zip read
+/// through the store holds as copies of their targets, where a relative
+/// `import` no longer resolves. A build installs the dependencies when
+/// `node_modules` is missing, so leaving it out is how it comes back working.
 pub(crate) fn is_installed_dependency(path: &str) -> bool {
-    path.split('/').any(|part| part == "node_modules")
+    let mut before = "";
+    path.split('/').any(|part| {
+        let skipped = part == "node_modules" || (before == ".npm" && part == "_cacache");
+        before = part;
+        skipped
+    })
 }
 
 fn items(obj: &Map<String, Json>, key: &str) -> Result<Vec<Item>> {

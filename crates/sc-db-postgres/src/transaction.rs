@@ -83,6 +83,11 @@ impl Transaction for PgTransaction {
         crate::exec::run_query(client, &self.dialect, stmt).await
     }
 
+    async fn query_streamed(&mut self, stmt: &Statement) -> Result<RowStream> {
+        let client = self.client()?;
+        crate::exec::run_query_streamed(client, &self.dialect, stmt).await
+    }
+
     async fn set_local(&mut self, name: &str, value: &str) -> Result<()> {
         let client = self.client()?;
         // `set_config(name, value, is_local=true)` is the function form of

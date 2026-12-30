@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use sc_db::{
     DatabaseDriver, DbCapabilities, DescribedColumn, PhysicalTable, RowStream, SchemaChange,
     Transaction,
@@ -144,6 +145,53 @@ impl SqliteDriver {
             .await
     }
 
+    /// Run `stmt` and hand its rows over as the caller takes them
+    /// ([`DatabaseDriver::query_streamed`]).
+    ///
+    /// The statement runs on a blocking thread with a connection of its own,
+    /// both held until the stream ends or is dropped. A reader does not block a
+    /// writer in WAL mode, but the log cannot be fully checkpointed past it.
+    pub fn query_streamed(&self, stmt: &Statement) -> RowStream {
+        let dialect = self.dialect;
+        let stmt = stmt.clone();
+        let pool = self.pool.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let worker = tokio::task::spawn_blocking(move || {
+            let sent = pool.get().and_then(|connection| {
+                crate::exec::send_rows(connection.connection()?, &dialect, &stmt, &tx)
+            });
+            if let Err(e) = sent {
+                // Refused only when nobody is reading any more.
+                let _ = tx.blocking_send(Err(e));
+            }
+        });
+        let batches = futures::stream::unfold(Some((rx, worker)), |state| async move {
+            let (mut rx, worker) = state?;
+            let batch: Result<Vec<sc_db::Row>> = match rx.recv().await {
+                Some(batch) => batch,
+                // The channel closes when the worker is done, and also when it
+                // panicked, which must not read as the end of the rows.
+                None => match worker.await {
+                    Ok(()) => return None,
+                    Err(e) => return Some((Err(sqlite_worker(&e)), None)),
+                },
+            };
+            Some((batch, Some((rx, worker))))
+        });
+        RowStream::new(
+            batches
+                .flat_map(|batch| {
+                    futures::stream::iter(match batch {
+                        Ok(rows) => rows.into_iter().map(Ok).collect(),
+                        Err(e) => vec![Err(e)],
+                    })
+                })
+                // An `unfold` panics when it is read past its end.
+                .fuse()
+                .boxed(),
+        )
+    }
+
     /// Apply a single schema change. Creating a table emits exactly the columns
     /// given — no `id` column is invented (see [`crate::ddl`]).
     pub async fn apply_schema(&self, change: &SchemaChange) -> Result<()> {
@@ -177,7 +225,7 @@ impl SqliteDriver {
         let pool = self.pool.clone();
         let connection = tokio::task::spawn_blocking(move || pool.get())
             .await
-            .map_err(|e| Error::database(format!("sqlite worker: {e}")))??;
+            .map_err(|e| sqlite_worker(&e))??;
         Ok(Box::new(
             crate::transaction::SqliteTransaction::begin(connection, self.dialect).await?,
         ))
@@ -195,8 +243,14 @@ impl SqliteDriver {
             work(connection.connection()?)
         })
         .await
-        .map_err(|e| Error::database(format!("sqlite worker: {e}")))?
+        .map_err(|e| sqlite_worker(&e))?
     }
+}
+
+/// The blocking task a statement ran on did not finish: it panicked, or the
+/// runtime is shutting down.
+fn sqlite_worker(e: &tokio::task::JoinError) -> Error {
+    Error::database(format!("sqlite worker: {e}"))
 }
 
 // The trait impl delegates to the inherent methods above. Inherent methods
@@ -210,6 +264,10 @@ impl DatabaseDriver for SqliteDriver {
 
     async fn query(&self, stmt: &Statement) -> Result<RowStream> {
         SqliteDriver::query(self, stmt).await
+    }
+
+    async fn query_streamed(&self, stmt: &Statement) -> Result<RowStream> {
+        Ok(SqliteDriver::query_streamed(self, stmt))
     }
 
     async fn apply_schema(&self, change: &SchemaChange) -> Result<()> {

@@ -9545,6 +9545,7 @@ dependencies = [
  "bytes",
  "chrono",
  "csv",
+ "futures",
  "reqwest",
  "russh",
  "russh-sftp",
@@ -9844,6 +9845,7 @@ version = "0.3.2-dev"
 dependencies = [
  "async-trait",
  "chrono",
+ "futures",
  "rusqlite",
  "rust_decimal",
  "sc-db",

@@ -17763,12 +17763,16 @@ Rows are **NDJSON** (`tables/<t>/rows.ndjson`, `users/rows.ndjson` beside `users
 UTC to the nanosecond, decimals as strings. The restore decodes by the *restoring* column's
 type, so a backup moves between SQLite and Postgres either way, counts each entry's lines
 against the manifest's row count, and inserts 250 rows a statement, falling back to one at a
-time for a batch that fails. **Both directions stream**, so memory is bounded by a page of rows
-and the I/O buffers rather than by the installation: the writer pages each table by keyset on
-its primary key (a one-row first page, then sized to ~8 MB of rows), reads every row through one
-`REPEATABLE READ, READ ONLY` snapshot on Postgres (`DatabaseDriver::begin_snapshot`; SQLite has
-none worth its write lock), and copies store files in 64 KB chunks, storing rather than deflating
-a file whose extension says it is compressed already; entries are Zip64 where they may pass
+time for a batch that fails. **Both directions stream**, so memory is bounded by the largest rows
+and the I/O buffers rather than by the installation: the writer takes rows off the database one at
+a time (`Transaction::query_streamed` on Postgres, `DatabaseDriver::query_streamed` on SQLite;
+`query` reads a whole result before it answers), pages each table by keyset on its primary key, a
+thousand rows a statement (a table with no single-column key is one statement), reads every row
+through one `REPEATABLE READ, READ ONLY` snapshot on Postgres (`DatabaseDriver::begin_snapshot`;
+SQLite has none worth its write lock), writes the model fits' one document (`analytics/fits.json`)
+a row at a time, and copies store files in 64 KB chunks, storing rather than deflating a file whose
+extension says it is compressed already. A store's `node_modules` and npm's download cache
+(`.npm/_cacache`) are never backed up or restored; entries are Zip64 where they may pass
 4 GiB, and non-ASCII names carry the UTF-8 flag. The zip goes to a file, never a buffer: the CLI
 writes `.FILE.partial` and renames it; the in-app download and an upload awaiting restore are
 spool files in `<data dir>/backup-spool` (on disk, because a tmpfs `/tmp` counts against the
@@ -17776,8 +17780,10 @@ cgroup's memory), streamed with a `Content-Length` and deleted when done (a boot
 day old); the scheduler writes a local backup beside its destination and renames it, and streams
 a remote one from the spool over SFTP or as an S3 `PUT` hashed in a first pass. The restore reads
 the zip positionally from disk, a blocking thread per streamed entry handing batches over a
-two-deep channel. A Feldspar backup of another format version is refused; a Saltcorn 1 backup is
-recognised by its entry names and converted in memory into this layout (`backup/v1.rs`).
+two-deep channel; `fits.json` is parsed as it is read, once to check it and once for each of its
+two lists, a row at a time. A Feldspar backup of
+another format version is refused; a Saltcorn 1 backup is recognised by its entry names and
+converted in memory into this layout (`backup/v1.rs`).
 
 ### 16.1 Internationalisation
 

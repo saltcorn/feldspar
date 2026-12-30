@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
+use futures::TryStreamExt as _;
 use rust_decimal::Decimal;
 use sc_db::{
     ColumnDef, ColumnGenerator, CommentTarget, DatabaseDriver, IndexOn, PhysicalConstraintKind,
@@ -1076,5 +1077,53 @@ async fn names_itself_and_its_version() -> Result<()> {
         .try_collect()
         .await?;
     assert_eq!(rows[0].get("v"), Some(&Value::Text(found.version.clone())));
+    Ok(())
+}
+
+/// `query_streamed` answers what `query` does, an error included, and a stream
+/// dropped early ends its statement.
+#[tokio::test]
+async fn a_streamed_query_answers_the_same_rows() -> Result<()> {
+    let driver = driver();
+    let numbered = |rows: u32| {
+        Statement::raw(
+            sc_query::TrustedSql::admin_authored(format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) \
+                 SELECT i, hex(zeroblob(5000)) AS body FROM n"
+            )),
+            vec![],
+        )
+    };
+    let driver: &dyn DatabaseDriver = &driver;
+    let whole = driver.query(&numbered(500)).await?.try_collect().await?;
+    let streamed = driver
+        .query_streamed(&numbered(500))
+        .await?
+        .try_collect()
+        .await?;
+    assert_eq!(whole.len(), 500);
+    assert_eq!(whole, streamed);
+
+    // Without an end, so it answers only if the rows are read as they are
+    // taken, and its thread ends only if dropping the stream ends the statement.
+    let endless = Statement::raw(
+        sc_query::TrustedSql::admin_authored(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
+        ),
+        vec![],
+    );
+    let mut rows = driver.query_streamed(&endless).await?;
+    for _ in 0..3 {
+        assert!(rows.try_next().await?.is_some());
+    }
+    drop(rows);
+
+    let missing = Statement::from(Select::from(Source::table("no_such_table")));
+    let failed = match driver.query_streamed(&missing).await {
+        Ok(rows) => rows.try_collect().await.map(|rows| rows.len()),
+        Err(e) => Err(e),
+    };
+    let message = failed.expect_err("a missing table").to_string();
+    assert!(message.contains("no_such_table"), "{message}");
     Ok(())
 }

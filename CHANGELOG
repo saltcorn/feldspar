@@ -2,6 +2,32 @@
 
 Changes in reverse chronological order.
 
+## Backups no longer hold whole tables or model fits in memory
+
+- **A backup's memory no longer grows with a table.** `feldspar backup`, the download and the
+  automated backups could be killed for running out of memory, at many times the size of the file
+  they were writing. Rows are now taken off the database one at a time, so the largest single row
+  is what counts. Two kinds of table were read in far too large pieces before: one without a
+  single-column primary key was read whole, and one whose first row was small and whose later rows
+  were large was read up to 1000 rows at a time.
+- **Model fits are written one at a time.** All of them, with their serialised state and output
+  frames, used to be collected before any was written. Listing what there is to back up also loaded
+  them all, to count them. The backup file has the same layout, so older backups restore here and
+  new ones restore on older versions.
+- **A restore reads them one at a time too,** where it used to hold every fit in the file, several
+  times over. It checks the whole document first, so a damaged one still restores no fits.
+- **npm's download cache (`.npm/_cacache`) is left out of file stores,** as `node_modules` already
+  is: npm downloads what it needs again. A restore skips it in older backups and says so. The rest
+  of `.npm`, and a `_cacache` directory anywhere else, are still backed up.
+- **For developers:** `query_streamed` on `DatabaseDriver` and `Transaction` reads rows as the
+  caller takes them. It streams on a Postgres transaction and on the SQLite driver; elsewhere it
+  answers as `query` does.
+- **Tests:** the most memory a backup allocates with 50 MB of rows in a table without a key, with a
+  composite key, with a small first row, and in model fits, on Postgres and (the tables) SQLite;
+  the same for restoring model fits, and documents that are damaged or in another order;
+  tables that end on a page boundary; fits that failed or are still running; streamed reads on both
+  databases; and the npm cache in a new and in an older backup.
+
 ## Release builds: smoke tests side by side, and every core compiling
 
 - **The smoke test runs one container per performance core** of the build machine, instead of one

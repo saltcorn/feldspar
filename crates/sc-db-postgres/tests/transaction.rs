@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use futures::TryStreamExt as _;
 use sc_db::{ColumnDef, DatabaseDriver, SchemaChange};
 use sc_db_postgres::PgDriver;
 use sc_query::{Expr, Insert, Projection, Select, Source, Statement, Value};
@@ -192,5 +193,105 @@ async fn a_snapshot_reads_one_moment_and_writes_nothing() -> sc_error::Result<()
         .try_collect()
         .await?;
     assert_eq!(rows.len(), 2);
+    Ok(())
+}
+
+/// A numbered row of 10 kB for each of `1..=rows`.
+fn wide_rows(rows: u32) -> Statement {
+    Statement::raw(
+        sc_query::TrustedSql::admin_authored(format!(
+            "select n, repeat('x', 10000) as body from generate_series(1, {rows}) n"
+        )),
+        vec![],
+    )
+}
+
+/// `query_streamed` answers what `query` does, and leaves the connection usable
+/// whether its rows were all taken or not.
+#[tokio::test]
+async fn a_streamed_query_answers_the_same_rows() -> sc_error::Result<()> {
+    let db = TestDb::new().await?;
+    let driver = PgDriver::from_pool(db.pool().clone());
+    let mut tx = driver.begin().await?;
+    let whole = tx.query(&wide_rows(500)).await?.try_collect().await?;
+    let streamed = tx
+        .query_streamed(&wide_rows(500))
+        .await?
+        .try_collect()
+        .await?;
+    assert_eq!(whole.len(), 500);
+    assert_eq!(whole, streamed);
+    let none = tx.query_streamed(&wide_rows(0)).await?;
+    assert!(none.try_collect().await?.is_empty());
+
+    // One row of many, and the next statement still answers.
+    let mut rows = tx.query_streamed(&wide_rows(2000)).await?;
+    assert!(rows.try_next().await?.is_some());
+    drop(rows);
+    let after = tx.query(&wide_rows(3)).await?.try_collect().await?;
+    assert_eq!(after.len(), 3);
+    tx.rollback().await
+}
+
+/// The server waits for the caller: with one row taken of far more than the
+/// socket's buffers hold, its backend is blocked sending the rest.
+#[tokio::test]
+async fn a_streamed_query_is_read_as_its_rows_are_taken() -> sc_error::Result<()> {
+    let db = TestDb::new().await?;
+    let driver = PgDriver::from_pool(db.pool().clone());
+    let mut tx = driver.begin().await?;
+    // 200 MB, were it all read.
+    let mut rows = tx.query_streamed(&wide_rows(20_000)).await?;
+    assert!(rows.try_next().await?.is_some());
+
+    let watcher = db.client().await?;
+    let mut blocked = false;
+    for _ in 0..500 {
+        blocked = watcher
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event = 'ClientWrite'",
+                &[],
+            )
+            .await
+            .map_err(|e| sc_error::Error::database(e.to_string()))?
+            .get::<_, i64>(0)
+            == 1;
+        if blocked {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(blocked, "the whole result was read before it was asked for");
+
+    let mut left = 0;
+    while rows.try_next().await?.is_some() {
+        left += 1;
+    }
+    assert_eq!(left, 19_999);
+    drop(rows);
+    tx.rollback().await
+}
+
+/// A statement that fails says so, before its first row and after it.
+#[tokio::test]
+async fn a_streamed_query_reports_its_error() -> sc_error::Result<()> {
+    let db = TestDb::new().await?;
+    let driver = PgDriver::from_pool(db.pool().clone());
+    for sql in [
+        "select 1 from no_such_table",
+        "select 1 / (3000 - n) as q, repeat('x', 1000) as body from generate_series(1, 5000) n",
+    ] {
+        let mut tx = driver.begin().await?;
+        let stmt = Statement::raw(sc_query::TrustedSql::admin_authored(sql), vec![]);
+        let outcome = match tx.query_streamed(&stmt).await {
+            Ok(rows) => rows.try_collect().await.map(|rows| rows.len()),
+            Err(e) => Err(e),
+        };
+        let message = outcome.expect_err(sql).to_string();
+        assert!(message.contains("query failed"), "{message}");
+        assert!(message.contains("sql: select 1"), "{message}");
+        tx.rollback().await?;
+    }
     Ok(())
 }

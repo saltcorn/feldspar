@@ -14,7 +14,7 @@
 //!   says so where the admin chooses.
 //!
 //! And one thing it does, which shapes the rest: **it streams, into a file.**
-//! Memory is bounded by about one page of rows plus the I/O buffers, whatever
+//! Memory is bounded by about the largest row plus the I/O buffers, whatever
 //! the size of the installation. That rules out the obvious arrangement — read a
 //! table, serialise it, add it to a zip in memory — and is what a 43 MB `bytea`
 //! table taking 3.4 GB to back up taught. So:
@@ -23,9 +23,11 @@
 //!   down a pipe ([`write_backup_stream`]), never to a buffer. The callers
 //!   spool it to disk and serve, rename or send that file — or, for
 //!   `feldspar backup -`, hand it to whatever reads stdout.
-//! - A table's rows are read a **page** at a time ([`write_table_rows`]) and
-//!   written one compact JSON line each as they arrive. The page size adapts to
-//!   the rows, so a table of large blobs is read a few rows at a time.
+//! - A table's rows are taken off the database one at a time
+//!   ([`sc_db::Transaction::query_streamed`]) and written one compact JSON line
+//!   each as they arrive ([`write_table_rows`]), whatever their size and whether
+//!   or not the table has a key. A model's fits are written the same way
+//!   ([`write_fits`]).
 //! - A file store's files are copied a chunk at a time, and a file that is
 //!   already compressed (a video, an image, a zip) is stored rather than
 //!   deflated again ([`already_compressed`]).
@@ -37,9 +39,10 @@
 
 use std::io::{Seek, Write};
 
+use futures::TryStreamExt;
 use sc_access::rows;
 use sc_catalog::{Catalog, FIELD_META_TABLE, Table, list_field_meta_for_table, list_file_stores};
-use sc_db::{Row, Transaction};
+use sc_db::{RowStream, Transaction};
 use sc_error::{Error, Result};
 use sc_files::{FileStore, StorePath};
 use sc_query::{BinOp, Expr, OrderBy, Projection, Select, Source, Statement, Value};
@@ -165,7 +168,9 @@ pub async fn available(catalog: &Catalog) -> Result<Available> {
         let models = sc_model::list_models(catalog).await?;
         let mut fits = 0;
         for model in &models {
-            fits += kept_fits(catalog, model).await?.len();
+            fits += kept_fits(&mut RowSource::Direct(catalog), model)
+                .await?
+                .len();
         }
         (count(models.len()), count(fits))
     } else {
@@ -228,18 +233,39 @@ fn has_table(catalog: &Catalog, name: &str) -> Result<bool> {
     Ok(catalog.get(name)?.is_some())
 }
 
-/// The fits of `model` a backup carries: every one that finished, fitted or
-/// failed. One still fitting has no result yet, and the boot reap would mark
-/// it failed on the server it was restored to anyway.
-async fn kept_fits(
-    catalog: &Catalog,
-    model: &sc_model::Model,
-) -> Result<Vec<sc_model::ModelInstance>> {
-    Ok(sc_model::list_model_instances(catalog, model.id)
-        .await?
-        .into_iter()
-        .filter(|i| i.status != sc_model::FitStatus::Fitting)
-        .collect())
+/// The fits of `model` a backup carries, newest first: every one that finished,
+/// fitted or failed. One still fitting has no result yet, and the boot reap
+/// would mark it failed on the server it was restored to anyway.
+///
+/// Only their ids: a fit's row holds its whole serialised state, which can be
+/// large, and a model keeps every fit it ever had.
+async fn kept_fits(source: &mut RowSource<'_>, model: &sc_model::Model) -> Result<Vec<uuid::Uuid>> {
+    let mut select = Select::from(Source::table(sc_model::INSTANCES_TABLE))
+        .columns(vec![Projection::expr(Expr::col("id"))])
+        .filter(Expr::binary(
+            BinOp::And,
+            Expr::col("model").eq(Expr::lit(model.id.0)),
+            Expr::binary(
+                BinOp::Ne,
+                Expr::col("status"),
+                Expr::lit(sc_model::FitStatus::Fitting.as_str()),
+            ),
+        ));
+    select.order = vec![OrderBy::desc(Expr::col("created"))];
+    let mut rows = source.query(&Statement::from(select)).await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.try_next().await? {
+        match row.get("id") {
+            Some(Value::Uuid(id)) => ids.push(*id),
+            other => {
+                return Err(Error::msg(format!(
+                    "a fit of model `{}` has the id {other:?}, which is not a uuid",
+                    model.name
+                )));
+            }
+        }
+    }
+    Ok(ids)
 }
 
 /// Write the zip for `selection` into `file`, returning its length and what it
@@ -868,35 +894,7 @@ async fn write_analytics<W: Write + Seek>(
         zip.json("analytics/models.json", &Json::Array(out))?;
 
         if selection.fits {
-            let mut instances = Vec::new();
-            let mut outputs = Vec::new();
-            for model in &models {
-                for fit in kept_fits(catalog, model).await? {
-                    let draws = catalog.require(sc_model::DRAWS_TABLE)?;
-                    instances
-                        .extend(rows_of(source, sc_model::INSTANCES_TABLE, "id", fit.id.0).await?);
-                    outputs.extend(
-                        rows_of(source, sc_model::OUTPUTS_TABLE, "instance", fit.id.0).await?,
-                    );
-                    // One entry per fit, because a posterior's draws are the
-                    // one thing here that can be large: they are paged out as
-                    // a table's rows are, and read back a batch at a time.
-                    write_table_rows(
-                        source,
-                        &draws,
-                        Some(Expr::col("instance").eq(Expr::lit(fit.id.0))),
-                        zip,
-                        &format!("analytics/draws/{}.ndjson", fit.id.0),
-                        false,
-                    )
-                    .await?;
-                }
-            }
-            contents.fits = count(instances.len());
-            zip.json(
-                "analytics/fits.json",
-                &json!({ "instances": instances, "outputs": outputs }),
-            )?;
+            contents.fits = write_fits(catalog, &models, source, zip).await?;
         }
     }
     if has_table(catalog, sc_analytics::WORKSPACES_TABLE)? {
@@ -939,19 +937,81 @@ fn bases_first(mut pending: Vec<sc_dataset::DatasetDef>) -> Vec<sc_dataset::Data
     ordered
 }
 
-/// The rows of a system table whose `column` is `id`, as a backup writes them —
-/// the fits' rows, which have no admin-API shape to borrow.
-async fn rows_of(
+/// The kept fits of `models`, returning how many there were: their rows and
+/// their output frames as `analytics/fits.json`, and each one's draws as an
+/// entry of rows of its own.
+///
+/// `fits.json` is one document, `{ "instances": [ … ], "outputs": [ … ] }`, but
+/// is never held as one: a serialised fit can be many megabytes, so each row is
+/// read, written and dropped before the next.
+async fn write_fits<W: Write + Seek>(
+    catalog: &Catalog,
+    models: &[sc_model::Model],
     source: &mut RowSource<'_>,
+    zip: &mut ZipBuilder<W>,
+) -> Result<i64> {
+    const PATH: &str = "analytics/fits.json";
+    let mut fits = Vec::new();
+    for model in models {
+        fits.extend(kept_fits(source, model).await?);
+    }
+
+    zip.start_rows(PATH)?;
+    zip.write_chunk(PATH, b"{\"instances\": [\n")?;
+    let written =
+        write_array_rows(source, zip, PATH, sc_model::INSTANCES_TABLE, "id", &fits).await?;
+    zip.write_chunk(PATH, b"],\n\"outputs\": [\n")?;
+    write_array_rows(
+        source,
+        zip,
+        PATH,
+        sc_model::OUTPUTS_TABLE,
+        "instance",
+        &fits,
+    )
+    .await?;
+    zip.write_chunk(PATH, b"]}\n")?;
+
+    for fit in &fits {
+        write_table_rows(
+            source,
+            &catalog.require(sc_model::DRAWS_TABLE)?,
+            Some(Expr::col("instance").eq(Expr::lit(*fit))),
+            zip,
+            &format!("analytics/draws/{fit}.ndjson"),
+            false,
+        )
+        .await?;
+    }
+    Ok(written)
+}
+
+/// The rows of a system table whose `column` is one of `ids`, in the order of
+/// `ids`, as the elements of the JSON array the entry at `path` is in the middle
+/// of. Returns how many there were.
+async fn write_array_rows<W: Write + Seek>(
+    source: &mut RowSource<'_>,
+    zip: &mut ZipBuilder<W>,
+    path: &str,
     table: &str,
     column: &str,
-    id: uuid::Uuid,
-) -> Result<Vec<Json>> {
-    let select = Select::from(Source::table(table.to_owned()))
-        .columns(vec![Projection::all()])
-        .filter(Expr::col(column).eq(Expr::lit(id)));
-    let fetched = source.query(&Statement::from(select)).await?;
-    Ok(fetched.iter().map(values::row_to_json).collect())
+    ids: &[uuid::Uuid],
+) -> Result<i64> {
+    let mut count = 0;
+    for id in ids {
+        let select = Select::from(Source::table(table.to_owned()))
+            .columns(vec![Projection::all()])
+            .filter(Expr::col(column).eq(Expr::lit(*id)));
+        let mut rows = source.query(&Statement::from(select)).await?;
+        while let Some(row) = rows.try_next().await? {
+            if count > 0 {
+                zip.write_chunk(path, b",")?;
+            }
+            zip.row(&values::row_to_json(&row))?;
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// A Saltcorn UI application's translations, `{ locale: catalogue }` — `None`
@@ -1130,7 +1190,8 @@ fn is_module_build_output(path: &str) -> bool {
 /// Directories are not recorded: an empty directory carries no information a
 /// restore could not recreate, and every non-empty one is implied by the paths of
 /// the files in it. A path `skip` says yes to is not descended into — for a
-/// file store, a `node_modules` ([`super::is_installed_dependency`]).
+/// file store, a `node_modules` or npm's cache
+/// ([`super::is_installed_dependency`]).
 ///
 /// An entry whose name is not a store path goes to `refused` and is passed
 /// over, so one odd name does not stop the walk; so does a directory removed
@@ -1214,17 +1275,18 @@ impl<'a> RowSource<'a> {
         )
     }
 
-    async fn query(&mut self, statement: &Statement) -> Result<Vec<Row>> {
-        let rows = match self {
-            RowSource::Snapshot(tx) => tx.query(statement).await?,
+    /// Run `statement`, its rows read as they are taken. Take them all before
+    /// the next query: a snapshot's connection is busy until then.
+    async fn query(&mut self, statement: &Statement) -> Result<RowStream> {
+        match self {
+            RowSource::Snapshot(tx) => tx.query_streamed(statement).await,
             RowSource::Direct(catalog) => {
                 catalog
                     .primary(crate::BACKUP_TASKS)
-                    .query(statement)
-                    .await?
+                    .query_streamed(statement)
+                    .await
             }
-        };
-        rows.try_collect().await
+        }
     }
 
     /// End the snapshot. It wrote nothing, so there is nothing to commit, and a
@@ -1236,34 +1298,26 @@ impl<'a> RowSource<'a> {
     }
 }
 
-/// The most rows one page of a table is read in.
+/// How many rows one statement reads of a table with a key. Memory does not
+/// depend on it: the rows of a page are streamed too.
 const PAGE_ROWS: u64 = 1000;
-
-/// How many rows the first page of a table is: one, because nothing is known
-/// yet about how large a row is, and a first page of a thousand 40 MB rows is
-/// the very thing paging is for. It costs one extra query per table.
-const FIRST_PAGE_ROWS: u64 = 1;
-
-/// The size one page of rows aims at, measured as the lines they become. The
-/// Postgres driver holds a whole result in memory before handing back the
-/// first row, so this — not the table — is what a backup's memory is bounded
-/// by.
-const PAGE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Write the rows of `table` matching `filter` as one NDJSON entry at `path`,
 /// returning how many there were.
 ///
-/// With a single primary key the rows are read in pages, by **keyset**: ordered
-/// by the key, each page starting after the last key of the one before, which
-/// costs the same however far into the table it is (an `OFFSET` would rescan
-/// everything it skips) and is what makes two backups of an unchanged table the
-/// same file. The page size adapts: it starts at [`FIRST_PAGE_ROWS`] and after
-/// every page is rescaled so the next one comes to about [`PAGE_BYTES`] (at
-/// most [`PAGE_ROWS`]), so a table of large blobs is read a few rows at a time
-/// and a table of small rows a thousand at a time.
+/// Each row is written and dropped before the next is taken off the database,
+/// so what is in memory is a few rows, whatever the table.
+///
+/// With a single primary key the rows are read in pages of [`PAGE_ROWS`], by
+/// **keyset**: ordered by the key, each page starting after the last key of the
+/// one before. The order is what makes two backups of an unchanged table the
+/// same file. The pages are what makes it cheap: each walks the key's index
+/// where one statement over the whole table would sort it, and costs the same
+/// however far into the table it is (an `OFFSET` would rescan everything it
+/// skips).
 ///
 /// A table with no single key has no order to page by and is read with one
-/// query, still written a row at a time.
+/// statement.
 ///
 /// `always` writes the entry even when there are no rows — a table's rows file,
 /// which says "this table was empty" — rather than leaving it out, as a fit with
@@ -1277,7 +1331,6 @@ async fn write_table_rows<W: Write + Seek>(
     always: bool,
 ) -> Result<i64> {
     let pk = rows::single_pk(table).ok();
-    let mut limit = FIRST_PAGE_ROWS;
     let mut after: Option<Value> = None;
     let mut count: i64 = 0;
     let mut started = false;
@@ -1298,40 +1351,46 @@ async fn write_table_rows<W: Write + Seek>(
                 });
             }
             select.order = vec![OrderBy::asc(Expr::col(pk.clone()))];
-            select.limit = Some(limit);
+            select.limit = Some(PAGE_ROWS);
         }
         select.filter = condition;
-        let page = source.query(&Statement::from(select)).await?;
-        if !started && !page.is_empty() {
-            zip.start_rows(path)?;
-            started = true;
-        }
-        let mut bytes: u64 = 0;
-        let packings = page
-            .first()
-            .map(|row| values::packings(table, row.columns()))
-            .unwrap_or_default();
-        for row in &page {
-            bytes += zip.row(&values::packed_row_to_json(&packings, row))?;
+        let mut page = source.query(&Statement::from(select)).await?;
+        let mut read: u64 = 0;
+        let mut last_key = None;
+        let mut packings = Vec::new();
+        while let Some(row) = page.try_next().await? {
+            if !started {
+                zip.start_rows(path)?;
+                started = true;
+            }
+            if read == 0 {
+                packings = values::packings(table, row.columns());
+            }
+            zip.row(&values::packed_row_to_json(&packings, &row))?;
+            read += 1;
             count += 1;
+            // The last row's key is all the next page needs of this one.
+            if read == PAGE_ROWS
+                && let Some(pk) = &pk
+            {
+                last_key = row.get(pk).cloned();
+            }
         }
         let Some(pk) = &pk else {
             break;
         };
-        let read = page.len() as u64;
-        if read < limit {
+        if read < PAGE_ROWS {
             break;
         }
-        after = match page.last().and_then(|row| row.get(pk)) {
+        after = match last_key {
             Some(Value::Null) | None => {
                 return Err(Error::msg(format!(
                     "`{}` has a row with no `{pk}`, so its rows cannot be read in order",
                     table.name
                 )));
             }
-            Some(last) => Some(last.clone()),
+            last => last,
         };
-        limit = (PAGE_BYTES / (bytes / read).max(1)).clamp(1, PAGE_ROWS);
     }
     Ok(count)
 }
@@ -1485,10 +1544,9 @@ impl<W: Write + Seek> ZipBuilder<W> {
             .map_err(|e| zip_error(path, &e.to_string()))
     }
 
-    /// One row as one compact line of the entry started last, returning the
-    /// line's length. A UTF-8 string never contains a raw newline in JSON, so
+    /// One row as one compact line of the entry started last. A UTF-8 string never contains a raw newline in JSON, so
     /// the newline is always the end of the row.
-    fn row(&mut self, row: &Json) -> Result<u64> {
+    fn row(&mut self, row: &Json) -> Result<()> {
         self.line.clear();
         serde_json::to_writer(&mut self.line, row)
             .map_err(|e| zip_error("a row", &e.to_string()))?;
@@ -1496,12 +1554,11 @@ impl<W: Write + Seek> ZipBuilder<W> {
         self.zip
             .write_all(&self.line)
             .map_err(|e| zip_error("a row", &e.to_string()))?;
-        let length = self.line.len() as u64;
-        // A page of large rows must not leave its largest line behind.
+        // Large rows must not leave their largest line behind.
         if self.line.capacity() > 1024 * 1024 {
             self.line = Vec::new();
         }
-        Ok(length)
+        Ok(())
     }
 
     /// Start the entry for a store file named `name`, of `size` bytes where
@@ -1739,9 +1796,8 @@ mod tests {
         let mut zip = ZipBuilder::new(std::io::BufWriter::new(spool.create().unwrap()));
         zip.json("manifest.json", &json!({ "a": 1 })).unwrap();
         zip.start_rows("tables/t/rows.ndjson").unwrap();
-        let mut lengths = 0;
         for i in 0..3 {
-            lengths += zip.row(&json!({ "id": i, "name": "Grüße" })).unwrap();
+            zip.row(&json!({ "id": i, "name": "Grüße" })).unwrap();
         }
         zip.start_file(NOTE, "Ærø/日本.txt", Some(5)).unwrap();
         zip.write_chunk(NOTE, b"hello").unwrap();
@@ -1764,14 +1820,6 @@ mod tests {
         let batch = reader.next_batch().await.unwrap().unwrap();
         assert_eq!(batch.rows.len(), 3);
         assert_eq!(batch.rows[2], json!({ "id": 2, "name": "Grüße" }));
-        assert_eq!(
-            lengths,
-            batch
-                .rows
-                .iter()
-                .map(|r| r.to_string().len() as u64 + 1)
-                .sum::<u64>()
-        );
         assert!(reader.next_batch().await.is_none());
 
         let mut zip = zip::ZipArchive::new(std::fs::File::open(spool.path()).unwrap()).unwrap();

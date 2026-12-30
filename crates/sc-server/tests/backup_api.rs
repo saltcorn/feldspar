@@ -3472,13 +3472,25 @@ async fn analytics_streams_workflows_settings_translations_and_connections_trave
     let mut source = setup().await?;
     furnish(&mut source).await?;
     furnish_the_rest(&mut source).await?;
+    // Beside the active fit, an older one that failed, which travels too, and
+    // one still running, which does not.
+    source
+        .db
+        .execute(
+            "INSERT INTO _fd_model_instances (id, model, name, status, created, active, \
+                 parameters, hyperparameters, attributes) \
+             SELECT gen_random_uuid(), model, s.status, s.status, \
+                 created - interval '1 day', false, '[]', '{}', '{}' \
+             FROM _fd_model_instances, (VALUES ('failed'), ('fitting')) s(status)",
+        )
+        .await?;
 
     let (_, options) = source.client.send("GET", "/api/backup", None).await;
     let available = &options["available"];
     assert_eq!(available["datasets"], json!(2), "{options}");
     assert_eq!(available["models"], json!(1), "{options}");
     assert_eq!(available["workspaces"], json!(1), "{options}");
-    assert_eq!(available["fits"], json!(1), "{options}");
+    assert_eq!(available["fits"], json!(2), "{options}");
     assert_eq!(available["streams"], json!(1), "{options}");
     assert_eq!(available["db_connections"], json!(1), "{options}");
     // Everything is ticked except the fits, which wait to be asked for.
@@ -3532,7 +3544,7 @@ async fn analytics_streams_workflows_settings_translations_and_connections_trave
         "dataset `prices`",
         "dataset `big houses`",
         "model `House prices`",
-        "model fits: 1 fit",
+        "model fits: 2 fits",
         "workspace `Explore prices`",
         "stream `boiler`",
         "trigger `note_title`: with its workflow (2 steps)",
@@ -3556,9 +3568,10 @@ async fn analytics_streams_workflows_settings_translations_and_connections_trave
     let model = sc_model::require_model(catalog, "House prices").await?;
     assert_eq!(model.dataset.id, prices.id);
     let fits = sc_model::list_model_instances(catalog, model.id).await?;
-    assert_eq!(fits.len(), 1);
+    assert_eq!(fits.len(), 2);
     assert!(fits[0].active);
     assert_eq!(fits[0].status, sc_model::FitStatus::Fitted);
+    assert_eq!(fits[1].status, sc_model::FitStatus::Failed);
     let count = |table: &'static str| {
         let id = fits[0].id.0;
         let db = &target.db;
@@ -3644,7 +3657,7 @@ async fn analytics_streams_workflows_settings_translations_and_connections_trave
         sc_model::list_model_instances(catalog, model.id)
             .await?
             .len(),
-        1
+        2
     );
     assert_eq!(sc_analytics::list_workspaces(catalog).await?.len(), 1);
     assert_eq!(sc_stream::list_streams(catalog).await?.len(), 1);
@@ -3952,8 +3965,12 @@ async fn a_row_referring_to_a_kept_account_refers_to_it_by_its_id_here() -> sc_e
 /// And with a `node_modules` there, the build does not install, so the broken
 /// copy stayed. A backup taken before this change still carries one, and the
 /// restore leaves it out.
+///
+/// npm's download cache is left out the same way: hundreds of megabytes of what
+/// the registry has. Only `.npm/_cacache` is that cache.
 #[tokio::test]
-async fn node_modules_is_neither_backed_up_nor_restored() -> sc_error::Result<()> {
+async fn node_modules_and_the_npm_cache_are_neither_backed_up_nor_restored() -> sc_error::Result<()>
+{
     let mut source = setup().await?;
     sc_catalog::save_file_store(
         &source.catalog,
@@ -3974,17 +3991,35 @@ async fn node_modules_is_neither_backed_up_nor_restored() -> sc_error::Result<()
         "import \"../lib/tsc.js\";\n",
     )
     .unwrap();
+    for (dir, file) in [
+        (".npm/_cacache/content-v2/sha512", "ab12"),
+        (".npm/_logs", "debug.log"),
+        ("web/_cacache", "mine.txt"),
+    ] {
+        std::fs::create_dir_all(source.files.join(dir)).unwrap();
+        std::fs::write(source.files.join(dir).join(file), "bytes").unwrap();
+    }
     let archive = backup_everything(&mut source).await;
-    assert!(has_entry(
+    for kept in [
+        "web/src/main.ts",
+        ".npm/_logs/debug.log",
+        "web/_cacache/mine.txt",
+    ] {
+        assert!(
+            has_entry(&archive, &format!("file-stores/code/files/{kept}")),
+            "{kept}"
+        );
+    }
+    assert!(!has_entry(
         &archive,
-        "file-stores/code/files/web/src/main.ts"
+        "file-stores/code/files/.npm/_cacache/content-v2/sha512/ab12"
     ));
     assert!(!has_entry(
         &archive,
         "file-stores/code/files/web/node_modules/.bin/tsc"
     ));
 
-    // A backup from before: the same, with the `node_modules` entry in it.
+    // A backup from before: the same, with both in it.
     let old = {
         let mut source = zip::ZipArchive::new(std::io::Cursor::new(&archive)).expect("a zip");
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -3997,6 +4032,12 @@ async fn node_modules_is_neither_backed_up_nor_restored() -> sc_error::Result<()
         )
         .unwrap();
         std::io::Write::write_all(&mut out, b"import \"../lib/tsc.js\";\n").unwrap();
+        out.start_file(
+            "file-stores/code/files/.npm/_cacache/content-v2/sha512/ab12",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        std::io::Write::write_all(&mut out, b"bytes").unwrap();
         out.finish().unwrap().into_inner()
     };
     let mut target = setup().await?;
@@ -4013,10 +4054,17 @@ async fn node_modules_is_neither_backed_up_nor_restored() -> sc_error::Result<()
     )?;
     let report = restore_everything(&mut target, &old).await;
     assert!(
-        report_has(&report, "warnings", "1 file in `node_modules` of `code`"),
+        report_has(
+            &report,
+            "warnings",
+            "2 files in `node_modules` or `.npm/_cacache` of `code`"
+        ),
         "{report}"
     );
     assert!(target.files.join("web/src/main.ts").is_file());
+    assert!(target.files.join(".npm/_logs/debug.log").is_file());
+    assert!(target.files.join("web/_cacache/mine.txt").is_file());
+    assert!(!target.files.join(".npm/_cacache").exists());
     assert!(!target.files.join("web/node_modules").exists());
     Ok(())
 }
