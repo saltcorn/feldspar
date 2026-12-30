@@ -64,11 +64,17 @@ const MAX_SESSIONS: usize = 5;
 /// The session of a call that names none.
 const DEFAULT_SESSION: &str = "";
 
-/// What a terminal's Claude Code is told about looking at an application, in
-/// its system prompt and at the MCP handshake.
+/// What a terminal's Claude Code is told about building and looking at an
+/// application, in its system prompt and at the MCP handshake.
 pub(crate) const SEEING_THE_APP: &str = "You are running in the terminal of this Feldspar \
-server's own IDE, connected to it by the `feldspar` MCP tools. To see and test an application \
-after changing its source: (1) `buildApplication` (its id is in `describe_applications`) builds \
+server's own IDE, connected to it by the `feldspar` MCP tools. The server serves an application \
+as it was last built through it, and saving a file builds nothing: until you call \
+`buildApplication`, the user sees none of your changes to the source. So whenever you have \
+changed an application's source files, however small the change, finish with a \
+`buildApplication` that succeeds before you say the work is done; if you cannot get it to build, \
+say so. `npm run build` in the shell does not replace it: that writes `dist/`, but the server \
+goes on serving the previous build. To see and test an application after changing its source: \
+(1) `buildApplication` (its id is in `describe_applications`) builds \
 it and serves the result at once, or returns the compiler's diagnostics; (2) `view_app` opens it \
 in the server's headless browser, signed in as the admin you work for, and returns the page as \
 text, console errors, failed requests, and screenshots. Where a project's `AGENTS.md` or \

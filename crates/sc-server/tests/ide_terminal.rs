@@ -903,6 +903,14 @@ async fn an_application_session_gets_its_prompt_login_and_key() -> Result<()> {
     assert!(args[at].contains("site"), "{}", args[at]);
     // And how to see it, which an older project's `AGENTS.md` gets wrong.
     assert!(args[at].contains("`view_app`"), "{}", args[at]);
+    // And that its work is not done, or visible, until the server has built it,
+    // which a build in the shell does not do.
+    for said in [
+        "finish with a `buildApplication` that succeeds before you say the work is done",
+        "`npm run build` in the shell does not replace it",
+    ] {
+        assert!(args[at].contains(said), "{said:?} not in: {}", args[at]);
+    }
     let env = claude.env();
     assert!(
         env["CLAUDE_CONFIG_DIR"].ends_with(&format!("/claude/{}", server.admin_id)),

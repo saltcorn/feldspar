@@ -2,6 +2,16 @@
 
 Changes in reverse chronological order.
 
+## Claude Code in the IDE builds what it changed before saying it is done
+
+- The terminal's prompt now says that a change to an application's source is not visible until
+  `buildApplication` has run, that work on the source ends with a build that succeeds, and that
+  `npm run build` in the shell does not change what the server serves. Before, it named
+  `buildApplication` only as the way to see and test a change, so Claude could report a feature as
+  done while the browser still showed the previous build. Existing applications need no change; a
+  terminal that is already open has to be reopened.
+- Code: `SEEING_THE_APP` in `crates/sc-server/src/terminal_view.rs`. Test in `ide_terminal.rs`.
+
 ## Checklists: `react.open_route` no longer waits for requests that have finished
 
 - **A page whose assets come from the browser's cache is seen to render.** `react.open_route` could
