@@ -178,7 +178,7 @@ members = [
 
 # Shared package metadata inherited by every member crate via `field.workspace = true`.
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2-dev"
 edition = "2024"
 license = "MIT"
 authors = ["Saltcorn contributors"]
