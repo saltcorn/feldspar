@@ -128,6 +128,7 @@ fn fixture(name: &str, npx_status: i32) -> Fixture {
         "install-tree.sh",
         "release.sh",
         "docker-release.sh",
+        "parallel.sh",
         "sbom.mjs",
     ] {
         fs::copy(
@@ -2421,4 +2422,190 @@ fn a_release_is_refused_unsigned_once_the_installer_checks_signatures() {
     let out = run("verify");
     assert!(out.status.success(), "{out:?}");
     fs::remove_dir_all(&f.dir).ok();
+}
+
+/// Run `script` in bash with scripts/lib/parallel.sh sourced, as
+/// build-static.sh sources it, and `bin` first on PATH.
+fn with_parallel_lib(bin: &Path, script: &str) -> (std::process::Output, String, String) {
+    let output = Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            "set -euo pipefail; log() {{ echo \"==> $*\"; }}; source '{}'; {script}",
+            workspace_root().join("scripts/lib/parallel.sh").display()
+        ))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .output()
+        .expect("run bash");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    (output, stdout, stderr)
+}
+
+/// The smoke test runs as many containers at once as it is told to and no
+/// more. An image that fails, even at once, fails the run and is reported
+/// with its output, after the others have run too.
+#[test]
+fn smoke_images_run_side_by_side_and_every_failure_is_reported() {
+    let dir = scratch("smoke-images");
+    let bin = dir.join("bin");
+    // `docker run --rm --name N OPTIONS… IMAGE sh /smoke.sh …`: note how
+    // many run now. The first three wait for each other, so that three at a
+    // time is seen however slow the machine is; `bad:*` fails without waiting.
+    write_executable(
+        &bin.join("docker"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+cd '{dir}'
+name="$4"
+while [ "$2" != sh ]; do shift; done
+echo "$*" >> argv.log
+case "$1" in bad:*) echo "what went wrong on $1"; exit 3 ;; esac
+mkdir -p running started
+touch "running/$name" "started/$name"
+i=0
+while [ "$(ls started | wc -l)" -lt 3 ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i + 1)); done
+ls running | wc -l >> counts.log
+sleep 0.1
+rm "running/$name"
+echo 'smoke: maps the libc of' "$1"
+echo 'smoke: a line nobody asked for'
+"#,
+            dir = dir.display()
+        ),
+    );
+    let run = |images: &str| {
+        with_parallel_lib(
+            &bin,
+            &format!(
+                "smoke_images 3 /rel /inst /script obj.tar.gz /opt/feldspar '{}/logs' {images}",
+                dir.display()
+            ),
+        )
+    };
+
+    let (output, stdout, stderr) = run("'a:1 --venv --upgrade' b:1 c:1 d:1 e:1 f:1 g:1");
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    let counts: Vec<u32> = fs::read_to_string(dir.join("counts.log"))
+        .unwrap()
+        .lines()
+        .map(|l| l.trim().parse().unwrap())
+        .collect();
+    assert_eq!(counts.len(), 7, "{counts:?}");
+    assert_eq!(counts.iter().max(), Some(&3), "{counts:?}");
+    let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
+    assert!(
+        argv.contains("a:1 sh /smoke.sh /release obj.tar.gz /opt/feldspar --venv --upgrade\n")
+            && argv.contains("b:1 sh /smoke.sh /release obj.tar.gz /opt/feldspar\n"),
+        "{argv}"
+    );
+    assert_eq!(stdout.matches("==> passed on ").count(), 7, "{stdout}");
+    assert!(stdout.contains("smoke: maps the libc of g:1"), "{stdout}");
+    assert!(!stdout.contains("nobody asked for"), "{stdout}");
+
+    fs::remove_file(dir.join("argv.log")).unwrap();
+    let (output, stdout, stderr) = run("bad:1 a:1 bad:2 b:1 c:1 bad:3");
+    assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
+    let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
+    assert_eq!(argv.lines().count(), 6, "{argv}");
+    assert_eq!(stdout.matches("==> passed on ").count(), 3, "{stdout}");
+    for bad in ["bad:1", "bad:2", "bad:3"] {
+        assert!(
+            stderr.contains(&format!("failed its smoke test on {bad}:"))
+                && stderr.contains(&format!("what went wrong on {bad}")),
+            "{stderr}"
+        );
+    }
+    let last = stderr.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("error: the smoke test failed on: ") && last.matches("bad:").count() == 3,
+        "{stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The P-cores of a hybrid CPU, or every core of any other, with the
+/// hyperthreads of one core counted once.
+#[test]
+fn performance_cores_are_counted_from_sysfs() {
+    let dir = scratch("cores");
+    // Each machine: the P-core list if it is hybrid, and each CPU's core.
+    for (name, hybrid, cores, want) in [
+        (
+            "hybrid",
+            Some("0-3"),
+            vec!["0", "1", "2", "3", "4", "5"],
+            "4",
+        ),
+        (
+            "hybrid-smt",
+            Some("0-3"),
+            vec!["0-1", "0-1", "2-3", "2-3", "4", "5"],
+            "2",
+        ),
+        ("smt", None, vec!["0,2", "1,3", "0,2", "1,3"], "2"),
+        ("plain", None, vec!["0", "1", "2"], "3"),
+    ] {
+        let sys = dir.join(name);
+        let cpus = sys.join("devices/system/cpu");
+        for (n, siblings) in cores.iter().enumerate() {
+            let topology = cpus.join(format!("cpu{n}/topology"));
+            fs::create_dir_all(&topology).unwrap();
+            fs::write(topology.join("core_cpus_list"), format!("{siblings}\n")).unwrap();
+        }
+        fs::write(cpus.join("online"), format!("0-{}\n", cores.len() - 1)).unwrap();
+        if let Some(list) = hybrid {
+            fs::create_dir_all(sys.join("devices/cpu_core")).unwrap();
+            fs::write(sys.join("devices/cpu_core/cpus"), format!("{list}\n")).unwrap();
+        }
+        let (_, stdout, stderr) =
+            with_parallel_lib(&dir, &format!("performance_cores '{}'", sys.display()));
+        assert_eq!(stdout.trim(), want, "{name}: {stderr}");
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The container build gets a job per core where the memory is there for them,
+/// and otherwise no fewer than .cargo/config.toml's 4.
+#[test]
+fn build_jobs_follow_the_cores_and_the_available_memory() {
+    let dir = scratch("jobs");
+    let meminfo = dir.join("meminfo");
+    for (cores, gib, want) in [(8, 20, "8"), (32, 20, "20"), (8, 2, "4"), (2, 20, "2")] {
+        fs::write(
+            &meminfo,
+            format!(
+                "MemTotal: 99999999 kB\nMemAvailable: {} kB\n",
+                gib * 1_048_576
+            ),
+        )
+        .unwrap();
+        let (_, stdout, stderr) =
+            with_parallel_lib(&dir, &format!("build_jobs {cores} '{}'", meminfo.display()));
+        assert_eq!(stdout.trim(), want, "{cores} cores, {gib} GiB: {stderr}");
+    }
+    // The smoke test's containers have /tmp in memory only with 3 GiB for each.
+    for (at_once, gib, want) in [(4, 12, "memory"), (4, 11, "disk"), (1, 3, "memory")] {
+        fs::write(&meminfo, format!("MemAvailable: {} kB\n", gib * 1_048_576)).unwrap();
+        let (_, stdout, stderr) = with_parallel_lib(
+            &dir,
+            &format!(
+                "if smoke_tmp_in_memory {at_once} '{}'; then echo memory; else echo disk; fi",
+                meminfo.display()
+            ),
+        );
+        assert_eq!(
+            stdout.trim(),
+            want,
+            "{at_once} at once, {gib} GiB: {stderr}"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
 }

@@ -2,6 +2,24 @@
 
 Changes in reverse chronological order.
 
+## Release builds: smoke tests side by side, and every core compiling
+
+- **The smoke test runs one container per performance core** of the build machine, instead of one
+  distribution image after another. On a CPU with one kind of core, every physical core counts. The
+  two images with the most to do (Debian 13 and Alpine) go first. On an 8-core laptop with 4
+  performance cores the ten images take 1 min 34 s, from 5 min 50 s.
+- **The containers' `/tmp` is in memory** where 3 GiB is available for each of them. Side by side
+  they waited for the disk, not for a core: with `/tmp` on disk the same run took 3 min 31 s.
+- **Every image that fails is reported.** The first failure used to stop the test. Now the others
+  still run, each failure is printed with its output, and the build then fails with the list.
+  Ctrl-C removes the containers that are running.
+- **The container build runs a cargo job per core.** It was held to 4 by `.cargo/config.toml`, which
+  is in the build context and is meant for test runs in a desktop session. Where there is not 1 GiB
+  of available memory for each job there are fewer, but no fewer than 4 for that reason. `-j N`
+  still sets it, and a `--native` build still runs 4.
+- **Tests:** the number of containers at once, a failure among images that pass, the core count of
+  hybrid and hyperthreaded CPUs, and the job count and in-memory `/tmp` by available memory.
+
 ## New agents have every permission, and agents can repair the checklists they write
 
 - **A new agent has every permission.** All permission checkboxes of `coding` (running scripts,

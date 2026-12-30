@@ -101,6 +101,9 @@ source "${REPO_ROOT}/scripts/lib/release.sh"
 # And the Docker image a release pushes to Docker Hub.
 # shellcheck source-path=SCRIPTDIR source=lib/docker-release.sh
 source "${REPO_ROOT}/scripts/lib/docker-release.sh"
+# How many cargo jobs and smoke test containers run at once.
+# shellcheck source-path=SCRIPTDIR source=lib/parallel.sh
+source "${REPO_ROOT}/scripts/lib/parallel.sh"
 
 log() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 
@@ -113,6 +116,8 @@ STAGE_ROOT=""
 RELEASE_WORK=""
 RELEASE_WORKTREE=""
 cleanup() {
+    # First: the containers have directories under STAGE_ROOT mounted.
+    smoke_cleanup
     [[ -n "${STAGE_ROOT}" ]] && rm -rf "${STAGE_ROOT}"
     [[ -n "${RELEASE_WORK}" ]] && rm -rf "${RELEASE_WORK}"
     if [[ -n "${RELEASE_WORKTREE}" ]]; then
@@ -202,8 +207,11 @@ Build environment
                         Debian 12, it needs that newer glibc on every host.
       --rust-version V  Rust image tag for --docker (default ${RUST_VERSION}).
       --node-version V  Node version fetched by --docker (default ${NODE_VERSION}).
-  -j, --jobs N          Cargo parallelism. Lower it if the linker runs the machine
+  -j, --jobs N          Cargo parallelism. Lower it if the build runs the machine
                         out of memory; this workspace links V8 into the binary.
+                        The default for --docker is one job per core, fewer where
+                        there is not 1 GiB of available memory for each; for
+                        --native it is the 4 of .cargo/config.toml.
 
 Packaging
       --prefix PATH     Absolute directory the artifact will be installed to.
@@ -396,6 +404,10 @@ if [[ "${MODE}" == "auto" ]]; then
     fi
 fi
 
+# The container build is not held to .cargo/config.toml's job cap
+# (scripts/lib/parallel.sh). A native one is: it runs in the terminal's session.
+[[ "${MODE}" == "docker" && -z "${JOBS}" ]] && JOBS="$(build_jobs)"
+
 # The bundled CPython for this target: its download and the SHA-256 it must have.
 case "${TARGET}" in
     x86_64-*)  PBS_SHA256="${PBS_SHA256_X86_64}" ;;
@@ -514,7 +526,7 @@ MSG
         aarch64-*) platform="linux/arm64" ;;
     esac
 
-    log "building in docker (${platform}, ${BUILD_SUITE}); the first build compiles ~1000 crates and V8's bindings"
+    log "building in docker (${platform}, ${BUILD_SUITE}, ${JOBS} jobs); the first build compiles ~1000 crates and V8's bindings"
     DOCKER_BUILDKIT=1 docker build \
         --platform "${platform}" \
         --file "${REPO_ROOT}/scripts/static-build.Dockerfile" \
@@ -782,10 +794,15 @@ EOF
 # wheel and imports both, and upgrades a running install by swapping trees
 # (TODO-portable-release R2.4, R2.6). Derivatives (Mint, MX, CachyOS,
 # Manjaro, EndeavourOS, Rocky) are covered by ID_LIKE, not by images.
+#
+# One container per performance core runs at a time (scripts/lib/parallel.sh).
+# The two with the most to do are first, so that neither is left running alone at
+# the end.
 readonly SMOKE_IMAGES=(
-    debian:13-slim debian:12-slim ubuntu:24.04 ubuntu:latest
+    "debian:13-slim --venv --upgrade" "alpine:3 --venv --upgrade"
+    debian:12-slim ubuntu:24.04 ubuntu:latest
     fedora:latest almalinux:10 archlinux:latest
-    opensuse/leap:16.0 opensuse/tumbleweed alpine:3
+    opensuse/leap:16.0 opensuse/tumbleweed
 )
 readonly SMOKE_SCRIPT="${REPO_ROOT}/scripts/lib/smoke-linux.sh"
 
@@ -832,28 +849,13 @@ smoke_test_distros() {
         aarch64-*) [[ "${host_arch}" == "aarch64" ]] || { log "skipping distro smoke test (foreign architecture)"; return 0; } ;;
     esac
 
-    # The output is held rather than streamed — a page of text per image —
-    # and shown when a run fails, or for the lines that say what it found.
-    local image output
     local release="${STAGE_ROOT}/smoke-release" installer="${STAGE_ROOT}/smoke-install.sh"
     smoke_release "${release}" "${installer}"
-    local extra
-    for image in "${SMOKE_IMAGES[@]}"; do
-        extra=()
-        case "${image}" in debian:13-slim|alpine:3) extra=(--venv --upgrade) ;; esac
-        log "smoke test on ${image}${extra[*]:+ (${extra[*]})}"
-        if ! output="$(docker run --rm \
-                -v "${release}:/release:ro" \
-                -v "${installer}:/install.sh:ro" \
-                -v "${SMOKE_SCRIPT}:/smoke.sh:ro" \
-                "${image}" sh /smoke.sh /release "${OBJECT}" "${PREFIX}" \
-                ${extra[@]+"${extra[@]}"} 2>&1)"; then
-            echo "error: the artifact failed its smoke test on ${image}:" >&2
-            printf '%s\n' "${output}" >&2
-            exit 1
-        fi
-        grep -E '^smoke: (libc choice|maps|NEEDS)' <<<"${output}" | sed 's/^/    /' || true
-    done
+    local at_once
+    at_once="$(performance_cores)"
+    log "smoke test on ${#SMOKE_IMAGES[@]} distribution images, ${at_once} at a time"
+    smoke_images "${at_once}" "${release}" "${installer}" "${SMOKE_SCRIPT}" "${OBJECT}" \
+        "${PREFIX}" "${STAGE_ROOT}/smoke-logs" "${SMOKE_IMAGES[@]}"
 }
 
 verify_tree() {

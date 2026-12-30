@@ -2920,7 +2920,7 @@ binary. It is now the one dynamically linked artifact with its own CPython and g
 | `--target aarch64-unknown-linux-gnu` | the other supported target, built on an aarch64 machine: the module runtime's V8 snapshot is made on the build machine. The **musl** targets are refused by name: V8 reaches this build as `rusty_v8`'s prebuilt static archive, which upstream publishes for gnu, darwin and Windows only |
 | `--prefix PATH` | the absolute directory the release will be installed to, compiled into the binary. The published release is `/opt/feldspar`, which `scripts/install.sh` assumes |
 | `--no-ui` | skip the five front-end bundles (`SC_BUILD_ADMIN=0`), so no Node toolchain is needed — and the artifact has no admin UI, no IDE, **no Saltcorn UI**, no builder and no Analytics UI (§5.3) |
-| `-j N` | lower cargo's parallelism if the linker runs the machine out of memory. This workspace links V8 |
+| `-j N` | cargo's parallelism. A `--docker` build runs one job per core, or fewer where there is not 1 GiB of available memory for each (never fewer than 4 for that reason); a `--native` one runs the 4 of `.cargo/config.toml`. Lower it if the build runs the machine out of memory: this workspace links V8 |
 | `--no-verify` | skip the post-build checks: the binary links `libpython3.13.so.1.0` from `$ORIGIN/../python/lib`, the `.glibc` copies have the bundled loader and `DT_RPATH`, and the smoke test of §13.3 |
 | `--no-docker-image` | publish without building or pushing the Docker image (below) |
 
@@ -3098,7 +3098,11 @@ a container of each of `debian:13-slim`, `debian:12-slim`, `ubuntu:24.04`,
 `scripts/lib/smoke-linux.sh` there: `feldspar python check` with its HTTPS request,
 which libc the process maps (the host's on a glibc image, the bundle's on Alpine),
 and on Debian 13 and Alpine a venv with a pure-Python package and a manylinux wheel,
-and an upgrade over a running install. It is skipped for a target that is not this
+and an upgrade over a running install. As many containers run at a time as the machine
+has performance cores (every physical core, on a CPU with one kind). Their `/tmp` is in
+memory where 3 GiB is available for each, because otherwise they all wait for the disk. An image that
+fails does not stop the others: each failure is printed with its output, and the build
+fails at the end with the list. It is skipped for a target that is not this
 machine's architecture.
 
 ---

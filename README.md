@@ -1668,6 +1668,9 @@ machine — or CI's disk — with it:
   cargo test --workspace -j 12     # or CARGO_BUILD_JOBS=12
   ```
 
+  `scripts/build-static.sh` takes it off for its container build, which runs a job
+  per core where the memory allows (`docs/OPERATIONS.md` §13.1).
+
 - **`scripts/test.sh`**, the entry point those layers are meant to be reached
   through. It sizes both phases from the memory actually free — 60% of
   `MemAvailable`, clamped to [4 GiB, 12 GiB] — rather than from `nproc`, and runs
