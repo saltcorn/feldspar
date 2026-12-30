@@ -142,6 +142,8 @@ MODE="auto"
 PREFIX="/opt/feldspar"
 OUTPUT_DIR="${REPO_ROOT}/dist"
 JOBS=""
+# What -j gave, as opposed to a JOBS worked out below: empty without the option.
+JOBS_GIVEN=""
 BUILD_UI=1
 STRIP=1
 VERIFY=1
@@ -207,11 +209,13 @@ Build environment
                         Debian 12, it needs that newer glibc on every host.
       --rust-version V  Rust image tag for --docker (default ${RUST_VERSION}).
       --node-version V  Node version fetched by --docker (default ${NODE_VERSION}).
-  -j, --jobs N          Cargo parallelism. Lower it if the build runs the machine
-                        out of memory; this workspace links V8 into the binary.
-                        The default for --docker is one job per core, fewer where
-                        there is not 1 GiB of available memory for each; for
-                        --native it is the 4 of .cargo/config.toml.
+  -j, --jobs N          How many cores to use: N cargo jobs, in the container
+                        build or a native one, and N smoke test containers at a
+                        time. -j1 uses the least memory, for when something else
+                        is running. Without it, --docker runs one cargo job per
+                        core, fewer where there is not 1 GiB of available memory
+                        for each; --native runs the 4 of .cargo/config.toml; and
+                        the smoke test one container per performance core.
 
 Packaging
       --prefix PATH     Absolute directory the artifact will be installed to.
@@ -291,7 +295,9 @@ while [[ $# -gt 0 ]]; do
         --native)          MODE="native"; shift ;;
         --rust-version)    need_value "$@"; RUST_VERSION="$2"; shift 2 ;;
         --node-version)    need_value "$@"; NODE_VERSION="$2"; shift 2 ;;
-        -j|--jobs)         need_value "$@"; JOBS="$2"; shift 2 ;;
+        -j|--jobs)         need_value "$@"; JOBS_GIVEN="$2"; shift 2 ;;
+        --jobs=*)          JOBS_GIVEN="${1#--jobs=}"; shift ;;
+        -j?*)              JOBS_GIVEN="${1#-j}"; shift ;;
         --prefix)          need_value "$@"; PREFIX="$2"; shift 2 ;;
         -o|--output)       need_value "$@"; OUTPUT_DIR="$2"; shift 2 ;;
         --no-ui)           BUILD_UI=0; shift ;;
@@ -313,7 +319,10 @@ while [[ $# -gt 0 ]]; do
         -h|--help)         usage; exit 0 ;;
         *)                 echo "error: unknown option $1" >&2; echo >&2; usage >&2; exit 2 ;;
     esac
+    [[ "${JOBS_GIVEN:-1}" =~ ^[1-9][0-9]*$ ]] ||
+        { echo "error: -j takes a number of cores, at least 1, got '${JOBS_GIVEN}'" >&2; exit 2; }
 done
+JOBS="${JOBS_GIVEN}"
 
 case "${TARGET}" in
     *-musl)
@@ -795,7 +804,8 @@ EOF
 # (TODO-portable-release R2.4, R2.6). Derivatives (Mint, MX, CachyOS,
 # Manjaro, EndeavourOS, Rocky) are covered by ID_LIKE, not by images.
 #
-# One container per performance core runs at a time (scripts/lib/parallel.sh).
+# One container per performance core runs at a time, or as many as -j says
+# (scripts/lib/parallel.sh).
 # The two with the most to do are first, so that neither is left running alone at
 # the end.
 readonly SMOKE_IMAGES=(
@@ -852,7 +862,7 @@ smoke_test_distros() {
     local release="${STAGE_ROOT}/smoke-release" installer="${STAGE_ROOT}/smoke-install.sh"
     smoke_release "${release}" "${installer}"
     local at_once
-    at_once="$(performance_cores)"
+    at_once="$(smoke_at_once "${JOBS_GIVEN}")"
     log "smoke test on ${#SMOKE_IMAGES[@]} distribution images, ${at_once} at a time"
     smoke_images "${at_once}" "${release}" "${installer}" "${SMOKE_SCRIPT}" "${OBJECT}" \
         "${PREFIX}" "${STAGE_ROOT}/smoke-logs" "${SMOKE_IMAGES[@]}"
@@ -1047,7 +1057,9 @@ build_at_tag() {
     RELEASE_WORKTREE="${src}"
     local args=(--target "${TARGET}" "--${MODE}" --rust-version "${RUST_VERSION}"
         --node-version "${NODE_VERSION}" --prefix "${PREFIX}" --output "${OUTPUT_DIR}")
-    [[ -n "${JOBS}" ]] && args+=(--jobs "${JOBS}")
+    # Only what -j gave: the default is that script's to work out, and it would
+    # take a number passed here for the smoke test's too.
+    [[ -n "${JOBS_GIVEN}" ]] && args+=(--jobs "${JOBS_GIVEN}")
     [[ ${BUILD_UI} -eq 0 ]] && args+=(--no-ui)
     [[ ${STRIP} -eq 0 ]] && args+=(--no-strip)
     [[ ${VERIFY} -eq 0 ]] && args+=(--no-verify)

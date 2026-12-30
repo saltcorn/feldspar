@@ -191,6 +191,7 @@ fn fixture(name: &str, npx_status: i32) -> Fixture {
         &bin.join("cargo"),
         &format!(
             "#!/bin/sh\nset -eu\ntarget={TARGET}\n\
+             printf 'ARGS=%s\\n' \"$*\" >> '{log}'\n\
              while [ $# -gt 0 ]; do [ \"$1\" = --target ] && target=\"$2\"; shift; done\n\
              out=\"${{CARGO_TARGET_DIR:-$PWD/target}}/$target/release\"\n\
              printf 'RUSTFLAGS=%s\\n' \"${{RUSTFLAGS:-}}\" >> '{log}'\n\
@@ -1036,6 +1037,50 @@ fn removed_options_are_refused_with_a_reason() {
     }
     assert!(f.npx_calls().is_empty());
     assert!(!f.dir.join("cargo.log").exists(), "cargo ran anyway");
+    fs::remove_dir_all(&f.dir).ok();
+}
+
+/// `-j N`, in each spelling, is the cargo jobs of a native build and of the
+/// container's, and the smoke test's containers at a time. Without it a native
+/// build is given no `--jobs`, and the smoke test follows the machine.
+#[test]
+fn jobs_limit_the_native_build_the_container_build_and_the_smoke_test() {
+    for (option, want) in [
+        (&["-j1"][..], Some("--jobs 1")),
+        (&["-j", "2"], Some("--jobs 2")),
+        (&["--jobs=3"], Some("--jobs 3")),
+        (&[], None),
+    ] {
+        let f = fixture("jobs-native", 0);
+        f.fake_python_build_standalone(true);
+        let (output, stdout, stderr) = f.release(option);
+        assert!(output.status.success(), "{option:?}: {stdout}\n{stderr}");
+        let cargo = fs::read_to_string(f.dir.join("cargo.log")).unwrap();
+        let args = cargo.lines().find(|l| l.starts_with("ARGS=")).unwrap();
+        match want {
+            Some(want) => assert!(args.ends_with(want), "{option:?}: {args}"),
+            None => assert!(!args.contains("--jobs"), "{args}"),
+        }
+        fs::remove_dir_all(&f.dir).ok();
+    }
+
+    // The fake docker builds nothing, so the run fails after the build was asked for.
+    let f = fixture("jobs-docker", 0);
+    f.release(&["--docker", "-j1"]);
+    let docker = fs::read_to_string(f.dir.join("docker.log")).unwrap();
+    assert!(docker.contains("--build-arg JOBS=1 "), "{docker}");
+
+    for bad in ["-j0", "-jmany", "--jobs=-1"] {
+        let (output, _stdout, stderr) = f.release(&[bad]);
+        assert_eq!(output.status.code(), Some(2), "{bad}: {stderr}");
+        assert!(stderr.contains("at least 1"), "{bad}: {stderr}");
+    }
+
+    let (_, stdout, stderr) = with_parallel_lib(
+        &f.bin,
+        "performance_cores() { echo 6; }; smoke_at_once 1; smoke_at_once ''",
+    );
+    assert_eq!(stdout, "1\n6\n", "{stderr}");
     fs::remove_dir_all(&f.dir).ok();
 }
 

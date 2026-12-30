@@ -2,6 +2,14 @@
 
 Changes in reverse chronological order.
 
+## `build-static.sh -j N` also limits the smoke test
+
+- `-j N` was only cargo's parallelism. It is now also how many smoke test containers run at a time, so
+  `scripts/build-static.sh -j1` keeps memory use low while something else is running. It applies to
+  the container build and to a native one. The defaults without `-j` are unchanged.
+- `-j1` and `--jobs=1` are accepted as well as `-j 1`, and anything but a number of at least 1 is
+  refused before the build. Test in `build_static_release.rs`.
+
 ## Claude Code in the IDE can preview a build, call the API and list assets
 
 - **`preview_application`** builds an application from its source and serves the result to that

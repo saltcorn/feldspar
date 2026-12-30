@@ -49,6 +49,12 @@ build_jobs() {
     echo "${jobs}"
 }
 
+# smoke_at_once [JOBS]: how many smoke test containers run at a time: JOBS (what
+# build-static.sh's -j gave), or one per performance core without it.
+smoke_at_once() {
+    if [[ -n "${1:-}" ]]; then echo "$1"; else performance_cores; fi
+}
+
 # smoke_tmp_in_memory AT_ONCE [MEMINFO]: may AT_ONCE containers have /tmp in memory?
 #
 # The release is about 1 GB unpacked, and each install writes it twice: unpacked
