@@ -12,8 +12,8 @@ use sc_db_postgres::PgDriver;
 use sc_db_sqlite::SqliteDriver;
 use sc_error::Result;
 use sc_migrate::{
-    Body, BoxFuture, Event, MIGRATIONS, Migration, MigrationCtx, Report, Value, check_registry,
-    run_one, run_with,
+    Body, BoxFuture, Event, MIGRATIONS, Migration, MigrationCtx, OnRestore, Report, Value,
+    check_registry, run_one, run_with,
 };
 use sc_query::Statement;
 use sc_test_harness::TestDb;
@@ -25,6 +25,7 @@ const CREATE_BOOKS: Migration = Migration {
         postgres: Some("CREATE TABLE books (id int8 PRIMARY KEY, title text NOT NULL)"),
         sqlite: Some("CREATE TABLE books (id int8 PRIMARY KEY, title text NOT NULL)"),
     },
+    on_restore: OnRestore::Nothing,
 };
 
 fn add_book(ctx: &mut MigrationCtx) -> BoxFuture<'_, Result<()>> {
@@ -47,6 +48,7 @@ const ADD_BOOK: Migration = Migration {
     id: "2026-01-02-add-book",
     description: "a first book, written from Rust",
     body: Body::Rust(add_book),
+    on_restore: OnRestore::Nothing,
 };
 
 /// Writes a row, then fails: the row must not survive.
@@ -59,6 +61,7 @@ const BROKEN: Migration = Migration {
         ),
         sqlite: Some("INSERT INTO books (id, title) VALUES (2, 'x'); SELECT * FROM no_such_table"),
     },
+    on_restore: OnRestore::Nothing,
 };
 
 /// Postgres only: SQLite is recorded with nothing to do.
@@ -69,6 +72,7 @@ const PG_ONLY: Migration = Migration {
         postgres: Some("INSERT INTO books (id, title) VALUES (4, 'pg')"),
         sqlite: None,
     },
+    on_restore: OnRestore::Nothing,
 };
 
 /// A database Feldspar has started against before the framework: it has the
@@ -201,6 +205,7 @@ async fn older_database_runs_each_once(driver: Arc<dyn DatabaseDriver>) {
             postgres: Some("INSERT INTO books (id, title) VALUES (5, 'b')"),
             sqlite: Some("INSERT INTO books (id, title) VALUES (5, 'b')"),
         },
+        on_restore: OnRestore::Nothing,
     };
     let report = quietly(driver.as_ref(), &[CREATE_BOOKS, ADD_BOOK, PG_ONLY, later])
         .await

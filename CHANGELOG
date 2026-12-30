@@ -2,6 +2,32 @@
 
 Changes in reverse chronological order.
 
+## Whole-instance backup and restore
+
+- **`feldspar backup --everything FILE|-` writes the whole instance.** Beyond an ordinary backup it
+  has the TLS settings and certificates, the access records, every stored setting, two-factor
+  devices, recovery codes, API tokens, the full history, the deploy and sync keys and the instance
+  key. It warns on stderr when no password protects the file. If anything could not be read, the
+  rest is written, what is missing is named on stderr and in the manifest, and it exits non-zero.
+- **`feldspar restore --everything FILE` brings it back as it was** in a new, empty instance: the
+  same ids, instance key and sign-ins. It refuses an instance that has data. The old host's TLS
+  settings, certificates and admin subdomain stay behind unless `--with-host-settings` is given.
+  It exits non-zero when something was not restored.
+- **Newer releases read older backups.** That is now the rule for the format, with a fixture of each
+  version that a test restores. System rows from an older release are brought to this one's columns,
+  naming what no longer has a place. A backup from a newer release is refused with a message to
+  upgrade first.
+- **An ordinary backup now names a file store it could not reach** among what it left out. Its
+  contents and its restore, which adds to what is there, are otherwise the same.
+- **For developers:** a migration says what it means for the rows of an older backup, in
+  `on_restore`. A new `_fd_*` table is in `--everything` backups unless `EXCLUDED_TABLES` says why
+  not; one that is made on first use belongs in `RestoreHost::bootstrap_lazy_tables` too.
+- **Tests:** a row in every system table, backed up, restored and compared, then signing in with a
+  two-factor device, a recovery code and an API token; the command itself to a file and down a pipe,
+  into an instance that was started once; a file and a store that cannot be read; a backup with a
+  missing and an extra column; backups from newer releases; every format version's fixture; and the
+  memory a large system table takes, both ways.
+
 ## Backups no longer hold whole tables or model fits in memory
 
 - **A backup's memory no longer grows with a table.** `feldspar backup`, the download and the

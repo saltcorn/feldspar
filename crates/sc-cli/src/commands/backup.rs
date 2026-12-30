@@ -2,7 +2,7 @@
 
 use sc_cli::DbConfig;
 use sc_cli::{connect_catalog, connect_stored_databases, connect_stored_file_stores};
-use sc_error::Result;
+use sc_error::{Context as _, Result};
 use sc_server::{ServerConfig, ServiceManager};
 
 use super::serve::{Services, install_services, serving_defaults};
@@ -46,8 +46,17 @@ pub(crate) fn file_argument(
 /// `--password` or `FELDSPAR_BACKUP_PASSWORD` encrypts it with AES-256 (see
 /// [`sc_cli::backup_password`]). The access records go only with
 /// `--access-records`.
+///
+/// `--everything` writes the whole instance instead, host settings and keys
+/// included ([`sc_backup::everything`]), and fails when any of it could not be
+/// read, after writing the rest.
 pub(crate) async fn backup_command(args: &[String]) -> Result<()> {
     if args.iter().any(|a| a == STRUCTURE_ONLY) {
+        if args.iter().any(|a| a == EVERYTHING) {
+            return Err(sc_error::Error::config(
+                "--structure-only and --everything are opposites: give one of them",
+            ));
+        }
         let args: Vec<String> = args
             .iter()
             .filter(|a| *a != STRUCTURE_ONLY)
@@ -55,10 +64,12 @@ pub(crate) async fn backup_command(args: &[String]) -> Result<()> {
             .collect();
         return structure_backup(&args).await;
     }
+    // Before the FILE is looked for, so that the flag may come first.
+    let (everything, args) = take_flag(args, EVERYTHING);
     let (file, rest) = match args.split_first() {
         Some((first, rest)) if first == "-" => (None, rest.to_vec()),
         _ => {
-            let (file, rest) = file_argument("backup", args)?;
+            let (file, rest) = file_argument("backup", &args)?;
             (Some(file), rest)
         }
     };
@@ -86,6 +97,14 @@ pub(crate) async fn backup_command(args: &[String]) -> Result<()> {
         std::env::var(sc_cli::backup_password::PASSWORD_ENV).ok(),
     )?;
 
+    if everything && password.is_none() {
+        eprintln!(
+            "warning: this backup is not protected by a password, and it holds this instance's \
+             secrets key, private keys and password hashes: anyone who can read it can use them. \
+             --password encrypts it"
+        );
+    }
+
     if let Some(source) = db.source() {
         eprintln!("feldspar: database configured from {source}");
     }
@@ -103,21 +122,29 @@ pub(crate) async fn backup_command(args: &[String]) -> Result<()> {
         access_records: with_records && available.access_records > 0,
         ..sc_backup::Selection::everything_to_back_up(&available)
     };
+    let password = password.as_deref();
     let written = match &file {
+        Some(file) if everything => {
+            let data_dir = sc_files::data_dir()?;
+            write_whole(file, |out| {
+                sc_backup::write_everything_to(&catalog, &data_dir, password, out)
+            })
+            .await?
+        }
+        None if everything => {
+            let data_dir = sc_files::data_dir()?;
+            sc_backup::write_everything_stream(&catalog, &data_dir, password, std::io::stdout())
+                .await?
+        }
         Some(file) => {
             write_whole(file, |out| {
-                sc_backup::write_backup_to(&catalog, &selection, password.as_deref(), out)
+                sc_backup::write_backup_to(&catalog, &selection, password, out)
             })
             .await?
         }
         None => {
-            sc_backup::write_backup_stream(
-                &catalog,
-                &selection,
-                password.as_deref(),
-                std::io::stdout(),
-            )
-            .await?
+            sc_backup::write_backup_stream(&catalog, &selection, password, std::io::stdout())
+                .await?
         }
     };
     // What could not be read is left out rather than failing the backup;
@@ -142,12 +169,35 @@ pub(crate) async fn backup_command(args: &[String]) -> Result<()> {
         human_size(written.size),
         match written.skipped.len() {
             0 => String::new(),
-            1 => "; 1 file left out, see the warning above".to_owned(),
-            n => format!("; {n} files left out, see the warnings above"),
+            1 => "; 1 item left out, see the warning above".to_owned(),
+            n => format!("; {n} items left out, see the warnings above"),
         }
     );
+    if everything && !written.skipped.is_empty() {
+        return Err(sc_error::Error::msg(format!(
+            "the backup was written, but it does not hold everything: {} could not be included",
+            match written.skipped.len() {
+                1 => "1 item".to_owned(),
+                n => format!("{n} items"),
+            }
+        )));
+    }
     Ok(())
 }
+
+/// Whether `flag` is among `args`, and the others.
+fn take_flag(args: &[String], flag: &str) -> (bool, Vec<String>) {
+    let rest: Vec<String> = args.iter().filter(|a| *a != flag).cloned().collect();
+    (rest.len() < args.len(), rest)
+}
+
+/// For `backup`: the whole instance. For `restore`: bring it all back, into an
+/// empty one.
+const EVERYTHING: &str = "--everything";
+
+/// For `restore --everything`: the settings of the host the backup was taken on
+/// as well.
+const WITH_HOST_SETTINGS: &str = "--with-host-settings";
 
 const STRUCTURE_ONLY: &str = "--structure-only";
 
@@ -288,8 +338,20 @@ pub(crate) fn human_size(bytes: u64) -> String {
 ///
 /// A password-protected FILE is opened with `--password`,
 /// `FELDSPAR_BACKUP_PASSWORD`, or the password asked for at the terminal.
+///
+/// `--everything` puts a whole instance back into an empty one instead
+/// ([`sc_backup::FullRestore`]), and fails if anything in FILE was not
+/// restored.
 pub(crate) async fn restore_command(args: &[String]) -> Result<()> {
-    let (file, rest) = file_argument("restore", args)?;
+    let (everything, args) = take_flag(args, EVERYTHING);
+    let (with_host_settings, args) = take_flag(&args, WITH_HOST_SETTINGS);
+    if with_host_settings && !everything {
+        return Err(sc_error::Error::config(
+            "--with-host-settings goes with --everything: an ordinary restore brings the TLS \
+             settings when the backup has them",
+        ));
+    }
+    let (file, rest) = file_argument("restore", &args)?;
     let (password, rest) = sc_cli::backup_password::extract(rest)?;
     let (db, rest) = DbConfig::extract(rest)?;
     let config = ServerConfig::from_args(serving_defaults(&db).iter().chain(&rest))?;
@@ -315,6 +377,16 @@ pub(crate) async fn restore_command(args: &[String]) -> Result<()> {
     sc_log::set_log_sql(false);
     connect_stored_file_stores(&catalog).await?;
     connect_stored_databases(&catalog).await?;
+    // Before the services, which may use the instance key this puts in place.
+    let full = if everything {
+        let options = sc_backup::FullRestoreOptions {
+            data_dir: sc_files::data_dir()?,
+            with_host_settings,
+        };
+        Some(sc_backup::FullRestore::prepare(&catalog, &file, password.as_deref(), options).await?)
+    } else {
+        None
+    };
     let Services { apps, .. } =
         install_services(&catalog, &config, &ServiceManager::default()).await?;
 
@@ -330,18 +402,30 @@ pub(crate) async fn restore_command(args: &[String]) -> Result<()> {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("at an unrecorded time"),
     );
-    let selection = sc_backup::Selection::everything(&contents);
-    let report = sc_backup::restore_backup(
-        &catalog,
-        &apps,
-        &file,
-        password.as_deref(),
-        &selection,
-        sc_catalog::Editor::Operator(RESTORE),
-    )
-    .await?;
+    let editor = sc_catalog::Editor::Operator(RESTORE);
+    let report = match full {
+        Some(full) => full.run(&catalog, &apps, editor).await.with_context(|| {
+            "the restore stopped part of the way, so this instance is no longer empty: recreate \
+             its database before trying again"
+        })?,
+        None => {
+            let selection = sc_backup::Selection::everything(&contents);
+            sc_backup::restore_backup(
+                &catalog,
+                &apps,
+                &file,
+                password.as_deref(),
+                &selection,
+                editor,
+            )
+            .await?
+        }
+    };
     for line in &report.restored {
         println!("restored {line}");
+    }
+    for line in &report.left_out {
+        eprintln!("left out: {line}");
     }
     for line in &report.warnings {
         eprintln!("warning: {line}");
@@ -352,5 +436,10 @@ pub(crate) async fn restore_command(args: &[String]) -> Result<()> {
         report.restored.len(),
         report.warnings.len()
     );
+    if everything && !report.warnings.is_empty() {
+        return Err(sc_error::Error::msg(
+            "not everything in the backup was restored: see the warnings above",
+        ));
+    }
     Ok(())
 }

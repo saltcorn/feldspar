@@ -93,6 +93,27 @@ impl sc_backup::RestoreHost for AppMounts {
         dataset_shape(&models, dataset).await
     }
 
+    /// The ones neither `connect_catalog` nor the services make at a start.
+    /// Each no-ops when its table exists, so listing one too many is harmless;
+    /// `tests/full_restore.rs` fails when one is missing.
+    async fn bootstrap_lazy_tables(&self, catalog: &Catalog) -> Result<()> {
+        sc_catalog::access_records::bootstrap_access_records(catalog).await?;
+        sc_config::bootstrap_acme_cache(catalog).await?;
+        sc_action::bootstrap_triggers(catalog).await?;
+        sc_module::bootstrap_modules(catalog).await?;
+        sc_llm::bootstrap_llm_models(catalog).await?;
+        sc_llm::bootstrap_llm_usage(catalog).await?;
+        sc_model::bootstrap_models(catalog).await?;
+        sc_model::bootstrap_model_instances(catalog).await?;
+        sc_model::bootstrap_model_draws(catalog).await?;
+        sc_model::bootstrap_model_outputs(catalog).await?;
+        sc_stream::bootstrap_streams(catalog).await?;
+        sc_workflow::bootstrap_workflow_versions(catalog).await?;
+        sc_workflow::bootstrap_run_traces(catalog).await?;
+        sc_sync::bootstrap_ledger(catalog).await?;
+        Ok(())
+    }
+
     async fn build_and_mount(&self, app: sc_app::Application) -> Result<sc_app::BuildReport> {
         crate::apps::build_and_mount(self, app).await
     }

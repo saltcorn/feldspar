@@ -31,6 +31,15 @@
 //! catalog, field metadata, a crate's row structs — which a later release will
 //! change under it. That is why this crate depends on `sc-db` alone.
 //!
+//! **Say what it means for a backup** ([`Migration::on_restore`]). A full
+//! restore (`feldspar restore --everything`) puts the rows of the system tables
+//! back as an older release wrote them, into a database whose migrations have
+//! all run already. So a migration that changes stored rows says how one row is
+//! brought forward, as a function of that row; one that changes only the schema,
+//! or only rows a backup leaves out, says there is nothing to do; and one that
+//! cannot be bridged says why, which the restore reports. The field is
+//! mandatory, so the question is answered when the migration is written.
+//!
 //! Give it a test: build the shape it migrates from, run it alone with
 //! [`run_one`], and check the result, on each backend it has a body for.
 
@@ -69,6 +78,43 @@ pub struct Migration {
     pub description: &'static str,
     /// What it does.
     pub body: Body,
+    /// What a full restore does with rows backed up before it.
+    pub on_restore: OnRestore,
+}
+
+/// How rows of the system tables that were backed up before a [`Migration`]
+/// are brought to the shape it left the database in.
+#[derive(Clone, Copy)]
+pub enum OnRestore {
+    /// Nothing to do: it changes no row a backup holds, or a column missing
+    /// from the row takes the value it needs by default.
+    Nothing,
+    /// Called with the table's name and each of its rows, as column → value, to
+    /// change in place: rename a key, reshape a value, fill one in. Called for
+    /// every system table, so it checks the name first. Frozen, as the body is.
+    Rows(fn(&str, &mut serde_json::Map<String, serde_json::Value>)),
+    /// Older rows of `table` cannot be brought forward, and `why`. The restore
+    /// leaves them out, says so and does not count as complete.
+    Unbridged {
+        /// The table whose older rows are left out.
+        table: &'static str,
+        /// One clause, for the report.
+        why: &'static str,
+    },
+}
+
+impl std::fmt::Debug for OnRestore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OnRestore::Nothing => f.write_str("Nothing"),
+            OnRestore::Rows(_) => f.write_str("Rows"),
+            OnRestore::Unbridged { table, why } => f
+                .debug_struct("Unbridged")
+                .field("table", table)
+                .field("why", why)
+                .finish(),
+        }
+    }
 }
 
 /// What a [`Migration`] runs, inside the transaction that records it.

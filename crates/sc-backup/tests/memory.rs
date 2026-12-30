@@ -563,3 +563,76 @@ async fn pages_meet_without_a_gap_or_a_repeat() -> Result<()> {
     }
     Ok(())
 }
+
+/// The rows of a system table, which only a whole-instance backup has: neither
+/// writing them nor putting them back holds the table.
+#[tokio::test]
+async fn system_tables_are_not_held_in_memory_either_way() -> Result<()> {
+    // A restore reads batches of 4 MB of rows, and a few are under way at once,
+    // in a few forms each: more than a backup holds, and no more for more rows.
+    const MOST: isize = 60_000_000;
+    let rows = ROWS * 2;
+    let _turn = alone().await;
+    let table = "CREATE TABLE _fd_large (id int PRIMARY KEY, body text);";
+    let source = TestServer::builder()
+        .sql(format!(
+            "{table} INSERT INTO _fd_large SELECT n, repeat('x', {ROW_BYTES})
+               FROM generate_series(1, {rows}) n"
+        ))
+        .build()
+        .await?;
+    system_tables(&source.catalog).await?;
+    source
+        .catalog
+        .set_secret_key(sc_catalog::SecretKey::generate()?);
+    let scratch = Scratch::new();
+    let file = scratch.file("backup.zip");
+
+    let before = LIVE.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    sc_backup::write_everything_to(
+        &source.catalog,
+        &scratch.file("old"),
+        None,
+        std::fs::File::create(&file)?,
+    )
+    .await?;
+    assert_small(PEAK.load(Ordering::Relaxed) - before);
+
+    let target = TestServer::builder().sql(table).build().await?;
+    system_tables(&target.catalog).await?;
+    sc_catalog::bootstrap_code_libraries(&target.catalog).await?;
+    sc_catalog::bootstrap_db_connections(&target.catalog).await?;
+    sc_dataset::bootstrap_datasets(&target.catalog).await?;
+    sc_analytics::bootstrap_workspaces(&target.catalog).await?;
+    let host = Host::new()?;
+    let options = sc_backup::FullRestoreOptions {
+        data_dir: scratch.file("new"),
+        with_host_settings: false,
+    };
+    let before = LIVE.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    sc_backup::FullRestore::prepare(&target.catalog, &file, None, options)
+        .await?
+        .run(
+            &target.catalog,
+            &host,
+            sc_catalog::Editor::Delegated("a test"),
+        )
+        .await?;
+    let peak = PEAK.load(Ordering::Relaxed) - before;
+    println!("{peak} bytes were held at most by the restore");
+    assert!(peak < MOST, "{peak} bytes were held at once");
+    let whole = target
+        .db
+        .client()
+        .await?
+        .query(
+            &format!("SELECT id FROM _fd_large WHERE length(body) = {ROW_BYTES}"),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(whole.len(), rows);
+    Ok(())
+}

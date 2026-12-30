@@ -288,11 +288,20 @@ pub(crate) fn usage() -> String {
     );
     let _ = writeln!(
         out,
+        "  feldspar backup --everything FILE|- [--password [P]] [database flags]"
+    );
+    let _ = writeln!(
+        out,
         "  feldspar backup --structure-only FILE|- [database flags]"
     );
     let _ = writeln!(
         out,
         "  feldspar restore FILE [--password [P]] [database flags] [server flags]"
+    );
+    let _ = writeln!(
+        out,
+        "  feldspar restore --everything FILE [--with-host-settings] [--password [P]] \
+         [database flags] [server flags]"
     );
     let _ = writeln!(
         out,
@@ -508,6 +517,13 @@ pub(crate) fn usage() -> String {
        --access-records includes the access records (who read which row of the
        tables that keep them), which are left out otherwise: they are
        personal data.
+       --everything writes the whole instance, for `restore --everything` to
+       bring back as it was: also the TLS settings and certificates, the
+       access records, every setting, the sign-ins (two-factor devices,
+       recovery codes, API tokens), the full history, the deploy keys and
+       the instance key. Protect it with a password: whoever reads it has
+       those keys. If anything could not be read, the rest is written, what
+       is missing is named, and the command fails.
        --structure-only writes the structure instead — the files a Source
        control commit holds, and no rows, accounts or uploads — for
        `feldspar sync deploy --from`.
@@ -523,6 +539,15 @@ pub(crate) fn usage() -> String {
        result when it is restarted. A password-protected backup is opened
        with --password P, or FELDSPAR_BACKUP_PASSWORD, or the password asked
        for at the terminal.
+
+       restore --everything brings back the whole instance from a backup made
+       with `backup --everything`: the same ids, sign-ins, history and
+       instance key. Only into a new, empty instance with its own data
+       directory; it is refused anywhere else. The old host's TLS settings,
+       certificates and admin address are left out unless
+       --with-host-settings says this host takes its place. It fails if
+       anything in FILE was not restored. A backup from an older release is
+       brought forward; one from a newer release is refused.
 
   registry: every configuration value of this installation, one JSON file
        at a time — what Source control → Registry edits. An ENTRY is its path

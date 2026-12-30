@@ -47,7 +47,13 @@
 //! settings/<section>.json             one settings section's stored values
 //! access-records/records.ndjson      access records (§14.13), one per line — only when ticked
 //! access-records/gaps.ndjson         the hours whose records are incomplete
+//! system/<table>.ndjson              a system table's rows as stored — only with `--everything`
+//! data/keys/<file>                   the deploy and sync keys — likewise
+//! data/<directory>/<path>            other files of the data directory — likewise
 //! ```
+//!
+//! What a whole-instance backup has beyond an ordinary one, and what neither
+//! holds, is listed in [`everything`].
 //!
 //! The format is chosen for **reliability**, in four ways:
 //!
@@ -111,6 +117,7 @@
 mod archive;
 pub mod codec;
 pub mod destination;
+pub mod everything;
 pub mod failure_email;
 mod restore;
 pub mod s3;
@@ -128,7 +135,9 @@ use sc_error::{Error, Result};
 use serde_json::{Map, Value as Json};
 use uuid::Uuid;
 
-pub use restore::{RestoreReport, inspect, restore_backup};
+pub use restore::{
+    FullRestore, FullRestoreOptions, RestoreReport, inspect, is_everything, restore_backup,
+};
 pub use schedule::BackupScheduler;
 pub use spool::SpoolFile;
 
@@ -194,6 +203,14 @@ pub trait RestoreHost: Send + Sync {
     /// The shape of a model's dataset, when it can be read.
     async fn dataset_shape(&self, dataset: &sc_model::Dataset) -> Option<sc_model::DatasetShape>;
 
+    /// Create the system tables this server makes only when they are first
+    /// needed, so a restore of a whole instance has somewhere to put their
+    /// rows. A host that makes all of its tables at its start has none.
+    async fn bootstrap_lazy_tables(&self, catalog: &sc_catalog::Catalog) -> Result<()> {
+        let _ = catalog;
+        Ok(())
+    }
+
     /// Build an application and mount it.
     async fn build_and_mount(&self, app: sc_app::Application) -> Result<sc_app::BuildReport>;
 }
@@ -249,6 +266,10 @@ impl<T: RestoreHost + ?Sized> RestoreHost for Arc<T> {
         (**self).dataset_shape(dataset).await
     }
 
+    async fn bootstrap_lazy_tables(&self, catalog: &sc_catalog::Catalog) -> Result<()> {
+        (**self).bootstrap_lazy_tables(catalog).await
+    }
+
     async fn build_and_mount(&self, app: sc_app::Application) -> Result<sc_app::BuildReport> {
         (**self).build_and_mount(app).await
     }
@@ -274,7 +295,10 @@ pub fn start_backup_scheduler(
     let handle = scheduler.start();
     (scheduler, handle)
 }
-pub use write::{Written, available, write_backup_stream, write_backup_to};
+pub use write::{
+    Written, available, write_backup_stream, write_backup_to, write_everything_stream,
+    write_everything_to,
+};
 
 /// Whether the backup at `path` is protected by a password, so the password
 /// can be asked for before it is [`inspect`]ed or restored. Reads only the
@@ -378,13 +402,21 @@ pub const SSL_SECTION: &str = "ssl";
 /// `saltcorn_version` in its own `backup-info.json`, and the two files have to be
 /// told apart by something an admin can see when they unzip either of them.
 pub const FORMAT: &str = "feldspar-backup";
-/// The layout version. The system is a prototype and reads only its own current
-/// format (there is no compatibility path, by project policy), so this exists to
-/// *refuse* an older or newer file clearly rather than to migrate one.
+/// The layout version this release writes.
 ///
-/// 2 is the streaming layout: NDJSON rows, typed values, `users/`. A version-1
-/// file is refused by the same check, as any other version is.
+/// **A release reads every version from [`OLDEST_FORMAT_VERSION`] to its own.**
+/// A backup may be the only copy of an instance, kept for years, so a change to
+/// the layout that an older reader would misread raises this number and leaves
+/// the code that reads the older layout in place; `sc-cli`'s `tests/fixtures`
+/// holds a file of each version, and a test restores them all. An entry that an older reader
+/// can ignore (`system/`, say) raises nothing. A newer version than this is
+/// refused, saying to upgrade first.
+///
+/// 2 is the streaming layout: NDJSON rows, typed values, `users/`.
 pub const FORMAT_VERSION: i64 = 2;
+/// The oldest layout version still read. 1 was a prototype's, written by no
+/// release. Never raise this.
+pub const OLDEST_FORMAT_VERSION: i64 = 2;
 /// The Feldspar that wrote the archive, recorded in the manifest beside the
 /// format.
 ///

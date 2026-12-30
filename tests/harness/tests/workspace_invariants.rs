@@ -231,6 +231,8 @@ const UNSAFE_FILES: &[&str] = &[
     "crates/sc-stan/src/run_dir.rs",
     // Tests that call C directly or set the process environment.
     "crates/sc-app/src/build.rs",
+    // A `GlobalAlloc` that counts, to measure what a backup holds in memory.
+    "crates/sc-backup/tests/memory.rs",
     "crates/sc-cli/tests/runner.rs",
     "crates/sc-dns/tests/no_nss.rs",
     "crates/sc-email/tests/smtp_certificates.rs",

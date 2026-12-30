@@ -206,6 +206,49 @@ impl SecretKey {
     }
 }
 
+/// Make `key` the key of the data directory `dir`, as a restore of a whole
+/// instance does: what it restores was sealed, and its recovery codes hashed,
+/// with that key.
+///
+/// A different key that is there already may be the only thing that opens
+/// another instance's secrets, so it is never overwritten or deleted: it is
+/// moved to a name beside it, which is returned.
+pub fn adopt_key(dir: &Path, key: &SecretKey) -> Result<Option<PathBuf>> {
+    let path = dir.join(SECRET_KEY_FILE);
+    let fail = |e: std::io::Error| {
+        Error::config(format!(
+            "cannot write the secrets key `{}`: {e}",
+            path.display()
+        ))
+    };
+    let kept = match std::fs::read(&path) {
+        Ok(bytes) if bytes == key.bytes => return Ok(None),
+        Ok(_) => {
+            let kept = dir.join(format!(
+                "{SECRET_KEY_FILE}.before-restore-{}",
+                chrono::Utc::now().format("%Y%m%dT%H%M%S%6f")
+            ));
+            // A link and not a rename: it fails rather than replace a file.
+            std::fs::hard_link(&path, &kept).map_err(fail)?;
+            Some(kept)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(fail(e)),
+    };
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let temp = dir.join(format!(
+        ".{SECRET_KEY_FILE}.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let written = write_private(&temp, &key.bytes).and_then(|()| std::fs::rename(&temp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written.map_err(fail)?;
+    Ok(kept)
+}
+
 /// Write `bytes` to a new file at `path` that only its owner can read.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
@@ -528,6 +571,29 @@ mod tests {
         std::fs::write(&path, b"short").unwrap();
         let message = SecretKey::load(&path).unwrap_err().causes();
         assert!(message.contains("32 bytes"), "{message}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_adopted_key_replaces_another_and_keeps_it_beside() {
+        let dir = std::env::temp_dir().join(format!("sc-secrets-{}", uuid::Uuid::new_v4()));
+        let path = dir.join(SECRET_KEY_FILE);
+        let (first, second) = (
+            SecretKey::generate().unwrap(),
+            SecretKey::generate().unwrap(),
+        );
+        assert_eq!(adopt_key(&dir, &first).unwrap(), None, "none was there");
+        assert_eq!(adopt_key(&dir, &first).unwrap(), None, "the same one was");
+        let kept = adopt_key(&dir, &second).unwrap().expect("another one was");
+        assert_eq!(SecretKey::load(&path).unwrap(), Some(second));
+        assert_eq!(SecretKey::load(&kept).unwrap(), Some(first));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

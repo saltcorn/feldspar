@@ -2018,6 +2018,69 @@ the module comes back on a machine that never had the original directory; its ro
 names the new location. A directory that was gone when the backup was taken is not in
 it, and the restore tries the recorded path as before.
 
+Neither kind of backup holds **database objects made by hand** in `psql` — views, functions,
+triggers, expression indexes — and neither reports them as missing. Keep the SQL that makes them,
+or use `pg_dump` (§3.1), if you have any.
+
+A newer release reads the backups of older ones. A backup from a newer release may be refused:
+upgrade first.
+
+#### Backing up and restoring a whole instance
+
+An ordinary backup is for adding things to an instance. To move an instance to another machine,
+or to get it back after losing one, use `--everything`:
+
+```bash
+FELDSPAR_BACKUP_PASSWORD="$(cat /etc/feldspar/backup.pass)" \
+  sudo -E -u feldspar feldspar backup --everything /var/backups/feldspar/whole.zip \
+  --environment production
+```
+
+It holds all that an ordinary backup does and also the TLS settings and certificates, the access
+records, every stored setting, two-factor devices, recovery codes, API tokens, sign-in links with
+other services, the full change log and run history, checklist screenshots, the deploy and sync
+keys (`keys/` in the data directory) and the instance key (`secrets.key`). `-` for the file name
+streams it to stdout, as above. What it leaves out:
+
+- sessions, codes and links that expire by themselves, and unfinished uploads;
+- the first-user token and notes about this server's own starts;
+- the API key and provider in `feldspar.toml`, and the file itself: copy that separately;
+- `node_modules` and npm's download cache in file stores;
+- database objects made by hand, and data in connected databases, which has its own backup.
+
+**Protect it with a password**, and keep the password somewhere else. Whoever can read the file
+can sign in as anyone with a token in it and open every Secret field. Without a password the
+command says so on stderr and carries on; the exit status does not change.
+
+**Check the exit status.** If a file could not be read or a store could not be reached, the rest
+is still written, each thing missing is named on stderr and in the file's `manifest.json`
+(`skipped`), and the command exits non-zero. An ordinary backup names them too, but exits 0.
+
+To restore it, make a **new, empty instance**: an empty database and its own data directory
+(`SC_DATA_DIR`), with no server running on it. An instance that has been started but has no
+users and no tables is still empty.
+
+```bash
+sudo -u feldspar feldspar restore --everything whole.zip --password --environment production
+```
+
+- Everything keeps its ID, and people sign in with the password, two-factor device, recovery
+  codes and API tokens they had. They do have to sign in again.
+- The instance takes the backup's `secrets.key`. A different key already in the data directory is
+  kept beside it as `secrets.key.before-restore-<time>`. A key set in `feldspar.toml` still wins.
+- The old host's TLS settings, certificates and admin subdomain are **left out**, so that a copy
+  does not answer for the original's names. Add `--with-host-settings` when the new host takes the
+  old one's place.
+- An instance that has users, tables or other data is refused, and nothing is changed.
+- What was not restored is named on stderr, and the command then exits non-zero. Data from an
+  older release that this one no longer has a place for is named as `left out`, and does not
+  by itself change the exit status.
+- If a restore stops half way, the instance is no longer empty: drop and recreate the database
+  before you try again.
+
+A restored copy is a full instance, with its triggers and schedules. If the original is still
+running, both will send the scheduled emails and run the automated backups.
+
 #### Password-protected backups
 
 A backup can be protected by a password. Every entry in the zip is then

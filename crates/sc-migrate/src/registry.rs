@@ -1,6 +1,8 @@
 //! Every migration, oldest first.
 
-use crate::{Body, BoxFuture, Migration, MigrationCtx, Result};
+use serde_json::{Map, Value as Json};
+
+use crate::{Body, BoxFuture, Migration, MigrationCtx, OnRestore, Result};
 
 /// Every migration Feldspar has, in the order they run — which is the order of
 /// their ids, and [`check_registry`](crate::check_registry) refuses a list that
@@ -19,7 +21,17 @@ pub const APP_API_TABLES: Migration = Migration {
     id: "2026-10-30-app-api-tables",
     description: "existing applications keep the row API of every table they are connected to",
     body: Body::Rust(app_api_tables),
+    on_restore: OnRestore::Rows(app_api_tables_row),
 };
+
+fn app_api_tables_row(table: &str, row: &mut Map<String, Json>) {
+    if table == "_fd_applications"
+        && row.get("api_tables").is_none_or(Json::is_null)
+        && let Some(tables) = row.get("tables").cloned()
+    {
+        row.insert("api_tables".to_owned(), tables);
+    }
+}
 
 fn app_api_tables(ctx: &mut MigrationCtx) -> BoxFuture<'_, Result<()>> {
     Box::pin(async move {
@@ -49,6 +61,8 @@ pub const ADMIN_SESSIONS_RESCOPED: Migration = Migration {
     id: "2026-11-01-admin-sessions-rescoped",
     description: "end administrators' sessions, which carry no host scope yet",
     body: Body::Rust(admin_sessions_rescoped),
+    // Sessions are not backed up.
+    on_restore: OnRestore::Nothing,
 };
 
 fn admin_sessions_rescoped(ctx: &mut MigrationCtx) -> BoxFuture<'_, Result<()>> {
@@ -64,4 +78,31 @@ fn admin_sessions_rescoped(ctx: &mut MigrationCtx) -> BoxFuture<'_, Result<()>> 
         )
         .await
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn an_older_application_row_keeps_the_row_api_of_its_tables() {
+        let restore = |table: &str, mut row: Json| {
+            let OnRestore::Rows(step) = APP_API_TABLES.on_restore else {
+                panic!("APP_API_TABLES changes rows");
+            };
+            step(table, row.as_object_mut().expect("an object"));
+            row
+        };
+        assert_eq!(
+            restore("_fd_applications", json!({ "tables": ["a"] })),
+            json!({ "tables": ["a"], "api_tables": ["a"] })
+        );
+        // Serving none was chosen, and another table is not its business.
+        let chosen = json!({ "tables": ["a"], "api_tables": [] });
+        assert_eq!(restore("_fd_applications", chosen.clone()), chosen);
+        let other = json!({ "tables": ["a"] });
+        assert_eq!(restore("_fd_agents", other.clone()), other);
+    }
 }

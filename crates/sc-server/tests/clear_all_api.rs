@@ -352,6 +352,7 @@ async fn clear_all_empties_the_installation_and_removes_only_ticked_stores() -> 
             postgres: None,
             sqlite: None,
         },
+        on_restore: sc_migrate::OnRestore::Nothing,
     };
     sc_migrate::run_one(
         server

@@ -37,6 +37,8 @@
 //!   up — `pg_dump`'s arrangement, and the answer to "what if a table changes
 //!   underneath a half-written file".
 
+mod everything;
+
 use std::io::{Seek, Write};
 
 use futures::TryStreamExt;
@@ -50,6 +52,7 @@ use serde_json::{Map, Value as Json, json};
 use tokio::io::AsyncReadExt;
 use zip::write::{FileOptions, SimpleFileOptions};
 
+use super::everything::{MANIFEST_CUT_OFF, MANIFEST_EVERYTHING};
 use super::values;
 use super::{
     Available, Item, MANIFEST_FILE, MANIFEST_SECRETS_KEY, SECRETS_KEY_FILE, SSL_SECTION, Selection,
@@ -287,9 +290,52 @@ pub async fn write_backup_to(
     password: Option<&str>,
     file: std::fs::File,
 ) -> Result<Written> {
+    write_file(catalog, selection, None, password, file).await
+}
+
+/// [`write_backup_to`], for a backup of the whole instance
+/// ([`crate::everything`]). Nothing is selected: it is everything that is not
+/// on the exclusion lists there.
+///
+/// What cannot be read is left out and named in [`Written::skipped`], where an
+/// ordinary backup fails for some of it: the caller asked for everything, so
+/// **anything in `skipped` means this backup is incomplete**, and should end in
+/// a failure of its own with the file kept.
+///
+/// `data_dir` is the instance's data directory, whose deploy keys and
+/// checklist screenshots go in.
+pub async fn write_everything_to(
+    catalog: &Catalog,
+    data_dir: &std::path::Path,
+    password: Option<&str>,
+    file: std::fs::File,
+) -> Result<Written> {
+    let selection = whole_instance(catalog).await?;
+    write_file(catalog, &selection, Some(data_dir), password, file).await
+}
+
+/// The ordinary part of a backup of everything: all of it. The access records
+/// are written with the other system tables ([`everything::write`]).
+async fn whole_instance(catalog: &Catalog) -> Result<Selection> {
+    Ok(Selection {
+        access_records: false,
+        ssl: true,
+        ..Selection::everything(&available(catalog).await?)
+    })
+}
+
+/// `everything` is the data directory of an instance backed up whole, and
+/// `None` for an ordinary backup.
+async fn write_file(
+    catalog: &Catalog,
+    selection: &Selection,
+    everything: Option<&std::path::Path>,
+    password: Option<&str>,
+    file: std::fs::File,
+) -> Result<Written> {
     let zip =
         ZipBuilder::new(std::io::BufWriter::with_capacity(OUT_BUFFER, file)).encrypted(password)?;
-    let (file, skipped) = write_archive(catalog, selection, zip).await?;
+    let (file, skipped) = write_archive(catalog, selection, everything, zip).await?;
     let file = file
         .into_inner()
         .map_err(|e| zip_error("the archive", &e.error().to_string()))?;
@@ -318,9 +364,31 @@ pub async fn write_backup_stream<W: Write>(
     password: Option<&str>,
     out: W,
 ) -> Result<Written> {
+    write_stream(catalog, selection, None, password, out).await
+}
+
+/// [`write_everything_to`], into a writer that need not seek, as
+/// [`write_backup_stream`] is [`write_backup_to`].
+pub async fn write_everything_stream<W: Write>(
+    catalog: &Catalog,
+    data_dir: &std::path::Path,
+    password: Option<&str>,
+    out: W,
+) -> Result<Written> {
+    let selection = whole_instance(catalog).await?;
+    write_stream(catalog, &selection, Some(data_dir), password, out).await
+}
+
+async fn write_stream<W: Write>(
+    catalog: &Catalog,
+    selection: &Selection,
+    everything: Option<&std::path::Path>,
+    password: Option<&str>,
+    out: W,
+) -> Result<Written> {
     let zip = ZipBuilder::new_stream(std::io::BufWriter::with_capacity(OUT_BUFFER, out))
         .encrypted(password)?;
-    let (mut out, skipped) = write_archive(catalog, selection, zip).await?;
+    let (mut out, skipped) = write_archive(catalog, selection, everything, zip).await?;
     let size = out
         .stream_position()
         .map_err(|e| zip_error("the archive", &e.to_string()))?;
@@ -342,15 +410,49 @@ pub struct Written {
     pub skipped: Vec<String>,
 }
 
+/// What could not be read, and whether the backup goes on without it.
+#[derive(Default)]
+struct Gaps {
+    /// Whether this is a backup of everything, which leaves out what it cannot
+    /// read and says so, rather than failing.
+    everything: bool,
+    /// One line each: what was left out, and why.
+    skipped: Vec<String>,
+    /// The entries whose file could only be read in part. A zip cannot take an
+    /// entry back, so the manifest names them and a restore passes them over.
+    cut_off: Vec<String>,
+}
+
+impl Gaps {
+    fn skip(&mut self, line: impl Into<String>) {
+        self.skipped.push(line.into());
+    }
+
+    /// Something could not be read. A backup of everything names it and goes
+    /// on; an ordinary one stops here.
+    fn unreadable(&mut self, what: &str, error: Error) -> Result<()> {
+        if !self.everything {
+            return Err(error);
+        }
+        self.skip(format!("{what}: {}", error.causes()));
+        Ok(())
+    }
+}
+
 /// Every entry of `selection` into `zip`, returning the writer it finished
 /// and what was left out.
 async fn write_archive<W: Write + Seek>(
     catalog: &Catalog,
     selection: &Selection,
+    everything: Option<&std::path::Path>,
     mut zip: ZipBuilder<W>,
 ) -> Result<(W, Vec<String>)> {
+    // Before the snapshot, which would not see what is written after it.
+    if selection.access_records || everything.is_some() {
+        sc_catalog::access_records::flush_access_records(catalog).await;
+    }
     let mut source = RowSource::open(catalog).await?;
-    let skipped = write_entries(catalog, selection, &mut source, &mut zip).await?;
+    let skipped = write_entries(catalog, selection, everything, &mut source, &mut zip).await?;
     source.finish().await;
     Ok((zip.finish()?, skipped))
 }
@@ -359,12 +461,16 @@ async fn write_archive<W: Write + Seek>(
 async fn write_entries<W: Write + Seek>(
     catalog: &Catalog,
     selection: &Selection,
+    everything: Option<&std::path::Path>,
     source: &mut RowSource<'_>,
     zip: &mut ZipBuilder<W>,
 ) -> Result<Vec<String>> {
     let mut contents = Available::default();
     // What was left out because it could not be read, one line each.
-    let mut skipped: Vec<String> = Vec::new();
+    let mut gaps = Gaps {
+        everything: everything.is_some(),
+        ..Gaps::default()
+    };
     // Whether a table's rows went in with Secret values in them, which is
     // what decides whether the key goes in too.
     let mut sealed_rows = false;
@@ -529,18 +635,23 @@ async fn write_entries<W: Write + Seek>(
         let mut files = Vec::new();
         // A defined store that is not connected right now backs up as its
         // definition and no files, rather than failing the whole backup: the
-        // definition is the part that is hard to recreate by hand.
+        // definition is the part that is hard to recreate by hand. That its
+        // files are not here is said, as each file's absence is.
         //
         // Likewise one file the store cannot name or open — a name on disk the
         // path rules refuse, one that is not UTF-8, one removed since it was
         // listed — is left out and named in the manifest's `skipped`, rather
         // than costing the tenant its whole backup (#47). Each caller says so
         // in its own way ([`Written::skipped`]).
-        if let Ok(store) = catalog.require_file_store(&def.name, crate::BACKUP_TASKS) {
-            files = write_store_files(store.as_ref(), &def.name, &dir, zip, &mut |what| {
-                skipped.push(what)
-            })
-            .await?;
+        match catalog.require_file_store(&def.name, crate::BACKUP_TASKS) {
+            Ok(store) => {
+                files = write_store_files(store.as_ref(), &def.name, &dir, zip, &mut gaps).await?;
+            }
+            Err(e) => gaps.skip(format!(
+                "the files of file store `{}`, which is not connected: {}",
+                def.name,
+                e.causes()
+            )),
         }
         let count = i64::try_from(files.len()).unwrap_or(i64::MAX);
         zip.json(
@@ -635,7 +746,7 @@ async fn write_entries<W: Write + Seek>(
         for module in sc_module::list_modules(catalog).await? {
             let mut value = backup_module_json(&module);
             if module.source == sc_module::ModuleSource::Local
-                && let Some(package) = write_module_source(&module, zip).await?
+                && let Some(package) = write_module_source(&module, zip, &mut gaps).await?
                 && let Json::Object(obj) = &mut value
             {
                 obj.insert("package".into(), package);
@@ -804,7 +915,6 @@ async fn write_entries<W: Write + Seek>(
     if selection.access_records
         && let Some(records) = catalog.get(sc_catalog::access_records::ACCESS_RECORDS_TABLE)?
     {
-        sc_catalog::access_records::flush_access_records(catalog).await;
         contents.access_records = write_table_rows(
             source,
             &records,
@@ -825,6 +935,17 @@ async fn write_entries<W: Write + Seek>(
             )
             .await?;
         }
+    }
+
+    // --- the rest of the instance, for a backup of everything ----------------
+    let mut whole = None;
+    if let Some(data_dir) = everything {
+        let (manifest, access_records) =
+            everything::write(catalog, data_dir, source, zip, &mut gaps).await?;
+        whole = Some(manifest);
+        contents.access_records = access_records;
+        // The system tables hold sealed values, and values hashed with the key.
+        sealed_rows = true;
     }
 
     // The key the Secret values were sealed with, so a restore — onto this
@@ -856,12 +977,16 @@ async fn write_entries<W: Write + Seek>(
             // about to press Restore can see what they picked up.
             "source": format!("Feldspar {}", super::PRODUCT_VERSION),
             "contents": contents.to_json(),
+            // Only a backup of everything has it, which is how a full restore
+            // knows one.
+            MANIFEST_EVERYTHING: whole,
             // Each thing that was left out because it could not be read, and
             // why; absent when nothing was.
-            "skipped": (!skipped.is_empty()).then_some(&skipped),
+            "skipped": (!gaps.skipped.is_empty()).then_some(&gaps.skipped),
+            MANIFEST_CUT_OFF: (!gaps.cut_off.is_empty()).then_some(&gaps.cut_off),
         }),
     )?;
-    Ok(skipped)
+    Ok(gaps.skipped)
 }
 
 /// Datasets, models and workspaces — and, when chosen, the models' fits.
@@ -1083,22 +1208,44 @@ async fn write_store_files<W: Write + Seek>(
     name: &str,
     dir: &str,
     zip: &mut ZipBuilder<W>,
-    skip: &mut (dyn FnMut(String) + Send),
+    gaps: &mut Gaps,
 ) -> Result<Vec<Json>> {
     let mut files = Vec::new();
-    let listed = walk(store, super::is_installed_dependency, &mut |path, e| {
-        skip(format!("`{path}` in file store `{name}`: {}", e.causes()));
-    })
-    .await?;
+    let named = |path: &str| format!("`{path}` in file store `{name}`");
+    let listed = walk(
+        store,
+        super::is_installed_dependency,
+        gaps.everything,
+        &mut |path, e| {
+            gaps.skipped
+                .push(format!("{}: {}", named(path), e.causes()))
+        },
+    )
+    .await;
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(e) => {
+            gaps.unreadable(&format!("the files of file store `{name}`"), e)?;
+            return Ok(files);
+        }
+    };
     for (path, size) in listed {
         let reader = match store.open_read(&path, None).await {
             Ok(reader) => reader,
             Err(e) => {
-                skip(format!("`{path}` in file store `{name}`: {}", e.causes()));
+                gaps.skip(format!("{}: {}", named(path.as_str()), e.causes()));
                 continue;
             }
         };
-        let written = copy_file(reader, &path, size, zip, &format!("{dir}/files/{path}")).await?;
+        let entry = format!("{dir}/files/{path}");
+        let written = match copy_file(reader, &path, size, zip, &entry).await? {
+            Ok(written) => written,
+            Err(e) => {
+                gaps.cut_off.push(entry);
+                gaps.unreadable(&named(path.as_str()), e)?;
+                continue;
+            }
+        };
         let meta = store.get_meta(&path).await.unwrap_or_default();
         let mode = file_mode(store, &path);
         files.push(backup_file_meta_json(
@@ -1140,29 +1287,49 @@ fn file_mode(_store: &dyn sc_files::FileStore, _path: &StorePath) -> Option<u32>
 async fn write_module_source<W: Write + Seek>(
     module: &sc_module::Module,
     zip: &mut ZipBuilder<W>,
+    gaps: &mut Gaps,
 ) -> Result<Option<Json>> {
     let dir = std::path::Path::new(module.location.trim());
+    let what = format!("the source of module `{}`", module.name);
     if !dir.is_dir() {
+        gaps.skip(format!("{what}: `{}` is not a directory", dir.display()));
         return Ok(None);
     }
-    let Ok(store) = sc_files::LocalFileStore::new(format!("module {}", module.name), dir) else {
-        return Ok(None);
+    let store = match sc_files::LocalFileStore::new(format!("module {}", module.name), dir) {
+        Ok(store) => store,
+        Err(e) => {
+            gaps.skip(format!("{what}: {}", e.causes()));
+            return Ok(None);
+        }
     };
     let prefix = format!("{}{}/files/", super::MODULE_SOURCES_DIR, module.id.0);
     let mut files = Vec::new();
     // A module's source is code: one file missing from it restores a module
     // that does not run, so here a name the walk passes over is an error.
     let mut refused = None;
-    let listed = walk(&store, is_module_build_output, &mut |_, e| {
+    let listed = walk(&store, is_module_build_output, false, &mut |_, e| {
         refused.get_or_insert(e);
     })
-    .await?;
-    if let Some(e) = refused {
-        return Err(e);
-    }
+    .await;
+    let listed = match (listed, refused) {
+        (Ok(listed), None) => listed,
+        (Err(e), _) | (_, Some(e)) => {
+            gaps.unreadable(&what, e)?;
+            return Ok(None);
+        }
+    };
     for (path, size) in listed {
-        let reader = store.open_read(&path, None).await?;
-        let written = copy_file(reader, &path, size, zip, &format!("{prefix}{path}")).await?;
+        let copied = match store.open_read(&path, None).await {
+            Ok(reader) => copy_file(reader, &path, size, zip, &format!("{prefix}{path}")).await?,
+            Err(e) => Err(e),
+        };
+        let written = match copied {
+            Ok(written) => written,
+            Err(e) => {
+                gaps.unreadable(&format!("{what} (`{path}`)"), e)?;
+                return Ok(None);
+            }
+        };
         files.push(json!({
             "path": path.as_str(),
             "size": written,
@@ -1195,10 +1362,12 @@ fn is_module_build_output(path: &str) -> bool {
 ///
 /// An entry whose name is not a store path goes to `refused` and is passed
 /// over, so one odd name does not stop the walk; so does a directory removed
-/// between the listing of its parent and its own.
+/// between the listing of its parent and its own, and with `tolerant` any
+/// other directory below the root that cannot be listed.
 async fn walk(
     store: &dyn sc_files::FileStore,
     skip: fn(&str) -> bool,
+    tolerant: bool,
     refused: &mut (dyn FnMut(&str, Error) + Send),
 ) -> Result<Vec<(StorePath, Option<u64>)>> {
     let mut out = Vec::new();
@@ -1209,7 +1378,10 @@ async fn walk(
             // A directory removed since its parent was listed: nothing in it
             // is there to back up any more, which is not the whole walk's
             // failure. The root missing is the store's, and stays an error.
-            Err(e) if !dir.is_root() && matches!(e.repr(), sc_error::Repr::NotFound(_)) => {
+            Err(e)
+                if !dir.is_root()
+                    && (tolerant || matches!(e.repr(), sc_error::Repr::NotFound(_))) =>
+            {
                 refused(dir.as_str(), e);
                 continue;
             }
@@ -1400,28 +1572,35 @@ const CHUNK: usize = 64 * 1024;
 
 /// Copy one store file, opened as `reader`, into the zip a chunk at a time,
 /// returning its length.
+///
+/// The outer error is the zip's, which ends the backup; the inner one is the
+/// file's, which leaves a cut-off entry in the zip for the caller to disown.
 async fn copy_file<W: Write + Seek>(
     mut reader: sc_files::BoxAsyncRead,
     path: &StorePath,
     size: Option<u64>,
     zip: &mut ZipBuilder<W>,
     entry: &str,
-) -> Result<u64> {
+) -> Result<Result<u64>> {
     zip.start_file(entry, path.as_str(), size)?;
     let mut buffer = vec![0u8; CHUNK];
     let mut written = 0;
     loop {
-        let read = reader
-            .read(&mut buffer)
-            .await
-            .map_err(|e| Error::file(format!("reading `{path}` from its store: {e}")))?;
+        let read = match reader.read(&mut buffer).await {
+            Ok(read) => read,
+            Err(e) => {
+                return Ok(Err(Error::file(format!(
+                    "reading `{path}` from its store: {e}"
+                ))));
+            }
+        };
         if read == 0 {
             break;
         }
         zip.write_chunk(entry, &buffer[..read])?;
         written += read as u64;
     }
-    Ok(written)
+    Ok(Ok(written))
 }
 
 /// Whether a file's name says its bytes are compressed already — an image, a
@@ -1752,16 +1931,11 @@ mod tests {
 
         let spool = SpoolFile::new("backup");
         let mut zip = ZipBuilder::new(std::io::BufWriter::new(spool.create().unwrap()));
-        let mut skipped = Vec::new();
-        let files = write_store_files(
-            &store,
-            "cases",
-            "file-stores/cases",
-            &mut zip,
-            &mut |what| skipped.push(what),
-        )
-        .await
-        .expect("the backup goes on past what was removed");
+        let mut gaps = Gaps::default();
+        let files = write_store_files(&store, "cases", "file-stores/cases", &mut zip, &mut gaps)
+            .await
+            .expect("the backup goes on past what was removed");
+        let skipped = gaps.skipped;
         zip.finish().unwrap().into_inner().unwrap();
         std::fs::remove_dir_all(&root).unwrap();
 

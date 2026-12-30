@@ -272,6 +272,8 @@ graph TD
   mcp --> catalog
   coreact --> api["sc-api"]
   backup --> module["sc-module"]
+  backup --> migrate
+  backup --> check
   viewpattern["sc-viewpattern"] --> app
   viewpattern --> http["sc-http"]
   server --> model["sc-model"]
@@ -403,7 +405,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-python` | `sc-action` `sc-action-builtins` `sc-catalog` `sc-error` `sc-expr` `sc-model` `sc-module` `sc-proc` `sc-types` |
 | `sc-check` | `sc-access` `sc-action` `sc-agent` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-files` `sc-llm` `sc-log` `sc-query` `sc-types` `sc-viewpattern` |
 | `sc-agent-builtins` | `sc-access` `sc-action` `sc-agent` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-check` `sc-db` `sc-docs` `sc-error` `sc-expr` `sc-files` `sc-llm` `sc-log` `sc-mcp` `sc-net` `sc-proc` `sc-query` `sc-repomap` `sc-types` |
-| `sc-backup` | `sc-access` `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-model` `sc-module` `sc-net` `sc-query` `sc-stream` `sc-types` `sc-viewpattern` `sc-workflow` |
+| `sc-backup` | `sc-access` `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-model` `sc-module` `sc-net` `sc-query` `sc-stream` `sc-types` `sc-viewpattern` `sc-workflow` |
 | `sc-sync` | `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-error` `sc-files` `sc-i18n` `sc-llm` `sc-mcp` `sc-model` `sc-module` `sc-query` `sc-stream` `sc-types` `sc-viewpattern` `sc-workflow` |
 | `sc-server` | `sc-access` `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-db-postgres` `sc-docs` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-live` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-model` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-ratelimit` `sc-stan` `sc-stream` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
 | `sc-cli` | `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-bus` `sc-catalog` `sc-check` `sc-config` `sc-config-file` `sc-dataset` `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-dns` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-server` `sc-stan` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
@@ -933,8 +935,9 @@ runs the pending ones and reports each.
 
 **Scope.** The primary database only. A connected database holds application tables and
 nothing of Feldspar's (a SQLite one's `_fd_object_comments` excepted, which no migration
-touches). Backups are unaffected: they are JSON with their own `FORMAT_VERSION`,
-restored through current code.
+touches). An ordinary backup is unaffected: it is JSON with its own `FORMAT_VERSION`, restored
+through current code. A whole-instance backup holds system rows as they were stored, so its
+restore has to know what each migration did to them: that is a migration's `on_restore` (§5.4).
 
 **Tests.** The framework is tested on both backends: a new database is stamped and runs
 nothing; a database with `_fd_*` tables but no record runs everything; a second start runs
@@ -942,6 +945,41 @@ nothing; a failing migration leaves neither its change nor its record; an unknow
 two concurrent runners apply a migration once. Every migration has a test of its own: a fixture
 builds the shape it migrates from, `sc_migrate::run_one(id)` runs it alone, and the result is
 checked — on each backend it has a body for.
+
+### 5.4 Whole-instance backups and format compatibility
+
+`feldspar backup --everything` and `feldspar restore --everything` (`sc_backup::everything`,
+`write::everything`, `restore::everything`; use in docs/OPERATIONS.md) bring an instance back as
+it was. An ordinary backup goes through the admin API's shapes and an additive restore, which
+gives things new ids where they clash and cannot carry what has no such shape. So a whole backup
+is an ordinary one **plus** the rows of the system tables as stored, in `system/<table>.ndjson`,
+the files in the data directory's `keys/` and screenshots, and always `secrets.key`.
+
+- **In by default, out by list.** Every `_fd_*` table and every config key is in unless
+  `EXCLUDED_TABLES` or `EXCLUDED_CONFIG` names it with the reason. A new table needs no work here;
+  if it is made on first use, add it to `RestoreHost::bootstrap_lazy_tables`, so that a
+  new instance has a place for its rows. A test compares the tables the sources name with both.
+- **Restore** refuses an instance that is not empty, adopts the key, runs the ordinary restore for
+  tables, accounts and files, then replaces the system rows with the backup's. Paths that belong to
+  a host (a module's directory, a local store's) keep the values the restore has just decided.
+  TLS settings, the ACME cache and `admin_subdomain` need `--with-host-settings`.
+- **Memory is bounded**: rows are written one at a time and restored in batches of 4 MB, a few of
+  which are under way at once (some 40 MB in all, however large the table).
+- **Incomplete is a failure** (a non-zero exit), except for data this release has no place for.
+
+**Compatibility.** A release reads every format version from `OLDEST_FORMAT_VERSION` to
+`FORMAT_VERSION`, and refuses a newer one, saying to upgrade. An addition that an older reader can
+ignore does not raise the version; a change to what is there does, and comes with code that reads
+the older layout and a new fixture. `crates/sc-cli/tests/fixtures/backup-format-<n>.zip` holds a
+backup of each version, never rewritten, and a test restores them all both ways.
+
+System rows from an older release are brought to this one's shape. The manifest lists the
+migrations the backed-up database had, and those since are applied to its rows by `on_restore`:
+`Nothing` (they did not change stored rows, or only in ways the next points cover), `Rows` (a
+function that rewrites a row), or `Unbridged` (the table's rows cannot be brought forward, which
+is reported and fails the restore). It has no default, so whoever writes a migration decides. A
+column the backup lacks gets its default; a column or table that is gone is left out and named. A
+manifest naming a migration this release does not know is from a newer one, and is refused.
 
 ---
 
@@ -10297,7 +10335,7 @@ Saves that would put the admin UI and an application on one host are refused (an
 on the admin subdomain, `@` while the admin UI is on the base domain, moving the admin UI onto
 an application's subdomain or back under an `@` application), as is a move with no base domain.
 The admin subdomain is this host's, like its TLS settings: Clear all keeps it and a backup
-neither writes nor restores it. An application's stored `frame-ancestors`, widened for the base
+neither writes nor restores it (a whole-instance one does, §5.4). An application's stored `frame-ancestors`, widened for the base
 domain when it was created, is widened for the admin host as it is served
 (`sc_app::follow_admin_host`), so the builder's preview pane keeps working after a move. A
 preview of the `@` application is `<label>.<base domain>`, having no subdomain to put after

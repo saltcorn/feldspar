@@ -58,6 +58,9 @@ use sc_types::{BasicType, TypeRef};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "full_restore.rs"]
+mod full_restore;
+
 const ADMIN: &str = "admin@example.com";
 const PASSWORD: &str = "hunter2pass";
 
@@ -147,6 +150,7 @@ impl Client {
 struct Server {
     client: Client,
     catalog: Arc<Catalog>,
+    apps: Arc<AppMounts>,
     /// Where this server's file store keeps its files.
     files: std::path::PathBuf,
     db: TestDb,
@@ -159,6 +163,25 @@ async fn setup() -> sc_error::Result<Server> {
 
 /// [`setup`] over a database the caller made — one with pgvector, say.
 async fn setup_in(db: TestDb) -> sc_error::Result<Server> {
+    let mut server = empty_server(db).await?;
+    server
+        .client
+        .send("GET", "/api/auth/status", None)
+        .await;
+    let (status, body) = server
+        .client
+        .send(
+            "POST",
+            "/api/first-user",
+            Some(json!({ "email": ADMIN, "password": PASSWORD })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(server)
+}
+
+/// A server nobody has signed up to yet.
+async fn empty_server(db: TestDb) -> sc_error::Result<Server> {
     let TestServer { db, catalog, .. } = TestServer::builder().on(db).build().await?;
     sc_auth::bootstrap(&catalog).await?;
     sc_app::bootstrap(&catalog).await?;
@@ -213,25 +236,15 @@ async fn setup_in(db: TestDb) -> sc_error::Result<Server> {
         admin_handlers(catalog.clone(), apps.clone()),
         Arc::new(SessionStore::default()),
         &ServerConfig::default(),
-        apps,
+        apps.clone(),
     )?;
 
-    let mut client = Client {
-        router,
-        cookies: HashMap::new(),
-    };
-    client.send("GET", "/api/auth/status", None).await;
-    let (status, body) = client
-        .send(
-            "POST",
-            "/api/first-user",
-            Some(json!({ "email": ADMIN, "password": PASSWORD })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-
     Ok(Server {
-        client,
+        client: Client {
+            router,
+            cookies: HashMap::new(),
+        },
+        apps,
         catalog,
         files: temp_dir(),
         db,

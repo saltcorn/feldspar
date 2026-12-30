@@ -30,8 +30,10 @@
 //! as much as the backup, and an installation can restore the largest backup it
 //! can take.
 
+mod everything;
+
 use sc_types::Role;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -44,6 +46,7 @@ use sc_query::{Expr, Insert, Statement};
 use serde_json::{Map, Value as Json};
 
 use super::archive::{Archive, RowReader};
+use super::everything::MANIFEST_CUT_OFF;
 use super::values;
 use super::{
     ACCESS_RECORD_GAPS_FILE, ACCESS_RECORDS_FILE, AGENT_MEMORY_FILE, Available, CREDIT_ROWS_FILES,
@@ -57,6 +60,7 @@ use crate::codec::{
     page_from_body, stream_from_body, table_settings_from_body, trigger_from_body, trigger_table,
     view_from_body, workflow_from_document,
 };
+pub use everything::{FullRestore, FullRestoreOptions, is_everything};
 
 /// What a restore did, and what it declined to do.
 #[derive(Debug, Clone, Default)]
@@ -65,6 +69,11 @@ pub struct RestoreReport {
     pub restored: Vec<String>,
     /// One line per thing that was skipped, each saying why.
     pub warnings: Vec<String>,
+    /// One line per thing a restore of a whole instance ([`FullRestore`]) left
+    /// out as it should: what this release has no place for any more, and what
+    /// belongs to the host the backup was taken on. Not a failure, where a
+    /// warning is one.
+    pub left_out: Vec<String>,
 }
 
 impl RestoreReport {
@@ -137,169 +146,21 @@ pub async fn restore_backup(
         report.skipped(note);
     }
 
-    // --- roles and users, before anything points at them --------------------
-    //
-    // An account that is already here keeps its own id, so the rows that pointed
-    // at the backup's id for it are pointed at this one as they go in.
-    let mut users = RestoredUsers::default();
-    if selection.users {
-        users = restore_users(catalog, &archive, contents.users, &mut report).await;
-    }
-    let user_ids = users.repointed.clone();
-
-    // --- modules, before anything that might be one of theirs ----------------
-    //
-    // A module can supply a table provider, a framework, an action, a stream
-    // provider or a model provider — so it is installed before every one of the
-    // things below that could name what it supplies.
-    if selection.modules {
-        restore_modules(apps, catalog, &archive, &mut report).await;
-    }
-
-    // --- connections to other databases, before the tables -------------------
-    //
-    // So a table that lives on one is found there rather than created here. A
-    // SQLite connection is a file in a file store, and saving one needs the
-    // store; those wait for the file stores below.
-    if selection.db_connections {
-        restore_db_connections(catalog, &archive, false, &mut report).await;
-    }
-
-    // --- tables: every table, then every column, then the rows --------------
-    //
-    // In that order because a `Key` field can only resolve against a table that
-    // exists, and *all* of them exist once the first pass is done — which is what
-    // lets a backup with two tables referencing each other be restored at all.
-    let mut restored_tables = Vec::new();
-    let mut deferred_access = Vec::new();
-    for name in &selection.tables {
-        match restore_table(catalog, &archive, name).await {
-            Ok((line, access)) => {
-                report.did(line);
-                restored_tables.push(name.clone());
-                deferred_access.extend(access.map(|access| (name.clone(), access)));
-            }
-            Err(e) => report.skipped(format!("table `{name}`: {}", e.causes())),
-        }
-    }
-    // Columns in three passes over every table: the plain columns, then the
-    // references, then the calculated fields. A `Key` takes its storage type from
-    // the column it points at (the schema editor resolves it), and that column may
-    // be in a table further down the list — or in this same table, when a row
-    // points at its own kind. A calculated field's expression is checked against
-    // the columns it reads, and a join (`authorⱵname`) reads through a `Key` —
-    // so the calculated fields wait for every reference. One pass per table would
-    // make a backup's column order decide whether half of them survived.
-    // A reference whose summary field is a calculated field of its target
-    // cannot name it yet: it goes in without, and gets it after the last pass.
-    let mut summaries = LaterSummaries::default();
-    for pass in [FieldPass::Plain, FieldPass::Reference] {
-        for name in &restored_tables {
-            restore_fields(catalog, &archive, name, pass, &mut summaries, &mut report).await;
-        }
-    }
-    // The users table's own references wait for the same pass, for the same
-    // reason: a `Key` from `users` onto a table of the backup has nothing to
-    // resolve against until that table is here.
-    for (field_name, field) in users.deferred_fields(FieldPass::Reference) {
-        let field = summaries.hold_back(catalog, sc_auth::USERS_TABLE, &field);
-        let result = add_field(catalog, sc_auth::USERS_TABLE, &field).await;
-        report.outcome(&format!("column `users.{field_name}`"), result);
-    }
-    restore_calc_fields(
+    let Foundations {
+        user_ids,
+        backup_key,
+    } = restore_foundations(
         catalog,
+        apps,
         &archive,
-        &restored_tables,
-        users.deferred_fields(FieldPass::Calc),
+        &manifest,
+        &contents,
+        &selection,
+        Roles::Restore,
+        editor,
         &mut report,
     )
     .await;
-    summaries.apply(catalog, &mut report).await;
-
-    // The key the backup's Secret values were sealed with, to open each one and
-    // seal it again under this server's own key — which is never replaced, so a
-    // backup restores into a different instance as well as into its own.
-    let backup_key = backup_secrets_key(&archive, &manifest);
-
-    // Rows in dependency order, so a row holding a foreign key is inserted after
-    // the row it points at.
-    for name in order_by_references(catalog, &restored_tables) {
-        if !selection.includes_data(&name) {
-            continue;
-        }
-        let path = format!("tables/{name}/rows.ndjson");
-        // Absent means "no rows were backed up", which is not an error: a table
-        // can be backed up with its metadata alone.
-        if !archive.contains(&path) {
-            continue;
-        }
-        let table = match catalog.require(&name) {
-            Ok(table) => table,
-            Err(e) => {
-                report.skipped(format!("rows of `{name}`: {}", e.causes()));
-                continue;
-            }
-        };
-        let expected = contents
-            .tables
-            .iter()
-            .find(|item| item.name == name)
-            .and_then(|item| item.count);
-        restore_table_rows(
-            catalog,
-            &table,
-            archive.rows(&path),
-            &path,
-            expected,
-            &RowFixups {
-                user_ids: &user_ids,
-                backup_key: &backup_key,
-            },
-            &mut report,
-        )
-        .await;
-        rewind_identities(catalog, &table, &mut report).await;
-    }
-
-    // The accounts' values for those references, now that the rows they point
-    // at are in.
-    restore_user_references(catalog, &archive, &users, &mut report).await;
-
-    // The ownership formula and row-level security, now that every column is
-    // here and the rows are in. The formula is checked against the columns it
-    // reads (`therapist`, or `assignmentⱵassigned_by` through a `Key`), none of
-    // which exist when the table is created; and a forced RLS policy switched on
-    // before the rows would judge each insert against them.
-    for (name, access) in deferred_access {
-        let result = schema_edit::apply(
-            catalog,
-            &[schema_edit::Operation::AlterTable {
-                table: name.clone(),
-                settings: access,
-            }],
-            &schema_edit::ApplyOptions::by(editor),
-        )
-        .await
-        .map(|_| String::new());
-        report.outcome(&format!("the ownership rule of `{name}`"), result);
-    }
-
-    // Constraints last, **after** the rows, exactly as `pg_dump` orders them: a
-    // unique constraint created over the restored data checks it in one pass
-    // rather than once per insert, and a row constraint created first would have
-    // judged every row as it arrived — against a table whose other rows were not
-    // in yet (§5.1).
-    for name in &restored_tables {
-        restore_constraints(catalog, &archive, name, &mut report).await;
-    }
-
-    // --- file stores: the definition, then the bytes, then the rules ---------
-    for name in &selection.file_stores {
-        restore_file_store(catalog, &archive, name, &mut report).await;
-    }
-    if selection.db_connections {
-        restore_db_connections(catalog, &archive, true, &mut report).await;
-    }
 
     // --- analytics: datasets over the tables, models over the datasets -------
     if selection.analytics {
@@ -406,6 +267,212 @@ pub async fn restore_backup(
     }
 
     Ok(report)
+}
+
+/// Whether the backup's roles are to be restored with its accounts, or are back
+/// already.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Roles {
+    Restore,
+    Back,
+}
+
+/// What everything after the foundations is restored with.
+struct Foundations {
+    /// The backup's id of each account that was already here under another one,
+    /// to its id here.
+    user_ids: BTreeMap<String, String>,
+    /// What the backup's sealed values open with.
+    backup_key: BackupKey,
+}
+
+/// The first half of a restore, which the rest stands on: the accounts, the
+/// modules, the connections to other databases, the tables with their rows and
+/// rules, and the file stores with their files.
+///
+/// Both restores begin with it. The ordinary one goes on to save each remaining
+/// thing through its own code; a restore of a whole instance ([`FullRestore`])
+/// puts the system tables back as they were.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+async fn restore_foundations(
+    catalog: &Catalog,
+    apps: &dyn RestoreHost,
+    archive: &Archive,
+    manifest: &Map<String, Json>,
+    contents: &Available,
+    selection: &Selection,
+    roles: Roles,
+    editor: sc_catalog::Editor,
+    report: &mut RestoreReport,
+) -> Foundations {
+    // --- roles and users, before anything points at them --------------------
+    //
+    // An account that is already here keeps its own id, so the rows that pointed
+    // at the backup's id for it are pointed at this one as they go in.
+    let mut users = RestoredUsers::default();
+    if selection.users {
+        users = restore_users(catalog, archive, roles, contents.users, report).await;
+    }
+    let user_ids = users.repointed.clone();
+
+    // --- modules, before anything that might be one of theirs ----------------
+    //
+    // A module can supply a table provider, a framework, an action, a stream
+    // provider or a model provider — so it is installed before every one of the
+    // things below that could name what it supplies.
+    if selection.modules {
+        restore_modules(apps, catalog, archive, report).await;
+    }
+
+    // --- connections to other databases, before the tables -------------------
+    //
+    // So a table that lives on one is found there rather than created here. A
+    // SQLite connection is a file in a file store, and saving one needs the
+    // store; those wait for the file stores below.
+    if selection.db_connections {
+        restore_db_connections(catalog, archive, false, report).await;
+    }
+
+    // --- tables: every table, then every column, then the rows --------------
+    //
+    // In that order because a `Key` field can only resolve against a table that
+    // exists, and *all* of them exist once the first pass is done — which is what
+    // lets a backup with two tables referencing each other be restored at all.
+    let mut restored_tables = Vec::new();
+    let mut deferred_access = Vec::new();
+    for name in &selection.tables {
+        match restore_table(catalog, archive, name).await {
+            Ok((line, access)) => {
+                report.did(line);
+                restored_tables.push(name.clone());
+                deferred_access.extend(access.map(|access| (name.clone(), access)));
+            }
+            Err(e) => report.skipped(format!("table `{name}`: {}", e.causes())),
+        }
+    }
+    // Columns in three passes over every table: the plain columns, then the
+    // references, then the calculated fields. A `Key` takes its storage type from
+    // the column it points at (the schema editor resolves it), and that column may
+    // be in a table further down the list — or in this same table, when a row
+    // points at its own kind. A calculated field's expression is checked against
+    // the columns it reads, and a join (`authorⱵname`) reads through a `Key` —
+    // so the calculated fields wait for every reference. One pass per table would
+    // make a backup's column order decide whether half of them survived.
+    // A reference whose summary field is a calculated field of its target
+    // cannot name it yet: it goes in without, and gets it after the last pass.
+    let mut summaries = LaterSummaries::default();
+    for pass in [FieldPass::Plain, FieldPass::Reference] {
+        for name in &restored_tables {
+            restore_fields(catalog, archive, name, pass, &mut summaries, report).await;
+        }
+    }
+    // The users table's own references wait for the same pass, for the same
+    // reason: a `Key` from `users` onto a table of the backup has nothing to
+    // resolve against until that table is here.
+    for (field_name, field) in users.deferred_fields(FieldPass::Reference) {
+        let field = summaries.hold_back(catalog, sc_auth::USERS_TABLE, &field);
+        let result = add_field(catalog, sc_auth::USERS_TABLE, &field).await;
+        report.outcome(&format!("column `users.{field_name}`"), result);
+    }
+    restore_calc_fields(
+        catalog,
+        archive,
+        &restored_tables,
+        users.deferred_fields(FieldPass::Calc),
+        report,
+    )
+    .await;
+    summaries.apply(catalog, report).await;
+
+    // The key the backup's Secret values were sealed with, to open each one and
+    // seal it again under this server's own key — which is never replaced, so a
+    // backup restores into a different instance as well as into its own.
+    let backup_key = backup_secrets_key(archive, manifest);
+
+    // Rows in dependency order, so a row holding a foreign key is inserted after
+    // the row it points at.
+    for name in order_by_references(catalog, &restored_tables) {
+        if !selection.includes_data(&name) {
+            continue;
+        }
+        let path = format!("tables/{name}/rows.ndjson");
+        // Absent means "no rows were backed up", which is not an error: a table
+        // can be backed up with its metadata alone.
+        if !archive.contains(&path) {
+            continue;
+        }
+        let table = match catalog.require(&name) {
+            Ok(table) => table,
+            Err(e) => {
+                report.skipped(format!("rows of `{name}`: {}", e.causes()));
+                continue;
+            }
+        };
+        let expected = contents
+            .tables
+            .iter()
+            .find(|item| item.name == name)
+            .and_then(|item| item.count);
+        restore_table_rows(
+            catalog,
+            &table,
+            archive.rows(&path),
+            &path,
+            expected,
+            &RowFixups {
+                user_ids: &user_ids,
+                backup_key: &backup_key,
+            },
+            report,
+        )
+        .await;
+        rewind_identities(catalog, &table, report).await;
+    }
+
+    // The accounts' values for those references, now that the rows they point
+    // at are in.
+    restore_user_references(catalog, archive, &users, report).await;
+
+    // The ownership formula and row-level security, now that every column is
+    // here and the rows are in. The formula is checked against the columns it
+    // reads (`therapist`, or `assignmentⱵassigned_by` through a `Key`), none of
+    // which exist when the table is created; and a forced RLS policy switched on
+    // before the rows would judge each insert against them.
+    for (name, access) in deferred_access {
+        let result = schema_edit::apply(
+            catalog,
+            &[schema_edit::Operation::AlterTable {
+                table: name.clone(),
+                settings: access,
+            }],
+            &schema_edit::ApplyOptions::by(editor),
+        )
+        .await
+        .map(|_| String::new());
+        report.outcome(&format!("the ownership rule of `{name}`"), result);
+    }
+
+    // Constraints last, **after** the rows, exactly as `pg_dump` orders them: a
+    // unique constraint created over the restored data checks it in one pass
+    // rather than once per insert, and a row constraint created first would have
+    // judged every row as it arrived — against a table whose other rows were not
+    // in yet (§5.1).
+    for name in &restored_tables {
+        restore_constraints(catalog, archive, name, report).await;
+    }
+
+    // --- file stores: the definition, then the bytes, then the rules ---------
+    for name in &selection.file_stores {
+        restore_file_store(catalog, archive, name, report).await;
+    }
+    if selection.db_connections {
+        restore_db_connections(catalog, archive, true, report).await;
+    }
+
+    Foundations {
+        user_ids,
+        backup_key,
+    }
 }
 
 /// The access records (§14.13) and their incomplete hours. A record already
@@ -540,6 +607,7 @@ fn access_record_of(row: &Json) -> Option<(uuid::Uuid, sc_catalog::access_record
 async fn restore_users(
     catalog: &Catalog,
     archive: &Archive,
+    roles: Roles,
     expected: i64,
     report: &mut RestoreReport,
 ) -> RestoredUsers {
@@ -554,6 +622,9 @@ async fn restore_users(
     };
 
     for value in array_field(&document, "roles") {
+        if roles == Roles::Back {
+            break;
+        }
         let result = restore_role(catalog, &value).await;
         let name = value
             .get("name")
@@ -1817,9 +1888,11 @@ async fn restore_file_store(
         }
     };
     let prefix = format!("file-stores/{name}/files/");
+    let cut_off = cut_off_entries(archive);
     let files: Vec<String> = archive
         .names_under(&prefix)
         .into_iter()
+        .filter(|entry| !cut_off.contains(entry))
         .filter_map(|entry| entry.strip_prefix(&prefix).map(str::to_owned))
         .filter(|path| !path.is_empty())
         .collect();
@@ -2159,13 +2232,22 @@ async fn restore_application(
             return;
         }
     };
-    let subdomain = app.subdomain.clone();
 
     // Before the build: mounting a Saltcorn UI application is reading its views.
     restore_views_and_pages(catalog, archive, key, &app, selection, report).await;
     restore_translations(catalog, archive, key, &app, report).await;
     restore_oauth_clients(catalog, archive, key, &app, report).await;
 
+    build_restored(apps, app, report).await;
+}
+
+/// Build and mount an application whose row and source are back.
+async fn build_restored(
+    apps: &dyn RestoreHost,
+    app: sc_app::Application,
+    report: &mut RestoreReport,
+) {
+    let subdomain = app.subdomain.clone();
     // A framework constructed from a factory (Saltcorn UI) has no build and no
     // Build button, so "build it once its source is in place" would send the
     // admin looking for both.
@@ -4009,11 +4091,20 @@ fn manifest_of(archive: &Archive) -> Result<Map<String, Json>> {
         None => return Err(Error::invalid("this backup does not say what format it is")),
     }
     match obj.get("version").and_then(Json::as_i64) {
-        Some(version) if version == super::FORMAT_VERSION => {}
-        Some(other) => {
+        Some(version)
+            if (super::OLDEST_FORMAT_VERSION..=super::FORMAT_VERSION).contains(&version) => {}
+        Some(newer) if newer > super::FORMAT_VERSION => {
             return Err(Error::invalid(format!(
-                "this backup is in format version {other}; this server reads version {}",
+                "this backup is in format version {newer}, written by a newer release of \
+                 Feldspar; this server reads up to version {}, so upgrade it first",
                 super::FORMAT_VERSION
+            )));
+        }
+        Some(older) => {
+            return Err(Error::invalid(format!(
+                "this backup is in format version {older}, which no release wrote; this server \
+                 reads from version {}",
+                super::OLDEST_FORMAT_VERSION
             )));
         }
         None => {
@@ -4023,6 +4114,16 @@ fn manifest_of(archive: &Archive) -> Result<Map<String, Json>> {
         }
     }
     Ok(obj.clone())
+}
+
+/// The entries that hold only part of their file, which are not restored. The
+/// backup said so when it was made.
+fn cut_off_entries(archive: &Archive) -> HashSet<String> {
+    archive
+        .json(MANIFEST_FILE)
+        .ok()
+        .and_then(|manifest| serde_json::from_value(manifest.get(MANIFEST_CUT_OFF)?.clone()).ok())
+        .unwrap_or_default()
 }
 
 /// A named array of objects in a document, or nothing.
