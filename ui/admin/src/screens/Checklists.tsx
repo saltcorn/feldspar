@@ -1,7 +1,7 @@
 // The Checklists tab (TODO-checklists C1.16, CHECKLISTS.md §5): one
-// application's checklists, or — with no application — the data-only ones that
-// belong to the Data Layer. The data-only list is a tab of Settings rather than
-// a page of its own, so it renders without a page header there.
+// application's checklists, or — with no application — every checklist there
+// is, with the application each one belongs to. That list is a tab of Settings
+// rather than a page of its own, so it renders without a page header there.
 //
 // Each row is what an admin scans for: did it pass last time, when, and is an
 // agent waiting for somebody to look at a step it wrote or a change it
@@ -23,7 +23,7 @@ import Table from "react-bootstrap/Table";
 import { api, errorMessage } from "../api";
 import { EmptyRow } from "../EmptyState";
 import { navigate } from "../App";
-import { checklistPath, checklistRunPath, runTone } from "../checklists";
+import { checklistPath, checklistRunPath, checklistsPath, runTone } from "../checklists";
 import type { ListChecklistStartersResponse, ListChecklistsResponse } from "../client";
 import { runErrorMessage, useChecklistProgress } from "../checklistProgress";
 import { IconListCheck, IconPlus } from "../icons";
@@ -59,7 +59,9 @@ export function RunStatus({ status, title }: { status: string; title?: string })
 
 export function Checklists({ appId }: { appId: string | null }) {
   const { t } = useT();
-  const [appName, setAppName] = useState<string | null>(null);
+  // By id; `null` until they are read, `{}` when they could not be.
+  const [appNames, setAppNames] = useState<Record<string, string> | null>(null);
+  const appName = appId && appNames ? (appNames[appId] ?? appId) : null;
   const [items, setItems] = useState<ChecklistItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -70,7 +72,7 @@ export function Checklists({ appId }: { appId: string | null }) {
 
   const load = async () => {
     try {
-      setItems(await api.listChecklists({ application: appId ?? "none" }));
+      setItems(await api.listChecklists(appId ? { application: appId } : {}));
       setError(null);
     } catch (err) {
       setError(errorMessage(err, t("Could not load the checklists.")));
@@ -100,12 +102,10 @@ export function Checklists({ appId }: { appId: string | null }) {
   useEffect(() => {
     setItems(null);
     void load();
-    if (appId) {
-      api
-        .listApplications()
-        .then((apps) => setAppName(apps.find((a) => a.id === appId)?.name ?? appId))
-        .catch(() => setAppName(appId));
-    }
+    api
+      .listApplications()
+      .then((apps) => setAppNames(Object.fromEntries(apps.map((a) => [a.id, a.name]))))
+      .catch(() => setAppNames({}));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appId]);
 
@@ -115,7 +115,7 @@ export function Checklists({ appId }: { appId: string | null }) {
     setError(null);
     try {
       const [run] = await progress.run({ checklist: item.id });
-      navigate(checklistRunPath(run.id, appId));
+      navigate(checklistRunPath(run.id, item.application));
     } catch (err) {
       setError(runErrorMessage(err, t("Could not run the checklist.")));
       setBusy(false);
@@ -128,7 +128,7 @@ export function Checklists({ appId }: { appId: string | null }) {
     setError(null);
     setNotice(null);
     try {
-      const runs = await progress.run({ application: appId ?? "none" });
+      const runs = await progress.run({ application: appId });
       const passed = runs.filter((r) => r.status === "passed").length;
       setNotice(t("{passed} of {count} checklists passed.", { passed, count: runs.length }));
       await load();
@@ -139,13 +139,10 @@ export function Checklists({ appId }: { appId: string | null }) {
     }
   };
 
-  const actions = (
+  // An empty list offers its own New checklist, and has nothing to run.
+  const actions = items !== null && items.length > 0 && (
     <>
-      <Button
-        variant="outline-primary"
-        disabled={busy || !items || items.length === 0}
-        onClick={() => void runAll()}
-      >
+      <Button variant="outline-primary" disabled={busy} onClick={() => void runAll()}>
         <T text="Run all" />
       </Button>
       <Button onClick={() => setCreating(true)}>
@@ -169,102 +166,19 @@ export function Checklists({ appId }: { appId: string | null }) {
       )}
       {!appId && (
         <p className="text-secondary">
-          <T text="Checklists with no application check data only: rows, triggers and the API. An application's checklists are under that application in the sidebar." />
+          <T text="Every checklist, whichever application it belongs to. A checklist created here has no application and checks data only: rows, triggers and the API. To create one for an application, open Checklists under that application in the sidebar." />
         </p>
       )}
 
       <Card>
-        <Table hover responsive className="card-table table-vcenter">
-          <thead>
-            <tr>
-              <th><T text="Name" /></th>
-              <th><T text="Steps" /></th>
-              <th><T text="Last result" /></th>
-              <th><T text="Last run" /></th>
-              <th><T text="Pending" /></th>
-              <th><T text="Status" /></th>
-              <th className="w-1" />
-            </tr>
-          </thead>
-          <tbody>
-            {items?.length === 0 && (
-              <EmptyRow
-                columns={7}
-                icon={<IconListCheck />}
-                title={t("No checklists yet")}
-                actions={[{ label: t("New checklist"), onClick: () => setCreating(true) }]}
-              >
-                {t("A checklist writes down what “working” means: steps that open a page, insert a row or call an endpoint, and what each should then show. Run it after any change.")}
-              </EmptyRow>
-            )}
-            {items?.map((item) => (
-              <tr key={item.id}>
-                <td>
-                  <a href={`#${checklistPath(item.id, appId)}`}>{item.name}</a>
-                  {item.description && (
-                    <div className="small text-secondary">{item.description}</div>
-                  )}
-                </td>
-                <td>{item.steps}</td>
-                <td>
-                  {item.last_run ? (
-                    <a href={`#${checklistRunPath(item.last_run.id, appId)}`}>
-                      <RunStatus status={item.last_run.status} />
-                    </a>
-                  ) : (
-                    <span className="text-secondary"><T text="Never run" /></span>
-                  )}
-                </td>
-                <td className="small text-nowrap">{when(item.last_run?.finished_at)}</td>
-                <td>
-                  {item.pending > 0 ? (
-                    <StatusBadge
-                      tone="yellow"
-                      title={t("Agent steps and proposals waiting for a person")}
-                    >
-                      {item.pending}
-                    </StatusBadge>
-                  ) : (
-                    "—"
-                  )}
-                </td>
-                <td>
-                  <div className="d-flex gap-1 flex-wrap">
-                    {item.enabled ? (
-                      <StatusBadge tone="green"><T text="Enabled" /></StatusBadge>
-                    ) : (
-                      <StatusBadge tone="secondary"><T text="Disabled" /></StatusBadge>
-                    )}
-                    {item.mutates && (
-                      <StatusBadge tone="blue" title={t("At least one step writes data")}>
-                        <T text="Writes data" />
-                      </StatusBadge>
-                    )}
-                  </div>
-                </td>
-                <td>
-                  <div className="btn-list justify-content-end flex-nowrap">
-                    <Button
-                      size="sm"
-                      variant="outline-primary"
-                      disabled={busy}
-                      onClick={() => void runOne(item)}
-                    >
-                      <T text="Run" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline-secondary"
-                      href={`#${checklistPath(item.id, appId)}`}
-                    >
-                      <T text="Open" />
-                    </Button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </Table>
+        <ChecklistTable
+          // Not before the names, so that no id shows for a moment instead.
+          items={appId || appNames ? items : null}
+          appNames={appId ? null : (appNames ?? {})}
+          busy={busy}
+          onRun={(item) => void runOne(item)}
+          onCreate={() => setCreating(true)}
+        />
       </Card>
 
       {starters.length > 0 && (
@@ -319,7 +233,8 @@ export function Checklists({ appId }: { appId: string | null }) {
   if (!appId) {
     return (
       <>
-        <div className="btn-list justify-content-end mb-3">{actions}</div>
+        {progress.toast}
+        {actions && <div className="btn-list justify-content-end mb-3">{actions}</div>}
         {body}
       </>
     );
@@ -336,6 +251,130 @@ export function Checklists({ appId }: { appId: string | null }) {
       {progress.toast}
       <PageBody>{body}</PageBody>
     </>
+  );
+}
+
+/** The checklists, one row each. `appNames` (by id) adds the Application
+ * column, for the list that is not one application's; `items` is `null` until
+ * the list has loaded. */
+export function ChecklistTable({
+  items,
+  appNames,
+  busy,
+  onRun,
+  onCreate,
+}: {
+  items: ChecklistItem[] | null;
+  appNames: Record<string, string> | null;
+  busy: boolean;
+  onRun: (item: ChecklistItem) => void;
+  onCreate: () => void;
+}) {
+  const { t } = useT();
+  return (
+    <Table hover responsive className="card-table table-vcenter">
+      <thead>
+        <tr>
+          <th><T text="Name" /></th>
+          {appNames && <th><T text="Application" /></th>}
+          <th><T text="Steps" /></th>
+          <th><T text="Last result" /></th>
+          <th><T text="Last run" /></th>
+          <th><T text="Pending" /></th>
+          <th><T text="Status" /></th>
+          <th className="w-1" />
+        </tr>
+      </thead>
+      <tbody>
+        {items?.length === 0 && (
+          <EmptyRow
+            columns={appNames ? 8 : 7}
+            icon={<IconListCheck />}
+            title={t("No checklists yet")}
+            actions={[{ label: t("New checklist"), onClick: onCreate }]}
+          >
+            {t("A checklist writes down what “working” means: steps that open a page, insert a row or call an endpoint, and what each should then show. Run it after any change.")}
+          </EmptyRow>
+        )}
+        {items?.map((item) => (
+          <tr key={item.id}>
+            <td>
+              <a href={`#${checklistPath(item.id, item.application)}`}>{item.name}</a>
+              {item.description && (
+                <div className="small text-secondary">{item.description}</div>
+              )}
+            </td>
+            {appNames && (
+              <td>
+                {item.application ? (
+                  <a href={`#${checklistsPath(item.application)}`}>
+                    {appNames[item.application] ?? item.application}
+                  </a>
+                ) : (
+                  "—"
+                )}
+              </td>
+            )}
+            <td>{item.steps}</td>
+            <td>
+              {item.last_run ? (
+                <a href={`#${checklistRunPath(item.last_run.id, item.application)}`}>
+                  <RunStatus status={item.last_run.status} />
+                </a>
+              ) : (
+                <span className="text-secondary"><T text="Never run" /></span>
+              )}
+            </td>
+            <td className="small text-nowrap">{when(item.last_run?.finished_at)}</td>
+            <td>
+              {item.pending > 0 ? (
+                <StatusBadge
+                  tone="yellow"
+                  title={t("Agent steps and proposals waiting for a person")}
+                >
+                  {item.pending}
+                </StatusBadge>
+              ) : (
+                "—"
+              )}
+            </td>
+            <td>
+              <div className="d-flex gap-1 flex-wrap">
+                {item.enabled ? (
+                  <StatusBadge tone="green"><T text="Enabled" /></StatusBadge>
+                ) : (
+                  <StatusBadge tone="secondary"><T text="Disabled" /></StatusBadge>
+                )}
+                {item.mutates && (
+                  <StatusBadge tone="blue" title={t("At least one step writes data")}>
+                    <T text="Writes data" />
+                  </StatusBadge>
+                )}
+              </div>
+            </td>
+            <td>
+              <div className="btn-list justify-content-end flex-nowrap">
+                <Button
+                  size="sm"
+                  variant="outline-primary"
+                  disabled={busy}
+                  onClick={() => onRun(item)}
+                >
+                  <T text="Run" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline-secondary"
+                  href={`#${checklistPath(item.id, item.application)}`}
+                >
+                  <T text="Open" />
+                </Button>
+              </div>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </Table>
   );
 }
 

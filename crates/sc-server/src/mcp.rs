@@ -893,13 +893,11 @@ async fn checklist_tool(
     sc_check::tools::call_tool(name, arguments, &call).await
 }
 
-/// Who an MCP caller's checklist steps are written by — what decides which
-/// unaccepted steps it may still change (docs/CHECKLISTS.md §4 rule 2) — and
-/// it must outlive a reconnect: an API token is `mcp:<token id>`, the same
+/// Who an MCP caller's checklist steps are recorded as written by, which a
+/// person reviewing them reads. It outlives a reconnect: an API token is `mcp:<token id>`, the same
 /// across all its sessions; an IDE terminal is the admin who opened it,
 /// `mcp:admin:<user id>`, the same across terminals, since a terminal's own id
-/// is new each time one opens and a resumed conversation would otherwise lose
-/// its drafts.
+/// is new each time one opens.
 fn checklist_author(caller: &ApiCaller) -> String {
     author_of(&caller.token.grants, caller.token.id, caller.user.id())
 }
@@ -1383,9 +1381,8 @@ fn json_rpc_error(status: StatusCode, id: Json, code: i64, message: impl Into<St
 mod tests {
     use super::*;
 
-    /// A terminal's steps are the admin's, whichever terminal wrote them, so a
-    /// resumed conversation in a new terminal still owns its drafts; a token's
-    /// are the token's, across its sessions.
+    /// A terminal's steps are the admin's, whichever terminal wrote them; a
+    /// token's are the token's, across its sessions.
     #[test]
     fn a_checklist_author_outlives_the_session_that_wrote_it() {
         let admin = uuid::Uuid::new_v4();

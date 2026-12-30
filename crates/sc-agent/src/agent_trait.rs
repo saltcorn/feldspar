@@ -478,6 +478,10 @@ pub struct ToolsContext<'a> {
     /// particular (validation, the admin UI). A tool offered only to some
     /// callers — `coding`'s shell, to admins — is withheld when this is `None`.
     pub caller: Option<&'a RunCaller>,
+    /// What the server found on its host, or `None` when the tools are listed
+    /// for no host in particular. A tool that needs a browser is withheld where
+    /// there is known to be none.
+    pub host: Option<&'a HostCapabilities>,
 }
 
 impl<'a> ToolsContext<'a> {
@@ -492,7 +496,14 @@ impl<'a> ToolsContext<'a> {
             mode,
             capabilities,
             caller: None,
+            host: None,
         }
+    }
+
+    /// The same context, on the host with these capabilities.
+    pub fn on_host(mut self, host: &'a HostCapabilities) -> ToolsContext<'a> {
+        self.host = Some(host);
+        self
     }
 
     /// The same context, for a run on behalf of `caller`.
@@ -512,8 +523,7 @@ pub struct TraitCheck<'a> {
     /// The name of the agent this instance is enabled on, for messages that have
     /// to be actionable in a list of agents.
     pub agent: &'a str,
-    /// What the server found on its host: a grant needing a browser is refused
-    /// on a host without one.
+    /// What the server found on its host.
     pub host: &'a HostCapabilities,
 }
 

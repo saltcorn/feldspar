@@ -376,9 +376,9 @@ export const NAV: NavItem[] = [
     // Last, and one entry however many sections it grows: settings are about
     // the *installation* rather than about anything in it, and an admin looks
     // for them in one place rather than under whichever thing they configure.
-    // The data-only checklists (TODO-checklists C1.16) are its Checklists tab,
-    // so a checklist's own screen and its runs light it up as well. An
-    // application's checklists are under that application instead.
+    // Its Checklists tab lists every checklist (TODO-checklists C1.16), so a
+    // data-only checklist's own screen and its runs light it up as well. An
+    // application's checklist opens under that application instead.
     matches: [
       "/settings",
       "/code-libraries",

@@ -317,6 +317,8 @@ pub enum ProposalChange {
     Edit { step: Uuid, draft: StepDraft },
     /// Put `draft` before step `before`.
     InsertBefore { before: Uuid, draft: StepDraft },
+    /// Delete step `step`.
+    Remove { step: Uuid },
     /// Run the current steps in this order.
     Reorder { order: Vec<Uuid> },
     /// Run the checklist as this user (`None` is an anonymous visitor).
@@ -329,6 +331,7 @@ impl ProposalChange {
         match self {
             ProposalChange::Edit { .. } => "edit",
             ProposalChange::InsertBefore { .. } => "insert_before",
+            ProposalChange::Remove { .. } => "remove",
             ProposalChange::Reorder { .. } => "reorder",
             ProposalChange::RunAs { .. } => "run_as",
         }
@@ -337,7 +340,7 @@ impl ProposalChange {
     /// The step it is about, if it is about one.
     pub fn step(&self) -> Option<Uuid> {
         match self {
-            ProposalChange::Edit { step, .. } => Some(*step),
+            ProposalChange::Edit { step, .. } | ProposalChange::Remove { step } => Some(*step),
             ProposalChange::InsertBefore { before, .. } => Some(*before),
             _ => None,
         }
@@ -349,6 +352,7 @@ impl ProposalChange {
             ProposalChange::Edit { draft, .. } | ProposalChange::InsertBefore { draft, .. } => {
                 json!({ "step": draft.to_json() })
             }
+            ProposalChange::Remove { .. } => json!({}),
             ProposalChange::Reorder { order } => {
                 json!({ "order": order.iter().map(Uuid::to_string).collect::<Vec<_>>() })
             }
@@ -370,6 +374,7 @@ impl ProposalChange {
                 before: need_step()?,
                 draft: draft()?,
             }),
+            "remove" => Ok(ProposalChange::Remove { step: need_step()? }),
             "reorder" => Ok(ProposalChange::Reorder {
                 order: parse_ids(change.get("order").unwrap_or(&Json::Null), "order")?,
             }),
@@ -864,6 +869,10 @@ mod tests {
         };
         let back = ProposalChange::from_parts("reorder", None, &reorder.to_json()).unwrap();
         assert_eq!(back, reorder);
+        let remove = ProposalChange::Remove { step };
+        let back = ProposalChange::from_parts(remove.kind(), remove.step(), &remove.to_json());
+        assert_eq!(back.unwrap(), remove);
+        assert!(ProposalChange::from_parts("remove", None, &json!({})).is_err());
     }
 
     fn running(progress: Json, written_secs_ago: i64) -> ChecklistRun {

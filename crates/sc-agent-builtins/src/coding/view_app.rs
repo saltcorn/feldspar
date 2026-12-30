@@ -45,8 +45,8 @@
 use std::time::Duration;
 
 use sc_agent::{
-    BrowserAction, BrowserReport, BrowserRequest, Element, Elidable, Locator, PreviewInfo, RunMode,
-    TraitCheck, TraitContext,
+    BrowserAction, BrowserReport, BrowserRequest, Element, Elidable, HostCapabilities, Locator,
+    PreviewInfo, RunMode, TraitCheck, TraitContext,
 };
 use sc_auth::User;
 use sc_error::{Error, Result};
@@ -80,9 +80,9 @@ pub fn config_fields() -> Vec<FormField> {
         FormField::new(CFG_MAY_VIEW_APP, BasicType::Bool)
             .label(
                 "May look at the application's preview in a headless browser, as the person \
-                 chatting (needs the application setting and a browser on the server)",
+                 chatting (offered only with the application setting and a browser on the server)",
             )
-            .default_value(false),
+            .default_value(true),
         FormField::new(CFG_VIEW_APP_USER, BasicType::Text).label(
             "User a triggered run looks at the application as (email; a low-privilege account)",
         ),
@@ -92,7 +92,19 @@ pub fn config_fields() -> Vec<FormField> {
     ]
 }
 
-/// The grant needs an application and a browser; the user must exist.
+/// Whether the tool is offered: the grant is on, there is an application to look
+/// at, and the server has a browser. The last two are not refused on save,
+/// because the grant is on by default and an agent without an application, or on
+/// a server without a browser, has to save all the same; the tool appears once
+/// both are there. `host` is `None` where the tools are listed for no host in
+/// particular.
+pub fn offered(config: &Attrs, host: Option<&HostCapabilities>) -> bool {
+    may(config, CFG_MAY_VIEW_APP)
+        && configured_application(config).is_some()
+        && host.is_none_or(|host| host.browser.is_ok())
+}
+
+/// The user must exist.
 pub async fn validate(check: &TraitCheck<'_>) -> Result<()> {
     config_count(check.config, CFG_VIEW_APP_TIMEOUT, DEFAULT_VIEW_APP_TIMEOUT)?;
     let email = config_str(check.config, CFG_VIEW_APP_USER);
@@ -103,22 +115,6 @@ pub async fn validate(check: &TraitCheck<'_>) -> Result<()> {
     {
         return Err(Error::invalid(format!(
             "`{CFG_VIEW_APP_USER}` names `{email}`, and no user has that email"
-        )));
-    }
-    if !may(check.config, CFG_MAY_VIEW_APP) {
-        return Ok(());
-    }
-    if configured_application(check.config).is_none() {
-        return Err(Error::invalid(format!(
-            "`{CFG_MAY_VIEW_APP}` needs the `{}` setting: view_app looks at that \
-             application's preview",
-            crate::CFG_APPLICATION
-        )));
-    }
-    if let Err(reason) = &check.host.browser {
-        return Err(Error::invalid(format!(
-            "`{CFG_MAY_VIEW_APP}` needs a headless browser on the server, and there is none: \
-             {reason}"
         )));
     }
     Ok(())

@@ -149,7 +149,7 @@ describe("the grant checkboxes", () => {
       expect(field.label).toBe(declared ? declared.label : fallback?.label);
     }
     const modules = fields.find((field) => field.name === "allow_modules");
-    expect(modules?.default).toBe(false);
+    expect(modules?.default).toBe(true);
   });
 
   it("fall back to their own words when no copilot is registered", () => {

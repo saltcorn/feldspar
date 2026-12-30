@@ -129,13 +129,13 @@ async fn the_module_tools_are_offered_only_under_the_grant_to_an_admin() -> Resu
         );
     }
 
-    // The checkbox is on the form, off by default.
+    // The checkbox is on the form, ticked for a new agent like every permission.
     let field = coding
         .config_spec()
         .into_iter()
         .find(|f| f.name() == CFG_MAY_INSTALL_MODULES)
         .expect("the grant is a checkbox on the coding trait's form");
-    assert_eq!(field.default, Some(json!(false)));
+    assert_eq!(field.default, Some(json!(true)));
     Ok(())
 }
 

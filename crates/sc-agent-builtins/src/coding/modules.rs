@@ -8,7 +8,7 @@
 //!
 //! **Installing a package runs somebody else's code with the server's
 //! privileges** — npm's install scripts, a Python distribution's import, and for
-//! Python no sandbox afterwards either. So the grant is off by default, implies no
+//! Python no sandbox afterwards either. So the grant implies no
 //! other checkbox, and is offered only to a run whose caller is an **admin**,
 //! exactly as the shell is ([`super::shell`]); the check is made when the tools
 //! are listed and again when one is called.

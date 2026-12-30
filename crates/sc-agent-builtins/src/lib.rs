@@ -123,6 +123,7 @@ mod library_tools;
 mod mcp_server;
 pub mod media;
 pub mod memory;
+pub mod permissions;
 mod plan_approval;
 mod preload;
 mod preview_pane;
@@ -559,6 +560,7 @@ mod tests {
             vec![
                 CFG_STORE,
                 CFG_ROOT,
+                permissions::CFG_ALLOW_ALL,
                 CFG_MAY_EDIT,
                 CFG_MAY_RUN_SCRIPTS,
                 CFG_MAY_CHECK,
@@ -604,6 +606,7 @@ mod tests {
         assert_eq!(
             spec("admin_copilot"),
             vec![
+                permissions::CFG_ALLOW_ALL,
                 CFG_ALLOW_CREATE,
                 CFG_ALLOW_EDIT,
                 CFG_ALLOW_DROP,

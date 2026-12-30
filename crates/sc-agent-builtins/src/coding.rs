@@ -20,8 +20,11 @@
 //! checkbox** ([`CFG_MAY_RUN_SCRIPTS`]), and **checking a third**
 //! ([`CFG_MAY_CHECK`]): the `check` tool over the admin's [`CFG_CHECKS`] (and the
 //! application build, when the `application` setting names one), and formatting
-//! and type-checking after a turn's edits. All are off by default, so a
-//! read-only coding agent stays the default shape. Their being configuration
+//! and type-checking after a turn's edits. **Every permission is on for a new
+//! agent**; unticking one is for the rarer agent that untrusted people talk to.
+//! A stored configuration *without* one of the keys still reads as off, so an
+//! agent saved before a permission existed does not gain it by an upgrade
+//! ([`crate::permissions`]). Their being configuration
 //! rather than separate traits is `admin_copilot`'s move, made for the same
 //! reason: the grants share a scope, and a scope filled in twice is a scope that
 //! can disagree with itself.
@@ -122,6 +125,7 @@ use crate::files::{
     FileScope, check_scope, check_tool_name, config_count, configured_scope, scope_as_written,
     scope_fields,
 };
+use crate::permissions::CFG_ALLOW_ALL;
 use crate::table::config_str;
 
 pub use assets::tool_name as list_assets_tool_name;
@@ -168,34 +172,33 @@ pub use view_app::{
 pub use view_image::tool_name as view_image_tool_name;
 pub use write::tool_name as write_file_tool_name;
 
-/// May create and change files: adds `write_file` and the edit tool. Off by
-/// default, because a read-only agent is the shape that cannot damage anything.
+/// May create and change files: adds `write_file` and the edit tool.
 pub const CFG_MAY_EDIT: &str = "may_edit";
 
-/// May run one of the project's own `package.json` scripts. Off by default, and
-/// separate from [`CFG_MAY_EDIT`] because running a script executes code the
-/// agent did not write.
+/// May run one of the project's own `package.json` scripts. Separate
+/// from [`CFG_MAY_EDIT`] because running a script executes code the agent did
+/// not write.
 pub const CFG_MAY_RUN_SCRIPTS: &str = "may_run_scripts";
 
 /// May run the checks someone other than the model chose: the `check` tool over
 /// [`CFG_CHECKS`] and the application build, and the post-turn formatting and
-/// [`CFG_DIAGNOSE`] script (TODO §6, §7). Off by default. A smaller grant than
+/// [`CFG_DIAGNOSE`] script (TODO §6, §7). A smaller grant than
 /// [`CFG_MAY_RUN_SCRIPTS`], because the model does not choose what runs.
 pub const CFG_MAY_CHECK: &str = "may_check";
 
-/// May run shell commands and managed processes (TODO §7a). Off by default,
-/// offered only to an admin caller, and implying no other grant.
+/// May run shell commands and managed processes (TODO §7a). Offered
+/// only to an admin caller, and implying no other grant.
 pub const CFG_MAY_USE_SHELL: &str = "may_use_shell";
 
 /// May list and install modules — npm packages and Python distributions, so a
 /// Python code body can import a library — through the same path as the
-/// Modules tab. Off by default and offered only to an admin caller, like the
+/// Modules tab. Offered only to an admin caller, like the
 /// shell, because an installed package runs its own code with the server's
 /// privileges ([`modules`]).
 pub const CFG_MAY_INSTALL_MODULES: &str = "may_install_modules";
 
 /// May look at the application's preview in a headless browser (TODO §7b).
-/// Off by default; needs [`crate::CFG_APPLICATION`] and a browser on the server.
+/// Offered only with [`crate::CFG_APPLICATION`] set and a browser on the server.
 pub const CFG_MAY_VIEW_APP: &str = "may_view_app";
 
 /// The `package.json` script that type-checks the project after a turn's edits.
@@ -284,20 +287,21 @@ impl AgentTrait for Coding {
 
     fn config_spec(&self) -> Vec<FormField> {
         let mut spec = scope_fields();
+        spec.push(crate::permissions::allow_all_field());
         spec.push(
             FormField::new(CFG_MAY_EDIT, BasicType::Bool)
                 .label("May create and change files")
-                .default_value(false),
+                .default_value(true),
         );
         spec.push(
             FormField::new(CFG_MAY_RUN_SCRIPTS, BasicType::Bool)
                 .label("May run the project's package.json scripts")
-                .default_value(false),
+                .default_value(true),
         );
         spec.push(
             FormField::new(CFG_MAY_CHECK, BasicType::Bool)
                 .label("May run the configured checks, and format and type-check after edits")
-                .default_value(false),
+                .default_value(true),
         );
         spec.push(
             FormField::new(CFG_CHECKS, BasicType::Json)
@@ -368,7 +372,7 @@ impl AgentTrait for Coding {
                     "May list and install modules, e.g. Python libraries for code bodies \
                      (admins only). An installed package runs with the server's privileges",
                 )
-                .default_value(false),
+                .default_value(true),
         );
         spec.extend(shell::config_fields());
         spec
@@ -403,6 +407,7 @@ impl AgentTrait for Coding {
         }
         for key in [
             CFG_COMMIT,
+            CFG_ALLOW_ALL,
             CFG_MAY_EDIT,
             CFG_MAY_RUN_SCRIPTS,
             CFG_MAY_CHECK,
@@ -431,7 +436,7 @@ impl AgentTrait for Coding {
         }
         check::validate(check.catalog, check.config).await?;
         view_app::validate(check).await?;
-        shell::validate(check.catalog, &scope, check.config).await?;
+        shell::validate(check.config).await?;
         for name in tool_names(&scope) {
             check_tool_name(&name)?;
         }
@@ -685,7 +690,7 @@ fn scoped_tools(cx: &ToolsContext<'_>, config: &Attrs) -> Vec<ToolSpec> {
             tools.push(feature::spec(&scope));
             tools.push(explore::spec(&scope));
             // Looking only: a plan is written from what the page is.
-            if may(config, CFG_MAY_VIEW_APP) {
+            if view_app::offered(config, cx.host) {
                 tools.push(view_app::spec(
                     &scope,
                     config,
@@ -714,7 +719,7 @@ fn scoped_tools(cx: &ToolsContext<'_>, config: &Attrs) -> Vec<ToolSpec> {
     if may(config, CFG_MAY_CHECK) {
         tools.push(check::spec(&scope));
     }
-    if may(config, CFG_MAY_VIEW_APP) {
+    if view_app::offered(config, cx.host) {
         tools.push(view_app::spec(
             &scope,
             config,
@@ -751,9 +756,21 @@ fn docs_specs() -> [ToolSpec; 2] {
 }
 
 /// Whether a grant is on. An absent checkbox reads as off, which is the reading
-/// that cannot turn a forgotten field into a permission.
+/// that cannot turn a forgotten field into a permission — unless it is one of
+/// this trait's permissions and [`CFG_ALLOW_ALL`] is on, which says on purpose
+/// that a permission the configuration does not mention is granted. A new
+/// agent's are all written out as on ([`crate::permissions`]).
+///
+/// The other traits' checkboxes are read here too, and are never permissions
+/// the switch covers; nor is `shell_network`, which is a setting of the sandbox.
 pub(crate) fn may(config: &Attrs, key: &str) -> bool {
-    config.get(key).and_then(Json::as_bool).unwrap_or(false)
+    match config.get(key) {
+        None | Some(Json::Null) => {
+            crate::permissions::allows_all(config)
+                && crate::permissions::unset_reads_as_off("coding").contains(&key)
+        }
+        Some(value) => value.as_bool().unwrap_or(false),
+    }
 }
 
 /// Whether a caller is an admin: the only caller the shell, the module tools

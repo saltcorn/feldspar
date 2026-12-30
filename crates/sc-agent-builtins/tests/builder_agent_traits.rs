@@ -18,12 +18,12 @@
 
 use sc_app::{
     Application, BuilderAgentSpec, CFG_COMMAND, CFG_OUTPUT, CFG_PROJECT, CFG_SOURCE, CFG_STORE,
-    CODE_FRAMEWORK, EDIT_FORMAT_AUTO, FrameworkRef, REACT_FRAMEWORK, TRAIT_CFG_APPLICATION,
-    TRAIT_CFG_CHECKS, TRAIT_CFG_EDIT_FORMAT, TRAIT_CFG_MAY_CHECK, TRAIT_CFG_MAY_EDIT,
-    TRAIT_CFG_MAY_RUN_SCRIPTS, TRAIT_CFG_MAY_USE_SHELL, TRAIT_CFG_MAY_VIEW_APP,
-    TRAIT_CFG_PREVIEW_RELOAD, TRAIT_CFG_PREVIEW_URL, TRAIT_CFG_ROOT, TRAIT_CFG_STORE,
-    TRAIT_CFG_WORKFLOW, TRAIT_CODING, TRAIT_PREVIEW_PANE, WORKFLOW_PLANNED,
-    framework_builder_agent,
+    CODE_FRAMEWORK, EDIT_FORMAT_AUTO, FrameworkRef, REACT_FRAMEWORK, TRAIT_CFG_ALLOW_ALL,
+    TRAIT_CFG_APPLICATION, TRAIT_CFG_CHECKS, TRAIT_CFG_EDIT_FORMAT, TRAIT_CFG_MAY_CHECK,
+    TRAIT_CFG_MAY_EDIT, TRAIT_CFG_MAY_INSTALL_MODULES, TRAIT_CFG_MAY_RUN_SCRIPTS,
+    TRAIT_CFG_MAY_USE_SHELL, TRAIT_CFG_MAY_VIEW_APP, TRAIT_CFG_PREVIEW_RELOAD,
+    TRAIT_CFG_PREVIEW_URL, TRAIT_CFG_ROOT, TRAIT_CFG_STORE, TRAIT_CFG_WORKFLOW, TRAIT_CODING,
+    TRAIT_PREVIEW_PANE, WORKFLOW_PLANNED, framework_builder_agent,
 };
 use sc_types::validate_attrs;
 use serde_json::json;
@@ -97,6 +97,10 @@ fn the_grants_and_the_build_target_are_the_settings_the_coding_trait_means() {
     for (declared, real) in [
         (TRAIT_CFG_STORE, sc_agent_builtins::CFG_STORE),
         (TRAIT_CFG_ROOT, sc_agent_builtins::CFG_ROOT),
+        (
+            TRAIT_CFG_ALLOW_ALL,
+            sc_agent_builtins::permissions::CFG_ALLOW_ALL,
+        ),
         (TRAIT_CFG_MAY_EDIT, sc_agent_builtins::CFG_MAY_EDIT),
         (
             TRAIT_CFG_MAY_RUN_SCRIPTS,
@@ -104,6 +108,10 @@ fn the_grants_and_the_build_target_are_the_settings_the_coding_trait_means() {
         ),
         (TRAIT_CFG_MAY_CHECK, sc_agent_builtins::CFG_MAY_CHECK),
         (TRAIT_CFG_MAY_VIEW_APP, sc_agent_builtins::CFG_MAY_VIEW_APP),
+        (
+            TRAIT_CFG_MAY_INSTALL_MODULES,
+            sc_agent_builtins::CFG_MAY_INSTALL_MODULES,
+        ),
         (
             TRAIT_CFG_MAY_USE_SHELL,
             sc_agent_builtins::CFG_MAY_USE_SHELL,
@@ -118,20 +126,22 @@ fn the_grants_and_the_build_target_are_the_settings_the_coding_trait_means() {
         assert_eq!(declared, real);
     }
 
-    // And the values a created application carries (§12): `coding`, which may
-    // edit, check and look at the application it was created to build, starts
-    // by planning, and may not run scripts or a shell.
+    // And the values a created application carries (§12): `coding`, with every
+    // permission, over the application it was created to build, starting by
+    // planning.
     let app = react_app();
     let spec = spec_for(&app);
     assert_eq!(spec.traits.len(), 3, "{:?}", spec.traits);
     let coding = &spec.traits[0];
     assert_eq!(coding.trait_, TRAIT_CODING);
     for (key, value) in [
+        (TRAIT_CFG_ALLOW_ALL, json!(true)),
         (TRAIT_CFG_MAY_EDIT, json!(true)),
         (TRAIT_CFG_MAY_CHECK, json!(true)),
         (TRAIT_CFG_MAY_VIEW_APP, json!(true)),
-        (TRAIT_CFG_MAY_RUN_SCRIPTS, json!(false)),
-        (TRAIT_CFG_MAY_USE_SHELL, json!(false)),
+        (TRAIT_CFG_MAY_RUN_SCRIPTS, json!(true)),
+        (TRAIT_CFG_MAY_INSTALL_MODULES, json!(true)),
+        (TRAIT_CFG_MAY_USE_SHELL, json!(true)),
         (TRAIT_CFG_APPLICATION, json!(app.subdomain)),
         (TRAIT_CFG_CHECKS, json!(["typecheck"])),
         (TRAIT_CFG_WORKFLOW, json!("planned")),

@@ -9,16 +9,18 @@
 //!   1. it may create checklists and append steps to the end of any checklist —
 //!      safe by construction, since a step at the end cannot change what any
 //!      earlier step does or reports;
-//!   2. it may edit or remove the steps **its own run** wrote, until a person
-//!      accepts them — iterating on its own new check is how a check gets
-//!      written;
-//!   3. every other change — editing an existing step, inserting before one,
-//!      reordering, changing `run_as` — is a **proposal**, stored with its
+//!   2. it may edit, remove, insert before and reorder **drafts** — steps no
+//!      person has accepted — whichever agent, credential or run wrote them,
+//!      and replace or re-point a checklist that is all drafts: finding and
+//!      fixing the mistakes in a new check is how a check gets written, and a
+//!      later session is often the one that does it;
+//!   3. a change to what a person has accepted — editing or deleting an
+//!      accepted step, inserting before one, moving one, changing the `run_as`
+//!      of a checklist that has one — is a **proposal**, stored with its
 //!      reason; the old step keeps running until a person accepts it, so the
 //!      checklist stays red, which is the honest state;
-//!   4. it may never delete a checklist, delete an accepted step, disable a
-//!      checklist, allow one on production, or point `run_as` at a user who is
-//!      not a check user.
+//!   4. it may never delete a checklist, disable one, allow one on production,
+//!      or point `run_as` at a user who is not a check user.
 //!
 //!   Under `full` the agent's changes apply directly, as a person's would —
 //!   except rule 4's last three, which stay a person's under every grant: they
@@ -53,7 +55,7 @@ pub const GRANT_KEY: &str = sc_api::mcp::CHECKLISTS_GRANT;
 pub enum ChecklistGrant {
     /// Nothing at all; it may still read them.
     None,
-    /// Create, append, edit its own unaccepted steps; propose the rest.
+    /// Create, append, change unaccepted steps; propose the rest.
     Append,
     /// Maintain checks unsupervised. Never the default.
     Full,
@@ -121,14 +123,11 @@ impl Editor {
         matches!(self.grant(), None | Some(ChecklistGrant::Full))
     }
 
-    /// Whether the step is one this agent's run wrote and nobody accepted.
-    fn owns(&self, step: &Step) -> bool {
-        match self {
-            Editor::Human(_) => false,
-            Editor::Agent { run, .. } => {
-                !step.accepted && step.author == Author::Agent(run.clone())
-            }
-        }
+    /// Whether this change to `step` applies directly: always where every
+    /// change does, and under `append` while the step is a draft — one no
+    /// person has accepted, whoever wrote it.
+    fn may_change(&self, step: &Step) -> bool {
+        self.direct() || (self.grant() == Some(ChecklistGrant::Append) && !step.accepted)
     }
 
     /// Refuse an agent without at least `append`.
@@ -297,16 +296,25 @@ async fn create_checklist_with_id(
     store::require_checklist(catalog, checklist.id).await
 }
 
-/// An agent saves a checklist under a name it already used: replace it, when
-/// every step it has ever had is this agent's own and none was accepted — its
-/// own draft, which it could edit step by step anyway (rule 2). Its settings
-/// a person may have changed (`enabled`, `attributes`) are kept; its
-/// description, application, `run_as` and steps are the new ones, the old
-/// steps removed (tombstones, so the history keeps them).
+/// Whether a checklist is a draft as a whole: it has had steps, and no person
+/// ever accepted one. A deletion is not a step, so a person who rejected a
+/// draft step has not made the rest of the checklist theirs.
+async fn is_draft(catalog: &Catalog, checklist: Uuid) -> Result<bool> {
+    let mut steps = store::step_history(catalog, checklist).await?;
+    steps.retain(|s| !s.deleted);
+    Ok(!steps.is_empty() && steps.iter().all(|s| !s.accepted))
+}
+
+/// An agent saves a checklist under a name that is taken: replace it, when no
+/// person ever accepted a step of it — a draft, which the agent could edit
+/// step by step anyway (rule 2). Its settings a person may have changed
+/// (`enabled`, `attributes`) are kept; its description, application, `run_as`
+/// and steps are the new ones, the old steps removed (tombstones, so the
+/// history keeps them).
 ///
-/// Refused, naming why, for a checklist a person or another agent has a hand
-/// in: then the agent appends, or proposes the changes.
-pub async fn replace_own_checklist(
+/// Refused, naming why, for a checklist a person has a hand in: then the
+/// agent appends, or proposes the changes.
+pub async fn replace_draft_checklist(
     catalog: &Catalog,
     registry: &StepRegistry,
     editor: &Editor,
@@ -315,16 +323,10 @@ pub async fn replace_own_checklist(
     steps: Vec<StepDraft>,
 ) -> Result<Checklist> {
     editor.require_append("replace a checklist")?;
-    let history = store::step_history(catalog, existing.id).await?;
-    let own = !history.is_empty()
-        && history
-            .iter()
-            .all(|s| !s.accepted && s.author == editor.author());
-    if editor.is_human() || !own {
+    if editor.is_human() || !is_draft(catalog, existing.id).await? {
         return Err(Error::invalid(format!(
-            "there is already a checklist called `{}`, and it is not wholly your own unaccepted \
-             draft (a person accepted a step of it, or someone else wrote one), so it cannot be \
-             replaced: give the new one another name, add to this one with append_steps, or \
+            "there is already a checklist called `{}`, and it is not a draft (a person wrote or \
+             accepted a step of it, or it has none), so it cannot be replaced: give the new one another name, add to this one with append_steps, or \
              change its steps with propose_step_change",
             existing.name
         )));
@@ -446,11 +448,11 @@ pub async fn edit_step(
     step: Uuid,
     draft: StepDraft,
 ) -> Result<Step> {
+    editor.require_append("edit a step")?;
     let old = current(catalog, step).await?;
-    if !editor.direct() && !editor.owns(&old) {
+    if !editor.may_change(&old) {
         return Err(Error::auth(
-            "this step is not one your run wrote and nobody has accepted, so it cannot be \
-             edited directly: propose the change instead (propose_step_change), with your \
+            "a person has accepted this step, so it cannot be edited directly: propose the change instead (propose_step_change), with your \
              reason, and a person will accept or reject it",
         ));
     }
@@ -472,13 +474,14 @@ pub async fn remove_step(
     editor: &Editor,
     step: Uuid,
 ) -> Result<()> {
+    editor.require_append("delete a step")?;
     let old = current(catalog, step).await?;
-    if !editor.direct() && !editor.owns(&old) {
-        return Err(if old.accepted {
-            refusal("delete an accepted step", ChecklistGrant::Full)
-        } else {
-            refusal("delete a step another run wrote", ChecklistGrant::Full)
-        });
+    if !editor.may_change(&old) {
+        return Err(Error::auth(
+            "a person has accepted this step, so it cannot be deleted directly: propose the \
+             deletion instead (propose_step_change), with your reason, and a person will accept \
+             or reject it",
+        ));
     }
     let tombstone = Step {
         id: Uuid::new_v4(),
@@ -501,10 +504,11 @@ pub async fn insert_step_before(
     before: Uuid,
     draft: StepDraft,
 ) -> Result<Step> {
+    editor.require_append("insert a step")?;
     let anchor = current(catalog, before).await?;
-    if !editor.direct() && !only_own_from(catalog, editor, &anchor).await? {
+    if !may_change_from(catalog, editor, &anchor).await? {
         return Err(Error::auth(
-            "inserting a step before an existing one changes what the steps after it see, so \
+            "inserting a step before one a person has accepted changes what the steps after it see, so \
              it is a proposal: use propose_step_change with your reason",
         ));
     }
@@ -527,10 +531,11 @@ pub async fn reorder_steps(
     checklist: Uuid,
     order: &[Uuid],
 ) -> Result<()> {
+    editor.require_append("reorder a checklist's steps")?;
     let steps = store::current_steps(catalog, checklist).await?;
-    if !editor.direct() && !reorders_only_own(editor, &steps, order) {
+    if !may_reorder(editor, &steps, order) {
         return Err(Error::auth(
-            "reordering changes what each step sees, so it is a proposal: use \
+            "this order moves a step a person has accepted, or changes what one sees, so it is a proposal: use \
              propose_step_change with your reason",
         ));
     }
@@ -563,18 +568,18 @@ pub async fn reorder_steps(
     Ok(())
 }
 
-/// Whether `order` moves only steps this agent's run wrote and nobody
-/// accepted, with no other step after the first one it moves — as safe as
-/// editing its own steps, since nothing a person has seen changes place or
+/// Whether this reorder applies directly: `order` moves only steps the editor
+/// may change, with no other step after the first one it moves — as safe as
+/// editing those steps, since nothing a person has accepted changes place or
 /// sees a different page.
-fn reorders_only_own(editor: &Editor, steps: &[Step], order: &[Uuid]) -> bool {
+fn may_reorder(editor: &Editor, steps: &[Step], order: &[Uuid]) -> bool {
     let first_moved = order
         .iter()
         .zip(steps)
         .position(|(wanted, current)| *wanted != current.id);
     match first_moved {
         None => true,
-        Some(at) => steps[at..].iter().all(|s| editor.owns(s)),
+        Some(at) => steps[at..].iter().all(|s| editor.may_change(s)),
     }
 }
 
@@ -589,7 +594,7 @@ pub async fn accept_step(catalog: &Catalog, editor: &Editor, step: Uuid) -> Resu
 }
 
 /// An agent's change to an existing step or to `run_as`: applied when the
-/// rules allow it directly (its own unaccepted step, or `full`), stored as a
+/// rules allow it directly (it touches only drafts, or `full`), stored as a
 /// proposal otherwise. A person's change always applies.
 pub async fn request_change(
     catalog: &Catalog,
@@ -618,6 +623,13 @@ pub async fn request_change(
             let application = application_of(catalog, &list).await?;
             validate_draft(registry, &list, application.as_ref(), draft)?;
         }
+        ProposalChange::Remove { step } => {
+            if current(catalog, *step).await?.checklist != list.id {
+                return Err(Error::invalid(format!(
+                    "step {step} belongs to another checklist"
+                )));
+            }
+        }
         ProposalChange::Reorder { order } => {
             let mut have: Vec<Uuid> = store::current_steps(catalog, list.id)
                 .await?
@@ -637,16 +649,18 @@ pub async fn request_change(
     }
     let direct = editor.direct()
         || match &change {
-            ProposalChange::Edit { step, .. } => editor.owns(&current(catalog, *step).await?),
-            ProposalChange::InsertBefore { before, .. } => {
-                only_own_from(catalog, editor, &current(catalog, *before).await?).await?
+            ProposalChange::Edit { step, .. } | ProposalChange::Remove { step } => {
+                editor.may_change(&current(catalog, *step).await?)
             }
-            ProposalChange::Reorder { order } => reorders_only_own(
+            ProposalChange::InsertBefore { before, .. } => {
+                may_change_from(catalog, editor, &current(catalog, *before).await?).await?
+            }
+            ProposalChange::Reorder { order } => may_reorder(
                 editor,
                 &store::current_steps(catalog, list.id).await?,
                 order,
             ),
-            ProposalChange::RunAs { .. } => false,
+            ProposalChange::RunAs { .. } => is_draft(catalog, list.id).await?,
         };
     if direct {
         apply(catalog, registry, editor, &list, change).await?;
@@ -740,6 +754,9 @@ async fn apply(
         ProposalChange::InsertBefore { before, draft } => {
             insert_step_before(catalog, registry, editor, before, draft).await?;
         }
+        ProposalChange::Remove { step } => {
+            remove_step(catalog, registry, editor, step).await?;
+        }
         ProposalChange::Reorder { order } => {
             reorder_steps(catalog, editor, checklist.id, &order).await?;
         }
@@ -821,14 +838,14 @@ async fn current(catalog: &Catalog, step: Uuid) -> Result<Step> {
     Ok(found)
 }
 
-/// Whether every current step from `anchor` on is one this agent's run wrote
-/// and nobody accepted — where inserting is as safe as appending.
-async fn only_own_from(catalog: &Catalog, editor: &Editor, anchor: &Step) -> Result<bool> {
+/// Whether every current step from `anchor` on is one the editor may change —
+/// where inserting is as safe as appending.
+async fn may_change_from(catalog: &Catalog, editor: &Editor, anchor: &Step) -> Result<bool> {
     Ok(store::current_steps(catalog, anchor.checklist)
         .await?
         .iter()
         .filter(|s| s.position >= anchor.position)
-        .all(|s| editor.owns(s)))
+        .all(|s| editor.may_change(s)))
 }
 
 fn new_step(checklist: &Checklist, position: f64, draft: StepDraft, editor: &Editor) -> Step {

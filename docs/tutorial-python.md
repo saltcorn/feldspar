@@ -420,11 +420,11 @@ nothing, with no warning, and removing it there uninstalls it. Two differences f
   refused to a body, but a third-party HTTP client is not on that list: installing `requests` gives
   bodies the network. Prefer `fetch` (Step 3) where it will do, and install what you mean to allow.
 
-**An agent can install one too**, so that the body it is writing can import what it needs — but
-only where an admin said so:
+**An agent can install one too**, so that the body it is writing can import what it needs, unless an
+admin took that away:
 
-- **The coding agent**: tick *May list and install modules* on its `coding` trait. It is off by
-  default, offered only when the run's caller is an administrator (like the shell), and the agent
+- **The coding agent**: *May list and install modules* on its `coding` trait. It is ticked on a new
+  agent (an older one keeps what it had), offered only when the run's caller is an administrator (like the shell), and the agent
   gets `list_modules_<scope>` and `install_module_<scope>`.
 - **An MCP client** (Claude Code over `/mcp`): mint the token with `allow_modules` (on by
   default for a token). It gets `listModules` and `installModule`; installing also needs `allow_create`.

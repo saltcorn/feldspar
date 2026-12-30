@@ -3,8 +3,8 @@
 //!
 //! **A shell is every other grant at once.** It can edit files, run scripts and
 //! reach the network, and it runs as the server's OS user, which can read
-//! `feldspar.toml` and the database credentials in it. So the grant is off by
-//! default, implies none of the other checkboxes, and is offered only to a run
+//! `feldspar.toml` and the database credentials in it. So the grant
+//! implies none of the other checkboxes, and is offered only to a run
 //! whose caller is an **admin** — checked when the tools are listed and again
 //! when one is called, for a transcript that carried the call from an earlier
 //! caller.
@@ -138,7 +138,7 @@ pub fn config_fields() -> Vec<FormField> {
                 "May use a shell (admins only). This is every other permission at once: \
                  it can change any file, run anything and read the server user's files",
             )
-            .default_value(false),
+            .default_value(true),
         FormField::new(CFG_SHELL_TIMEOUT, BasicType::Int)
             .label("Shell command timeout (seconds)")
             .default_value(DEFAULT_SHELL_TIMEOUT as i64),
@@ -268,7 +268,7 @@ pub fn sandbox(config: &Attrs) -> Result<Sandbox> {
 /// The save-and-load check of the shell settings. The timeouts and the sandbox
 /// value always; with the grant on, that the store has a local path, and for
 /// the container sandbox that the runtime is installed and has the image.
-pub async fn validate(catalog: &Catalog, scope: &FileScope, config: &Attrs) -> Result<()> {
+pub async fn validate(config: &Attrs) -> Result<()> {
     let default = config_count(config, CFG_SHELL_TIMEOUT, DEFAULT_SHELL_TIMEOUT)?;
     let max = config_count(config, CFG_SHELL_TIMEOUT_MAX, DEFAULT_SHELL_TIMEOUT_MAX)?;
     if max < default {
@@ -295,7 +295,9 @@ pub async fn validate(catalog: &Catalog, scope: &FileScope, config: &Attrs) -> R
     if !may(config, CFG_MAY_USE_SHELL) {
         return Ok(());
     }
-    scope_dir(scope, catalog).await?;
+    // A store with no local path is not refused here: the grant is on by default,
+    // and an agent over such a store has to save all the same. A command there is
+    // refused when it is run, saying why ([`scope_dir`]).
     if let Sandbox::Container { runtime, image, .. } = sandbox(config)? {
         let mut inspect = HostCommand::new(runtime.program(), &SANDBOX_UPKEEP, Timeout::secs(30));
         inspect

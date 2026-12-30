@@ -152,9 +152,9 @@ export const BACKUP_TAB = "backup";
  * about the *installation* rather than about anything in it. */
 export const MODULES_TAB = "modules";
 
-/** The Checklists tab's identity: the Data Layer's checklists, the ones with
- * no application (TODO-checklists C1.16). A list of records, like Modules, not
- * a bag of values; an application's checklists stay under that application. */
+/** The Checklists tab's identity: every checklist, the applications' and the
+ * data-only ones (TODO-checklists C1.16). A list of records, like Modules, not
+ * a bag of values; an application's are also listed under that application. */
 export const CHECKLISTS_TAB = "checklists";
 
 /** The System tab's identity: which build this is, what the process is doing

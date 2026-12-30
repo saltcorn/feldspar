@@ -126,7 +126,7 @@ export function lastResultFor(
  * step (1-based, where it still exists) and, for `run_as`, whom. The screen
  * words it, so each wording is its own translatable message. */
 export type ProposalSummary =
-  | { kind: "edit" | "insert_before"; step: number | null }
+  | { kind: "edit" | "insert_before" | "remove"; step: number | null }
   | { kind: "reorder" }
   | { kind: "run_as"; user: string | null }
   | { kind: "other"; name: string };
@@ -142,6 +142,7 @@ export function proposalSummary(
   switch (proposal.kind) {
     case "edit":
     case "insert_before":
+    case "remove":
       return { kind: proposal.kind, step };
     case "reorder":
       return { kind: "reorder" };
@@ -152,6 +153,16 @@ export function proposalSummary(
     default:
       return { kind: "other", name: proposal.kind };
   }
+}
+
+/** The order "Approve all" accepts proposals in, oldest first within a kind.
+ * Accepting an edit replaces its step with a new version, which a proposal made
+ * against the old one can no longer be applied to: so the proposals that
+ * replace nothing go first, then the edits, then the removals, and a reorder —
+ * which names every step — last. */
+export function approvalOrder<P extends Pick<ChecklistProposal, "kind">>(proposals: P[]): P[] {
+  const rank = (kind: string) => ["edit", "remove", "reorder"].indexOf(kind);
+  return [...proposals].sort((a, b) => rank(a.kind) - rank(b.kind));
 }
 
 /** The step a proposal would write, for an `edit` or an `insert_before`. */

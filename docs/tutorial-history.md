@@ -125,9 +125,8 @@ The admin API has the same operations, admin-only:
 A refused undo is an answer, not an error: `{ "undone": false, "conflicts": [...] }`, each conflict
 with its `table`, `key`, `field`, `expected`, `actual` and `reason`.
 
-They are MCP tools too, in their own area, **`allow_history`**, which is off until you grant it:
-history is row data, and an agent that may edit the schema is not thereby allowed to read every
-old value of every row.
+They are MCP tools too, in their own area, **`allow_history`**, which is ticked by default:
+history is row data, so untick it for an agent that should not read every old value of every row.
 
 ## Step 6 — Let more people read the history
 

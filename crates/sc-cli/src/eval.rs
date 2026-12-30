@@ -800,11 +800,6 @@ impl World {
                     Json::String(workflow.clone()),
                 );
             }
-            // Looking at the application needs a browser the host may not have,
-            // and `coding` refuses a grant it cannot honour.
-            if !host.registry.host().browser.is_ok() {
-                config.insert(sc_app::TRAIT_CFG_MAY_VIEW_APP.to_owned(), Json::Bool(false));
-            }
             agent = agent.with_trait(EnabledTrait::new(enabled.trait_).configuration(config));
         }
         Ok(World { slug, agent })

@@ -74,18 +74,18 @@ export const ALLOW_ALL = "allow_all";
 export const FALLBACK_GRANT_FIELDS: FieldSpec[] = [
   { name: "allow_create", label: "May create", default: true },
   { name: "allow_edit", label: "May change what is there", default: true },
-  { name: "allow_drop", label: "May drop and delete", default: false },
+  { name: "allow_drop", label: "May drop and delete", default: true },
   { name: "allow_triggers", label: "May work on triggers", default: true },
   { name: "allow_applications", label: "May work on applications", default: true },
   {
     name: "allow_modules",
     label: "May list and install modules (npm and PyPI packages run with the server's privileges)",
-    default: false,
+    default: true,
   },
   {
     name: "allow_history",
     label: "May read row history (old values of rows, deleted rows and who changed them)",
-    default: false,
+    default: true,
   },
 ].map((field) => ({
   ...field,

@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// A stored agent as the admin UI edits it: a permission its configuration does
+/// not mention is written out as off, which is how it is read. The form would
+/// otherwise show it with a new agent's default, on, and saving would grant it.
+fn stored_agent_json(mut agent: sc_agent::Agent, problem: Option<String>) -> Json {
+    sc_agent_builtins::permissions::settle_unset(&mut agent);
+    agent_json(&agent, problem)
+}
+
 /// Register this domain's admin handlers on `reg`.
 #[allow(clippy::too_many_lines)]
 pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
@@ -27,14 +35,14 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                 let stored = sc_agent::list_agents(&catalog).await?;
                 let live = sc_agent::validate::Agents::load(&catalog, &services.registry()).await?;
                 let out: Vec<Json> = stored
-                    .iter()
+                    .into_iter()
                     .map(|agent| {
                         let problem = live
                             .issues()
                             .iter()
                             .find(|i| i.agent == agent.name)
                             .map(|i| i.problem.clone());
-                        agent_json(agent, problem)
+                        stored_agent_json(agent, problem)
                     })
                     .collect();
                 Ok(HandlerResponse::ok(Json::Array(out)))
@@ -50,7 +58,9 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
             let apps = apps.clone();
             async move {
                 let services = agents_of(&apps)?;
-                let agent = agent_from_body(sc_agent::AgentId::new(), &ctx.body)?;
+                let mut agent = agent_from_body(sc_agent::AgentId::new(), &ctx.body)?;
+                // A new agent has every permission its body does not take away.
+                sc_agent_builtins::permissions::grant_unset(&mut agent);
                 sc_agent::save_agent(&catalog, &services.registry(), &agent).await?;
                 Ok(HandlerResponse::ok(agent_json(&agent, None)).with_status(201))
             }
@@ -78,7 +88,7 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                     refuse_if_exposed(&catalog, &stored.name, "renamed").await?;
                 }
                 sc_agent::save_agent(&catalog, &services.registry(), &agent).await?;
-                Ok(HandlerResponse::ok(agent_json(&agent, None)))
+                Ok(HandlerResponse::ok(stored_agent_json(agent, None)))
             }
         }
     });

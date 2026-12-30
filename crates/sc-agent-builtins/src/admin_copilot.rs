@@ -201,7 +201,9 @@ way; the session header lists the coding agents there are.";
 pub const CFG_ALLOW_CREATE: &str = schema_edit::GRANT_CREATE;
 /// May change what is already there.
 pub const CFG_ALLOW_EDIT: &str = schema_edit::GRANT_EDIT;
-/// May drop tables and fields, and delete triggers. Off by default.
+/// May drop tables and fields, and delete triggers. On for a new agent, like
+/// every permission; a stored configuration without the key reads as off, so an
+/// agent saved before the key existed does not gain it by an upgrade.
 pub const CFG_ALLOW_DROP: &str = schema_edit::GRANT_DROP;
 /// The key of the retired access-changes checkbox (TODO-type-hardening H8.9):
 /// a stored configuration that carries it still loads, and it is ignored.
@@ -293,6 +295,7 @@ impl AgentTrait for AdminCopilot {
 
     fn config_spec(&self) -> Vec<FormField> {
         vec![
+            crate::permissions::allow_all_field(),
             FormField::new(CFG_ALLOW_CREATE, BasicType::Bool)
                 .label("May create tables, fields, triggers and custom SQL queries")
                 .default_value(true),
@@ -301,7 +304,7 @@ impl AgentTrait for AdminCopilot {
                 .default_value(true),
             FormField::new(CFG_ALLOW_DROP, BasicType::Bool)
                 .label("May drop tables and fields, and delete triggers and custom SQL queries")
-                .default_value(false),
+                .default_value(true),
             FormField::new(CFG_ALLOW_TRIGGERS, BasicType::Bool)
                 .label("May work on triggers")
                 .default_value(true),
@@ -317,10 +320,11 @@ impl AgentTrait for AdminCopilot {
                 .options(sc_api::mcp::CHECKLISTS_GRANT_VALUES)
                 .default_value("append")
                 .sublabel(
-                    "append: write new checklists and add steps, edit its own unaccepted \
-                     steps, and propose every other change for a person to accept. full: \
-                     change and delete checks unsupervised. Only a person ever disables a \
-                     checklist or runs one as a user who is not a check user.",
+                    "append: write new checklists, add steps, change or delete any step \
+                     nobody has accepted yet, and propose changes to accepted steps for a \
+                     person to approve. full: change and delete accepted steps unsupervised \
+                     too. Under either it may run any checklist. Only a person ever disables \
+                     a checklist or runs one as a user who is not a check user.",
                 ),
         ]
     }
@@ -336,9 +340,9 @@ impl AgentTrait for AdminCopilot {
     }
 
     async fn validate_config(&self, check: &TraitCheck<'_>) -> Result<()> {
-        // The same six keys asked the same question a token's grants are asked
+        // The same keys asked the same question a token's grants are asked
         // (§13.6): one validator, because there is one vocabulary.
-        sc_api::mcp::validate_flags(check.config)
+        sc_api::mcp::validate_token_flags(check.config)
     }
 
     /// The schema's two tools always, and each other half's only where its area
@@ -760,14 +764,15 @@ fn tool_context<'a>(ctx: &'a TraitContext<'a>) -> ToolContext<'a> {
 ///
 /// A rename of `sc_api::mcp`'s reader rather than a second one: an agent's six
 /// checkboxes and a token's six flags are the same six flags, so the defaults
-/// they fall back to have to be the same defaults (§13.6).
+/// they fall back to have to be the same defaults (§13.6). The same goes for
+/// the "All permissions" switch, which turns an absent one on.
 fn grants(config: &Attrs) -> Grants {
-    sc_api::mcp::grants_from_attrs(config)
+    sc_api::mcp::grants_from_attrs(&sc_api::mcp::token_flags(config))
 }
 
 /// The two areas as configured; an absent checkbox reads as on.
 fn areas(config: &Attrs) -> Areas {
-    sc_api::mcp::areas_from_attrs(config)
+    sc_api::mcp::areas_from_attrs(&sc_api::mcp::token_flags(config))
 }
 
 #[cfg(test)]
@@ -783,9 +788,15 @@ mod tests {
     }
 
     #[test]
-    fn dropping_is_off_unless_asked_for_and_the_access_grant_is_ignored() {
-        // An empty configuration is the safe one: it can build and it cannot
-        // destroy.
+    fn a_stored_configuration_without_the_drop_key_cannot_drop_and_the_access_grant_is_ignored() {
+        // A new agent's form has every permission ticked. A *stored*
+        // configuration without the key was saved without it, and an upgrade
+        // must not turn that into a permission to destroy.
+        for field in AdminCopilot.config_spec() {
+            if field.base.type_ == BasicType::Bool.into() {
+                assert_eq!(field.default, Some(json!(true)), "{}", field.base.name);
+            }
+        }
         let g = grants(&Attrs::new());
         assert!(g.create && g.edit);
         assert!(!g.drop);
@@ -867,5 +878,20 @@ mod tests {
         let set = tool_set(&config(&[(CFG_ALLOW_APPLICATIONS, false)]));
         assert!(!set.offers(TOOL_SAVE_QUERY));
         assert!(set.offers(TOOL_SAVE_TRIGGER));
+    }
+
+    /// "All permissions" grants a flag the configuration does not mention, not
+    /// one it denies, and never the checklists' `full`.
+    #[test]
+    fn the_all_permissions_switch_grants_what_is_not_mentioned() {
+        let all = sc_api::mcp::ALLOW_ALL;
+        assert!(grants(&config(&[(all, true)])).drop);
+        assert!(!grants(&config(&[(all, true), (CFG_ALLOW_DROP, false)])).drop);
+        assert!(!grants(&config(&[(all, false)])).drop);
+        assert!(!areas(&config(&[(all, true), (CFG_ALLOW_TRIGGERS, false)])).triggers);
+        assert_eq!(
+            sc_check::ChecklistGrant::from_attrs(&config(&[(all, true)])),
+            sc_check::ChecklistGrant::Append
+        );
     }
 }

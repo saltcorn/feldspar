@@ -87,6 +87,12 @@ describe("runSocketUrl", () => {
       "ws://localhost:3000/api/checklist-runs/live?application=none",
     );
   });
+
+  it("runs every checklist when no application is named", () => {
+    expect(runSocketUrl({ protocol: "http:", host: "localhost:3000" }, { application: null })).toBe(
+      "ws://localhost:3000/api/checklist-runs/live",
+    );
+  });
 });
 
 describe("readFrame", () => {

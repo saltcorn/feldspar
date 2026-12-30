@@ -829,7 +829,8 @@ impl<'a> Runner<'a> {
                         Err(_) => self.executor.capabilities,
                     };
                     let tools = ToolsContext::new(self.catalog, mode, &capabilities)
-                        .for_caller(&self.caller);
+                        .for_caller(&self.caller)
+                        .on_host(self.registry.host());
                     let mut outcomes = Vec::with_capacity(calls.len());
                     for call in calls {
                         outcomes.push(
@@ -1068,8 +1069,9 @@ impl<'a> Runner<'a> {
         controls: &std::collections::BTreeMap<String, Json>,
         loop_state: &AgentLoop,
     ) -> Result<LlmRequest> {
-        let cx =
-            ToolsContext::new(self.catalog, mode, &model.capabilities).for_caller(&self.caller);
+        let cx = ToolsContext::new(self.catalog, mode, &model.capabilities)
+            .for_caller(&self.caller)
+            .on_host(self.registry.host());
         let prefix = stable_prefix(self.registry, self.agent, &cx)?;
         let mut turn = Turn::new(&self.caller, &self.agent.name, step);
         turn.mode = mode;
@@ -1243,8 +1245,9 @@ impl<'a> Runner<'a> {
         };
 
         // Pass 1: every old result, stubbed by the trait that owns its tool.
-        let tools =
-            ToolsContext::new(self.catalog, mode, &model.capabilities).for_caller(&self.caller);
+        let tools = ToolsContext::new(self.catalog, mode, &model.capabilities)
+            .for_caller(&self.caller)
+            .on_host(self.registry.host());
         let stubs: Vec<(usize, String)> = state
             .context()
             .elidable(state.messages())

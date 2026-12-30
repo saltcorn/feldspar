@@ -275,10 +275,10 @@ pub const FLAG_KEYS: [&str; 7] = [
 /// The three grants as a stored configuration has them; an absent flag reads as
 /// its default.
 ///
-/// Dropping defaults **off** and the other two **on**, which is the safe
-/// configuration rather than the empty one: a caller given nothing can build
-/// and cannot destroy. Whose access it may change is row-level security's
-/// question (§7.3a), not a grant's.
+/// Dropping reads as **off** and the other two as **on**, so a row stored before
+/// a flag existed can build and cannot destroy. What a *new* agent or token
+/// starts with is every flag on, written explicitly. Whose access it may change
+/// is row-level security's question (§7.3a), not a grant's.
 pub fn grants_from_attrs(config: &Attrs) -> Grants {
     let flag =
         |key: &str, default: bool| config.get(key).and_then(Json::as_bool).unwrap_or(default);
@@ -329,11 +329,11 @@ pub fn flags_to_attrs(grants: &Grants, areas: &Areas) -> Attrs {
     out
 }
 
-/// The key a token's `grants` stores to hold **every** flag — the eight of
+/// The key a token's `grants` stores to hold **every** flag — those of
 /// [`FLAG_KEYS`] and any added in a later version.
 ///
-/// A token's own key, never an `admin_copilot` agent's: an agent's
-/// configuration keeps the cautious defaults. Stored on the token rather than
+/// An agent's `coding` and `admin_copilot` configurations have the same key with
+/// the same meaning (`sc_agent_builtins::permissions`). Stored rather than
 /// expanded at the mint, so a long-lived token given "everything" keeps meaning
 /// everything after an upgrade adds a flag — the token already acts as the full
 /// administrator who minted it, and the flags it was not given are the ones it
@@ -347,12 +347,12 @@ pub const ALLOW_ALL: &str = "allow_all";
 /// A token is minted by an admin, at a screen or a terminal, for an agent they
 /// are about to hand their installation to; everything on — modules, drops and
 /// access changes included — is what they almost always want, and unticking is
-/// one click. An `admin_copilot` agent's configuration keeps the cautious
-/// defaults of [`grants_from_attrs`] and [`areas_from_attrs`]; this applies only
-/// at a mint, and the result is written explicitly, so a stored token never
-/// re-reads itself against either set of defaults — except through
-/// [`ALLOW_ALL`], which says on purpose that a flag it has never heard of is on
-/// (read back by [`token_flags`]).
+/// one click. (A new `admin_copilot` agent starts with every box ticked too.)
+/// How [`grants_from_attrs`] and [`areas_from_attrs`] read an absent flag is
+/// for stored rows that predate it; this applies only at a mint, and the result
+/// is written explicitly, so a stored token never re-reads itself against that —
+/// except through [`ALLOW_ALL`], which says on purpose that a flag it has never
+/// heard of is on (read back by [`token_flags`]).
 pub fn token_flags_from_submitted(submitted: &Attrs) -> Attrs {
     let mut out = Attrs::new();
     for key in FLAG_KEYS {
@@ -379,6 +379,7 @@ pub fn token_flags_from_submitted(submitted: &Attrs) -> Attrs {
 /// [`areas_from_attrs`]) should see them: with [`ALLOW_ALL`] on, every key of
 /// [`FLAG_KEYS`] the row does not mention reads as granted — which is what a
 /// flag added after the mint is. A flag the row stores keeps its stored value.
+/// An `admin_copilot` agent's configuration is read through this too.
 pub fn token_flags(stored: &Attrs) -> Attrs {
     let mut out = stored.clone();
     if stored.get(ALLOW_ALL).and_then(Json::as_bool) == Some(true) {
@@ -389,8 +390,8 @@ pub fn token_flags(stored: &Attrs) -> Attrs {
     out
 }
 
-/// What a token mint may submit: the flags of [`validate_flags`], plus
-/// [`ALLOW_ALL`], which only a token takes.
+/// What a token mint or an `admin_copilot` agent may submit: the flags of
+/// [`validate_flags`], plus [`ALLOW_ALL`].
 pub fn validate_token_flags(submitted: &Attrs) -> Result<()> {
     validate_flags(submitted)?;
     match submitted.get(ALLOW_ALL) {

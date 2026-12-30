@@ -17,8 +17,8 @@ use sc_agent::{
     Agent, EnabledTrait, RunCaller, RunMode, Runner, ToolsContext, save_agent, stable_prefix,
 };
 use sc_agent_builtins::{
-    CFG_EDIT_FORMAT, CFG_MAY_CHECK, CFG_MAY_EDIT, CFG_MAY_USE_SHELL, CFG_MAY_VIEW_APP, CFG_ROOT,
-    CFG_STORE,
+    CFG_APPLICATION, CFG_EDIT_FORMAT, CFG_MAY_CHECK, CFG_MAY_EDIT, CFG_MAY_USE_SHELL,
+    CFG_MAY_VIEW_APP, CFG_ROOT, CFG_STORE,
 };
 use sc_app::{Application, CFG_PROJECT, FrameworkRef, REACT_FRAMEWORK, framework_builder_agent};
 use sc_catalog::{connect_file_store_def, save_file_store};
@@ -49,6 +49,8 @@ async fn the_prompt_follows_the_mode_the_grants_and_the_edit_format() -> Result<
         (CFG_MAY_EDIT, json!(true)),
         (CFG_MAY_CHECK, json!(true)),
         (CFG_MAY_VIEW_APP, json!(true)),
+        // What `view_app` looks at: without one it is neither offered nor named.
+        (CFG_APPLICATION, json!("todo")),
         (CFG_EDIT_FORMAT, json!("str_replace")),
     ]);
     let act = prompt(RunMode::Act, &full, &admin);
@@ -338,9 +340,14 @@ async fn every_mode_says_to_ask_the_api_where_there_is_an_application() -> Resul
 /// WA7.2). The prompt had grown to exactly 4 000. The new part, about 120 tokens,
 /// says not to add an ad tag and to record a sale from its row. Measured: `act`
 /// 4 122 on Claude, 4 098 on GPT; `plan` 3 978 on both.
+///
+/// **5 300 since a builder has every permission.** An administrator's `act` run
+/// is also offered the shell and its background jobs, the project's scripts and
+/// the modules, each with its paragraph or description. `plan` gets none of them.
+/// Measured: `act` 5 197 on Claude, 5 172 on GPT; `plan` 3 988 on both.
 #[tokio::test]
-async fn the_react_builder_agents_stable_prefix_is_at_most_4200_tokens() -> Result<()> {
-    const LIMIT: u64 = 4_200;
+async fn the_react_builder_agents_stable_prefix_is_at_most_5300_tokens() -> Result<()> {
+    const LIMIT: u64 = 5_300;
     let env = Env::new().await?;
     let app = Application::new(
         "Todo",

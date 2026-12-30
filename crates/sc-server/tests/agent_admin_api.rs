@@ -240,6 +240,89 @@ async fn an_agent_is_created_listed_edited_and_deleted() -> sc_error::Result<()>
     Ok(())
 }
 
+/// A new agent has every permission its body does not take away; one stored
+/// without a permission (before it existed, say) does not have it, and the form
+/// is told so rather than filling in the new agent's default.
+#[tokio::test]
+async fn a_new_agent_has_every_permission_and_a_stored_one_keeps_its_own() -> sc_error::Result<()> {
+    const CODING: [&str; 6] = [
+        "may_edit",
+        "may_run_scripts",
+        "may_check",
+        "may_view_app",
+        "may_install_modules",
+        "may_use_shell",
+    ];
+    let (mut client, catalog, _db) = setup().await?;
+    let dir = std::env::temp_dir().join(format!("sc-server-grants-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    catalog.connect_file_store(Arc::new(sc_files::LocalFileStore::new("apps", &dir)?))?;
+
+    let mut body = plain_agent("coder");
+    body["traits"] = json!([
+        { "trait": "coding", "config": { "store": "apps", "may_use_shell": false } },
+        { "trait": "admin_copilot", "config": {} },
+    ]);
+    let (status, created) = client.send("POST", "/api/agents", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let coding = &created["traits"][0]["config"];
+    for key in CODING {
+        assert_eq!(
+            coding[key],
+            json!(key != "may_use_shell"),
+            "{key}: {created}"
+        );
+    }
+    assert_eq!(created["traits"][1]["config"]["allow_drop"], json!(true));
+    for index in [0, 1] {
+        assert_eq!(created["traits"][index]["config"]["allow_all"], json!(true));
+    }
+
+    // Saved some other way, without the keys: nothing is granted by upgrading.
+    let mut stored = sc_agent::require_agent(&catalog, "coder").await?;
+    for entry in &mut stored.traits {
+        entry
+            .config
+            .retain(|key, _| !key.starts_with("may_") && !key.starts_with("allow_"));
+    }
+    let registry = sc_agent_builtins::builtin_traits()?;
+    sc_agent::save_agent(&catalog, &registry, &stored).await?;
+    let (_, listed) = client.send("GET", "/api/agents", None).await;
+    let coder = &listed[0];
+    assert_eq!(coder["error"], Value::Null, "{coder}");
+    for key in CODING {
+        assert_eq!(
+            coder["traits"][0]["config"][key],
+            json!(false),
+            "{key}: {coder}"
+        );
+    }
+    assert_eq!(coder["traits"][1]["config"]["allow_drop"], json!(false));
+    assert_eq!(coder["traits"][0]["config"]["allow_all"], json!(false));
+
+    // With "All permissions" on, one that is missing — as a permission a later
+    // version adds is — is granted and shown as on; one stored as off stays off.
+    for entry in &mut stored.traits {
+        entry.config.insert("allow_all".to_owned(), json!(true));
+    }
+    stored.traits[0]
+        .config
+        .insert("may_use_shell".to_owned(), json!(false));
+    sc_agent::save_agent(&catalog, &registry, &stored).await?;
+    let (_, listed) = client.send("GET", "/api/agents", None).await;
+    let coder = &listed[0];
+    for key in CODING {
+        assert_eq!(
+            coder["traits"][0]["config"][key],
+            json!(key != "may_use_shell"),
+            "{key}: {coder}"
+        );
+    }
+    assert_eq!(coder["traits"][1]["config"]["allow_drop"], json!(true));
+    std::fs::remove_dir_all(&dir).ok();
+    Ok(())
+}
+
 /// Everything the *save* refuses, refused where it is fixable (§11.2): while the
 /// admin is still looking at the form, not inside a conversation.
 #[tokio::test]

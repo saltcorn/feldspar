@@ -2,6 +2,49 @@
 
 Changes in reverse chronological order.
 
+## New agents have every permission, and agents can repair the checklists they write
+
+- **A new agent has every permission.** All permission checkboxes of `coding` (running scripts,
+  checks, the preview, installing modules, the shell) and of `admin_copilot` (dropping) start
+  ticked, an agent created through the API gets the ones it does not mention, and an application's
+  builder agent gets them all. Untick what an agent for people you do not trust should not have.
+  MCP tokens and the IDE's Claude Code terminal already started with everything.
+- **"All permissions"** is a new switch on both traits, on for new agents and builder agents. With it
+  on, an agent also gets the permissions that later versions add, as an MCP token with "All grants"
+  does. A box unticked below it stays off. Turn it off for an agent that people you do not trust can
+  use. It does not let an agent change accepted checklist steps without approval.
+- **Existing agents do not change.** They have the switch off, and a permission that a stored agent
+  does not mention still reads as off, so upgrading, restoring a backup or syncing grants nothing.
+  Tick the boxes to add them. The shell and installing modules still work only for an admin.
+- **The preview grant needs nothing to save.** `may_view_app` without an application or without a
+  browser on the server used to be refused. Now the agent saves and is not offered `view_app` until
+  it has both.
+- **Checklist steps nobody has accepted are drafts, and any agent may change them:** edit, insert,
+  reorder, replace and delete them at once, also in a later conversation. Before, only the run that
+  wrote a step could.
+- **Changing an accepted step still needs approval.** Deleting one is now a proposal too (kind
+  `remove`), where it was refused. Agents can run any checklist, whatever is waiting for review.
+- **Docs:** the agents tutorial no longer describes the retired "May change access rules" checkbox.
+- **Tests:** every permission of the built-in traits is on by default; the API fills in a new
+  agent's and shows a stored one's missing ones as off, or as on under "All permissions", which
+  covers every permission there is and none that is stored as off; `view_app` is offered only with an
+  application and a browser; drafts written by another agent are changed at once, and accepted
+  steps only through a proposal.
+
+## Checklists: one list of them all, and reviewing everything at once
+
+- **Settings → Checklists** lists every checklist, the applications' included, with an Application
+  column. An application's checklist opens under that application. Run all there runs every enabled
+  checklist, as the list shows. The list under an application is unchanged, without the column.
+- **An empty list** has one New checklist button, the one inside the card, and no Run all.
+- **Waiting for review** has Approve all and Reject all in its card title. Reject all asks first.
+  They act on what the screen shows, not on what an agent proposed since. Approve all accepts the
+  steps, then the proposals in an order where one does not make the next impossible (edits late, a
+  reorder last). One that cannot be applied stays in the queue and its reason is shown.
+- **Fixed:** the progress toast of a run did not show on Settings → Checklists.
+- **Tests:** the approval order; the socket that runs every checklist; the table with and without
+  the Application column and its links; an empty list's single button; the review card's buttons.
+
 ## Dependencies with known vulnerabilities are updated
 
 `cargo deny`, which CI runs, reported 92 advisories and yanked crates and failed. It passes now.

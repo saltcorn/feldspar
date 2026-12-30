@@ -204,11 +204,16 @@ there.
 
 Reading, finding and searching come with the trait, and so does `repo_map` — a ranked outline of
 the project's own definitions, which is how the model finds a file it has never opened without
-reading the whole tree. The checkboxes are the grants: leave them all off and you have an agent
-that can explain your code and nothing else, which is a thing you may deliberately want. Tick the
-first and it gains `write_file` and an edit tool (`edit_file`, or `apply_patch` for OpenAI
-models); tick the second and it gains `run_script`; tick the third and it gains `check`, and the
-project's prettier and type-check run after each turn that edited something.
+reading the whole tree. The checkboxes are the grants, and **a new agent arrives with every one
+ticked**. The first gives it `write_file` and an edit tool (`edit_file`, or `apply_patch` for OpenAI
+models); the second `run_script`; the third `check`, and the project's prettier and type-check run
+after each turn that edited something. Untick what you do not want: with all of them off you have an
+agent that can explain your code and nothing else, which suits one that people you do not trust talk
+to. **All permissions**, above them, is about the future: with it on, the agent also gets any
+permission a later version of Feldspar adds. A box you untick below it stays off, so "everything
+except the shell" is the switch on and one box unticked. Turn it off for an agent that people you do
+not trust talk to. An agent you made before the switch existed has it off, and gets a permission it
+was saved without only when you tick it.
 
 **`check` is the loop the agent closes on.** It runs the scripts you listed, in order, and then —
 because you named an application — builds it, all in one result: type errors, failing tests and
@@ -415,15 +420,15 @@ agent's; the thing your users get is still yours to mount.
 A build that compiles can still render a blank page. `view_app` is how the agent finds that out:
 it opens the application **in a headless browser on the server** and reads the page back as text.
 
-It needs three things, and it will tell you which one is missing:
+It needs three things:
 
 1. **The `application` setting** — the one you filled in for `check`, above.
 2. **A headless browser on the server.** `feldspar setup --server` installs one; the server says at
    startup which it found, or that `view_app` is unavailable and why
-   (`docs/OPERATIONS.md` §2.5, and the `browser` key in `feldspar.toml`). Without one, the
-   checkbox is refused on save — a grant that cannot work is not a grant.
+   (`docs/OPERATIONS.md` §2.5, and the `browser` key in `feldspar.toml`). Without one the agent
+   is not offered the tool, and gets it once there is a browser and the server has restarted.
 3. **The checkbox:** *May look at the application's preview in a headless browser, as the person
-   chatting.*
+   chatting.* It is ticked on a new agent.
 
 Then ask for something visual — *make the task list show the notes column* — and watch for
 `view_app` calls in the transcript. Each is one action: `goto`, `click`, `fill`, `press`,
@@ -484,11 +489,11 @@ gets, or name another user by email to see what *they* get — but only in a run
 started, because that is acting as them. A planning agent, and the helper it sends questions
 to, may only `GET`; in `act` a `POST`, `PUT`, `PATCH` or `DELETE` changes **real rows**.
 
-## Step 5f — Turning on the shell
+## Step 5f — The shell
 
 The last checkbox on the `coding` form is **May use a shell**, and its label says what it is:
 *this is every other permission at once: it can change any file, run anything and read the server
-user's files.* It is off by default and there are exactly two rules about it:
+user's files.* It is ticked on a new agent, and there are exactly two rules about it:
 
 - **It runs as the server's own operating-system user**, not as you. Nothing about §7.3, your
   role or your ownership formulas applies to `rm`.
@@ -585,18 +590,19 @@ Every agent so far worked *on* tables you had already made, and ran triggers som
 up. `admin_copilot` makes both.
 
 **Agents → New agent**, call it `architect`, and give it one trait — `admin_copilot` — and leave
-its six checkboxes exactly as they arrive:
+its checkboxes exactly as they arrive, all ticked but one: untick the one that drops things, to see
+what a refusal looks like:
 
-| Checkbox | Leave it | |
+| Checkbox | Set it | |
 |---|---|---|
+| All permissions (including any a later version adds) | **on** | *a box unticked below stays off* |
 | May create tables, fields, triggers and custom SQL queries | **on** | *what it may do* |
 | May change existing tables, fields, triggers and custom SQL queries | **on** | |
-| May drop tables and fields, and delete triggers and custom SQL queries | off | |
-| May change access rules | off | |
+| May drop tables and fields, and delete triggers and custom SQL queries | **off** | |
 | May work on triggers | **on** | *what it may do it to* |
 | May work on applications' custom SQL queries | **on** | |
 
-The first four are **grants** and the last two are **areas**, and they are two different
+Under the switch, the first three are **grants** and the last two are **areas**, and they are two different
 questions. A grant says what this agent may do; an area says which of the three things it may do
 it *to* — the schema, the triggers, an application's SQL endpoints. Untick an area and its tools
 are not offered at all, which is why an agent you only want near the schema should have both areas
@@ -619,13 +625,13 @@ Now ask it to drop one:
 
 > Drop the time_entries table.
 
-It refuses, because `allow_drop` is off, and it tells you which checkbox would allow it. Tick
+It refuses, because you unticked `allow_drop`, and it tells you which checkbox would allow it. Tick
 **May drop tables and fields, and delete triggers** on the trait, ask again, and it goes. Ask it to drop `clients`
 while `matters` still points at it and it refuses again — this time naming `matters.client` as
 the thing to remove first, because a foreign-key error out of the database is not something
 either of you can act on.
 
-Finally, tick **May change access rules** and ask for the rule itself:
+Finally, ask for an access rule:
 
 > Make clients readable only by the user who owns it. There is an owner column.
 
@@ -661,10 +667,10 @@ Two things to try:
 
 - **Ask it to change one field of an existing trigger.** "Send that email to the fee earner too."
   It sends only what changed; everything you did not mention stays as it was.
-- **Ask it to make the trigger runnable by staff.** It refuses: who may run a trigger is an
-  *access rule*, so it needs the same **May change access rules** checkbox a role floor does.
-  Without it, a trigger the agent creates is admin-only — which is the safe default and the same
-  one the trigger form has.
+- **Ask it to make the trigger runnable by staff.** Who may run a trigger is an edit like any
+  other, so it needs **May change existing tables, fields, triggers and custom SQL queries**. A
+  trigger the agent creates without being asked for a role is admin-only — which is the safe default
+  and the same one the trigger form has.
 
 Deleting is behind the drop grant, and it will tell you so — and will usually suggest switching
 the trigger off instead, which keeps its configuration.
@@ -691,8 +697,8 @@ Three things to notice:
 - **The endpoint is not answering yet.** A mounted app's API is built from its record when the app
   is mounted, so the agent will tell you it is served from the app's next **Build** — the same as
   when you save one in the application form.
-- **Who may call it is an access rule.** With **May change access rules** off, every query the
-  agent writes is admin-only, and asking for a public one is refused by name.
+- **Who may call it is part of the query.** One the agent writes without a stated role is
+  admin-only; ask for a public one and it sets that.
 
 ## Step 9 — An agent that asks another agent
 
@@ -841,9 +847,9 @@ Two model settings matter for an assistant that should answer in seconds:
 | `run_trigger` | one trigger | runs it, with a payload it supplies |
 | `run_js_code` | a tool name, a description, the code, its arguments | one tool whose JavaScript lives in the agent, run as the caller |
 | `library_tools` | a code library, and per tool a name, a description, a JSON schema and the export | one tool per function the library exports, run as the caller; a function may return a `$proposal` the person approves before anything changes |
-| `coding` | a store, a sub-directory, five grants, a workflow and the bounds | browses, reads, greps and maps the code; writes and edits it under **May create and change files**; runs one `package.json` script under **May run the project's scripts**; runs the checks and the app's build under **May run the configured checks**; looks at the preview under **May look at the application's preview**; and has a shell under **May use a shell** (admins only). In the `planned` workflow it also plans and delegates a session per feature |
+| `coding` | a store, a sub-directory, six grants and the switch for all of them, a workflow and the bounds | browses, reads, greps and maps the code; writes and edits it under **May create and change files**; runs one `package.json` script under **May run the project's scripts**; runs the checks and the app's build under **May run the configured checks**; looks at the preview under **May look at the application's preview**; and has a shell under **May use a shell** (admins only). In the `planned` workflow it also plans and delegates a session per feature |
 | `build_application` | an application's subdomain | builds it, and gets the diagnostics — for an agent whose job is only to build one; a `coding` agent builds through its own `check` instead |
-| `admin_copilot` | four grants, two areas, and **no table** | describes and edits the schema itself, the triggers over it, and an application's custom SQL endpoints |
+| `admin_copilot` | three grants, two areas, the switch for all of them, and **no table** | describes and edits the schema itself, the triggers over it, and an application's custom SQL endpoints |
 | `subagent` | one agent, when to use it, two bounds | hands it one task and reads back what it concluded |
 | `http` | a name, the hosts it may reach, optional headers, whether it may send | fetches a URL and reads it a window at a time — Markdown of the page's main content, with its outline, and `find` to search it; `POST`/`PUT`/`PATCH`/`DELETE` only under **May send** |
 | `preview_pane` | a URL, and whether to reload it | **no tool at all**: the chat screen gains a button that puts that page beside the conversation (see below) |
@@ -913,7 +919,7 @@ framed; re-save it with its CSP field left empty, or add the admin's own domain 
   every word. So an agent that has "forgotten" a file it read an hour ago is behaving correctly,
   and telling it again is cheaper than arguing. Screenshots are the aggressive case: only the
   latest survives a compaction, because one image outweighs pages of text.
-- **The shell grant answers to the *person chatting*, not to the agent.** Ticking **May use a
+- **The shell grant answers to the *person chatting*, not to the agent.** **May use a
   shell** on an agent you have exposed at role 40 does not give a Member a shell — it gives
   nothing to a Member and a shell to you. If you want it off for everyone, untick it; if you want
   it sandboxed, set **Shell sandbox** to `container` and give it an image.
@@ -925,12 +931,11 @@ framed; re-save it with its CSP field left empty, or add the admin's own domain 
 - **A triggered run cannot run a trigger.** Give an agent `run_trigger` and start it from
   `run_agent`, and that one tool answers with "this needs the trigger dispatcher, and none is
   available in this context" — which the model reports rather than dies on. Chat is where an agent runs triggers.
-- **`admin_copilot`'s access-rules grant is the one to think hardest about.** The other
-  three change *your* schema; that one changes what **everyone else** on the deployment can
-  reach — a table's role floors, who may run a trigger through the API, who may call a custom SQL
-  endpoint — and unlike a dropped table it looks from the outside like nothing happened. It is off by default, it is a separate
-  checkbox from dropping on purpose, and every one of the trait's tools
-  refuses any conversation whose user is not an admin — so an agent you expose to a Member at
+- **`admin_copilot` can change who may reach what.** A table's role floors, who may run a trigger
+  through the API, who may call a custom SQL endpoint: these change what **everyone else** on the
+  deployment can reach, and unlike a dropped table it looks from the outside like nothing happened.
+  They come with the edit grant (on a table with row-level security only a person changes them),
+  and every one of the trait's tools refuses any conversation whose user is not an admin — so an agent you expose to a Member at
   role 80 will not hand them the table editor even if you tick every box.
 - **`alter_table` and `save_trigger` leave what you do not name.** Ask for `min_role_read` alone
   and the ownership formula and the RLS flag stay exactly as they were; ask for a trigger's new

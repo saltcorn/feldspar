@@ -851,7 +851,7 @@ function TraitSettings({
         <fieldset className="border rounded p-3 mt-2">
           <legend className="float-none w-auto px-2 mb-0 fs-5"><T text="Shell" /></legend>
           <p className="text-muted small">
-            <T text="A shell is every permission above at once. It is offered only when an admin is chatting, and it is off unless you tick it." />
+            <T text="A shell is every permission above at once. It is offered only when an admin is chatting. Untick it to take it away." />
           </p>
           <SettingsFields
             spec={shell}

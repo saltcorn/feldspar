@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  approvalOrder,
   attributesWith,
   authorLabel,
   buildParams,
@@ -125,12 +126,30 @@ describe("proposals", () => {
       kind: "edit",
       step: 2,
     });
+    expect(proposalSummary({ kind: "remove", step: "b", change: {} }, steps, users)).toEqual({
+      kind: "remove",
+      step: 2,
+    });
     expect(
       proposalSummary({ kind: "run_as", step: null, change: { run_as: HUMAN } }, steps, users),
     ).toEqual({ kind: "run_as", user: "ann@example.com" });
     expect(
       proposalSummary({ kind: "run_as", step: null, change: { run_as: null } }, steps, users),
     ).toEqual({ kind: "run_as", user: null });
+  });
+
+  it("approves all in an order where one does not spoil the next", () => {
+    const made = [
+      { id: "1", kind: "reorder" },
+      { id: "2", kind: "edit" },
+      { id: "3", kind: "insert_before" },
+      { id: "4", kind: "edit" },
+      { id: "5", kind: "run_as" },
+      { id: "6", kind: "remove" },
+      { id: "7", kind: "edit" },
+    ];
+    expect(approvalOrder(made).map((p) => p.id)).toEqual(["3", "5", "2", "4", "7", "6", "1"]);
+    expect(made[0].id).toBe("1");
   });
 
   it("reads the step an edit would write", () => {

@@ -877,20 +877,10 @@ async fn save_app_agent(
         )));
     }
 
-    // Looking at the application needs a headless browser, and `coding` refuses
-    // the grant on a host without one. A server with no browser still gets a
-    // builder that edits, checks and commits — it just cannot look, and the
-    // admin can tick the box once a browser is installed.
-    let has_browser = services.registry().host().browser.is_ok();
     let mut agent = sc_agent::Agent::new(name, &provider.name)
         .description(spec.description)
         .system_prompt(spec.system_prompt);
-    for mut enabled in spec.traits {
-        if !has_browser && enabled.config.contains_key(sc_app::TRAIT_CFG_MAY_VIEW_APP) {
-            enabled
-                .config
-                .insert(sc_app::TRAIT_CFG_MAY_VIEW_APP.to_owned(), Json::Bool(false));
-        }
+    for enabled in spec.traits {
         agent = agent
             .with_trait(sc_agent::EnabledTrait::new(enabled.trait_).configuration(enabled.config));
     }

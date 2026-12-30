@@ -34,10 +34,11 @@
 //! own. Building the application is one of `coding`'s checks — its
 //! `application` setting — rather than a second trait with a tool of its own,
 //! so the build runs where the ratchet, the baseline and the preview mount are, and a model is never offered two ways to ask "does
-//! this compile?". It starts in `plan` mode (`workflow: planned`), may check its
-//! work and look at the result, and may not run arbitrary scripts or a shell:
-//! those execute code nobody reviewed, and are grants the admin gives
-//! deliberately rather than ones that arrive with an application.
+//! this compile?". It starts in `plan` mode (`workflow: planned`) and has
+//! every permission `coding` offers, like any new agent. An admin unticks one
+//! for the rarer builder that untrusted people talk to; the shell, module
+//! installs, scripts and checks are offered to nobody but an administrator at
+//! the console anyway.
 //!
 //! `http` is the trait's default shape: `fetch_web`, read-only, public hosts
 //! only. No host allow-list, because which documentation a project needs is the
@@ -75,6 +76,8 @@ pub const TRAIT_CODING: &str = "coding";
 pub const TRAIT_CFG_STORE: &str = "store";
 /// `coding`'s sub-directory setting.
 pub const TRAIT_CFG_ROOT: &str = "root";
+/// `coding`'s "all permissions" switch: also those a later version adds.
+pub const TRAIT_CFG_ALLOW_ALL: &str = sc_api::mcp::ALLOW_ALL;
 /// `coding`'s "may create and change files" grant.
 pub const TRAIT_CFG_MAY_EDIT: &str = "may_edit";
 /// `coding`'s "may run the project's scripts" grant.
@@ -83,6 +86,8 @@ pub const TRAIT_CFG_MAY_RUN_SCRIPTS: &str = "may_run_scripts";
 pub const TRAIT_CFG_MAY_CHECK: &str = "may_check";
 /// `coding`'s "may look at the application's preview" grant.
 pub const TRAIT_CFG_MAY_VIEW_APP: &str = "may_view_app";
+/// `coding`'s "may list and install modules" grant.
+pub const TRAIT_CFG_MAY_INSTALL_MODULES: &str = "may_install_modules";
 /// `coding`'s "may run shell commands" grant.
 pub const TRAIT_CFG_MAY_USE_SHELL: &str = "may_use_shell";
 /// `coding`'s application setting: the subdomain its `check` builds and its
@@ -309,16 +314,16 @@ fn coding_agent(
             BuilderTrait::new(TRAIT_CODING)
                 .with(TRAIT_CFG_STORE, store)
                 .with(TRAIT_CFG_ROOT, root)
-                // The point of this agent: it exists to change the application's
-                // source, check the change, and look at the result.
+                // Every permission `coding` has, now and in later versions. The shell, the modules and the
+                // project's own scripts and checks are still only offered to an
+                // administrator at the console, whatever is ticked here.
+                .with(TRAIT_CFG_ALLOW_ALL, true)
                 .with(TRAIT_CFG_MAY_EDIT, true)
                 .with(TRAIT_CFG_MAY_CHECK, true)
                 .with(TRAIT_CFG_MAY_VIEW_APP, true)
-                // Off, like the trait's own defaults: both execute code the model
-                // chose, which is a grant the admin gives deliberately rather than
-                // one that arrives with an application.
-                .with(TRAIT_CFG_MAY_RUN_SCRIPTS, false)
-                .with(TRAIT_CFG_MAY_USE_SHELL, false)
+                .with(TRAIT_CFG_MAY_RUN_SCRIPTS, true)
+                .with(TRAIT_CFG_MAY_INSTALL_MODULES, true)
+                .with(TRAIT_CFG_MAY_USE_SHELL, true)
                 .with(TRAIT_CFG_APPLICATION, app.subdomain.trim())
                 .with(TRAIT_CFG_CHECKS, checks)
                 .with(TRAIT_CFG_WORKFLOW, WORKFLOW_PLANNED)
@@ -565,20 +570,21 @@ mod tests {
         assert_eq!(coding.trait_, TRAIT_CODING);
         assert_eq!(coding.config[TRAIT_CFG_STORE], Json::from("apps"));
         assert_eq!(coding.config[TRAIT_CFG_ROOT], Json::from("todo"));
-        // It exists to change the source, so editing is on; running the project's
-        // other scripts is not part of building and stays the admin's to grant.
-        assert_eq!(coding.config[TRAIT_CFG_MAY_EDIT], Json::from(true));
-        assert_eq!(
-            coding.config[TRAIT_CFG_MAY_RUN_SCRIPTS],
-            Json::from(false),
-            "running arbitrary scripts is not something an application creation grants"
-        );
+        // Every permission is on, as for any new agent.
+        for key in [
+            TRAIT_CFG_ALLOW_ALL,
+            TRAIT_CFG_MAY_EDIT,
+            TRAIT_CFG_MAY_RUN_SCRIPTS,
+            TRAIT_CFG_MAY_CHECK,
+            TRAIT_CFG_MAY_VIEW_APP,
+            TRAIT_CFG_MAY_INSTALL_MODULES,
+            TRAIT_CFG_MAY_USE_SHELL,
+        ] {
+            assert_eq!(coding.config[key], Json::from(true), "{key}");
+        }
 
         // It checks its work — the type check, then the build of the one
         // application it was created for, by subdomain — and looks at the result.
-        assert_eq!(coding.config[TRAIT_CFG_MAY_CHECK], Json::from(true));
-        assert_eq!(coding.config[TRAIT_CFG_MAY_VIEW_APP], Json::from(true));
-        assert_eq!(coding.config[TRAIT_CFG_MAY_USE_SHELL], Json::from(false));
         assert_eq!(coding.config[TRAIT_CFG_APPLICATION], Json::from("todo"));
         assert_eq!(
             coding.config[TRAIT_CFG_CHECKS],

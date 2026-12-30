@@ -3097,7 +3097,7 @@ erDiagram
   CHECKLISTPROPOSALS["_fd_checklist_proposals"] {
     uuid id PK
     uuid checklist "-> _fd_checklists.id"
-    text kind "edit | insert_before | reorder | run_as"
+    text kind "edit | insert_before | remove | reorder | run_as"
     uuid step "the step it would change"
     json change
     text reason
@@ -5972,11 +5972,11 @@ once, under the `may_check` grant, with each diagnostic marked new or pre-existi
 diagnostics recorded before the run's first edit. Pre-images over 1 MB, or not text, are kept by
 hash only, so the run row does not carry a bundle; such a file shows as changed without lines.
 
-**The shell is an opt-in grant, not a trait.** There is no `run_command` trait. The script
+**The shell is a grant, not a trait.** There is no `run_command` trait. The script
 grant is the bounded version: it runs `npm run <script>` for a script that **already exists** in
 the project's `package.json`, so the model chooses from the project's own commands. The coding
-agent milestone (Phase 6a) reversed "no shell" for an admin who opts in: `coding`'s
-`may_use_shell` checkbox, off by default, offers `shell_<slug>` (a stateless, time-bounded
+agent milestone (Phase 6a) reversed "no shell": `coding`'s
+`may_use_shell` checkbox, on for a new agent (below), offers `shell_<slug>` (a stateless, time-bounded
 `bash -c` in the scope) and `process_<slug>` (named long-running processes, killed when the run's
 drive ends through the `AgentTrait::run_ended` hook, and when the server stops) **only to a run
 whose caller is an admin** (`ToolsContext::caller`), because a shell runs as the server's OS user.
@@ -5993,8 +5993,16 @@ scope, so what it changed enters the change ledger and the model's reads of it g
   edits, five of which could be forgotten. What was worth keeping from the six is that a
   read-only agent is the default shape, and that survives as two checkboxes on the one form:
   `may_edit` adds `write_file` and `edit_file`, `may_run_scripts` adds the script runner, and
-  both are off by default (Phase 5 of the coding-agent milestone added `may_check`, and made the
-  edit tool one of two). A withheld tool is **not declared to the model**, and a call that
+  more followed (`may_check`, `may_view_app`, `may_install_modules`, `may_use_shell`). They were off
+  by default at first and are **on for a new agent** now: taking a permission away is for the rarer
+  agent that people who are not trusted talk to. A stored configuration without a key still reads it
+  as off, so an upgrade grants a running agent nothing (`sc_agent_builtins::permissions`: creating
+  an agent through the API fills in an absent key as on, and the API shows a stored agent's absent
+  key as off, so that saving the form does not grant it). `allow_all`, the "All permissions" switch
+  above them, is on for a new agent and for a builder agent, and covers permissions a later version
+  adds: with it on, an absent key reads as granted, and a key stored `false` stays denied. An agent
+  stored before the switch existed does not have it, so it is off there. A new permission of
+  `coding` must be added to `permissions::unset_reads_as_off`, which a test checks. A withheld tool is **not declared to the model**, and a call that
   arrives for one anyway (from a stale transcript) is refused naming the checkbox — the
   `admin_copilot` shape, for the `admin_copilot` reason: grants that share a scope
   belong on one trait, not on several that can disagree about where they point. Tool names are
@@ -6068,13 +6076,11 @@ scope, so what it changed enters the change ledger and the model's reads of it g
   diagnostics **with** the type errors and the test failures in one result rather than from a
   second tool it has to remember to call. The React framework therefore declares `coding` alone
   (§13.3), and `build_application` remains registered for the agent whose only job is to build
-  one. **Deviation:** on a server with no headless browser, `create_builder_agent` saves the
-  agent with `may_view_app` **off**, because `coding` refuses that grant where there is no
-  browser and an application should not fail to get an agent over it; and `check` now says "no
+  one. On a server with no headless browser the agent is saved with `may_view_app` on all the
+  same and is not offered `view_app` until there is one; and `check` now says "no
   checks are configured" when only the build ran, which is what a `code` application's builder
   looks like.
-- **The shell reverses "no shell", and the reversal is fenced three ways.** `may_use_shell` is
-  off by default; the tools are offered **only to a run whose caller is an admin**, and that is
+- **The shell reverses "no shell", and the reversal is fenced.** The tools are offered **only to a run whose caller is an admin**, and that is
   re-checked inside `call` so a stale transcript cannot carry a call from a run that used to have
   one; and `shell_sandbox: container` runs each command in `docker`/`podman` with only the scope
   mounted and no network unless `shell_network` is on. The grant is the last field on the form
@@ -6104,7 +6110,8 @@ scope, so what it changed enters the change ledger and the model's reads of it g
   `<workflow>`/`<rules>`/`<edit_format>` blocks. The scope is named **once**, in the prompt,
   rather than in fifteen tool descriptions. The size test (8.3) is the reason several of these
   texts are as short as they are: the React builder's stable prefix plus tool definitions is
-  ≤ 4 000 estimated tokens in both `act` and `plan`. It was far tighter, and it took cutting
+  ≤ 5 300 estimated tokens in both `act` and `plan` (an `act` run of an administrator is offered the
+  shell, the scripts and the modules, as a builder has every permission). It was far tighter, and it took cutting
   every tool description and dropping `SHARED_PROMPT`'s workflow to fit. The budget was 1 500 and `act` measured
   1 496 — spent to the last token — until `list_assets` made the set ten tools
   (TODO "Static directories" §6); a tenth tool costs about a hundred, so the number went up
@@ -6147,8 +6154,9 @@ scope, so what it changed enters the change ledger and the model's reads of it g
   `coding`'s, the mount is the server's (§13.2) and the seam between them is `sc_agent::view`:
   `TraitContext::previews` and `TraitContext::browser`, both `Option` with `require_*` like the
   evaluator, so a run driven from a context that has neither says so instead of finding another
-  way to open a browser. `TraitCheck` gained `host: HostCapabilities` for the same reason —
-  `validate_config` refuses `may_view_app` where no browser was detected, on save and on load.
+  way to open a browser. `ToolsContext` has the host's `HostCapabilities` for the same reason —
+  `may_view_app` is on by default, so where no browser was detected, or no application is set, the
+  tool is not offered rather than the agent refused.
   **A run that has built nothing looks at the live build**: its first `view_app` call mounts the
   run's preview from the application's output directory as the last build left it
   (`sc_app::app_output_dir`, through the same `AppPreviewer::mount_preview` a green `check`
@@ -6246,7 +6254,7 @@ and one refusal.
   `schema_edit` notifies after a successful batch. The handlers' own `refresh_table` calls are
   gone rather than double-firing beside it.
 - **It names no table, and is scoped by what it may do.** Three grants — `allow_create`,
-  `allow_edit` and `allow_drop`, the last off by default — are checkboxes on **one** trait rather
+  `allow_edit` and `allow_drop` — are checkboxes on **one** trait rather
   than three traits (a fourth, `allow_access_changes`, was retired by TODO-type-hardening H8.9:
   row-level security, not a grant, decides who may change a table's access rules, §7.3a), because the operations share a batch:
   creating `matters` with a key to an existing `clients` is a create *and* an edit, and a batch
@@ -6411,26 +6419,27 @@ discovering it is not the trigger editor. The two are independent, and each comp
 grants rather than replacing them: the applications area on with `allow_drop` off is an agent that
 can write an SQL endpoint and cannot remove one.
 
-**A third area, `allow_modules`, is the exception to "on by default".** It offers the tagged
+**Two more areas exist for MCP tokens only** (the built-in agent has neither the tools nor the
+checkboxes). `allow_modules` offers the tagged
 `listModules`, `installModule` and `updateModule` endpoints — so an agent writing a Python body
 can install the library it imports, and change an installed module's settings (which reloads
-it; `updateModule` also needs `allow_edit`) — and it is **off** unless a token or agent ticks it, because installing a
+it; `updateModule` also needs `allow_edit`) — and it is worth unticking for a client that is not trusted, because installing a
 package runs a third party's code with the server's privileges and a Python one has no sandbox at
-all. No existing credential gains it by upgrading. **A fourth, `allow_history`,** is off unless
-ticked for the same kind of reason: its tools (`getRowHistory`, `listDeletedRows`, `getRowAsOf`,
+all. `allow_history` is separate for the same kind of reason: its tools (`getRowHistory`, `listDeletedRows`, `getRowAsOf`,
 `listChangesets`, `getChangeset`, §14.12) read row data, which no other tool shows an agent, and
 its writes (`restoreRow`, `revertRow`, `undoChangeset`) also need the edit grant (undo the drop
-grant too). **An MCP token is the exception to all of these
-defaults:** a mint that leaves a flag out grants it (`sc_api::mcp::token_flags_from_submitted`) and
+grant too). **A token gets everything by
+default:** a mint that leaves a flag out grants it (`sc_api::mcp::token_flags_from_submitted`) and
 the panel starts with every box ticked, because a token is minted by an admin, on purpose, for an
-agent they are handing the installation to; the stored `grants` is explicit, so the copilot's
-cautious defaults and the token's generous ones never meet. **One key reaches past the mint:**
+agent they are handing the installation to; the stored `grants` is explicit, so how an
+absent flag of a stored row reads (off for dropping, modules and history) never meets it. **One key reaches past the mint:**
 a token may also store `allow_all: true` (`sc_api::mcp::ALLOW_ALL`; the panel's *All grants*
 switch, the CLI's `--allow-all`). It is stored rather than expanded, so a flag added in a later
 version — absent from the row — reads as granted (`sc_api::mcp::token_flags`, applied before
 `grants_from_attrs`/`areas_from_attrs` when the MCP route builds a token's tool set); a flag the
-row stores `false` stays denied. A token without it gets the cautious default for a flag it
-predates. An agent's configuration has no such key. `installModule` also needs `allow_create`. The
+row stores `false` stays denied. A token without it does not hold a flag it
+predates. An agent's `coding` and `admin_copilot` configurations have the same key with the same
+meaning, on for a new agent; it never raises the `checklists` grant to `full`. `installModule` also needs `allow_create`. The
 built-in `coding` trait offers the same two acts as `list_modules_<scope>` / `install_module_<scope>`
 behind its own `may_install_modules` checkbox, admin callers only (like the shell), through
 `sc_agent::ModuleManager` — which `sc-server` answers with the same functions the two endpoints
@@ -6777,7 +6786,7 @@ application, so one Plan & build agent serves every application. The **Task agen
 (`constructor_task_agent`) builds the feature tasks and needs a `coding` trait, whose config names
 the one application whose project it edits, so a Task agent belongs to one application. A module
 reads the `coding` trait that edits an application from the application itself (`app.coding`,
-the one its framework declares, with `may_view_app` off on a server without a browser) and
+the one its framework declares, with every permission on) and
 compares the Task agent's `coding` config with it, so an agent set up for another application is
 refused rather than editing the wrong project. No agent is found by a name derived from the
 application. The Task agent can be set up by hand on the Agents page, given the `coding` trait in
@@ -9308,10 +9317,9 @@ declaration, because an application is created long before there is a built inst
 Both registered frameworks declare a coding agent over the source directory
 `app_source_from_config` resolves — `react`'s derived project directory, `code`'s stated one —
 plus `build_application` on the app's own subdomain. So the grant is per application, not per
-store: two apps sharing a store are two agents, neither able to edit the other's source. `may_edit`
-is on, because changing the source is what the agent is for; `may_run_scripts` is **off**, because
-running the project's other scripts executes code the agent did not write and building has its own
-tool. The system prompt is the framework's too, which is where a convention a model would otherwise
+store: two apps sharing a store are two agents, neither able to edit the other's source. Every
+permission is on, the shell and installing modules included (both reach only an admin's run); an
+admin who exposes the agent to people they do not trust unticks what those should not have. The system prompt is the framework's too, which is where a convention a model would otherwise
 break on its first edit gets stated — for `react`, that `src/feldspar/` is generated and rewritten
 on every build.
 
@@ -14769,7 +14777,7 @@ who made a change by user id, not by email. `as_of` takes a time, a date or an e
 (meaning just after it), and answers `{ row, removed }`, with values of dropped columns under
 `removed`. A history entry lists its `changes` field by field, each marked `removed` when the
 column is gone. The MCP tools are these five endpoints, in their own area `allow_history`, which
-is off unless granted (as `allow_modules` is): history is row data, and the schema tools are
+can be unticked on its own (as `allow_modules` can): history is row data, and the schema tools are
 deliberately not.
 
 These are also admin screens: a History tab in the row editor, a Deleted tab on the table with

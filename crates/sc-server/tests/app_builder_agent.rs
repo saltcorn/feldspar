@@ -292,20 +292,22 @@ async fn creating_an_application_creates_the_agent_that_builds_it() -> sc_error:
     // derived — not the store, which every application in it shares.
     assert_eq!(coding["config"]["store"], json!("apps"));
     assert_eq!(coding["config"]["root"], json!("todo"));
+    assert_eq!(coding["config"]["allow_all"], json!(true));
     assert_eq!(coding["config"]["may_edit"], json!(true));
-    // Running the project's other scripts executes code the agent did not
-    // write, and is not something creating an application grants.
-    assert_eq!(coding["config"]["may_run_scripts"], json!(false));
-    assert_eq!(coding["config"]["may_use_shell"], json!(false));
+    // With every permission: taking one away is for the agent that people who
+    // are not trusted talk to.
+    assert_eq!(coding["config"]["may_run_scripts"], json!(true));
+    assert_eq!(coding["config"]["may_use_shell"], json!(true));
+    assert_eq!(coding["config"]["may_install_modules"], json!(true));
     // It checks its work by type-checking and building *this* application, and
     // plans before it edits.
     assert_eq!(coding["config"]["may_check"], json!(true));
     assert_eq!(coding["config"]["application"], json!("todo"));
     assert_eq!(coding["config"]["checks"], json!(["typecheck"]));
     assert_eq!(coding["config"]["workflow"], json!("planned"));
-    // This host has no browser, so the agent cannot look at the application —
-    // and is saved without that grant rather than not saved at all.
-    assert_eq!(coding["config"]["may_view_app"], json!(false));
+    // This host has no browser. The agent has the grant all the same, and is
+    // offered the tool once there is one.
+    assert_eq!(coding["config"]["may_view_app"], json!(true));
 
     // ...and the preview pane, pointed at this application's own subdomain on
     // whatever host the admin is open on (TODO "The preview pane"). The stored

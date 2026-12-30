@@ -21,9 +21,8 @@ use sc_llm::EditFormat;
 use sc_types::Attrs;
 
 use super::{
-    CFG_MAY_CHECK, CFG_MAY_EDIT, CFG_MAY_USE_SHELL, CFG_MAY_VIEW_APP, call_api, check, edit,
-    edit_format, explore, feature, is_admin, may, patch, plan, repo_map, search, shell, view_app,
-    write,
+    CFG_MAY_CHECK, CFG_MAY_EDIT, CFG_MAY_USE_SHELL, call_api, check, edit, edit_format, explore,
+    feature, is_admin, may, patch, plan, repo_map, search, shell, view_app, write,
 };
 use crate::files::{FileScope, scope_as_written};
 
@@ -31,7 +30,7 @@ use crate::files::{FileScope, scope_as_written};
 pub fn prompt(cx: &ToolsContext<'_>, config: &Attrs) -> String {
     let scope = scope_as_written(config);
     let body = match cx.mode {
-        RunMode::Plan => plan(config, &scope),
+        RunMode::Plan => plan(cx, config, &scope),
         RunMode::Explore => explore(config, &scope),
         RunMode::Act => act(cx, config, &scope),
     };
@@ -104,7 +103,7 @@ fn act(cx: &ToolsContext<'_>, config: &Attrs, scope: &FileScope) -> String {
             ));
         }
     }
-    if may(config, CFG_MAY_VIEW_APP) {
+    if view_app::offered(config, cx.host) {
         steps.push(format!(
             "Look at a visible change with `{}`.",
             view_app::tool_name(scope)
@@ -154,9 +153,9 @@ fn edit_rules(scope: &FileScope, format: EditFormat) -> String {
     format!("<edit_format>\n{body}\n</edit_format>")
 }
 
-fn plan(config: &Attrs, scope: &FileScope) -> String {
+fn plan(cx: &ToolsContext<'_>, config: &Attrs, scope: &FileScope) -> String {
     let save = plan::tool_name(scope);
-    let look = match may(config, CFG_MAY_VIEW_APP) {
+    let look = match view_app::offered(config, cx.host) {
         true => format!(
             " For a visible change, look at the page first with `{}`.",
             view_app::tool_name(scope)

@@ -154,8 +154,8 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                  something and asserting something. Write one for what the user asked to work, \
                  so later changes can be checked against it. `run_as` is the email or id of a \
                  check user (leave it out to run as an anonymous visitor). Saving under a name \
-                 you already used replaces that checklist when it is wholly your own unaccepted \
-                 draft (see propose_step_change for what counts as your own). \
+                 that is taken replaces that checklist while it is a draft: no person has \
+                 accepted a step of it, whoever wrote it. \
                  {STEP_SCHEMA_NOTE}"
             ),
             json!({
@@ -189,14 +189,13 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             TOOL_PROPOSE_STEP_CHANGE,
             "Change an existing step: `edit` it (give `step` and `new_step`), `insert_before` \
              it, `remove` it, `reorder` the steps (`order`: every step id), or change the \
-             checklist's `run_as`. A step you wrote and nobody accepted yet changes at once — \
-             and so does a reorder that moves only such steps, after every step a person has \
-             seen. \"You\" is this credential: an API token across all its sessions, or, from \
-             the IDE's terminal, the admin who opened it, across terminals; a step's `author` \
-             says who wrote it. Anything else becomes a proposal a person accepts or rejects, \
-             and until then the old step keeps running — so never weaken a check to make it pass: fix the \
-             application, or propose the change with an honest `reason` (a button renamed on \
-             purpose). An accepted step cannot be removed.",
+             checklist's `run_as`. A draft step — `accepted: false`, whoever wrote it — changes \
+             at once, so fix, add and remove steps freely until a new checklist is right; so \
+             does the order of drafts that come after every accepted step, and the `run_as` of \
+             a checklist with no accepted step. A change to what a person has accepted becomes \
+             a proposal they accept or reject, and until then the old step keeps running — so \
+             never weaken an accepted check to make it pass: fix the application, or propose \
+             the change with an honest `reason` (a button renamed on purpose).",
             json!({
                 "type": "object",
                 "properties": {
@@ -411,7 +410,7 @@ async fn save_checklist(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
     let replaced = existing.is_some() && !cx.editor.is_human();
     let checklist = match existing {
         Some(existing) if replaced => {
-            edit::replace_own_checklist(
+            edit::replace_draft_checklist(
                 cx.env.catalog,
                 cx.env.registry,
                 &cx.editor,
@@ -507,11 +506,7 @@ async fn propose_step_change(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
     };
     let kind = obj.required_string("change")?;
     let change = match StepChange::named(&kind) {
-        StepChange::Remove => {
-            let id = step()?;
-            edit::remove_step(catalog, cx.env.registry, &cx.editor, id).await?;
-            return Ok(json!({ "applied": true, "removed": id.to_string() }));
-        }
+        StepChange::Remove => ProposalChange::Remove { step: step()? },
         StepChange::Edit => ProposalChange::Edit {
             step: step()?,
             draft: new_step()?,
@@ -532,6 +527,10 @@ async fn propose_step_change(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
             )));
         }
     };
+    let removed = match &change {
+        ProposalChange::Remove { step } => Some(*step),
+        _ => None,
+    };
     match edit::request_change(
         catalog,
         cx.env.registry,
@@ -542,10 +541,16 @@ async fn propose_step_change(args: &Json, cx: &ToolCall<'_>) -> Result<Json> {
     )
     .await?
     {
-        Change::Applied => Ok(json!({
-            "applied": true,
-            "checklist": checklist.name,
-        })),
+        Change::Applied => {
+            let mut out = json!({
+                "applied": true,
+                "checklist": checklist.name,
+            });
+            if let Some(step) = removed {
+                out["removed"] = json!(step.to_string());
+            }
+            Ok(out)
+        }
         Change::Proposed(proposal) => Ok(json!({
             "applied": false,
             "proposal": proposal.to_json(),

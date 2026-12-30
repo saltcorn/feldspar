@@ -160,7 +160,7 @@ export function applicationListCrumbs(
   ];
 }
 
-/** Down to a checklist list: an application's, or the Data Layer's, which is a
+/** Down to a checklist list: an application's, or the one of them all, which is a
  * tab of Settings (TODO-checklists C1.16). */
 export function checklistsCrumbs(
   t: Translate,

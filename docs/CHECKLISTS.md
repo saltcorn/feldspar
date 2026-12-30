@@ -288,36 +288,39 @@ fallback still showing, the session it could not start).
 
 The tension is: agents need to *add* checks freely and to *repair* checks that
 break for legitimate reasons (a button was renamed on purpose), but must never
-be able to make a failure go away by weakening or removing the check.
+be able to make a failure go away by weakening or removing a check that a
+person has accepted.
 
 Proposed rules (internal agent and MCP alike):
 
 1. **Agents may create checklists** and **append steps** to the end of any
    checklist. Appending is safe by construction: steps run in order, so a new
    step at the end cannot change what any existing step does or reports.
-2. **Agents may freely edit or remove steps they wrote in the current run**,
-   until a human accepts them. An agent iterating on its own new check is not
-   a risk; it is how the check gets written.
+2. **Agents may freely edit, insert, move or remove draft steps**: the steps
+   no person has accepted, whichever agent wrote them. An agent iterating on a
+   new check is not a risk; it is how the check gets written, and the errors
+   in a checklist are found by running it.
 
-   **Built:** "the current run" is the internal agent's run; over MCP it is the
-   credential — an API token across all its sessions, or, from the IDE's
-   terminal, the admin who opened it, across terminals — so a resumed
-   conversation keeps its drafts. A reorder that moves only such steps (after
-   every step a person has seen) applies at once too, and `save_checklist`
-   under a name already used replaces that checklist when every step it ever
-   had is the agent's own and unaccepted.
-3. **Every other change is a proposal**: editing an existing step, inserting
-   one before it, reordering, changing `run_as`. The agent submits the new
-   version with a reason; it is stored, shown to an admin as a diff next to the
-   last run's failure, and accepted or rejected there. Until then the old step
-   keeps running — so the checklist stays red, which is the honest state.
-4. **Agents can never** delete a checklist, delete an accepted step, disable a
+   **Built:** this was first limited to the agent's own drafts of the current
+   run, which left an agent in a new conversation unable to repair a checklist
+   nobody had reviewed. A reorder that moves only drafts applies at once too,
+   and `save_checklist` under a name already used replaces that checklist when
+   it never had an accepted step.
+3. **A change to a durable step is a proposal**: editing or removing a step a
+   person wrote or accepted, inserting one before it, moving it, or changing
+   the `run_as` of a checklist that has one. The agent submits the change with
+   a reason; it is stored, shown to an admin as a diff next to the last run's
+   failure, and accepted or rejected there. Until then the old step keeps
+   running — so the checklist stays red, which is the honest state.
+4. **Agents may run any checklist**, whatever is waiting for review in it. A
+   run includes the draft steps; it does not apply proposals.
+5. **Agents can never** delete a checklist, delete an accepted step, disable a
    checklist, or set `run_as` to a user who is not a check user (otherwise
    an agent with narrow grants could write a checklist that runs
    `data.delete` as an admin).
 
 This is a grant, in the same shape as the schema tools' create/edit/drop:
-`checklists: none | append | full`. `append` (rules 1–4) is the default for
+`checklists: none | append | full`. `append` (rules 1–5) is the default for
 the internal agent and for MCP. `full` exists for an admin who wants an agent
 to maintain checks unsupervised, and is never the default.
 
@@ -335,11 +338,13 @@ signed-in pages in its own browser.
 
 ## 5. Admin UI
 
-A **Checklists** tab per application (and one for data-only checklists):
+A **Checklists** tab per application (and one in Settings with every checklist,
+the applications' and the data-only ones, naming each one's application):
 each checklist with its last result and when it ran; the steps with their
 labels, author and accepted state; a Run button; a run's detail with each
 step's result, the failure screenshot and console errors; and the queue of
-pending agent proposals and unaccepted agent steps, each with Accept/Reject.
+pending agent proposals and unaccepted agent steps, each with Accept/Reject, and
+Approve all / Reject all for the whole queue.
 
 ## 6. Delivery in phases
 
@@ -356,8 +361,8 @@ pending agent proposals and unaccepted agent steps, each with Accept/Reject.
 1. Browser step types live in the **core** and frameworks add only
    framework-specific ones (instead of each framework owning its browser steps).
 2. One `run_as` per checklist (no per-step user switching).
-3. Agent policy of §4: append freely, edit own unaccepted steps, everything
-   else is a human-reviewed proposal; grant `none | append | full`, default `append`.
+3. Agent policy of §4: append freely, change or remove unaccepted steps, run
+   anything; a change to an accepted step is a human-reviewed proposal; grant `none | append | full`, default `append`.
 4. Mutating checklists are refused on `production` unless allowed per
    checklist; no database rollback.
 5. No screenshot/pixel comparison in this version.

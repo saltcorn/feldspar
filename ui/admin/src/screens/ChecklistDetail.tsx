@@ -24,6 +24,7 @@ import Table from "react-bootstrap/Table";
 import { api, errorMessage } from "../api";
 import { navigate } from "../App";
 import {
+  approvalOrder,
   attributesWith,
   authorLabel,
   buildParams,
@@ -176,6 +177,52 @@ export function ChecklistDetail({
     void act(t("Could not remove the step."), () => api.deleteChecklistStep(step.id));
   };
 
+  /** Accept or reject everything this screen shows as waiting — not what has
+   * been proposed since, which nobody has seen. One that fails does not stop
+   * the rest; it stays in the queue, with the reason. */
+  const reviewAll = async (approve: boolean) => {
+    if (!detail) return;
+    const count = detail.proposals.length + unaccepted.length;
+    if (!approve && !window.confirm(t("Reject everything waiting for review ({count})?", { count }))) {
+      return;
+    }
+    // Steps first when approving: a proposal may replace one. Proposals first
+    // when rejecting: one may be about a step that is going.
+    const accepts = [
+      ...unaccepted.map((s) => () => api.acceptChecklistStep(s.id)),
+      ...approvalOrder(detail.proposals).map((p) => () => api.acceptChecklistProposal(p.id)),
+    ];
+    const rejects = [
+      ...detail.proposals.map((p) => () => api.rejectChecklistProposal(p.id)),
+      ...unaccepted.map((s) => () => api.deleteChecklistStep(s.id)),
+    ];
+    setBusy(true);
+    setError(null);
+    const failures: string[] = [];
+    for (const action of approve ? accepts : rejects) {
+      try {
+        await action();
+      } catch (err) {
+        failures.push(
+          errorMessage(
+            err,
+            approve ? t("Could not accept the proposal.") : t("Could not reject the proposal."),
+          ),
+        );
+      }
+    }
+    await load();
+    if (failures.length > 0) {
+      const values = { failed: failures.length, count, reason: failures[0] };
+      setError(
+        approve
+          ? t("{failed} of {count} could not be approved: {reason}", values)
+          : t("{failed} of {count} could not be rejected: {reason}", values),
+      );
+    }
+    setBusy(false);
+  };
+
   const saveStep = async (draft: StepDraft) => {
     const body = {
       type: draft.type,
@@ -257,6 +304,8 @@ export function ChecklistDetail({
                   void act(t("Could not accept the step."), () => api.acceptChecklistStep(s.id))
                 }
                 onRejectStep={removeStep}
+                onApproveAll={() => void reviewAll(true)}
+                onRejectAll={() => void reviewAll(false)}
               />
             )}
 
@@ -417,7 +466,7 @@ function StepSummary({
 
 /** What an agent is waiting on a person for (§4): its proposals, and the steps
  * it wrote that nobody has accepted yet. */
-function PendingQueue({
+export function PendingQueue({
   detail,
   steps,
   unaccepted,
@@ -427,6 +476,8 @@ function PendingQueue({
   onRejectProposal,
   onAcceptStep,
   onRejectStep,
+  onApproveAll,
+  onRejectAll,
 }: {
   detail: Detail;
   steps: ChecklistStep[];
@@ -437,6 +488,8 @@ function PendingQueue({
   onRejectProposal: (p: ChecklistProposal) => void;
   onAcceptStep: (s: ChecklistStep) => void;
   onRejectStep: (s: ChecklistStep) => void;
+  onApproveAll: () => void;
+  onRejectAll: () => void;
 }) {
   const { t } = useT();
   const describe = (summary: ProposalSummary): string => {
@@ -445,6 +498,8 @@ function PendingQueue({
         return t("Change step {step}", { step: summary.step ?? "?" });
       case "insert_before":
         return t("Insert a step before step {step}", { step: summary.step ?? "?" });
+      case "remove":
+        return t("Remove step {step}", { step: summary.step ?? "?" });
       case "reorder":
         return t("Reorder the steps");
       case "run_as":
@@ -457,6 +512,14 @@ function PendingQueue({
     <Card className="mb-3 border-warning">
       <Card.Header>
         <h3 className="card-title"><T text="Waiting for review" /></h3>
+        <div className="card-actions btn-list">
+          <Button size="sm" disabled={busy} onClick={onApproveAll}>
+            <T text="Approve all" />
+          </Button>
+          <Button size="sm" variant="outline-danger" disabled={busy} onClick={onRejectAll}>
+            <T text="Reject all" />
+          </Button>
+        </div>
       </Card.Header>
       <Card.Body>
         <p className="text-secondary">
@@ -498,6 +561,11 @@ function PendingQueue({
                     <StepSummary step={proposed} />
                   </Col>
                 </Row>
+              )}
+              {proposal.kind === "remove" && (
+                <div className="mb-2">
+                  <StepSummary step={current} />
+                </div>
               )}
               {order && (
                 <ol className="mb-2">

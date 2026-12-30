@@ -464,7 +464,7 @@ async fn expect_denied_fails_once_the_tables_role_is_loosened() -> Result<()> {
 }
 
 #[tokio::test]
-async fn an_agent_appends_freely_and_proposes_everything_else() -> Result<()> {
+async fn an_agent_changes_drafts_freely_and_proposes_changes_to_accepted_steps() -> Result<()> {
     let env = setup("policy").await?;
     let mut as_member = ChecklistInput::new("Orders");
     as_member.run_as = Some(env.member.id());
@@ -501,7 +501,7 @@ async fn an_agent_appends_freely_and_proposes_everything_else() -> Result<()> {
     assert!(!appended[0].accepted);
     assert_eq!(appended[0].author.to_text(), "agent:run-1");
 
-    // Its own unaccepted step it edits directly...
+    // A step nobody accepted it edits directly...
     let change = edit::request_change(
         &env.catalog,
         &env.registry,
@@ -518,21 +518,39 @@ async fn an_agent_appends_freely_and_proposes_everything_else() -> Result<()> {
     )
     .await?;
     assert_eq!(change, Change::Applied);
-    // ...but not another run's.
-    let other = agent("run-2", ChecklistGrant::Append);
-    let own = store::current_steps(&env.catalog, checklist.id).await?[1].clone();
-    let err = edit::remove_step(&env.catalog, &env.registry, &other, own.id)
-        .await
-        .unwrap_err();
-    assert!(matches!(err.repr(), Repr::Auth(_)), "{err}");
-
-    // It cannot delete an accepted step, nor the checklist; the refusal names
-    // the grant that would allow it.
-    let err = edit::remove_step(&env.catalog, &env.registry, &me, accepted.id)
+    // ...and so does another run, which may also delete it; not one without
+    // the grant.
+    let draft = store::current_steps(&env.catalog, checklist.id).await?[1].clone();
+    let ungranted = agent("run-3", ChecklistGrant::None);
+    let err = edit::remove_step(&env.catalog, &env.registry, &ungranted, draft.id)
         .await
         .unwrap_err()
         .to_string();
-    assert!(err.contains("checklists: full"), "{err}");
+    assert!(err.contains("checklists: append"), "{err}");
+    let other = agent("run-2", ChecklistGrant::Append);
+    let change = edit::request_change(
+        &env.catalog,
+        &env.registry,
+        &other,
+        checklist.id,
+        ProposalChange::Remove { step: draft.id },
+        "",
+    )
+    .await?;
+    assert_eq!(change, Change::Applied);
+    assert_eq!(
+        store::current_steps(&env.catalog, checklist.id)
+            .await?
+            .len(),
+        1
+    );
+
+    // It cannot delete an accepted step directly, nor the checklist.
+    let err = edit::remove_step(&env.catalog, &env.registry, &me, accepted.id)
+        .await
+        .unwrap_err();
+    assert!(matches!(err.repr(), Repr::Auth(_)), "{err}");
+    assert!(err.to_string().contains("propose"), "{err}");
     let err = edit::delete_checklist(&env.catalog, &me, checklist.id)
         .await
         .unwrap_err()
@@ -603,6 +621,47 @@ async fn an_agent_appends_freely_and_proposes_everything_else() -> Result<()> {
     // The history is kept: the old version points at the new one.
     let old = store::require_step(&env.catalog, accepted.id).await?;
     assert_eq!(old.superseded_by, Some(steps[0].id));
+
+    // Deleting an accepted step is a proposal too, which needs its reason; the
+    // step stays until a person accepts.
+    let kept = steps[0].id;
+    let remove = ProposalChange::Remove { step: kept };
+    assert!(
+        edit::request_change(
+            &env.catalog,
+            &env.registry,
+            &me,
+            checklist.id,
+            remove.clone(),
+            "",
+        )
+        .await
+        .is_err()
+    );
+    let Change::Proposed(proposal) = edit::request_change(
+        &env.catalog,
+        &env.registry,
+        &me,
+        checklist.id,
+        remove.clone(),
+        "orders were dropped from the application",
+    )
+    .await?
+    else {
+        panic!("an agent's deletion of an accepted step is a proposal");
+    };
+    let stored = store::proposals_of(&env.catalog, checklist.id).await?;
+    assert_eq!(stored[0].change, remove, "it survives being stored");
+    assert_eq!(
+        store::current_steps(&env.catalog, checklist.id).await?[0].id,
+        kept
+    );
+    edit::accept_proposal(&env.catalog, &env.registry, &env.human(), proposal.id).await?;
+    assert!(
+        store::current_steps(&env.catalog, checklist.id)
+            .await?
+            .is_empty()
+    );
 
     // Under `none` it may not even append.
     let err = edit::append_steps(
@@ -1175,7 +1234,7 @@ async fn run_checklists_answers_with_run_ids_before_the_runs_end() -> Result<()>
 }
 
 #[tokio::test]
-async fn an_agent_replaces_and_reorders_its_own_draft_but_not_anyone_elses() -> Result<()> {
+async fn an_agent_replaces_and_reorders_any_draft_until_a_person_accepts_a_step() -> Result<()> {
     let env = setup("own-draft").await?;
     let me = agent("mcp:admin:1", ChecklistGrant::Append);
     let step = |n: u64| {
@@ -1192,7 +1251,7 @@ async fn an_agent_replaces_and_reorders_its_own_draft_but_not_anyone_elses() -> 
     )
     .await?;
 
-    // Reordering its own unaccepted steps applies at once.
+    // Reordering unaccepted steps applies at once.
     let ids: Vec<_> = store::current_steps(&env.catalog, checklist.id)
         .await?
         .iter()
@@ -1218,7 +1277,7 @@ async fn an_agent_replaces_and_reorders_its_own_draft_but_not_anyone_elses() -> 
         ["wait 3", "wait 1", "wait 2"]
     );
 
-    // Saving under the same name replaces its own draft wholesale.
+    // Saving under the same name replaces the draft wholesale.
     let tools = |editor: Editor| sc_check::tools::ToolCall {
         env: env.env(),
         editor,
@@ -1240,25 +1299,64 @@ async fn an_agent_replaces_and_reorders_its_own_draft_but_not_anyone_elses() -> 
         ["wait 9"]
     );
 
-    // Another agent may not replace it…
-    let other = sc_check::tools::call_tool(
+    // Another agent may too, inserting and removing as it goes: a later session
+    // is often the one that fixes a new checklist.
+    let other = agent("mcp:someone-else", ChecklistGrant::Append);
+    let saved = sc_check::tools::call_tool(
         "save_checklist",
-        &json!({ "name": "Draft", "steps": [] }),
-        &tools(agent("mcp:someone-else", ChecklistGrant::Append)),
+        &json!({ "name": "Draft", "steps": [
+            { "type": "core.wait", "params": { "ms": 7 }, "label": "wait 7" },
+        ]}),
+        &tools(other.clone()),
     )
-    .await;
-    assert!(other.is_err(), "{other:?}");
+    .await?;
+    assert_eq!(saved["replaced"], json!(true), "{saved}");
+    let seven = store::current_steps(&env.catalog, checklist.id).await?[0].id;
+    for args in [
+        json!({ "checklist": "Draft", "change": "insert_before", "step": seven.to_string(),
+                "new_step": { "type": "core.wait", "params": { "ms": 6 }, "label": "wait 6" } }),
+        json!({ "checklist": "Draft", "change": "remove", "step": seven.to_string() }),
+    ] {
+        let answer =
+            sc_check::tools::call_tool("propose_step_change", &args, &tools(me.clone())).await?;
+        assert_eq!(answer["applied"], json!(true), "{answer}");
+    }
+    assert_eq!(
+        labels(store::current_steps(&env.catalog, checklist.id).await?),
+        ["wait 6"]
+    );
+    // Who it runs as is part of the draft.
+    let change = edit::request_change(
+        &env.catalog,
+        &env.registry,
+        &other,
+        checklist.id,
+        ProposalChange::RunAs { user: None },
+        "",
+    )
+    .await?;
+    assert_eq!(change, Change::Applied);
 
-    // …and once a person has accepted a step of it, neither may its author.
+    // Once a person has accepted a step of it, none of that is direct.
     let current = store::current_steps(&env.catalog, checklist.id).await?;
     edit::accept_step(&env.catalog, &env.human(), current[0].id).await?;
     let after_accept = sc_check::tools::call_tool(
         "save_checklist",
         &json!({ "name": "Draft", "steps": [] }),
-        &tools(me),
+        &tools(me.clone()),
     )
     .await;
     let message = after_accept.unwrap_err().to_string();
-    assert!(message.contains("not wholly your own"), "{message}");
+    assert!(message.contains("not a draft"), "{message}");
+    for args in [
+        json!({ "checklist": "Draft", "change": "remove", "step": current[0].id.to_string(),
+                "reason": "no longer needed" }),
+        json!({ "checklist": "Draft", "change": "run_as", "run_as": null,
+                "reason": "a visitor sees it" }),
+    ] {
+        let answer =
+            sc_check::tools::call_tool("propose_step_change", &args, &tools(other.clone())).await?;
+        assert_eq!(answer["applied"], json!(false), "{answer}");
+    }
     Ok(())
 }

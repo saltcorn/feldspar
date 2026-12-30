@@ -421,11 +421,13 @@ async fn the_check_settings_are_validated_and_the_tool_needs_its_grant() -> Resu
     Ok(())
 }
 
-/// TODO 6b.9: `may_view_app` needs the `application` setting and a browser on
-/// the server, `view_app_user` must name a user, and the tool is offered only
-/// under the grant — with `screenshot` only for a model with `vision`.
+/// TODO 6b.9: `view_app` needs the `application` setting and a browser on the
+/// server. The grant is on by default, so an agent without either still saves,
+/// and is not offered the tool; `view_app_user` must name a user, and the tool
+/// is offered only under the grant — with `screenshot` only for a model with `vision`.
 #[tokio::test]
-async fn the_view_app_grant_needs_an_application_a_browser_and_a_real_user() -> Result<()> {
+async fn view_app_is_offered_with_an_application_and_a_browser_and_needs_a_real_user() -> Result<()>
+{
     let mut env = Env::new().await?;
     sc_auth::bootstrap(&env.catalog).await?;
     env.with_file_store("code", None).await?;
@@ -443,27 +445,21 @@ async fn the_view_app_grant_needs_an_application_a_browser_and_a_real_user() -> 
         cfg
     };
     let granted = with(&[
+        // The prompt names the tool only to an agent that changes files.
+        (CFG_MAY_EDIT, json!(true)),
         (CFG_MAY_VIEW_APP, json!(true)),
         (CFG_APPLICATION, json!("todo")),
     ]);
 
-    // This registry has looked for no browser: the grant is refused, saying why.
-    let err = env.check("coding", &granted).await.unwrap_err().to_string();
-    assert!(err.contains("needs a headless browser"), "{err}");
-    // Off, the same host is fine.
-    env.check("coding", &with(&[(CFG_APPLICATION, json!("todo"))]))
-        .await?;
+    // This registry has looked for no browser, and the second configuration has
+    // no application: both save, since the grant is on without being asked for.
+    env.check("coding", &granted).await?;
+    let no_application = with(&[(CFG_MAY_VIEW_APP, json!(true))]);
+    env.check("coding", &no_application).await?;
 
-    // On a host with one: the application is still required.
     env.registry = std::mem::take(&mut env.registry)
         .with_host(HostCapabilities::with_browser("/usr/bin/chromium"));
     env.check("coding", &granted).await?;
-    let err = env
-        .check("coding", &with(&[(CFG_MAY_VIEW_APP, json!(true))]))
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("needs the `application` setting"), "{err}");
     let mut unknown = granted.clone();
     unknown.insert(CFG_VIEW_APP_USER.to_owned(), json!("nobody@example.com"));
     let err = env.check("coding", &unknown).await.unwrap_err().to_string();
@@ -476,6 +472,27 @@ async fn the_view_app_grant_needs_an_application_a_browser_and_a_real_user() -> 
             .collect()
     };
     assert!(offered(&granted).contains(&"view_app_code".to_owned()));
+    assert!(!offered(&no_application).contains(&"view_app_code".to_owned()));
+
+    // On a host known to have no browser it is not offered, nor mentioned.
+    let coding = env.registry.require("coding")?.clone();
+    let capabilities = sc_llm::ModelCapabilities::built_in("", "");
+    for (host, there) in [
+        (HostCapabilities::default(), false),
+        (HostCapabilities::with_browser("/usr/bin/chromium"), true),
+    ] {
+        for mode in [sc_agent::RunMode::Act, sc_agent::RunMode::Plan] {
+            let cx = sc_agent::ToolsContext::new(&env.catalog, mode, &capabilities).on_host(&host);
+            let tools = coding.tools(&cx, &granted);
+            assert_eq!(
+                tools.iter().any(|t| t.name == "view_app_code"),
+                there,
+                "{mode}"
+            );
+            let prompt = coding.prompt(&cx, &granted).unwrap_or_default();
+            assert_eq!(prompt.contains("view_app_code"), there, "{mode}: {prompt}");
+        }
+    }
     assert!(
         !offered(&with(&[(CFG_APPLICATION, json!("todo"))])).contains(&"view_app_code".to_owned())
     );

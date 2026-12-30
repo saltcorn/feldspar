@@ -35,8 +35,8 @@ export type ChecklistProgress = {
 };
 
 /** What to run: one checklist, or an application's (`"none"`: the data-only
- * ones). */
-export type RunTarget = { checklist: string } | { application: string };
+ * ones; `null`: every checklist there is). */
+export type RunTarget = { checklist: string } | { application: string | null };
 
 /** How many finished steps the toast lists: the latest ones. */
 export const RECENT_STEPS = 4;
@@ -47,7 +47,9 @@ export function runSocketUrl(location: { protocol: string; host: string }, targe
   const path =
     "checklist" in target
       ? CHECKLIST_RUN_LIVE_ROUTE.replace("{id}", encodeURIComponent(target.checklist))
-      : `${CHECKLISTS_RUN_LIVE_ROUTE}?application=${encodeURIComponent(target.application)}`;
+      : target.application === null
+        ? CHECKLISTS_RUN_LIVE_ROUTE
+        : `${CHECKLISTS_RUN_LIVE_ROUTE}?application=${encodeURIComponent(target.application)}`;
   return `${scheme}//${location.host}${path}`;
 }
 
