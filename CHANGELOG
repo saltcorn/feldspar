@@ -2,6 +2,20 @@
 
 Changes in reverse chronological order.
 
+## Checklists: `react.open_route` no longer waits for requests that have finished
+
+- **A page whose assets come from the browser's cache is seen to render.** `react.open_route` could
+  run out of time on any page after a run's first, naming static assets as still in flight. The
+  browser reports a cached request as sent and as finished in the same instant, each to its own
+  listener; when the second was handled first, the request was counted as in flight for the rest of
+  the run. The order no longer matters. The same leak made the other browser steps, and an agent's
+  `view_app`, wait up to 4 seconds for the network after each action.
+- **A request that fails at once is always named.** In the same way, a failure handled before its
+  request was reported without its URL, and one to another site, which the checking browser never
+  reaches, could count against the page.
+- **Tests:** a checklist that opens 20 routes of an application with hashed assets, in Chromium; and
+  the bookkeeping itself, with the events in either order.
+
 ## Whole-instance backup and restore
 
 - **`feldspar backup --everything FILE|-` writes the whole instance.** Beyond an ordinary backup it

@@ -49,7 +49,7 @@
 //! page and handed back with the next report, so a white screen caused by a
 //! thrown error is a line of text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -110,6 +110,9 @@ pub(crate) const MAX_SCREENSHOT_BYTES: usize = 1_500_000;
 /// The most console errors, and the most failed requests, one report carries.
 const MAX_EVENTS: usize = 10;
 
+/// How many requests are remembered by id once they are over.
+const MAX_REQUESTS: usize = 1000;
+
 /// How a [`ChromiumDriver`] starts its browser.
 #[derive(Debug, Clone)]
 pub struct DriverConfig {
@@ -150,6 +153,12 @@ impl Drop for Launched {
 }
 
 /// What the page's listeners saw since the last report.
+///
+/// Each kind of event arrives on a stream of its own, read by a task of its
+/// own, so a request can be seen to end before it is seen to be sent: one
+/// answered from the browser's cache does both in the same instant. The
+/// request methods ([`Seen::sent`], [`Seen::ended`], [`Seen::failed`]) come to
+/// the same result in either order.
 #[derive(Default)]
 struct Seen {
     console_errors: Vec<String>,
@@ -162,6 +171,13 @@ struct Seen {
     /// `METHOD /path` — not those that stay open by design (an event source,
     /// a socket).
     in_flight: HashMap<String, String>,
+    /// The ids of the latest requests to finish or fail, oldest first. An id is
+    /// never used again, so one in here is not in flight whenever its sending
+    /// is seen.
+    ended: VecDeque<String>,
+    /// The errors of requests seen to fail and not yet to be sent, by id: what
+    /// they asked for, which the report names, is not known until then.
+    early_failures: HashMap<String, String>,
     /// The dialogs the page opened, and how each was answered.
     dialogs: Vec<String>,
 }
@@ -173,6 +189,60 @@ impl Seen {
         } else if list.len() == MAX_EVENTS {
             list.push("[more not shown]".to_owned());
         }
+    }
+
+    /// A request was sent, or redirected to `url` under the same id. `waited_for`
+    /// is false for one that stays open by design.
+    fn sent(&mut self, id: &str, method: &str, url: &str, waited_for: bool, base_domain: &str) {
+        if self.requests.len() > MAX_REQUESTS {
+            let in_flight = &self.in_flight;
+            self.requests.retain(|id, _| in_flight.contains_key(id));
+        }
+        self.requests.insert(id.to_owned(), url.to_owned());
+        if let Some(error) = self.early_failures.remove(id) {
+            self.report_failure(url, &error, base_domain);
+        }
+        if waited_for && !self.ended.iter().any(|ended| ended == id) {
+            self.in_flight
+                .insert(id.to_owned(), format!("{method} {}", strip_origin(url)));
+        }
+    }
+
+    /// A request finished, failed or was cancelled.
+    fn ended(&mut self, id: &str) {
+        self.in_flight.remove(id);
+        if self.ended.len() >= MAX_REQUESTS
+            && let Some(oldest) = self.ended.pop_front()
+        {
+            self.early_failures.remove(&oldest);
+        }
+        self.ended.push_back(id.to_owned());
+    }
+
+    /// A request failed, and not because the page cancelled it.
+    fn failed(&mut self, id: &str, error: &str, base_domain: &str) {
+        self.ended(id);
+        match self.requests.get(id).cloned() {
+            Some(url) => self.report_failure(&url, error, base_domain),
+            None => {
+                self.early_failures.insert(id.to_owned(), error.to_owned());
+            }
+        }
+    }
+
+    fn report_failure(&mut self, url: &str, error: &str, base_domain: &str) {
+        if let Some(host) = refused_by_this_browser(url, error, base_domain) {
+            // Not the page's failure: this browser resolves no other host, so
+            // a map's tiles or a CDN font can never load here.
+            sc_log::log_verbose!(
+                "the checking browser did not fetch {host}: it reaches only this server"
+            );
+            return;
+        }
+        Seen::push(
+            &mut self.failed_requests,
+            format!("failed {} ({error})", strip_origin(url)),
+        );
     }
 }
 
@@ -1666,8 +1736,7 @@ async fn listen(
     let ours = base_domain.to_owned();
     tasks.push(tokio::spawn(async move {
         while let Some(event) = sent.next().await {
-            let (id, url) = (event.request_id.inner().clone(), event.request.url.clone());
-            let described = format!("{} {}", event.request.method, strip_origin(&url));
+            let url = &event.request.url;
             // A stream that stays open by design never finishes, so counting
             // it would keep the network from ever being idle.
             let endless = matches!(
@@ -1678,15 +1747,15 @@ async fn listen(
             // is not network at all (Chromium may never say it finished), and
             // another site's never resolves here, and may never be reported
             // either way once the page gives up on it.
-            let endless = endless || !reaches_this_server(&url, &ours);
+            let endless = endless || !reaches_this_server(url, &ours);
             with(&mut |s| {
-                if s.requests.len() > 1000 {
-                    s.requests.clear();
-                }
-                s.requests.insert(id.clone(), url.clone());
-                if !endless {
-                    s.in_flight.insert(id.clone(), described.clone());
-                }
+                s.sent(
+                    event.request_id.inner(),
+                    &event.request.method,
+                    url,
+                    !endless,
+                    &ours,
+                );
             });
         }
     }));
@@ -1698,10 +1767,7 @@ async fn listen(
     let with = lock(seen);
     tasks.push(tokio::spawn(async move {
         while let Some(event) = finished.next().await {
-            let id = event.request_id.inner().clone();
-            with(&mut |s| {
-                s.in_flight.remove(&id);
-            });
+            with(&mut |s| s.ended(event.request_id.inner()));
         }
     }));
 
@@ -1737,28 +1803,13 @@ async fn listen(
     let base_domain = base_domain.to_owned();
     tasks.push(tokio::spawn(async move {
         while let Some(event) = failures.next().await {
-            let (id, error) = (event.request_id.inner().clone(), event.error_text.clone());
-            if event.canceled == Some(true) {
-                with(&mut |s| {
-                    s.in_flight.remove(&id);
-                });
-                continue;
-            }
+            let id = event.request_id.inner();
             with(&mut |s| {
-                s.in_flight.remove(&id);
-                let url = s.requests.get(&id).cloned().unwrap_or_default();
-                if let Some(host) = refused_by_this_browser(&url, &error, &base_domain) {
-                    // Not the page's failure: this browser resolves no other
-                    // host, so a map's tiles or a CDN font can never load here.
-                    sc_log::log_verbose!(
-                        "the checking browser did not fetch {host}: it reaches only this server"
-                    );
-                    return;
+                if event.canceled == Some(true) {
+                    s.ended(id);
+                } else {
+                    s.failed(id, &event.error_text, &base_domain);
                 }
-                Seen::push(
-                    &mut s.failed_requests,
-                    format!("failed {} ({error})", strip_origin(&url)),
-                );
             });
         }
     }));
@@ -1811,6 +1862,63 @@ fn strip_origin(url: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    const BASE: &str = "example.com";
+    const FONT: &str = "https://shop.example.com:4000/assets/plex.woff2";
+
+    #[test]
+    fn a_request_seen_to_finish_before_it_is_seen_sent_is_not_in_flight() {
+        let mut seen = Seen::default();
+        seen.sent("1", "GET", FONT, true, BASE);
+        assert_eq!(in_flight(&seen), ["GET /assets/plex.woff2"]);
+        seen.ended("1");
+        assert!(seen.in_flight.is_empty());
+
+        seen.ended("2");
+        seen.sent("2", "GET", FONT, true, BASE);
+        assert!(seen.in_flight.is_empty(), "{:?}", seen.in_flight);
+
+        // A redirected request is sent again under its id, and ends once.
+        seen.ended("3");
+        seen.sent("3", "GET", "https://shop.example.com/old", true, BASE);
+        seen.sent("3", "GET", FONT, true, BASE);
+        assert!(seen.in_flight.is_empty(), "{:?}", seen.in_flight);
+        assert!(seen.failed_requests.is_empty());
+    }
+
+    #[test]
+    fn a_failure_seen_before_its_request_is_reported_by_url() {
+        let mut seen = Seen::default();
+        seen.failed("1", "net::ERR_FAILED", BASE);
+        assert!(seen.failed_requests.is_empty());
+        seen.sent("1", "GET", FONT, true, BASE);
+        assert_eq!(
+            seen.failed_requests,
+            ["failed /assets/plex.woff2 (net::ERR_FAILED)"]
+        );
+        assert!(seen.in_flight.is_empty());
+
+        // Another site, which this browser never reaches, is still excused.
+        seen.failed("2", "net::ERR_NAME_NOT_RESOLVED", BASE);
+        seen.sent("2", "GET", "https://tiles.example.org/1.png", false, BASE);
+        assert_eq!(seen.failed_requests.len(), 1, "{:?}", seen.failed_requests);
+    }
+
+    #[test]
+    fn what_is_remembered_of_requests_is_bounded() {
+        let mut seen = Seen::default();
+        seen.sent("open", "GET", FONT, true, BASE);
+        for n in 0..3 * MAX_REQUESTS {
+            seen.sent(&n.to_string(), "GET", FONT, true, BASE);
+            seen.ended(&n.to_string());
+            seen.failed(&format!("unsent-{n}"), "net::ERR_FAILED", BASE);
+        }
+        assert!(seen.requests.len() <= MAX_REQUESTS + 1);
+        assert!(seen.ended.len() <= MAX_REQUESTS);
+        assert!(seen.early_failures.len() <= MAX_REQUESTS);
+        assert!(seen.requests.contains_key("open"));
+        assert_eq!(seen.in_flight.len(), 1);
+    }
 
     #[test]
     fn goto_takes_a_path_and_nothing_else() {

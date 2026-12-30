@@ -663,3 +663,100 @@ async fn react_steps_wait_for_the_render_and_see_an_error_boundary() -> Result<(
     env.driver.shutdown();
     Ok(())
 }
+
+/// Give the built single-page app what a Vite build has: a module, a
+/// stylesheet and fonts under `/assets/`, which are served `immutable`, so
+/// every page after the first takes them from the browser's cache.
+fn with_hashed_assets(project: &Path) {
+    let assets = project.join("assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    let mut css = String::new();
+    let mut preloads = String::new();
+    let mut text = String::new();
+    for n in 0..6 {
+        // Not a font Chromium can use, which it says as a warning; it is
+        // requested and cached as one.
+        std::fs::write(assets.join(format!("plex-{n}-6ng42L7E.woff2")), "font").unwrap();
+        css.push_str(&format!(
+            "@font-face {{ font-family: plex{n}; src: url(/assets/plex-{n}-6ng42L7E.woff2) \
+             format('woff2'); }}\n.t{n} {{ font-family: plex{n}, sans-serif; }}\n"
+        ));
+        preloads.push_str(&format!(
+            "<link rel=\"modulepreload\" href=\"/assets/chunk-{n}-CuJfVYMP.js\">"
+        ));
+        std::fs::write(
+            assets.join(format!("chunk-{n}-CuJfVYMP.js")),
+            format!("export const n{n} = {n};\n"),
+        )
+        .unwrap();
+        text.push_str(&format!("<p class=\"t{n}\">Text {n}</p>"));
+    }
+    std::fs::write(assets.join("index-BHrCru8D.css"), css).unwrap();
+    let imports: String = (0..6)
+        .map(|n| format!("import {{ n{n} }} from '/assets/chunk-{n}-CuJfVYMP.js';\n"))
+        .collect();
+    std::fs::write(
+        assets.join("index-CuJfVYMP.js"),
+        format!(
+            "{imports}document.getElementById('root').innerHTML = \
+             '<h1>Page ' + location.pathname + '</h1>{text}';\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("index.html"),
+        format!(
+            "<!doctype html><html><head><title>SPA</title><link rel=\"icon\" href=\"data:,\">\
+             {preloads}<link rel=\"stylesheet\" href=\"/assets/index-BHrCru8D.css\">\
+             <script type=\"module\" src=\"/assets/index-CuJfVYMP.js\"></script>\
+             </head><body><div id=\"root\"></div></body></html>"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("build.sh"),
+        "#!/bin/sh\nset -e\nmkdir -p dist\ncp -r index.html assets dist/\n",
+    )
+    .unwrap();
+}
+
+/// A page whose assets come from the browser's cache is seen to finish: each
+/// is sent and finished in the same instant, and none is left counted as in
+/// flight, on that page or on those after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_route_of_a_run_renders_with_its_assets_cached() -> Result<()> {
+    let Some(executable) = browser("every_route_of_a_run_renders_with_its_assets_cached") else {
+        return Ok(());
+    };
+    let env = setup("cached", executable).await?;
+    let spa = spa_app(&env).await?;
+    with_hashed_assets(&env.tmp.0.join("site").join("spa"));
+    build_and_mount(&env.apps, spa.clone()).await?;
+    let live = CheckEnv::new(&env.catalog, &env.registry).with_browser(Some(env.driver.as_ref()));
+    let mut input = ChecklistInput::new("Every route renders");
+    input.application = Some(spa.id.0);
+    input.run_as = Some(env.member.id());
+    input.attributes = json!({ "timeout": 8 }).as_object().cloned().unwrap();
+    let steps = (0..20)
+        .map(|n| {
+            let step = if n % 5 == 1 {
+                "browser.open"
+            } else {
+                "react.open_route"
+            };
+            StepDraft::new(step).param("path", format!("/page-{n}"))
+        })
+        .collect();
+    let checklist = edit::create_checklist(
+        &env.catalog,
+        &env.registry,
+        &Editor::Human(env.admin.id()),
+        input,
+        steps,
+    )
+    .await?;
+    let run = run_checklist(&live, &checklist, "manual").await?;
+    env.driver.shutdown();
+    assert_eq!(run.status, RunStatus::Passed, "{:#?}", run.steps);
+    Ok(())
+}
