@@ -121,6 +121,8 @@ pub struct Driver<'a> {
     catalog: &'a Catalog,
     dispatcher: &'a TriggerDispatcher,
     clock: &'a dyn Clock,
+    /// Renews the run's lease while a step runs, when the engine drives it.
+    keeper: Option<&'a crate::lease::LeaseKeeper<'a>>,
 }
 
 impl Driver<'_> {
@@ -167,6 +169,22 @@ impl<'a> Driver<'a> {
             catalog,
             dispatcher,
             clock,
+            keeper: None,
+        }
+    }
+
+    /// Renew the run's lease through `keeper` while each step runs, and write
+    /// the lease it took with the step (TODO-pdf PD3.3).
+    pub fn with_keeper(mut self, keeper: &'a crate::lease::LeaseKeeper<'a>) -> Driver<'a> {
+        self.keeper = Some(keeper);
+        self
+    }
+
+    /// `work`, with the run's lease kept while it runs if this driver keeps one.
+    async fn kept<T>(&self, run: &Run, work: impl std::future::Future<Output = T>) -> T {
+        match self.keeper {
+            Some(keeper) => keeper.keep(run, work).await,
+            None => work.await,
         }
     }
 
@@ -288,15 +306,18 @@ impl<'a> Driver<'a> {
                     let attempt = state.attempt();
                     serviced = Some((state.steps_taken(), step.clone(), attempt));
                     let outcome = self
-                        .run_action(
-                            &event,
-                            &chain,
-                            &step,
-                            &action,
-                            &configuration,
-                            &state,
-                            &tx,
-                            system.clone(),
+                        .kept(
+                            run,
+                            self.run_action(
+                                &event,
+                                &chain,
+                                &step,
+                                &action,
+                                &configuration,
+                                &state,
+                                &tx,
+                                system.clone(),
+                            ),
                         )
                         .await;
                     match outcome {
@@ -322,7 +343,10 @@ impl<'a> Driver<'a> {
                     let attempt = state.attempt();
                     serviced = Some((state.steps_taken(), step.clone(), attempt));
                     match self
-                        .evaluate(&event, state.context(), &formulas, &step)
+                        .kept(
+                            run,
+                            self.evaluate(&event, state.context(), &formulas, &step),
+                        )
                         .await
                     {
                         Ok(values) => state.evaluated(workflow, values, now)?,
@@ -384,6 +408,13 @@ impl<'a> Driver<'a> {
             }
         }
 
+        // A lease renewed during the step is the one the row must carry: the
+        // write below would otherwise put back the lease the claim took.
+        if let Some(until) = self.keeper.and_then(|k| k.latest())
+            && run.lease_until.is_none_or(|held| held < until)
+        {
+            run.lease_until = Some(until);
+        }
         let now = self.clock.now();
         record(run, &state, now);
         // The row this step is about to write is the engine's queue: a `Wait`'s

@@ -56,6 +56,8 @@ use sc_expr::FileHost as _;
 
 #[path = "pdf_build.rs"]
 mod build;
+#[path = "pdf_stamp.rs"]
+mod stamp;
 
 /// What a server with no browser says, pointing at what installs one.
 fn no_browser(call: &str) -> Error {
@@ -103,6 +105,9 @@ struct PdfPlan {
     wait_for: Option<String>,
     #[serde(default)]
     date: Option<String>,
+    /// HTML laid over every page (PD3).
+    #[serde(default)]
+    stamp: Option<String>,
     /// What is left of the run's clock, written by the runtime.
     #[serde(default)]
     timeout_ms: Option<u64>,
@@ -156,6 +161,10 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
     let deadline = Instant::now() + Duration::from_millis(plan.timeout_ms.unwrap_or(5_000));
     let page = PageSetup::from_option(plan.page.as_ref())?;
     let limits = super::files::current_limits();
+    if let Some(markup) = &plan.stamp {
+        stamp::check_stamp("pdf.render()", "the stamp", markup)?;
+    }
+    let mut stamp_assets = Vec::new();
 
     let viewer = viewer(
         host,
@@ -191,9 +200,12 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
             }
             let assets =
                 read_assets(host, "pdf.render()", plan.assets, limits.max_copy_bytes).await?;
+            if plan.stamp.is_some() {
+                stamp_assets.clone_from(&assets);
+            }
             RenderSource::Html {
                 html,
-                css: plan.css,
+                css: plan.css.clone(),
                 assets,
                 app: plan.app,
                 viewer,
@@ -228,14 +240,28 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
         deadline,
     };
     let bytes = render(&renderer, job, plan.run_timeout_ms).await?;
-    let finished = sc_pdf::finish(
-        &bytes,
-        &Finish {
-            title: title.as_deref(),
-            lang: plan.lang.as_deref(),
-            date,
-        },
-    )?;
+    let finish = Finish {
+        title: title.as_deref(),
+        lang: plan.lang.as_deref(),
+        date,
+    };
+    let finished = match &plan.stamp {
+        None => sc_pdf::finish(&bytes, &finish)?,
+        Some(markup) => {
+            let how = stamp::OverlayRender {
+                call: "pdf.render()",
+                renderer: &renderer,
+                css: plan.css.as_deref(),
+                extra: "",
+                assets: &stamp_assets,
+                lang: plan.lang.as_deref(),
+                viewer: self::viewer(host, "pdf.render()", None).await?,
+                deadline,
+                run_timeout_ms: plan.run_timeout_ms,
+            };
+            stamp::stamp_every_page(how, markup, title.as_deref(), &bytes, &finish).await?
+        }
+    };
     if finished.bytes.len() as u64 > limits.max_copy_bytes {
         return Err(Error::invalid(format!(
             "pdf.render() made a file of {} MB, and the most one call may write is {} MB \

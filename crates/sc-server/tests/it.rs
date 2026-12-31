@@ -298,6 +298,8 @@ mod oidc_provider;
 mod pdf_build;
 #[path = "pdf_render.rs"]
 mod pdf_render;
+#[path = "pdf_stamp.rs"]
+mod pdf_stamp;
 #[path = "saltcorn_ui_admin_api.rs"]
 mod saltcorn_ui_admin_api;
 #[path = "saltcorn_ui_configure.rs"]

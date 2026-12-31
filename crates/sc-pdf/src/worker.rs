@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::finish::Finish;
 use crate::inspect::{Inspection, inspect};
 use crate::merge::{Part, Placed, merge_reporting};
+use crate::stamp::{PageBox, stamp};
 
 /// The most address space the child may have: 1 GB (§9). The prototype's
 /// 300-page merge used 85 MB.
@@ -82,10 +83,26 @@ pub enum Job {
         /// The date to record.
         date: Option<DateTime<FixedOffset>>,
     },
+    /// Lay the overlay's pages over the pages `onto` of the pack (PD3), into
+    /// `out.pdf`.
+    Stamp {
+        /// The pack.
+        pack: JobFile,
+        /// The overlay: one page for each of `onto`.
+        overlay: JobFile,
+        /// The pack's pages to stamp, from 0.
+        onto: Vec<usize>,
+        /// The document's title.
+        title: Option<String>,
+        /// Its language.
+        lang: Option<String>,
+        /// The date to record.
+        date: Option<DateTime<FixedOffset>>,
+    },
 }
 
 /// What a merge answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeAnswer {
     /// How many pages the pack has.
     pub pages: usize,
@@ -99,6 +116,18 @@ pub struct MergeAnswer {
     pub attachments: usize,
     /// Form fields flattened.
     pub fields: usize,
+    /// How each page is seen: the size its stamp is made at.
+    #[serde(default)]
+    pub boxes: Vec<PageBox>,
+}
+
+/// What stamping answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StampAnswer {
+    /// How many pages the document has.
+    pub pages: usize,
+    /// The SHA-256 of its bytes.
+    pub sha256: String,
 }
 
 /// Where a part landed, as the job answers it.
@@ -199,6 +228,35 @@ pub fn run_job(dir: &Path, job: &Job, progress: &mut dyn FnMut(&str)) -> Result<
                 scripts: merged.cleaned.scripts,
                 attachments: merged.cleaned.attachments,
                 fields: merged.cleaned.fields,
+                boxes: merged.boxes,
+            })
+        }
+        Job::Stamp {
+            pack,
+            overlay,
+            onto,
+            title,
+            lang,
+            date,
+        } => {
+            progress(&pack.label);
+            let pack = read_input(dir, pack)?;
+            let overlay = read_input(dir, overlay)?;
+            let stamped = stamp(
+                &pack,
+                &overlay,
+                onto,
+                &Finish {
+                    title: title.as_deref(),
+                    lang: lang.as_deref(),
+                    date: *date,
+                },
+            )?;
+            std::fs::write(dir.join(OUT), &stamped.bytes)
+                .map_err(|e| Error::msg(format!("the pack could not be written: {e}")))?;
+            to_json(&StampAnswer {
+                pages: stamped.pages,
+                sha256: stamped.sha256,
             })
         }
     }
@@ -407,6 +465,47 @@ impl PdfWorker {
             Error::msg(format!("pdf.build: the merged file could not be read: {e}"))
         })?;
         Ok(MergeOutput { bytes, answer })
+    }
+
+    /// Lay the pages of `overlay` over the pages `onto` of `pack` (from 0),
+    /// and finish the result. Answers its bytes, pages and SHA-256.
+    #[allow(clippy::too_many_arguments, reason = "one job's fields")]
+    pub async fn stamp(
+        &self,
+        pack: Vec<u8>,
+        overlay: Vec<u8>,
+        onto: Vec<usize>,
+        title: Option<String>,
+        lang: Option<String>,
+        date: Option<DateTime<FixedOffset>>,
+        deadline: Instant,
+    ) -> Result<(Vec<u8>, StampAnswer)> {
+        let dir = JobDir::new()?;
+        write_input(&dir.0, "pack", &pack)?;
+        write_input(&dir.0, "overlay", &overlay)?;
+        let job = Job::Stamp {
+            pack: JobFile {
+                file: "pack".to_owned(),
+                label: "the pack".to_owned(),
+            },
+            overlay: JobFile {
+                file: "overlay".to_owned(),
+                label: "the stamps".to_owned(),
+            },
+            onto,
+            title,
+            lang,
+            date,
+        };
+        let value = self.run("stamp", &dir, job, deadline).await?;
+        let answer: StampAnswer = serde_json::from_value(value).map_err(|e| {
+            Error::msg(format!(
+                "stamp: the worker's answer was not understood: {e}"
+            ))
+        })?;
+        let bytes = std::fs::read(dir.0.join(OUT))
+            .map_err(|e| Error::msg(format!("stamp: the stamped file could not be read: {e}")))?;
+        Ok((bytes, answer))
     }
 
     async fn run(

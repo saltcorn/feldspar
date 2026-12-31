@@ -31,7 +31,7 @@ pub struct Finished {
     pub sha256: String,
 }
 
-fn load(bytes: &[u8]) -> Result<Document> {
+pub(crate) fn load(bytes: &[u8]) -> Result<Document> {
     if !bytes.starts_with(b"%PDF-") {
         return Err(Error::invalid(
             "this is not a PDF: it does not begin with `%PDF-`",

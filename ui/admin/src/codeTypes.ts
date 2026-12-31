@@ -1064,6 +1064,10 @@ interface ScPdfOptions {
   waitFor?: string;
   /** The creation date to record; left out, the file carries none. */
   date?: Date | string;
+  /** HTML laid over every page, the page's size, \`position: relative\`:
+   * \`<span data-page>\`, \`<span data-pages>\` and \`<span data-part>\` show this
+   * page's number, the pages and the title. */
+  stamp?: ScHtml;
 }
 
 interface ScPdfResult {
@@ -1082,6 +1086,8 @@ type ScPdfPart = {
   id?: string;
   /** Its bookmark, and its line in the contents. */
   title?: string;
+  /** Its own stamp in place of the build's; false: none. */
+  stamp?: ScHtml | false;
 } & (
   | { html: ScHtml; app?: string }
   | { app: string; path: string; as?: string | null; waitFor?: string }
@@ -1102,6 +1108,9 @@ interface ScPdfBuildOptions {
   css?: string;
   assets?: Record<string, ScFile>;
   date?: Date | string;
+  /** HTML laid over every page of a part with no stamp of its own;
+   * \`<span data-part>\` shows the part's title, \`data-page-of\` works too. */
+  stamp?: ScHtml;
 }
 
 interface ScPdfBuildResult {

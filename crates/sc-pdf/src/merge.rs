@@ -75,6 +75,8 @@ pub struct Merged {
     pub parts: Vec<Placed>,
     /// What was taken out of the parts.
     pub cleaned: Cleaned,
+    /// How each page is seen: the size a stamp for it is made at (PD3).
+    pub boxes: Vec<crate::stamp::PageBox>,
 }
 
 /// The pages of each part of `parts` as a tolerant reading counts them: what
@@ -476,7 +478,7 @@ fn take_structure(doc: &mut Document, pages: &[ObjectId], offset: i64, prefix: &
 
 /// Give every object of `doc` a new number from `start`, in the order of the
 /// old ones, and every reference the new number. Answers the next free one.
-fn renumber(doc: &mut Document, start: u32) -> Result<u32> {
+pub(crate) fn renumber(doc: &mut Document, start: u32) -> Result<u32> {
     fn walk(object: &mut Object, map: &BTreeMap<ObjectId, ObjectId>) {
         match object {
             Object::Reference(id) => {
@@ -873,11 +875,13 @@ pub fn merge_reporting(
     merged.trailer.set("Root", Object::Reference(catalog));
     merged.prune_objects();
     merged.max_id = merged.objects.keys().map(|(id, _)| *id).max().unwrap_or(0);
+    let boxes = crate::stamp::doc_page_boxes(&merged);
     let finished = finish_doc(merged, options)?;
     Ok(Merged {
         finished,
         parts: placed,
         cleaned,
+        boxes,
     })
 }
 

@@ -2052,9 +2052,8 @@ Object.defineProperty(globalThis, "__scMakePdf", {
   writable: false, configurable: false, enumerable: false,
   value: (db) => {
     const keys = ["to", "owner", "minRole", "filename", "title", "lang", "page", "css",
-                  "assets", "app", "waitFor", "date"];
+                  "assets", "app", "waitFor", "date", "stamp"];
     const later = {
-      stamp: "stamps are not made yet (TODO-pdf PD3)",
       archival: "PDF/A and PDF/UA files are not made yet (TODO-pdf PD4)",
       seal: "a digital seal is not made yet (TODO-pdf PD4)",
       parts: "a document of parts is made with pdf.build({ parts, to, … })",
@@ -2062,9 +2061,9 @@ Object.defineProperty(globalThis, "__scMakePdf", {
           "pdf.render({ app, path, as }, options)",
     };
     const buildKeys = ["parts", "to", "owner", "minRole", "filename", "title", "lang", "page",
-                       "css", "assets", "date"];
+                       "css", "assets", "date", "stamp"];
     const buildLater = {
-      stamp: later.stamp, archival: later.archival, seal: later.seal,
+      archival: later.archival, seal: later.seal,
       app: "`app` is set on each HTML part, the application its relative URLs belong to",
       waitFor: "`waitFor` is set on each application's page among the parts",
     };
@@ -2082,6 +2081,21 @@ Object.defineProperty(globalThis, "__scMakePdf", {
         throw new TypeError((call ?? "pdf.render()") + "'s `" + key + "` is a string");
       }
       return v;
+    };
+    // A stamp is html`…`, laid over every page; on a part, false is none.
+    const stampOf = (where, v, part) => {
+      if (v === undefined || v === null) return null;
+      if (part && v === false) return false;
+      if (typeof v === "string") {
+        throw new TypeError(
+          where + " is a plain string; build it with html`…`, as in " +
+          "html`<div class=\"n\">Page <span data-page></span> of <span data-pages></span></div>`"
+        );
+      }
+      if (!globalThis.__scHtml.isHtml(v)) {
+        throw new TypeError(where + " is html`…`" + (part ? ", or false for none" : ""));
+      }
+      return v.markup;
     };
     const source = (s, call) => {
       call = call ?? "pdf.render()";
@@ -2177,6 +2191,7 @@ Object.defineProperty(globalThis, "__scMakePdf", {
         app: text("app", o.app, call),
         wait_for: text("waitFor", o.waitFor, call),
         date: date,
+        stamp: stampOf(call + "'s `stamp`", o.stamp, false),
       };
     };
     const render = async (s, o) => {
@@ -2185,7 +2200,8 @@ Object.defineProperty(globalThis, "__scMakePdf", {
       const made = await db.__scSend(plan);
       return Object.freeze({ file: o.to, pages: made.pages, sha256: made.sha256 });
     };
-    const partKeys = ["id", "title", "html", "app", "path", "as", "waitFor", "file", "contents"];
+    const partKeys = ["id", "title", "html", "app", "path", "as", "waitFor", "file", "contents",
+                      "stamp"];
     const part = (p, i) => {
       const where = "pdf.build()'s parts[" + i + "]";
       if (p === null || typeof p !== "object" || Array.isArray(p) || globalThis.__scHtml.isHtml(p)) {
@@ -2195,9 +2211,6 @@ Object.defineProperty(globalThis, "__scMakePdf", {
         );
       }
       for (const key of Object.keys(p)) {
-        if (key === "stamp") {
-          throw new TypeError(where + "'s `stamp` is not available: " + later.stamp);
-        }
         if (!partKeys.includes(key)) {
           throw new TypeError(
             "`" + key + "` is not part of a part; " + where + " takes " + partKeys.join(", ")
@@ -2211,7 +2224,10 @@ Object.defineProperty(globalThis, "__scMakePdf", {
           "<a href='#part:accounts'> links to it"
         );
       }
-      const common = { id: p.id ?? null, title: text("title", p.title, where) };
+      const common = {
+        id: p.id ?? null, title: text("title", p.title, where),
+        stamp: stampOf(where + "'s `stamp`", p.stamp, true),
+      };
       if (p.contents !== undefined) {
         if (p.contents !== true) throw new TypeError(where + "'s `contents` is true");
         return Object.assign(common, { kind: "contents" });

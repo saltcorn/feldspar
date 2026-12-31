@@ -28,10 +28,13 @@
 //!    generated stylesheet fills `data-page-of`: the parts that use it are
 //!    rendered again once every part's pages are known, and once more if that
 //!    moved a part; if it moves one again the build fails (§8).
-//! 4. Everything is merged in the worker, the result written to `to` only
-//!    once it is whole.
+//! 4. Everything is merged in the worker.
+//! 5. Where a part has a stamp (its own, or the build's), one overlay is
+//!    rendered for every stamped page, each the size its page is seen at, and
+//!    laid over the pack in the worker (PD3, [`super::stamp`]).
+//! 6. The result is written to `to` only once it is whole.
 //!
-//! A build of file parts alone needs no browser.
+//! A build of file parts alone, unstamped, needs no browser.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -45,7 +48,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     AssetPlan, PageTarget, TableHost, Written, file_name, handle_label, no_browser, parse_date,
-    present, read_assets, refuse_here, render, viewer, write_to,
+    present, read_assets, refuse_here, render, stamp, viewer, write_to,
 };
 use crate::code_host::files::{HandleRead, read_handle};
 
@@ -85,6 +88,9 @@ struct BuildPlan {
     assets: Vec<AssetPlan>,
     #[serde(default)]
     date: Option<String>,
+    /// HTML laid over every page (PD3), where a part has none of its own.
+    #[serde(default)]
+    stamp: Option<String>,
     #[serde(default)]
     timeout_ms: Option<u64>,
     #[serde(default)]
@@ -111,6 +117,10 @@ struct PartPlan {
     wait_for: Option<String>,
     #[serde(default)]
     file: Option<Json>,
+    /// The part's own stamp: markup, or `false` for none. Absent or `null`:
+    /// the build's.
+    #[serde(default)]
+    stamp: Option<Json>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -137,6 +147,29 @@ struct Part {
     /// Its PDF, once read or rendered.
     bytes: Vec<u8>,
     pages: usize,
+    stamp: PartStamp,
+}
+
+/// A part's stamp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PartStamp {
+    /// The build's.
+    Inherit,
+    /// None, whatever the build's.
+    Off,
+    /// Its own.
+    Own(String),
+}
+
+impl PartStamp {
+    /// The stamp this part's pages get, under the build's `stamp`.
+    fn resolve<'a>(&'a self, build: Option<&'a str>) -> Option<&'a str> {
+        match self {
+            PartStamp::Inherit => build,
+            PartStamp::Off => None,
+            PartStamp::Own(html) => Some(html),
+        }
+    }
 }
 
 enum Source {
@@ -227,21 +260,187 @@ pub(super) async fn build(host: &TableHost<'_>, request: Json) -> Result<Json> {
         .or_else(|| file_name(&plan.to));
 
     let (mut parts, handles) = plan_parts(plan.parts)?;
+    check_markup(&parts, plan.stamp.as_deref())?;
+    let stamped = parts
+        .iter()
+        .any(|p| p.stamp.resolve(plan.stamp.as_deref()).is_some());
+
+    let worker = worker(host);
+    let read = read_files(
+        host,
+        &worker,
+        &mut parts,
+        &handles,
+        limits.max_copy_bytes,
+        deadline,
+    )
+    .await?;
+
+    // The parts the browser makes, and the stamps.
+    let rendered = parts.iter().any(|p| !matches!(p.source, Source::File));
+    let mut browser = None;
+    let mut assets = Vec::new();
+    let mut numbers = String::new();
+    if rendered || stamped {
+        let Some(renderer) = host.catalog.extension::<PdfRenderer>() else {
+            return Err(no_browser(BUILD));
+        };
+        browser = Some(renderer);
+        assets = read_assets(
+            host,
+            BUILD,
+            plan.assets,
+            limits.max_copy_bytes.saturating_sub(read),
+        )
+        .await?;
+    }
+    if let (true, Some(renderer)) = (rendered, &browser) {
+        let mut renders = Renders {
+            host,
+            renderer,
+            page: &page,
+            css: plan.css.as_deref(),
+            assets: &assets,
+            lang: plan.lang.as_deref(),
+            title: title.as_deref(),
+            deadline,
+            run_timeout_ms: plan.run_timeout_ms,
+        };
+        for part in &mut parts {
+            if !matches!(part.source, Source::File) {
+                renders.render(part, "").await?;
+            }
+        }
+        number_pages(&mut renders, &mut parts).await?;
+    }
+    if stamped {
+        numbers = page_of_css(&start_pages(&parts));
+    }
+    // What each part's pages are stamped with, in order, kept by id: the
+    // merge answers where each part landed.
+    let part_stamps: HashMap<String, (Option<String>, Option<String>)> = parts
+        .iter()
+        .map(|p| {
+            (
+                p.id.clone(),
+                (
+                    p.stamp.resolve(plan.stamp.as_deref()).map(str::to_owned),
+                    p.title.clone(),
+                ),
+            )
+        })
+        .collect();
+
+    let merged = worker
+        .merge(
+            parts
+                .into_iter()
+                .map(|p| MergeInput {
+                    input: Input {
+                        label: p.label,
+                        bytes: p.bytes,
+                    },
+                    id: p.id,
+                    title: p.title,
+                })
+                .collect(),
+            title.clone(),
+            plan.lang.clone(),
+            date,
+            deadline,
+        )
+        .await?;
+    let merged = match browser {
+        Some(renderer) if stamped => {
+            let how = stamp::OverlayRender {
+                call: BUILD,
+                renderer: &renderer,
+                css: plan.css.as_deref(),
+                extra: &numbers,
+                assets: &assets,
+                lang: plan.lang.as_deref(),
+                viewer: viewer(host, BUILD, None).await?,
+                deadline,
+                run_timeout_ms: plan.run_timeout_ms,
+            };
+            stamp_pack(
+                how,
+                &worker,
+                merged,
+                &part_stamps,
+                title,
+                plan.lang.clone(),
+                date,
+            )
+            .await?
+        }
+        _ => merged,
+    };
+    if merged.bytes.len() as u64 > limits.max_copy_bytes {
+        return Err(Error::invalid(format!(
+            "{BUILD} made a file of {} MB, and the most one call may write is {} MB \
+             (`--code-max-copy-bytes`)",
+            merged.bytes.len() / (1024 * 1024),
+            limits.max_copy_bytes / (1024 * 1024)
+        )));
+    }
+    write_to(
+        host,
+        BUILD,
+        &plan.to,
+        &merged.bytes,
+        Written {
+            owner: plan.owner,
+            min_role: plan.min_role,
+            filename: plan.filename,
+        },
+        limits.max_copy_bytes,
+    )
+    .await?;
+    let answer = merged.answer;
+    Ok(json!({
+        "pages": answer.pages,
+        "sha256": answer.sha256,
+        "parts": answer.parts,
+        "removed": { "scripts": answer.scripts, "attachments": answer.attachments, "fields": answer.fields },
+    }))
+}
+
+/// Refuse, before anything is read or printed, a `data-page-of` or `#part:`
+/// that names no part, and a stamp that is not a fragment.
+fn check_markup(parts: &[Part], build_stamp: Option<&str>) -> Result<()> {
     let ids: HashSet<&str> = parts.iter().map(|p| p.id.as_str()).collect();
-    for part in &parts {
+    for part in parts {
         if let Source::Html { html, .. } = &part.source {
             check_page_of(&part.label, html, &ids)?;
             check_part_links(&part.label, html, &ids)?;
         }
+        if let PartStamp::Own(html) = &part.stamp {
+            check_page_of(&format!("{}'s stamp", part.label), html, &ids)?;
+        }
     }
+    if let Some(html) = build_stamp {
+        stamp::check_stamp(BUILD, "the stamp", html)?;
+        check_page_of("the stamp", html, &ids)?;
+    }
+    Ok(())
+}
 
-    // The files, read at their handles' authority within one budget with the
-    // assets, then inspected in the worker, which counts their pages.
-    let worker = worker(host);
+/// The files, read at their handles' authority within one budget of
+/// `max_copy_bytes`, then inspected in the worker, which counts their pages.
+/// Answers how much of the budget they used, which the assets share.
+async fn read_files(
+    host: &TableHost<'_>,
+    worker: &PdfWorker,
+    parts: &mut [Part],
+    handles: &FileHandles,
+    max_copy_bytes: u64,
+    deadline: Instant,
+) -> Result<u64> {
     let mut read = 0u64;
     let mut inputs = Vec::new();
-    for (index, handle) in &handles {
-        let left = limits.max_copy_bytes.saturating_sub(read);
+    for (index, handle) in handles {
+        let left = max_copy_bytes.saturating_sub(read);
         let (bytes, _) = read_handle(
             host,
             handle.clone(),
@@ -278,86 +477,61 @@ pub(super) async fn build(host: &TableHost<'_>, request: Json) -> Result<Json> {
             }
         }
     }
+    Ok(read)
+}
 
-    // The parts the browser makes.
-    let rendered = parts.iter().any(|p| !matches!(p.source, Source::File));
-    if rendered {
-        let Some(renderer) = host.catalog.extension::<PdfRenderer>() else {
-            return Err(no_browser(BUILD));
-        };
-        let assets = read_assets(
-            host,
-            BUILD,
-            plan.assets,
-            limits.max_copy_bytes.saturating_sub(read),
-        )
+/// Lay the stamps over the merged pack: one overlay, a page for each stamped
+/// page at its seen size, rendered once and laid on in the worker.
+async fn stamp_pack(
+    how: stamp::OverlayRender<'_>,
+    worker: &PdfWorker,
+    merged: sc_pdf::MergeOutput,
+    part_stamps: &HashMap<String, (Option<String>, Option<String>)>,
+    title: Option<String>,
+    lang: Option<String>,
+    date: Option<chrono::DateTime<chrono::FixedOffset>>,
+) -> Result<sc_pdf::MergeOutput> {
+    let deadline = how.deadline;
+    let pages = stamp_pages(&merged.answer, part_stamps);
+    let overlay = stamp::render_overlay(how, &pages, merged.answer.pages).await?;
+    let onto = pages.iter().map(|p| p.page - 1).collect();
+    let (bytes, stamped) = worker
+        .stamp(merged.bytes, overlay, onto, title, lang, date, deadline)
         .await?;
-        let mut renders = Renders {
-            host,
-            renderer: &renderer,
-            page: &page,
-            css: plan.css.as_deref(),
-            assets: &assets,
-            lang: plan.lang.as_deref(),
-            title: title.as_deref(),
-            deadline,
-            run_timeout_ms: plan.run_timeout_ms,
-        };
-        for part in &mut parts {
-            if !matches!(part.source, Source::File) {
-                renders.render(part, "").await?;
-            }
-        }
-        number_pages(&mut renders, &mut parts).await?;
-    }
-
-    let merged = worker
-        .merge(
-            parts
-                .into_iter()
-                .map(|p| MergeInput {
-                    input: Input {
-                        label: p.label,
-                        bytes: p.bytes,
-                    },
-                    id: p.id,
-                    title: p.title,
-                })
-                .collect(),
-            title,
-            plan.lang,
-            date,
-            deadline,
-        )
-        .await?;
-    if merged.bytes.len() as u64 > limits.max_copy_bytes {
-        return Err(Error::invalid(format!(
-            "{BUILD} made a file of {} MB, and the most one call may write is {} MB \
-             (`--code-max-copy-bytes`)",
-            merged.bytes.len() / (1024 * 1024),
-            limits.max_copy_bytes / (1024 * 1024)
-        )));
-    }
-    write_to(
-        host,
-        BUILD,
-        &plan.to,
-        &merged.bytes,
-        Written {
-            owner: plan.owner,
-            min_role: plan.min_role,
-            filename: plan.filename,
+    Ok(sc_pdf::MergeOutput {
+        bytes,
+        answer: sc_pdf::MergeAnswer {
+            pages: stamped.pages,
+            sha256: stamped.sha256,
+            ..merged.answer
         },
-        limits.max_copy_bytes,
-    )
-    .await?;
-    let answer = merged.answer;
-    Ok(json!({
-        "pages": answer.pages,
-        "sha256": answer.sha256,
-        "parts": answer.parts,
-        "removed": { "scripts": answer.scripts, "attachments": answer.attachments, "fields": answer.fields },
-    }))
+    })
+}
+
+/// The pages to stamp, in order: each page of a part that has a stamp, with
+/// that stamp and the part's title.
+fn stamp_pages<'a>(
+    answer: &sc_pdf::MergeAnswer,
+    stamps: &'a HashMap<String, (Option<String>, Option<String>)>,
+) -> Vec<stamp::StampPage<'a>> {
+    let mut pages = Vec::new();
+    for placed in &answer.parts {
+        let Some((Some(html), title)) = stamps.get(&placed.id) else {
+            continue;
+        };
+        for page in placed.page..placed.page + placed.pages {
+            let Some(size) = answer.boxes.get(page - 1) else {
+                continue;
+            };
+            pages.push(stamp::StampPage {
+                html,
+                page,
+                size: *size,
+                part: title.as_deref(),
+            });
+        }
+    }
+    pages
 }
 
 /// Fill `data-page-of`: render again the parts that show a page number,
@@ -571,6 +745,19 @@ fn plan_parts(plans: Vec<PartPlan>) -> Result<(Vec<Part>, FileHandles)> {
                 )));
             }
         };
+        let stamp = match plan.stamp {
+            None | Some(Json::Null) => PartStamp::Inherit,
+            Some(Json::Bool(false)) => PartStamp::Off,
+            Some(Json::String(html)) => {
+                stamp::check_stamp(BUILD, &format!("{label}'s stamp"), &html)?;
+                PartStamp::Own(html)
+            }
+            Some(_) => {
+                return Err(Error::invalid(format!(
+                    "{BUILD}: {label}: a part's `stamp` is html`…`, or false for none"
+                )));
+            }
+        };
         let title = match (&source, plan.kind.as_str()) {
             (_, "contents") => Some(plan.title.unwrap_or_else(|| "Contents".to_owned())),
             _ => plan.title,
@@ -582,6 +769,7 @@ fn plan_parts(plans: Vec<PartPlan>) -> Result<(Vec<Part>, FileHandles)> {
             source,
             bytes: Vec::new(),
             pages: 0,
+            stamp,
         });
     }
     for index in contents {

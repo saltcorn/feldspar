@@ -770,8 +770,12 @@ await pdf.render({ app: "board", path: "/report", as: chair.id },
 - `sha256` is the hash of the file as stored. The same HTML with the same `date` gives the same
   bytes on one Chromium version, but an upgrade can change them: store the file and its hash,
   and never print a record again.
-- An unknown option is refused by name. So are `stamp`, `archival` and `seal`, which come later,
-  and `parts`, which is `pdf.build`'s. None of them is ignored.
+- `stamp: html\`…\`` is drawn over every page, on top of its content: a fragment, placed with
+  `position: absolute` in a box the size of the page as a reader sees it (landscape and turned
+  pages included). `<span data-page>`, `<span data-pages>` and `<span data-part>` (the title) are
+  filled; the call's `css` applies. It paints no background and is an artifact, not a tag.
+- An unknown option is refused by name. So are `archival` and `seal`, which come later, and
+  `parts`, which is `pdf.build`'s. None of them is ignored.
 - Refused inside `db.transaction()` (render first, then write) and where code runs at its
   viewer's authority. A server with no browser refuses with an error that says how to install
   one. The file is not undone when a workflow step rolls back.
@@ -814,7 +818,9 @@ if (!seen.pdf) throw httpError(400, seen.reason);        // "this is a Word docu
   `pdf.build(): part 3, "Accounts" (dataroom/accounts.pdf): this is a Word document; …`.
 - Tags are joined, one `Part` per part under the pack's `Document`. Scripts, launch and submit
   actions and attached files are removed, and form fields flattened; `removed` counts them.
-  `stamp` is refused: it comes later.
+- `stamp` on the build is drawn over every page of the pack — uploads and scans too — with
+  `data-page` and `data-pages` counted across the pack, `data-part` the part's title and
+  `data-page-of`. A part's own `stamp` replaces it there; `stamp: false` leaves the part bare.
 - Files alone need no browser. Files are read and merged in a child process with 1 GB of memory
   and the body's time: a file that exhausts it or crashes a parser is an error naming the file.
 - `pdf.inspect` never throws because a file is not a PDF; it says what the file is. It needs no

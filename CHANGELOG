@@ -2,6 +2,31 @@
 
 Changes in reverse chronological order.
 
+## PDFs: stamps, and a board pack per trustee (TODO-pdf PD3)
+
+- **`stamp: html\`…\``** on `pdf.render`, on `pdf.build` and on a part draws a fragment of HTML
+  over every page, on top of what the page shows, scans included. It is placed with
+  `position: absolute` in a box the size of the page as a reader sees it: landscape pages, and
+  pages turned by `/Rotate`, get it upright in the same corner. `<span data-page>`,
+  `<span data-pages>` and `<span data-part>` (the part's title) are filled, and `data-page-of`
+  works as in parts. A part's own `stamp` replaces the build's; `stamp: false` leaves a part
+  bare. A plain string, a whole HTML document, or a stamp that overflows its page is refused.
+  - A pack's stamps are printed once, as one document of a page per stamped page, each the size
+    of its page, and laid over the pack in the PDF worker as artifacts (not tags), after the
+    page's own content. The same stamps give the same bytes.
+  - The worker gains a `stamp` job. `MergeAnswer` gains `boxes`, each page's seen size.
+  - Flattened form fields are now placed with six decimals instead of four, so their bytes
+    differ from 0.3.2's; what they show does not.
+- **A workflow step longer than its lease keeps it.** The engine renewed a run's 60-second lease
+  only between steps, so one step that took longer (a long `pdf.build`) could be claimed by a
+  second server and run twice. The lease is now also renewed every half lease while a step
+  runs, and the step's write carries the latest lease (`sc-workflow/src/lease.rs`).
+- **docs/tutorial-pdf.md part 3**: a board pack for each trustee from a `ForEach`. The server
+  chooses the papers, so a conflicted trustee's pack holds no trace of a part B paper; part B
+  pages carry the recipient's name; progress goes to the chair's page; a link goes by email.
+- Measured (TODO-pdf PD3.5): a 300-page, 52 MB pack on 2 cores and 4 GB builds in 6.5 s, and in
+  10.6 s stamped on every page, peaking at 629 MB.
+
 ## PDFs: `pdf.build()` merges packs from parts, and `pdf.inspect()` reads uploads (TODO-pdf PD2)
 
 - **`pdf.build({ parts, to, … })`** merges parts into one PDF in a file store. A part is

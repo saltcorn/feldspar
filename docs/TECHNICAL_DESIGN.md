@@ -5211,6 +5211,13 @@ matches nothing. **Recovery is not a special case**: an expired lease reads exac
 lease, so a crashed node's run is picked up by the next poll, with no crash detector, no heartbeat
 table and no recovery pass.
 
+The lease (60 s) is renewed between steps once half of it has gone, and, so that one long step
+(a `pdf.build` of a long pack) is not claimed by a second node half way through, every half lease
+**while** a step's action or formulas run (`lease.rs`, TODO-pdf PD3.3). The keeper renews in real
+time and awaits each renewal outside its `select!`, so none is dropped half done, and the driver
+writes the latest lease with the step, so the step's own write does not put the claim's lease
+back. A step has no time limit from the lease; its own timeout (`timeout_ms` for code) is the limit.
+
 That query is cheap, and it was still the most expensive thing an idle server did: one round trip
 every poll, forever, on a deployment with no runs in it at all — which the low-power goal will not
 have. So the **catalog caches one fact about the runs table**, `RunWakeups`: the earliest instant
@@ -15232,7 +15239,7 @@ Every read through any of them is the security event `access_records_read`, with
 (`admin`, `mcp`, `code`, `rest`, `cli`), the table, the row's key or the pseudonym of the account
 read about, the number of records answered, and the pseudonym of who asked.
 
-### 14.14 PDFs (`sc-pdf`, TODO-pdf PD1, PD2)
+### 14.14 PDFs (`sc-pdf`, TODO-pdf PD1–PD3)
 
 The plan is `TODO-pdf.md`. Its Part I is the design and the reasons, its Part II the milestones.
 PD1 built rendering one document, from HTML or from an application's page. PD2 built packs of
@@ -15294,7 +15301,7 @@ in a library's consts). Like `mail`, it is on the `db` host. Its requests are `o
 `sc_api::code_host::pdf` answers.
 
 - **The prelude** checks the options. An unknown key is refused by name, and so is a later
-  milestone's (`stamp`, `archival`, `seal`; `parts` points to `pdf.build`). A plain string is refused, as `mail.send`
+  milestone's (`archival`, `seal`; `parts` points to `pdf.build`). A plain string is refused, as `mail.send`
   refuses one. Files are `__scFileSource` handles.
 - **The host** refuses on a `viewer_only` host and inside an open transaction
   (`transaction::outside` lets the op through, so the refusal is in pdf's own words). With no
@@ -15402,6 +15409,34 @@ caller to use `build`.
   with real Chromium: a cover, contents, an agenda and a rendered file. It checks the pages,
   the links' destinations, the bookmarks and the `Part` elements, and that two builds give the
   same bytes.
+
+**Stamps (PD3).** `stamp: html\`…\`` on `pdf.render`, on `pdf.build` and on a part (where
+`false` means none) is drawn over each page after everything else is done, so one mechanism
+serves printed parts, uploads and scans alike.
+
+- **One overlay, one render** (`code_host/pdf_stamp.rs`). The host learns each page's seen size
+  from the merge (`MergeAnswer.boxes`: the crop box clipped to the media box, sides swapped for
+  a quarter `/Rotate`) and writes one HTML document: a `<section>` per stamped page, of that
+  page's size through a named `@page fd-WxH { size; margin: 0 }` rule, holding the stamp's
+  fragment. Each section sets `--fd-page` and `--fd-part`; `[data-page]::after`,
+  `[data-pages]::after` and `[data-part]::after` print them, and `data-page-of` uses the starts
+  of the merge. The call's `css` applies, and the page is transparent. Chromium prints it as
+  one file of exactly that many pages. So a pack is printed once more, whatever its length.
+- **Laying it on** (`sc-pdf/src/stamp.rs`, in the worker as `Job::Stamp`). Each overlay page
+  becomes a form XObject: its content with marked-content operators taken out (`BDC`, `BMC`,
+  `EMC`, `MP`, `DP`, so it cannot tangle with the page's structure), its resources, its
+  `/Group`. It is drawn, wrapped in `/Artifact BMC … EMC`, after the page's own content, which
+  is wrapped in `q … Q` (`clean::draw_on_page`, as flattened fields are), so it is on top of a
+  scan's full-page image, never under it. The matrix scales the overlay to the seen box, which
+  absorbs Chromium's rounding of the page size, then turns it against `/Rotate` and moves it to
+  the crop box's corner, so the stamp's top left is the top left a reader sees. The overlay's
+  objects are renumbered into the pack and the unused ones pruned. A page count that is not
+  the number of pages to stamp (a stamp that overflowed its page) is an error.
+- **Tests.** `sc-pdf/tests/stamp.rs` maps the overlay's corners through the matrix on A4,
+  landscape, Letter at 90° and −90° with a crop box, and 180°, checks a scanned page draws its
+  image before the stamp, and that stamping is deterministic. `sc-server/tests/pdf_stamp.rs`
+  stamps a pack with real Chromium (a bare cover, a landscape part, a scan with its own stamp,
+  one page turned) and reads the stamp's text back through its form.
 
 ## 15. Code adapters and polyglot plugins (`sc-module`, `sc-python`)
 

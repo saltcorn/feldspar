@@ -14,6 +14,8 @@
 //!   outlines and `#part:` links — each part mended where the corpus showed
 //!   files to be broken, and cleaned of scripts, attachments and form fields
 //!   (PD2.5).
+//! - [`stamp`] and [`page_boxes`] (PD3): HTML rendered once for every
+//!   stamped page, laid over each page as an artifact, the size it is seen at.
 //! - [`inspect`] and [`sniff`] (PD2.3): what a file is, PDF or not.
 //! - [`PdfWorker`] and [`worker_main`] (PD2.1): the same work in the
 //!   `feldspar pdf-worker` child, for files strangers sent (§9).
@@ -32,6 +34,7 @@ mod page;
 mod render;
 mod repair;
 mod sniff;
+mod stamp;
 mod worker;
 
 pub use clean::Cleaned;
@@ -41,7 +44,8 @@ pub use merge::{Merged, PART_LINK, Part, Placed, merge, merge_reporting, part_pa
 pub use page::{Margins, PageSetup};
 pub use render::{Asset, PdfRenderer, RenderJob, RenderSource, Renderer, Viewer};
 pub use sniff::{Kind, sniff};
+pub use stamp::{PageBox, page_boxes, stamp};
 pub use worker::{
     Input, Job, JobFile, JobPart, MEMORY_LIMIT, MergeAnswer, MergeInput, MergeOutput, PdfWorker,
-    PlacedPart, SUBCOMMAND, run_job, worker_main,
+    PlacedPart, SUBCOMMAND, StampAnswer, run_job, worker_main,
 };

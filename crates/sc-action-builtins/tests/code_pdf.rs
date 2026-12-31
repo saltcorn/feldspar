@@ -259,7 +259,11 @@ async fn what_pdf_render_refuses_it_names() -> Result<()> {
         ),
         (
             r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), stamp: {} });"#,
-            "`stamp` is not available",
+            "`stamp` is html`…`",
+        ),
+        (
+            r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), seal: {} });"#,
+            "`seal` is not available",
         ),
         (
             r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), colour: "red" });"#,
@@ -485,9 +489,9 @@ async fn what_pdf_build_refuses_names_the_part() -> Result<()> {
             "plain string",
         ),
         (
-            r#"await pdf.build({ parts: [{ file: fs("records").open("ok.pdf"), stamp: html`x` }],
+            r#"await pdf.build({ parts: [{ file: fs("records").open("ok.pdf"), stamp: true }],
                  to: fs("records").open("x.pdf") });"#,
-            "`stamp` is not available",
+            "or false for none",
         ),
         (
             r#"await pdf.build({ parts: [], to: fs("records").open("x.pdf") });"#,

@@ -19,7 +19,7 @@ them). PD6 needs only PD2's worker.
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
-**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 done 2026-12-31.**
+**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 done 2026-12-31; PD3 done 2026-12-31 (its workflow test, which needs Postgres, not run where it was written).**
 
 ---
 
@@ -505,17 +505,30 @@ with a message where there is none, as the `view_app` tests do.
 
 ## PD3 — Stamps, and a pack per recipient
 
-- [ ] **PD3.1** `stamp` on `pdf.build`, its parts and `pdf.render`, with `data-page`, `data-pages` and
+- [x] **PD3.1** `stamp` on `pdf.build`, its parts and `pdf.render`, with `data-page`, `data-pages` and
   `data-part`. Tests with mixed page sizes, landscape and `/Rotate`. If Chromium will not mix sizes in
-  one overlay, render one overlay per size.
-- [ ] **PD3.2** A stamp is drawn over the page's own content, never under it. Test: it shows on a
+  one overlay, render one overlay per size. *Done:* Chromium does mix sizes, through named `@page`
+  rules, so a pack's stamps are one overlay, one render. Tests: `sc-pdf/tests/stamp.rs` (the matrix
+  on every turn and crop) and `sc-server/tests/pdf_stamp.rs` (real Chromium).
+- [x] **PD3.2** A stamp is drawn over the page's own content, never under it. Test: it shows on a
   scanned paper, whose page is one full-size image.
-- [ ] **PD3.3** Long builds in workflows. A step's lease lasts 60 s and is renewed only *between*
+- [x] **PD3.3** Long builds in workflows. A step's lease lasts 60 s and is renewed only *between*
   steps. Test a step that takes the full time, then renew during the step or document a lower limit.
-- [ ] **PD3.4** Worked example and tutorial part 3: a `ForEach` over recipients, papers chosen by the
+  *Done:* renewed every half lease during the step (`sc-workflow/src/lease.rs`). The test in
+  `tests/queue_seam.rs` needs Postgres and was not run on the machine that wrote it; the keeper's own
+  unit tests were.
+- [x] **PD3.4** Worked example and tutorial part 3: a `ForEach` over recipients, papers chosen by the
   server for each, a stamp naming the recipient, progress published to the page, a link by email.
   Test: a conflicted trustee's pack holds no trace of the part B paper, title and bookmarks included.
-- [ ] **PD3.5** Measure a 300-page, 50 MB pack on a small server (2 cores, 4 GB) and record it here.
+  *Done:* `docs/tutorial-pdf.md` steps 11–14. The test runs step 13's code for three recipients with
+  the papers as the payload, not the whole workflow.
+- [x] **PD3.5** Measure a 300-page, 50 MB pack on a small server (2 cores, 4 GB) and record it here.
+  *Measured* 2026-12-31, debug build (release is also `opt-level = 0`), the real worker child,
+  `taskset -c 0,1` in a 4 GB scope: 10 papers of 30 pages, each page a 170 KB photograph that does
+  not compress (52 MB), with a cover and contents. Built in 6.5 s; built and stamped on all 300 pages
+  in 10.6 s; the scope (test, worker children and Chromium) peaked at 629 MB. So a pack fits a
+  code body's 60 s with room to spare. The test is the ignored
+  `pdf_stamp::a_300_page_pack_of_50_mb_is_built_and_stamped`; its doc comment has the command.
 
 ## PD4 — Archival format and seal
 

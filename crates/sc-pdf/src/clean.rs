@@ -93,9 +93,9 @@ fn strip_actions(doc: &mut Document, target: ObjectId) -> usize {
 
 /// A widget's appearance placed on its page: the form to draw, and the
 /// matrix that puts it at the widget's rectangle.
-struct Draw {
-    form: ObjectId,
-    matrix: [f64; 6],
+pub(crate) struct Draw {
+    pub(crate) form: ObjectId,
+    pub(crate) matrix: [f64; 6],
 }
 
 /// Where `widget` is to be drawn, if it is visible and has an appearance
@@ -166,8 +166,8 @@ fn widget_draw(doc: &Document, widget: &Dictionary) -> Option<Draw> {
 }
 
 /// A number as a content stream writes one.
-fn num(n: f64) -> String {
-    let s = format!("{n:.4}");
+pub(crate) fn num(n: f64) -> String {
+    let s = format!("{n:.6}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" {
         "0".to_owned()
@@ -179,7 +179,7 @@ fn num(n: f64) -> String {
 /// Draw `draws` on the page `page`, over its content and marked as
 /// artifacts, the page's own content wrapped so that its graphics state does
 /// not reach them.
-fn draw_on_page(doc: &mut Document, page: ObjectId, draws: &[Draw]) {
+pub(crate) fn draw_on_page(doc: &mut Document, page: ObjectId, draws: &[Draw], prefix: &str) {
     let Some(page_dict) = doc.objects.get(&page).and_then(|o| o.as_dict().ok()) else {
         return;
     };
@@ -205,7 +205,7 @@ fn draw_on_page(doc: &mut Document, page: ObjectId, draws: &[Draw]) {
     for draw in draws {
         let key = loop {
             n += 1;
-            let key = format!("FdFlat{n}");
+            let key = format!("{prefix}{n}");
             if !xobjects.has(key.as_bytes()) {
                 break key;
             }
@@ -276,7 +276,7 @@ fn clean_page(doc: &mut Document, page: ObjectId, cleaned: &mut Cleaned) {
         }
     }
     if !draws.is_empty() {
-        draw_on_page(doc, page, &draws);
+        draw_on_page(doc, page, &draws, "FdFlat");
     }
     if let Some(Object::Dictionary(p)) = doc.objects.get_mut(&page) {
         if kept.is_empty() {

@@ -13,7 +13,8 @@ printing, with JavaScript off and no network, and the result goes straight into 
 
 This is part 1 of the PDF tutorial: one document, from HTML. It covers TODO-pdf milestone PD1.
 Packs made of several parts (uploads, contents pages, page numbers across files) are
-[part 2](#part-2--a-due-diligence-pack-behind-an-expiring-link).
+[part 2](#part-2--a-due-diligence-pack-behind-an-expiring-link), and a pack per recipient,
+stamped with their name, is [part 3](#part-3--a-board-pack-for-each-trustee).
 
 It assumes [tutorial-live.md](tutorial-live.md) part 5: you know what a **collaborative
 document** field and a **document stream** are. It also assumes
@@ -419,7 +420,7 @@ What `pdf.build` did:
 1. It checked every part before doing anything. A part is `{ html }`, `{ app, path, as }` (an
    application's page, as in step 6), `{ file }` or `{ contents: true }`, each with an optional
    `id` and `title`. An id is letters, digits, `-` and `_`, unique in the pack. An option it does
-   not know is refused by name, and so is `stamp`, which comes in part 3.
+   not know is refused by name. (`stamp`, in part 3, puts a line on every page.)
 2. It read each file part and looked inside it, as `pdf.inspect` does. A part that is not a
    PDF, is encrypted or has no pages is refused **naming the part**:
    `pdf.build(): part 4, "Leases" (dataroom/dd/leases.pdf): this is a Word document; save it as
@@ -492,3 +493,145 @@ the trigger again: they get a new link to a new file, and the old record stays a
   that cannot be read, a missing `Resources` or a cross-reference table with offsets that miss
   are mended, as a reader would. Over the pdf.js test corpus, 1,104 of 1,113 unencrypted files
   merged with the right page count, and the other 9 were refused by name.
+
+# Part 3 — A board pack for each trustee
+
+Before each meeting, every trustee is sent the papers: the agenda's reports and accounts as one
+PDF. Some papers are confidential ("part B"). A trustee with a conflict of interest on a part B
+item must not receive that paper, and observers get only part A. Each part B page carries the
+name of the trustee whose copy it is, so a leaked copy can be traced. The chair clicks one button,
+watches the packs go out, and each trustee gets a link by email.
+
+This part covers TODO-pdf milestone PD3: `stamp`, and a pack per recipient from a workflow. It
+assumes part 1's `meetings` and `records`, and the `job_status` style of internal stream from
+[tutorial-live.md](tutorial-live.md) part 2.
+
+## Step 11 — Papers, members and conflicts
+
+Create `board_members` (`user`: key to `users`, `name`: String, `email`: String, `observer`:
+Bool), `papers` and `conflicts`:
+
+| `papers` field | Type |
+|---|---|
+| `meeting` | Key to `meetings` |
+| `position` | Integer |
+| `title` | String |
+| `part` | String, `A` or `B` |
+| `document` | File: store `records`, folder `papers`, MIME types `["application/pdf"]` |
+
+| `conflicts` field | Type |
+|---|---|
+| `paper` | Key to `papers` |
+| `member` | Key to `board_members` |
+
+and `pack_copies` (`meeting`, `member`, `path`, `sha256`, `token`: UUID, unique, default
+`gen_random_uuid()`, `expires_at`: Date), with the ownership formula
+`_read && token === _request.token`, as part 2's `dd_links`. Let `Chair (30)` read and write
+all four. Check uploads to `papers` with part 2's step 7 trigger.
+
+Create an internal stream `pack_progress`, keys `message` (text, required) and `progress`
+(float), topics `user`, keeping the latest element for an hour.
+
+## Step 12 — The workflow
+
+**Triggers → New** `send_board_packs`, event **None**, body **Workflow**, minimum role Chair
+(30). It is run from the meeting's page with `{ "meeting": <id> }`.
+
+| Step | Kind | What it does |
+|---|---|---|
+| `recipients` | Action: **run_js_code** | `return await db.board_members.orderBy("name").rows();` |
+| `each` | For each | over `context.recipients` as `recipient`, body `pack`; then `done` |
+| `pack` | Action: **run_js_code** | step 13's code, timeout `120000`, error policy: retry 3 times |
+| `done` | Action: **publish** | stream `pack_progress`, value `message` = `"All packs sent"` |
+
+A `ForEach` is durable per item. Each recipient's pack is one step, written when it ends, so a
+server that restarts after the twelfth pack carries on with the thirteenth, and a pack that
+fails is retried on its own without sending the other packs again.
+
+One pack can take longer than the engine's 60-second lease on a run. The engine renews the
+lease every 30 seconds while the step runs, so no other server takes the run over half way
+through. The step's own `timeout` is its limit.
+
+## Step 13 — One recipient's pack
+
+```js
+const r = context.recipient;
+const papers = await db.papers.where({ meeting: payload.meeting }).orderBy("position").rows();
+const conflicts = await db.conflicts.where({ member: r.id }).rows();
+const conflicted = new Set(conflicts.map((c) => c.paper));
+// The server decides: part A for everyone, part B for trustees without a conflict.
+const mine = papers.filter((p) => p.part === "A" || (!r.observer && !conflicted.has(p.id)));
+
+const confidential = html`<div class="mark">Confidential – copy for ${r.name}
+  · page <span data-page></span> of <span data-pages></span></div>`;
+const path = `packs/${payload.meeting}/${r.id}.pdf`;
+const made = await pdf.build({
+  parts: [
+    { html: html`<h1>Board meeting, 14 January 2027</h1><p>Papers for ${r.name}</p>`, stamp: false },
+    { contents: true, stamp: false },
+    ...mine.map((p) => ({
+      id: `paper-${p.id}`,
+      title: p.part === "B" ? `Part B: ${p.title}` : p.title,
+      file: fs("records").open(p.document),
+      stamp: p.part === "B" ? confidential : null,
+    })),
+  ],
+  stamp: html`<div class="mark">Page <span data-page></span> of <span data-pages></span></div>`,
+  css: ".mark { position: absolute; bottom: 20pt; right: 24pt; font: 9pt sans-serif; }",
+  to: fs("records").open(path),
+  title: "Board pack, 14 January 2027",
+  lang: "en-GB",
+  minRole: 1,
+});
+
+const expires = new Date(Date.now() + 14 * 24 * 3600 * 1000);
+const copy = await db.pack_copies.insert({
+  meeting: payload.meeting, member: r.id, path, sha256: made.sha256, expires_at: expires,
+});
+const done = context.recipients.findIndex((x) => x.id === r.id) + 1;
+live.publish("pack_progress", user.id, {
+  message: `Sent to ${r.name}`,
+  progress: done / context.recipients.length,
+});
+await mail.send({
+  to: r.email,
+  subject: "Papers for the board meeting on 14 January",
+  text: `Your papers are at https://board.example.com/papers#${copy.token}\n` +
+        `The link works until ${expires.toDateString()}.`,
+});
+return { pages: made.pages };
+```
+
+What it does:
+
+1. **The papers are chosen by the server.** A paper a trustee may not have is never read, so
+   it is not in their file in any form: not its pages, not its title in the contents or the
+   bookmarks, not its metadata. Nothing is hidden or redacted. Hiding is what leaks.
+2. **`stamp`** is a fragment of HTML drawn over every page of the pack, on top of what the page
+   already shows, scans included. It is placed with `position: absolute` in a box the size of
+   the page as a reader sees it, so it lands in the same corner of a landscape spreadsheet or a
+   page saved turned. `<span data-page>` and `<span data-pages>` are filled with the page and
+   the pack's page count, `<span data-part>` with the part's title, and `data-page-of` works as
+   in part 2. The build's `css` applies to it.
+3. A part's own `stamp` replaces the build's on its pages: here part B papers carry the
+   recipient's name. `stamp: false` leaves a part bare, as the cover and the contents are.
+   `${r.name}` is escaped like any value in `html`.
+4. The stamps of a whole pack are printed once, as one more document of a page each. Each is
+   then laid over its page as an artifact, not a tag, so a screen reader still reads the paper.
+   The same pack with the same stamps gives the same bytes.
+5. The step publishes how far it has got. The chair's page shows it with tutorial-live.md part
+   2's progress bar, on `live.pack_progress`.
+
+## Step 14 — The link
+
+Add a public code query `openBoardPack` like part 2's step 10, reading `pack_copies` with the
+token. A trustee who opens their link gets their own pack and nobody else's, since the token
+finds one row. `sha256` on that row records exactly what each trustee was sent.
+
+## Where stamps work, and their limits
+
+- On `pdf.render` too: `stamp: html\`…\`` on one document, with `data-part` its `title`.
+- A stamp must fit on its page. One that overflows it is an error, never a page of its own.
+- A stamp is printed by the browser, so a pack of files alone needs Chromium once it has one.
+- The stamp is drawn last, over everything, and paints no background of its own. To make it
+  readable on a dark scan, give its element a `background`.

@@ -88,6 +88,40 @@ async fn a_good_file_is_read_in_the_child() {
 /// An array of 40 million zeros: 80 MB deflated to a few hundred KB, well
 /// under the parser's own 256 MB bound on a stream, and gigabytes once each
 /// zero is an object. The child runs out of its gigabyte, not the server.
+/// PD3: stamping, where the pack holds uploads, is done in the child too.
+#[tokio::test]
+async fn a_pack_is_stamped_in_the_child() {
+    let worker = PdfWorker::child(feldspar());
+    let (bytes, answer) = worker
+        .stamp(
+            pdf_with(&[]),
+            pdf_with(&[]),
+            vec![0],
+            Some("Stamped".to_owned()),
+            None,
+            None,
+            Instant::now() + Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer.pages, 1);
+    assert!(bytes.starts_with(b"%PDF-"));
+    let err = worker
+        .stamp(
+            pdf_with(&[]),
+            pdf_with(&[]),
+            vec![0, 0],
+            None,
+            None,
+            None,
+            Instant::now() + Duration::from_secs(60),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not the 2 pages to stamp"), "{err}");
+}
+
 #[tokio::test]
 async fn a_file_that_exhausts_memory_is_refused_by_name() {
     let mut content = b"4 0 [".to_vec();

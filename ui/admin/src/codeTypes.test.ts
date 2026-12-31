@@ -632,9 +632,16 @@ describe("the types the code editor loads", () => {
       check(`return await pdf.render("<p>x</p>", { to: fs("r").open("a.pdf") });`).join(" "),
     ).toMatch(/ScHtml|ScPdfPage/);
     expect(check(`return await pdf.render(html\`x\`, { title: "t" });`).join(" ")).toMatch(/to/);
+    // A stamp is html`…`, as the page is: a plain string is refused.
     expect(
       check(`return await pdf.render(html\`x\`, { to: fs("r").open("a.pdf"), stamp: "s" });`).join(" "),
-    ).toMatch(/stamp/);
+    ).toMatch(/ScHtml/);
+    expect(
+      check(
+        `return await pdf.render(html\`x\`, { to: fs("r").open("a.pdf"),\n` +
+          `  stamp: html\`<div>Page <span data-page></span> of <span data-pages></span></div>\` });`,
+      ),
+    ).toEqual([]);
   });
 
   it("type `pdf.build`'s parts and `pdf.inspect`'s answer", () => {
@@ -653,6 +660,18 @@ describe("the types the code editor loads", () => {
       check(`return await pdf.build({ parts: [{ html: "<p>x</p>" }], to: fs("r").open("a.pdf") });`).join(" "),
     ).toMatch(/ScHtml|ScPdfPart/);
     expect(check(`return await pdf.build({ parts: [] });`).join(" ")).toMatch(/to/);
+    expect(
+      check(
+        `return await pdf.build({ parts: [{ html: html\`x\`, stamp: false },\n` +
+          `  { file: fs("d").open("a.pdf"), stamp: html\`<b>Copy</b>\` }],\n` +
+          `  stamp: html\`<span data-part></span>\`, to: fs("r").open("a.pdf") });`,
+      ),
+    ).toEqual([]);
+    expect(
+      check(`return await pdf.build({ parts: [{ html: html\`x\`, stamp: true }], to: fs("r").open("a.pdf") });`).join(
+        " ",
+      ),
+    ).not.toEqual("");
     expect(check(`const s = await pdf.inspect(fs("r").open("a")); return s.pages.toFixed();`).join(" ")).toMatch(
       /null/,
     );
