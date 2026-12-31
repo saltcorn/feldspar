@@ -677,6 +677,25 @@ describe("the types the code editor loads", () => {
     );
   });
 
+  it("type `archival`, `seal`, `content_sha256` and `pdf.inspect`'s `sealed`", () => {
+    expect(
+      check(
+        `const made = await pdf.render(html\`<h1>Minutes</h1>\`, { to: fs("r").open("m.pdf"),\n` +
+          `  title: "Minutes", lang: "en-GB", archival: true, seal: true });\n` +
+          `const seen = await pdf.inspect(made.file);\n` +
+          `const ok = seen.sealed?.intact === true && !seen.sealed.changed_since;\n` +
+          `return { ok, mine: seen.sealed?.certificate?.sha256, content: made.content_sha256 ?? made.sha256 };`,
+      ),
+    ).toEqual([]);
+    expect(
+      check(`return await pdf.render(html\`x\`, { to: fs("r").open("a.pdf"), seal: "yes" });`).join(" "),
+    ).toMatch(/boolean/);
+    // Not every file is sealed: \`sealed\` may be absent.
+    expect(check(`const s = await pdf.inspect(fs("r").open("a")); return s.sealed.intact;`).join(" ")).toMatch(
+      /undefined/,
+    );
+  });
+
   it("type a model handle from `models.get`, its posterior methods as optional members", () => {
     expect(
       check(

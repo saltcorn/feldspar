@@ -2,6 +2,56 @@
 
 Changes in reverse chronological order.
 
+## PDFs: archival files and a seal (TODO-pdf PD4)
+
+- **`archival: true`** on `pdf.render` and `pdf.build` writes PDF/A-2a and PDF/UA-1. It adds
+  XMP metadata with the PDF/UA extension schema, an sRGB output intent, a role map from HTML's
+  tags to standard types, `LBody` around a link directly in a list item, and `Contents` on links
+  from their own text. Untagged content, such as `@page` margin boxes, is marked as an artifact.
+  - The sRGB profile is built in code from IEC 61966-2.1's numbers (`sc-pdf/src/icc.rs`), so it
+    carries no third-party licence.
+  - It refuses what it cannot vouch for, by name: no `title`, no `lang`, an `<img>` without `alt`
+    (`alt=""` marks decoration), an untagged document, and a `{ file }` part of a pack.
+  - veraPDF runs as a test where it is installed (`sc-server/tests/pdf_archival.rs`) over
+    minutes, a register table, nested lists, images and right-to-left text, sealed files and
+    the tutorial's minutes. Elsewhere it skips with a message.
+- **`seal: true`** seals the stored file with the server's key, as the last step. The seal is a
+  PAdES B-B signature: a detached CMS over a `/ByteRange`, appended as an incremental update.
+  OpenSSL verifies it, and a changed byte breaks it. A sealed archival file is still PDF/A-2a and
+  PDF/UA-1.
+  - The PDF worker (the child that parses) leaves the room and answers the byte range. The
+    server signs and fills it in, so the key never meets a parser of uploads. The worker gains a
+    `seal` job.
+  - The answer's `sha256` is of the sealed file as stored. The new `content_sha256` is of the
+    document before sealing, the same as an unsealed render's.
+  - A seal carries its time (`date`, or now). There is no trusted timestamp.
+  - `sc-pdf` gains `der`, `pkcs12` and `seal`. They cover RSA, ECDSA P-256 and P-384, and
+    PKCS#12 with PBES2/AES or the legacy 3DES/RC2 ciphers. New workspace dependencies:
+    `x509-parser`, `des`, `rc2`, `cbc`.
+- **The sealing key** is made at first use: a self-signed RSA-2048 certificate named "<brand>
+  document seal", valid for thirty years. Keys live in a new internal table, `_fd_pdf_seal_keys`
+  (bootstrap, no migration). The private key is sealed with the instance's `SecretKey`.
+  - One key is live. Replacing it retires the old one, and files sealed earlier stay valid,
+    since each holds its certificate.
+  - A key this instance cannot open (a secret key that changed) is retired with a warning, and a
+    new one is made.
+  - The settings backup carries the keys as `keys/pdf-seal-keys.json`, re-sealed for the
+    backup's key as the signing keys are. A restore reports the keys restored and skipped, and
+    a restored live key becomes the one in use.
+- **Settings → System → PDF seal** shows the live certificate: its name, issuer, fingerprint and
+  validity. It can be downloaded as PEM, replaced by a new key, or replaced by an upload of a
+  PKCS#12 file with its password. An upload is refused if its certificate has lapsed, is not yet
+  valid, or is already the live one. Retired certificates are listed.
+  - New admin endpoints: `GET /api/pdf-seal-keys`, `POST /api/pdf-seal-keys/make` and
+    `POST /api/pdf-seal-keys/upload`. client.ts is regenerated in the four UIs.
+- **`pdf.inspect`** also answers `sealed` for a sealed file: its newest seal's `by`, `at`,
+  `certificate`, `intact` (with `problem` when it is not), and `changed_since`, which is true
+  when bytes were added after the seal. It is read in the worker.
+- The code editor's types know `archival`, `seal`, `content_sha256` and `sealed`.
+- **docs/tutorial-pdf.md part 1**: the minutes are approved, signed, archived and sealed. It shows
+  the PDF seal settings, and step 5 checks the seal with `pdf.inspect`. A test runs the step's
+  code.
+
 ## PDFs: stamps, and a board pack per trustee (TODO-pdf PD3)
 
 - **`stamp: html\`…\``** on `pdf.render`, on `pdf.build` and on a part draws a fragment of HTML

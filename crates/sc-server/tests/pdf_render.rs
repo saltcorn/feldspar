@@ -247,6 +247,7 @@ async fn the_same_content_gives_the_same_file_in_one_browser_and_after_a_restart
         title: Some("Board minutes"),
         lang: Some("en-GB"),
         date: None,
+        archival: false,
     };
     // Between the first two, another document in the same browser. Chromium
     // writes structure IDs (`node00000016`) from DOM node numbers; a context

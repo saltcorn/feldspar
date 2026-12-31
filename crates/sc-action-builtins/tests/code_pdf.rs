@@ -255,7 +255,7 @@ async fn what_pdf_render_refuses_it_names() -> Result<()> {
         ),
         (
             r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), archival: "pdf/a-2b" });"#,
-            "`archival` is not available",
+            "`archival` is true or false",
         ),
         (
             r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), stamp: {} });"#,
@@ -263,7 +263,7 @@ async fn what_pdf_render_refuses_it_names() -> Result<()> {
         ),
         (
             r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), seal: {} });"#,
-            "`seal` is not available",
+            "`seal` is true or false",
         ),
         (
             r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), colour: "red" });"#,
@@ -554,5 +554,78 @@ async fn inspect_says_what_an_upload_is() -> Result<()> {
     assert_eq!(report["pages"], json!(3));
     assert_eq!(report["encrypted"], json!(false));
     assert_eq!(report["scripts"], json!(false));
+    Ok(())
+}
+
+/// `seal: true` (TODO-pdf PD4.4) as a code body sees it: `sha256` is the
+/// stored file's, `content_sha256` the document's before sealing, and the
+/// file holds one intact seal by the key made at first use.
+#[tokio::test]
+async fn a_sealed_render_answers_both_hashes() -> Result<()> {
+    let env = setup("sealed", true).await?;
+    env.catalog
+        .set_secret_key(sc_catalog::SecretKey::generate()?);
+    let out = run(
+        &env,
+        r#"const to = fs("records").open("sealed.pdf");
+           const made = await pdf.render(html`<h1>Approved</h1>`, {
+             to, title: "Minutes", date: "2026-12-31T10:00:00Z", seal: true,
+           });
+           const plain = await pdf.render(html`<h1>Approved</h1>`, {
+             to: fs("records").open("plain.pdf"), title: "Minutes", date: "2026-12-31T10:00:00Z",
+           });
+           return { made, plain, hex: await to.sha256() };"#,
+        Role::ADMIN,
+        None,
+    )
+    .await?;
+    assert_eq!(out["made"]["sha256"], out["hex"], "{out}");
+    assert_eq!(
+        out["made"]["content_sha256"], out["plain"]["sha256"],
+        "{out}"
+    );
+    assert!(out["plain"].get("content_sha256").is_none(), "{out}");
+    let bytes = std::fs::read(env.dir.join("sealed.pdf")).unwrap();
+    let seals = sc_pdf::seals(&bytes);
+    assert_eq!(seals.len(), 1);
+    assert!(seals[0].intact && !seals[0].changed_since, "{:?}", seals[0]);
+    assert_eq!(seals[0].at.as_deref(), Some("D:20261231100000+00'00'"));
+
+    // PD4.5: pdf.inspect says whether a file is sealed, and whether it has
+    // changed since: bytes added after the seal, or bytes it covers.
+    let mut later = bytes.clone();
+    later.extend_from_slice(b"% a later update\n%%EOF\n");
+    std::fs::write(env.dir.join("later.pdf"), later).unwrap();
+    let mut broken = bytes.clone();
+    // "Minutes" made "Minutez", inside what the seal covers.
+    let at = broken.windows(7).position(|w| w == b"Minutes").unwrap();
+    broken[at + 6] = b'z';
+    std::fs::write(env.dir.join("broken.pdf"), broken).unwrap();
+    let seen = run(
+        &env,
+        r#"const records = fs("records");
+           const out = {};
+           for (const name of ["plain", "sealed", "later", "broken"]) {
+             out[name] = await pdf.inspect(records.open(name + ".pdf"));
+           }
+           return out;"#,
+        Role::ADMIN,
+        None,
+    )
+    .await?;
+    assert!(seen["plain"].get("sealed").is_none(), "{seen}");
+    let sealed = &seen["sealed"]["sealed"];
+    assert_eq!(sealed["by"], json!("Feldspar document seal"), "{seen}");
+    assert_eq!(sealed["intact"], json!(true), "{seen}");
+    assert_eq!(sealed["changed_since"], json!(false), "{seen}");
+    assert!(sealed["certificate"]["sha256"].is_string(), "{seen}");
+    assert_eq!(seen["later"]["sealed"]["intact"], json!(true), "{seen}");
+    assert_eq!(
+        seen["later"]["sealed"]["changed_since"],
+        json!(true),
+        "{seen}"
+    );
+    assert_eq!(seen["broken"]["sealed"]["intact"], json!(false), "{seen}");
+    assert!(seen["broken"]["sealed"]["problem"].is_string(), "{seen}");
     Ok(())
 }

@@ -2,16 +2,18 @@
 
 A board's trustees write the minutes of each meeting together in the browser. When the chair
 approves them, the server prints them as a PDF with a signature page. The page says who approved
-them, when, and which version of the text. The file is stored in a file store, its hash is kept
-beside the meeting, and the file is mailed to the trustees. From then on the stored file is the
-record: nobody prints it again.
+them, when, and which version of the text. The file is archival (PDF/A-2a and PDF/UA-1) and
+sealed with the server's key, so any PDF reader can tell whether it has changed. It is stored in a
+file store, its hash is kept beside the meeting, and the file is mailed to the trustees. From then
+on the stored file is the record: nobody prints it again.
 
 Saltcorn 1 printed a page or a view with a module that started a new browser for every PDF and
 handed it the caller's session cookie. In Feldspar, `pdf` is a handle in code bodies, like `mail`.
 It prints HTML that the code built, every value escaped. The server's own browser does the
 printing, with JavaScript off and no network, and the result goes straight into a file store.
 
-This is part 1 of the PDF tutorial: one document, from HTML. It covers TODO-pdf milestone PD1.
+This is part 1 of the PDF tutorial: one document, from HTML. It covers TODO-pdf milestones PD1
+(printing) and PD4 (archival and sealed).
 Packs made of several parts (uploads, contents pages, page numbers across files) are
 [part 2](#part-2--a-due-diligence-pack-behind-an-expiring-link), and a pack per recipient,
 stamped with their name, is [part 3](#part-3--a-board-pack-for-each-trustee).
@@ -142,6 +144,8 @@ const made = await pdf.render(
     minRole: 40,
     filename: `Minutes ${meeting.held_on}.pdf`,
     date: approvedAt,
+    archival: true,   // PDF/A-2a and PDF/UA-1
+    seal: true,       // signed with the server's key, as the last step
     css: `
       body { font-family: "Liberation Serif", "Noto Serif", serif; font-size: 11pt; }
       .signature { break-before: page; }
@@ -156,18 +160,17 @@ await db.meetings.where({ id: meeting.id }).update({
   record: `minutes/${meeting.id}.pdf`,
   record_sha256: made.sha256,
 });
-return { pages: made.pages, sha256: made.sha256 };
+return { pages: made.pages, sha256: made.sha256, content_sha256: made.content_sha256 };
 ```
 
 Sign in as the chair and run it with `{ "meeting": 1 }`, from **Run** in the admin or from an
 application with `api.runApproveMinutes({ meeting: 1 })`. The answer is something like
-`{ "pages": 3, "sha256": "9c1f…" }`. The file is in **File stores → records → minutes/1.pdf**.
+`{ "pages": 3, "sha256": "9c1f…", "content_sha256": "41d0…" }`. The file is in **File stores → records → minutes/1.pdf**.
 
 What happened, in order:
 
 1. `pdf.render` checked its options before doing anything. An option it does not know is an
-   error naming it, and so is one that comes in a later part (`stamp`, `archival`, `seal`). It
-   is never ignored. A plain string as the HTML is refused, as `mail.send` refuses one, because it
+   error naming it. It is never ignored. A plain string as the HTML is refused, as `mail.send` refuses one, because it
    would be printed as markup with nothing escaped. Build it with `` html`…` ``. Markup you
    trust is `html.raw(markup)`.
 2. The server's browser opened the HTML in a new, empty context with **JavaScript off**. Every
@@ -179,8 +182,10 @@ What happened, in order:
    `@page` rule in the CSS wins). The PDF is tagged, has an outline made from the headings, embeds
    its fonts, and carries the title and `lang` given.
 4. The server removed Chromium's own dates and wrote `date` as the creation date. It derived the
-   file's `/ID` from its content, and wrote the file with `minRole: 40`, so Members may download
-   it and nobody else may. `owner` and `filename` work as they do for `file.write`.
+   file's `/ID` from its content.
+5. `archival` made it PDF/A-2a and PDF/UA-1 (below), and `seal` sealed it (below). Then the
+   server wrote the file with `minRole: 40`, so Members may download it and nobody else may.
+   `owner` and `filename` work as they do for `file.write`.
 
 `made.file` is the handle you passed as `to`. So `await made.file.url({ download: true })` is
 a link to it, and it can be attached to a mail (step 4).
@@ -197,6 +202,45 @@ await pdf.render(html`<img src="logo.png" alt="The trust's logo"> …`, {
 
 Each asset is read at its handle's authority, as any file read is. Only images, fonts and
 stylesheets are answered. `data:` URLs that `html` allows work as they are.
+
+### Archival
+
+`archival: true` makes a file meant to be read in fifty years, and by a screen reader today:
+PDF/A-2a and PDF/UA-1. Every tag is a standard type, the page furniture (the footer's page
+numbers) is marked as an artifact, the fonts are embedded, and the file carries an sRGB colour
+profile and XMP metadata. The server checks what it cannot fix and refuses rather than write a
+file that only looks archival:
+
+- a `title` and a `lang` are required (Chromium writes `en-US` for a page that never said);
+- every `<img>` needs `alt`. An image the chair pasted into the minutes without one fails the
+  approval with `` `archival` needs alt text on every image, and 1 image has none ``. Give it one in
+  the document, or `alt=""` if it is decoration;
+- in a pack (part 2), a `{ file }` part is refused: an upload's content cannot be vouched for.
+
+If veraPDF is installed, check a file with `verapdf --flavour 2a minutes.pdf` and
+`--flavour ua1`.
+
+### The seal
+
+`seal: true` signs the stored file with a key the server made the first time it was asked. The
+seal is a PAdES signature over every byte of the file, added as the last step. Adobe Reader,
+Foxit or Okular show it in their signature panel, with the name **Feldspar document seal** (your
+brand's name, from Settings → Branding). Change one byte and they say the document has been
+altered. A reader will also say the signer is not trusted, because the certificate is
+self-signed. That is expected: it is your organisation's, not a certificate authority's.
+
+**Settings → System → PDF seal** shows the certificate: its name, fingerprint and validity, with
+a button to download it as PEM. Send the PEM to whoever checks your records, so they can trust it
+in their reader. If your organisation has a document-signing certificate from an authority, upload
+it there as a PKCS#12 file (`.p12`/`.pfx`) with its password. From then on documents are sealed
+with it. Files sealed earlier keep their seal, since each carries its own certificate. The key is
+stored encrypted with the server's secret key, and a backup of the settings carries it.
+
+A seal carries the time it was made (`date` here, or now), so the same minutes sealed twice are
+two different files. The answer has both hashes: `sha256` of the file as stored, which is what
+`record_sha256` keeps, and `content_sha256` of the document before it was sealed, the same as an
+unsealed render's. The seal has no trusted timestamp. That would need an outside service, and
+nothing leaves the server.
 
 ## Step 4 — Send it
 
@@ -227,6 +271,24 @@ return { unchanged: now === meeting.record_sha256 };
 
 Or download it and run `sha256sum "Minutes 2026-12-31.pdf"`.
 
+The seal can be checked too, by anyone with the file and not your database. In code,
+`pdf.inspect` reads it back:
+
+```js
+const seen = await pdf.inspect(fs("records").open(meeting.record));
+// seen.sealed: { by: "Feldspar document seal", at: "D:20261231100000+00'00'",
+//   certificate: { sha256, not_after, … }, intact: true, changed_since: false }
+return {
+  sealed: seen.sealed?.intact === true,
+  untouched: seen.sealed?.changed_since === false,
+};
+```
+
+`intact` is false, with a `problem`, if any byte the seal covers has changed. `changed_since` is
+true if something was appended after it (an annotation added in a reader, say). Then the sealed
+version is still inside, but the file is not what was sealed. Outside Feldspar,
+`pdfsig "Minutes 2026-12-31.pdf"` (poppler) or a reader's signature panel says the same.
+
 The signature page holds a second hash, `version`, of the HTML that was printed. If someone
 types in the document after approval, the stored PDF does not change. The live text and the
 record then differ, and the version printed on the record shows which text was approved.
@@ -236,7 +298,8 @@ prints to the same bytes. The browser is a long-lived process, and that holds ac
 restarts too. But a new Chromium can lay text out differently, and then the bytes differ. A record
 whose bytes depend on the browser version is not a record. So the application keeps the file it
 made, keeps its hash, and serves only the file. The trigger refuses a second approval for the
-same reason.
+same reason. A sealed file could not be printed again to the same bytes anyway, since its seal
+holds its time.
 
 Leave out `date` and the file carries no creation date at all, so the same content is always the
 same file. That is useful for anything printed often, such as a receipt.

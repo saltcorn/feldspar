@@ -18,6 +18,10 @@ pub struct Finish<'a> {
     /// The creation date to record. `None`: the file carries no date, so the
     /// same content gives the same bytes.
     pub date: Option<DateTime<FixedOffset>>,
+    /// Make it PDF/A-2a and PDF/UA-1 (PD4.1): see [`archive`](crate::archive).
+    /// Refused for a document with no tags, title or language, or with an
+    /// image that has no `alt`.
+    pub archival: bool,
 }
 
 /// A finished document.
@@ -173,6 +177,9 @@ pub(crate) fn finish_doc(mut doc: Document, options: &Finish<'_>) -> Result<Fini
                 }
             }
         }
+    }
+    if options.archival {
+        crate::archive::archive(&mut doc, options.lang, options.date.as_ref())?;
     }
     let placeholder = || Object::String(vec![0; 16], StringFormat::Hexadecimal);
     doc.trailer

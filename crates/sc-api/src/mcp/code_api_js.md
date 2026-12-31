@@ -774,8 +774,18 @@ await pdf.render({ app: "board", path: "/report", as: chair.id },
   `position: absolute` in a box the size of the page as a reader sees it (landscape and turned
   pages included). `<span data-page>`, `<span data-pages>` and `<span data-part>` (the title) are
   filled; the call's `css` applies. It paints no background and is an artifact, not a tag.
-- An unknown option is refused by name. So are `archival` and `seal`, which come later, and
-  `parts`, which is `pdf.build`'s. None of them is ignored.
+- `archival: true` writes PDF/A-2a and PDF/UA-1: an sRGB output intent, XMP metadata, every
+  tag a standard type, untagged content an artifact. It needs a `title` and a `lang`, and an
+  `alt` on every `<img>` (`alt=""` marks a decorative one). What it cannot vouch for is refused,
+  never written half-conforming: a `{ file }` part of `pdf.build`, a document with no tags.
+- `seal: true` seals the stored file with the server's key: a PAdES B-B signature that any PDF
+  reader shows, over every byte, as the last step. The key and its self-signed certificate are
+  made at first use; Settings → System → PDF seal shows the certificate and takes another
+  (PKCS#12). A sealed file differs each time, since the seal carries its time (`date`, or now):
+  `sha256` is of the stored file, and `content_sha256` of the document before it was sealed,
+  the same as an unsealed render's. There is no trusted timestamp.
+- An unknown option is refused by name, as is `parts`, which is `pdf.build`'s. None of them is
+  ignored.
 - Refused inside `db.transaction()` (render first, then write) and where code runs at its
   viewer's authority. A server with no browser refuses with an error that says how to install
   one. The file is not undone when a workflow step rolls back.
@@ -804,7 +814,10 @@ const { file, pages, sha256, parts, removed } = await pdf.build({
 // parts: [{ id, title, page, pages }] where each landed; removed: { scripts, attachments, fields }
 
 const seen = await pdf.inspect(fs("uploads").open(row.attachment));
-// { pdf, kind, what, reason, pages, encrypted, scripts, attachments, forms, title, version }
+// { pdf, kind, what, reason, pages, encrypted, scripts, attachments, forms, title, version,
+//   sealed }: sealed, where it has a seal, is its newest:
+//   { by, at, certificate: { name, subject, issuer, serial, not_before, not_after, sha256,
+//   self_signed, algorithm }, intact, changed_since, problem }
 if (!seen.pdf) throw httpError(400, seen.reason);        // "this is a Word document; save it as a PDF …"
 ```
 
@@ -823,6 +836,9 @@ if (!seen.pdf) throw httpError(400, seen.reason);        // "this is a Word docu
   `data-page-of`. A part's own `stamp` replaces it there; `stamp: false` leaves the part bare.
 - Files alone need no browser. Files are read and merged in a child process with 1 GB of memory
   and the body's time: a file that exhausts it or crashes a parser is an error naming the file.
+- `sealed.intact` is false (with `problem`) if a byte the seal covers has changed or the
+  signature is not its certificate's; `changed_since` is true if anything was added after it.
+  Compare `certificate.sha256` with the one you seal with to know the seal is yours.
 - `pdf.inspect` never throws because a file is not a PDF; it says what the file is. It needs no
   browser and works inside `db.transaction()`. The file parts, assets and pack are each at most
   `--code-max-copy-bytes`, and a pack at most 5,000 pages.

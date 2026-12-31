@@ -97,9 +97,10 @@ async fn a_pack_is_stamped_in_the_child() {
             pdf_with(&[]),
             pdf_with(&[]),
             vec![0],
-            Some("Stamped".to_owned()),
-            None,
-            None,
+            sc_pdf::Describe {
+                title: Some("Stamped".to_owned()),
+                ..Default::default()
+            },
             Instant::now() + Duration::from_secs(60),
         )
         .await
@@ -111,15 +112,45 @@ async fn a_pack_is_stamped_in_the_child() {
             pdf_with(&[]),
             pdf_with(&[]),
             vec![0, 0],
-            None,
-            None,
-            None,
+            sc_pdf::Describe::default(),
             Instant::now() + Duration::from_secs(60),
         )
         .await
         .unwrap_err()
         .to_string();
     assert!(err.contains("not the 2 pages to stamp"), "{err}");
+}
+
+/// PD4.4: the room for a seal is made in the child, which parses the pack;
+/// the key stays here and fills it in.
+#[tokio::test]
+async fn the_room_for_a_seal_is_made_in_the_child() {
+    let worker = PdfWorker::child(feldspar());
+    let (signer, _) = sc_pdf::Signer::generate("Worker test", chrono::Utc::now()).unwrap();
+    let at = chrono::Utc::now().fixed_offset();
+    let (prepared, space) = worker
+        .prepare_seal(
+            pdf_with(&[]),
+            signer.reserve(),
+            at,
+            Instant::now() + Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    let sealed = sc_pdf::fill_seal(prepared, space, &signer).unwrap();
+    let seals = sc_pdf::seals(&sealed);
+    assert_eq!(seals.len(), 1);
+    assert!(seals[0].intact, "{:?}", seals[0]);
+    let err = worker
+        .prepare_seal(
+            b"not a pdf".to_vec(),
+            signer.reserve(),
+            at,
+            Instant::now() + Duration::from_secs(60),
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.to_string().is_empty());
 }
 
 #[tokio::test]

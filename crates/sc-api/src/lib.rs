@@ -48,8 +48,9 @@
 /// (TODO-code-quality Q3.5): the one `Unchecked::system` its internal stores
 /// make, listed in docs/SECURITY_REVIEW_2026-10.md's system-authority
 /// inventory. Crate-private, so nothing outside the crate borrows it.
-pub(crate) const INTERNAL_TABLES: sc_catalog::Unchecked<'static> =
-    sc_catalog::Unchecked::system("sc-api: the change log's user names for the history reader");
+pub(crate) const INTERNAL_TABLES: sc_catalog::Unchecked<'static> = sc_catalog::Unchecked::system(
+    "sc-api: the change log's user names for the history reader; the PDF sealing keys",
+);
 
 pub mod access_records;
 pub mod access_summary;
@@ -70,6 +71,7 @@ pub mod metadata_tables;
 // A posterior written back into rows: the admin API's `writePosterior` and a
 // code body's model handle share this one function.
 pub mod models;
+pub mod pdf_seal_keys;
 pub mod provided_tables;
 pub mod public_datasets;
 pub mod query_string;

@@ -15300,12 +15300,25 @@ with another document in between, and again after a restart, and checks that the
 in a library's consts). Like `mail`, it is on the `db` host. Its requests are `op: "pdf"`, which
 `sc_api::code_host::pdf` answers.
 
-- **The prelude** checks the options. An unknown key is refused by name, and so is a later
-  milestone's (`archival`, `seal`; `parts` points to `pdf.build`). A plain string is refused, as `mail.send`
+- **The prelude** checks the options. An unknown key is refused by name (`parts` points to
+  `pdf.build`); `archival` and `seal` are true or false. A plain string is refused, as `mail.send`
   refuses one. Files are `__scFileSource` handles.
 - **The host** refuses on a `viewer_only` host and inside an open transaction
   (`transaction::outside` lets the op through, so the refusal is in pdf's own words). With no
   `PdfRenderer` it refuses and says how to install a browser.
+- **`seal: true`** (TODO-pdf §10) is the last step, after `archival` and stamps. The PDF worker
+  (the child that parses) appends the incremental update with a zeroed `/Contents` room and
+  answers its `/ByteRange` (`sc_pdf::prepare_seal`, job `seal`). The server then hashes the
+  range, signs a CMS `SignedData` (PAdES B-B: `signing-certificate-v2`, no `signing-time`) with
+  the key from `sc_api::pdf_seal_keys::sealing_signer` and writes it into the room
+  (`sc_pdf::fill_seal`), so the key never meets a parser of uploads. Keys live in
+  `_fd_pdf_seal_keys`: the certificate, its PKCS#8 key sealed with the catalog's `SecretKey`,
+  `made`/`uploaded`, and `retired_at`. One is live; replacing it retires the old one, whose
+  seals stay valid because each file holds its certificate. A key this instance cannot open is
+  retired and a new one made. The settings backup carries the rows as
+  `keys/pdf-seal-keys.json`, re-sealed for the backup's key like the signing keys. The answer's
+  `sha256` is of the sealed file and `content_sha256` of the bytes before sealing.
+  `pdf.inspect` reads the newest seal back (`sc_pdf::seals`, in the worker) as `sealed`.
 - It resolves `as` under `db.asUser`'s rule. It reads each asset at its handle's authority,
   within `--code-max-copy-bytes`, and bounds the HTML by `--code-max-file-bytes`.
 - It renders within the body's remaining time and finishes the bytes. It writes them through the

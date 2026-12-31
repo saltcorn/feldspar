@@ -1,6 +1,6 @@
 [package]
 name = "sc-pdf"
-description = "PDF finishing, merging and inspection over lopdf, the worker child that does it, and the seam a renderer is reached through (TODO-pdf PD1, PD2)"
+description = "PDF finishing, merging and inspection over lopdf, the worker child that does it, and the seam a renderer is reached through (TODO-pdf PD1–PD4)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -30,6 +30,19 @@ serde.workspace = true
 sc-proc.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+# The seal (PD4.4): signing and verifying with aws-lc-rs, the one crypto
+# provider of the tree; the self-signed certificate made at first use by
+# rcgen (which takes `time`); certificates read by x509-parser; the PEM a
+# chain is kept as.
+aws-lc-rs.workspace = true
+rcgen.workspace = true
+time.workspace = true
+x509-parser.workspace = true
+base64.workspace = true
+# An uploaded PKCS#12 file's legacy ciphers (PD4.3).
+des.workspace = true
+rc2.workspace = true
+cbc.workspace = true
 
 [lints]
 workspace = true

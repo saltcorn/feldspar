@@ -420,6 +420,75 @@ pub(super) fn register(set: &mut EndpointSet) {
         )
         .output(branding_schema()),
     );
+
+    // Settings → System's PDF seal card (TODO-pdf PD4.3): the key documents
+    // are sealed with, and those it replaced, by their certificates. Listing
+    // makes nothing; the first sealed document makes the key.
+    set.register(
+        Endpoint::new(
+            ids::LIST_PDF_SEAL_KEYS,
+            Method::Get,
+            api().lit("pdf-seal-keys"),
+        )
+        .output(TypeSchema::struct_of([StructField::new(
+            "keys",
+            TypeSchema::array(seal_key_schema()),
+        )])),
+    );
+    // A new key with a self-signed certificate, retiring the one in use.
+    set.register(
+        Endpoint::new(
+            ids::MAKE_PDF_SEAL_KEY,
+            Method::Post,
+            api().lit("pdf-seal-keys").lit("make"),
+        )
+        .output(seal_key_schema()),
+    );
+    // A key and certificate from a certificate authority, as PKCS#12 in
+    // base64 with its password: it seals from then on.
+    set.register(
+        Endpoint::new(
+            ids::UPLOAD_PDF_SEAL_KEY,
+            Method::Post,
+            api().lit("pdf-seal-keys").lit("upload"),
+        )
+        .input(TypeSchema::struct_of([
+            StructField::new("base64", TypeSchema::text()),
+            StructField::new("password", TypeSchema::text()),
+        ]))
+        .output(seal_key_schema()),
+    );
+}
+
+/// A certificate, as `sc_pdf::Certificate` describes it.
+fn certificate_schema() -> TypeSchema {
+    TypeSchema::struct_of([
+        StructField::new("subject", TypeSchema::text()),
+        StructField::new("name", TypeSchema::text()),
+        StructField::new("issuer", TypeSchema::text()),
+        StructField::new("serial", TypeSchema::text()),
+        StructField::new("not_before", TypeSchema::timestamp()),
+        StructField::new("not_after", TypeSchema::timestamp()),
+        StructField::new("sha256", TypeSchema::text()),
+        StructField::new("self_signed", TypeSchema::bool()),
+        StructField::new("algorithm", TypeSchema::text()),
+    ])
+}
+
+/// A PDF sealing key, as `sc_api::pdf_seal_keys::SealKey` is: its
+/// certificate and the rest of its chain, never its private half.
+fn seal_key_schema() -> TypeSchema {
+    TypeSchema::struct_of([
+        StructField::new("id", TypeSchema::text()),
+        StructField::new("certificate", certificate_schema()),
+        StructField::new("chain", TypeSchema::array(certificate_schema())),
+        // The chain as PEM, to give a reader to trust.
+        StructField::new("pem", TypeSchema::text()),
+        // `made` or `uploaded`.
+        StructField::new("origin", TypeSchema::text()),
+        StructField::new("created_at", TypeSchema::timestamp()),
+        StructField::new("retired_at", TypeSchema::optional(TypeSchema::timestamp())),
+    ])
 }
 
 /// The admin UI's branding: its name and the URL of its icon, each `null` for

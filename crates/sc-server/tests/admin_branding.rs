@@ -211,3 +211,48 @@ async fn an_admin_brands_the_admin_ui_and_the_sign_in_page_shows_it() -> sc_erro
     assert_eq!(code, StatusCode::NOT_FOUND);
     Ok(())
 }
+
+/// Settings → System's PDF seal card (TODO-pdf PD4.3): nothing until a key
+/// is made; a made one names the brand; an upload that does not open is
+/// refused and changes nothing; somebody not signed in sees none of it.
+#[tokio::test]
+async fn an_admin_sees_and_replaces_the_pdf_sealing_key() -> sc_error::Result<()> {
+    let (mut admin, mut anonymous, _db) = setup().await?;
+    let (code, body) = admin.send("GET", "/api/pdf-seal-keys", None).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["keys"], json!([]));
+    let (code, _) = anonymous.send("GET", "/api/pdf-seal-keys", None).await;
+    assert!(
+        code == StatusCode::UNAUTHORIZED || code == StatusCode::FORBIDDEN,
+        "{code}"
+    );
+
+    admin
+        .send(
+            "PUT",
+            "/api/branding/name",
+            Some(json!({ "name": "Parish Council" })),
+        )
+        .await;
+    let (code, made) = admin.send("POST", "/api/pdf-seal-keys/make", None).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    assert_eq!(made["certificate"]["name"], "Parish Council document seal");
+    assert_eq!(made["origin"], "made");
+    assert!(made.get("private_key").is_none());
+
+    let (code, body) = admin
+        .send(
+            "POST",
+            "/api/pdf-seal-keys/upload",
+            Some(json!({ "base64": BASE64.encode(b"not a key"), "password": "x" })),
+        )
+        .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    let (_, body) = admin.send("GET", "/api/pdf-seal-keys", None).await;
+    let keys = body["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0]["id"], made["id"]);
+    assert!(keys[0]["retired_at"].is_null());
+    assert!(!body.to_string().contains("PRIVATE KEY"));
+    Ok(())
+}

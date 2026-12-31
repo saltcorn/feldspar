@@ -1,4 +1,5 @@
-// Settings → System: first the admin UI's own name and icon (`BrandingPanel`),
+// Settings → System: first the admin UI's own name and icon (`BrandingPanel`)
+// and the key PDFs are sealed with (`PdfSealPanel`),
 // then which feldspar this is, what it runs on, and what it is
 // doing to the machine — then the two acts on the whole installation, Restart
 // and Clear all.
@@ -37,6 +38,7 @@ import {
   usage,
 } from "../systemInfo";
 import { BrandingPanel } from "./BrandingPanel";
+import { PdfSealPanel } from "./PdfSealPanel";
 import { CLEAR_ALL_HEADING, ClearAllPanel } from "./ClearAll";
 
 /** How often, and for how long, the tab asks whether the restart is over. */
@@ -95,6 +97,7 @@ export function SystemTab() {
   return (
     <>
       <BrandingPanel />
+      <PdfSealPanel />
       {error && (
         <Alert variant="danger">
           <AlertBody>{error}</AlertBody>

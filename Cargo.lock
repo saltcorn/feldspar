@@ -10235,16 +10235,24 @@ name = "sc-pdf"
 version = "0.3.3-dev"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "cbc 0.1.2",
  "chrono",
+ "des 0.8.1",
  "lopdf",
+ "rc2",
+ "rcgen",
  "sc-error",
  "sc-proc",
  "sc-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "time",
  "tokio",
  "uuid",
+ "x509-parser 0.18.1",
 ]
 
 [[package]]

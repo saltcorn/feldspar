@@ -48,7 +48,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     AssetPlan, PageTarget, TableHost, Written, file_name, handle_label, no_browser, parse_date,
-    present, read_assets, refuse_here, render, stamp, viewer, write_to,
+    present, read_assets, refuse_here, render, stamp, viewer,
 };
 use crate::code_host::files::{HandleRead, read_handle};
 
@@ -91,6 +91,12 @@ struct BuildPlan {
     /// HTML laid over every page (PD3), where a part has none of its own.
     #[serde(default)]
     stamp: Option<String>,
+    /// PDF/A-2a and PDF/UA-1 (PD4.1): refused with a `file` part.
+    #[serde(default)]
+    archival: bool,
+    /// Sealed with the instance's key (PD4.4, §10).
+    #[serde(default)]
+    seal: bool,
     #[serde(default)]
     timeout_ms: Option<u64>,
     #[serde(default)]
@@ -191,7 +197,7 @@ impl Source {
 }
 
 /// The worker this server reads uploads in, or the same work in process.
-fn worker(host: &TableHost<'_>) -> PdfWorker {
+pub(super) fn worker(host: &TableHost<'_>) -> PdfWorker {
     host.catalog
         .extension::<PdfWorker>()
         .map_or_else(PdfWorker::in_process, |w| (*w).clone())
@@ -260,6 +266,9 @@ pub(super) async fn build(host: &TableHost<'_>, request: Json) -> Result<Json> {
         .or_else(|| file_name(&plan.to));
 
     let (mut parts, handles) = plan_parts(plan.parts)?;
+    if plan.archival {
+        refuse_file_parts(&parts)?;
+    }
     check_markup(&parts, plan.stamp.as_deref())?;
     let stamped = parts
         .iter()
@@ -316,39 +325,15 @@ pub(super) async fn build(host: &TableHost<'_>, request: Json) -> Result<Json> {
     if stamped {
         numbers = page_of_css(&start_pages(&parts));
     }
-    // What each part's pages are stamped with, in order, kept by id: the
-    // merge answers where each part landed.
-    let part_stamps: HashMap<String, (Option<String>, Option<String>)> = parts
-        .iter()
-        .map(|p| {
-            (
-                p.id.clone(),
-                (
-                    p.stamp.resolve(plan.stamp.as_deref()).map(str::to_owned),
-                    p.title.clone(),
-                ),
-            )
-        })
-        .collect();
-
+    let part_stamps = stamps_by_id(&parts, plan.stamp.as_deref());
+    let describe = sc_pdf::Describe {
+        title,
+        lang: plan.lang.clone(),
+        date,
+        archival: plan.archival,
+    };
     let merged = worker
-        .merge(
-            parts
-                .into_iter()
-                .map(|p| MergeInput {
-                    input: Input {
-                        label: p.label,
-                        bytes: p.bytes,
-                    },
-                    id: p.id,
-                    title: p.title,
-                })
-                .collect(),
-            title.clone(),
-            plan.lang.clone(),
-            date,
-            deadline,
-        )
+        .merge(merge_inputs(parts), describe.clone(), deadline)
         .await?;
     let merged = match browser {
         Some(renderer) if stamped => {
@@ -363,51 +348,87 @@ pub(super) async fn build(host: &TableHost<'_>, request: Json) -> Result<Json> {
                 deadline,
                 run_timeout_ms: plan.run_timeout_ms,
             };
-            stamp_pack(
-                how,
-                &worker,
-                merged,
-                &part_stamps,
-                title,
-                plan.lang.clone(),
-                date,
-            )
-            .await?
+            stamp_pack(how, &worker, merged, &part_stamps, describe).await?
         }
         _ => merged,
     };
-    if merged.bytes.len() as u64 > limits.max_copy_bytes {
-        return Err(Error::invalid(format!(
-            "{BUILD} made a file of {} MB, and the most one call may write is {} MB \
-             (`--code-max-copy-bytes`)",
-            merged.bytes.len() / (1024 * 1024),
-            limits.max_copy_bytes / (1024 * 1024)
-        )));
-    }
-    write_to(
+    let sealed = super::store(
         host,
         BUILD,
-        &plan.to,
-        &merged.bytes,
-        Written {
-            owner: plan.owner,
-            min_role: plan.min_role,
-            filename: plan.filename,
+        super::Store {
+            to: &plan.to,
+            bytes: &merged.bytes,
+            seal: plan.seal.then_some(worker),
+            written: Written {
+                owner: plan.owner,
+                min_role: plan.min_role,
+                filename: plan.filename,
+            },
+            max_copy_bytes: limits.max_copy_bytes,
+            date,
+            deadline,
         },
-        limits.max_copy_bytes,
     )
     .await?;
     let answer = merged.answer;
-    Ok(json!({
+    let mut out = json!({
         "pages": answer.pages,
         "sha256": answer.sha256,
         "parts": answer.parts,
         "removed": { "scripts": answer.scripts, "attachments": answer.attachments, "fields": answer.fields },
-    }))
+    });
+    if let Some(sealed) = &sealed {
+        super::record_seal(&mut out, sealed);
+    }
+    Ok(out)
 }
 
 /// Refuse, before anything is read or printed, a `data-page-of` or `#part:`
 /// that names no part, and a stamp that is not a fragment.
+/// What each part's pages are stamped with, and its title, kept by id: the
+/// merge answers where each part landed.
+fn stamps_by_id(
+    parts: &[Part],
+    build_stamp: Option<&str>,
+) -> HashMap<String, (Option<String>, Option<String>)> {
+    parts
+        .iter()
+        .map(|p| {
+            let stamp = p.stamp.resolve(build_stamp).map(str::to_owned);
+            (p.id.clone(), (stamp, p.title.clone()))
+        })
+        .collect()
+}
+
+/// The parts, in order, as the worker merges them.
+fn merge_inputs(parts: Vec<Part>) -> Vec<MergeInput> {
+    parts
+        .into_iter()
+        .map(|p| MergeInput {
+            input: Input {
+                label: p.label,
+                bytes: p.bytes,
+            },
+            id: p.id,
+            title: p.title,
+        })
+        .collect()
+}
+
+/// `archival` vouches only for what the server renders: a `file` part is
+/// refused, by name.
+fn refuse_file_parts(parts: &[Part]) -> Result<()> {
+    match parts.iter().find(|p| matches!(p.source, Source::File)) {
+        Some(file) => Err(Error::invalid(format!(
+            "{BUILD}: {} is a file, and `archival` vouches only for what the server renders \
+             (§10 of the PDF design: nobody can promise PDF/A for somebody else's file). Build \
+             without `archival`, or make the part from HTML",
+            file.label
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn check_markup(parts: &[Part], build_stamp: Option<&str>) -> Result<()> {
     let ids: HashSet<&str> = parts.iter().map(|p| p.id.as_str()).collect();
     for part in parts {
@@ -487,16 +508,14 @@ async fn stamp_pack(
     worker: &PdfWorker,
     merged: sc_pdf::MergeOutput,
     part_stamps: &HashMap<String, (Option<String>, Option<String>)>,
-    title: Option<String>,
-    lang: Option<String>,
-    date: Option<chrono::DateTime<chrono::FixedOffset>>,
+    describe: sc_pdf::Describe,
 ) -> Result<sc_pdf::MergeOutput> {
     let deadline = how.deadline;
     let pages = stamp_pages(&merged.answer, part_stamps);
     let overlay = stamp::render_overlay(how, &pages, merged.answer.pages).await?;
     let onto = pages.iter().map(|p| p.page - 1).collect();
     let (bytes, stamped) = worker
-        .stamp(merged.bytes, overlay, onto, title, lang, date, deadline)
+        .stamp(merged.bytes, overlay, onto, describe, deadline)
         .await?;
     Ok(sc_pdf::MergeOutput {
         bytes,

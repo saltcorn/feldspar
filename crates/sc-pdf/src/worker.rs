@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::finish::Finish;
 use crate::inspect::{Inspection, inspect};
 use crate::merge::{Part, Placed, merge_reporting};
+use crate::seal::{SealSpace, prepare};
 use crate::stamp::{PageBox, stamp};
 
 /// The most address space the child may have: 1 GB (§9). The prototype's
@@ -82,6 +83,9 @@ pub enum Job {
         lang: Option<String>,
         /// The date to record.
         date: Option<DateTime<FixedOffset>>,
+        /// Make it PDF/A-2a and PDF/UA-1 (PD4.1).
+        #[serde(default)]
+        archival: bool,
     },
     /// Lay the overlay's pages over the pages `onto` of the pack (PD3), into
     /// `out.pdf`.
@@ -98,7 +102,35 @@ pub enum Job {
         lang: Option<String>,
         /// The date to record.
         date: Option<DateTime<FixedOffset>>,
+        /// Make it PDF/A-2a and PDF/UA-1 (PD4.1).
+        #[serde(default)]
+        archival: bool,
     },
+    /// Make room for a seal in the document (PD4.4), into `out.pdf`: the
+    /// file is parsed here, where a hostile part can do no harm; the key
+    /// never leaves the server, which fills the room in.
+    Seal {
+        /// The document.
+        file: JobFile,
+        /// How many bytes the signature may take.
+        reserve: usize,
+        /// When it is sealed.
+        at: DateTime<FixedOffset>,
+    },
+}
+
+/// What a merged or stamped document is to say of itself: its
+/// [`Finish`], owned.
+#[derive(Debug, Clone, Default)]
+pub struct Describe {
+    /// The document's title.
+    pub title: Option<String>,
+    /// Its language.
+    pub lang: Option<String>,
+    /// The date to record.
+    pub date: Option<DateTime<FixedOffset>>,
+    /// Make it PDF/A-2a and PDF/UA-1.
+    pub archival: bool,
 }
 
 /// What a merge answers.
@@ -193,6 +225,7 @@ pub fn run_job(dir: &Path, job: &Job, progress: &mut dyn FnMut(&str)) -> Result<
             title,
             lang,
             date,
+            archival,
         } => {
             let mut bytes = Vec::with_capacity(parts.len());
             for part in parts {
@@ -216,6 +249,7 @@ pub fn run_job(dir: &Path, job: &Job, progress: &mut dyn FnMut(&str)) -> Result<
                     title: title.as_deref(),
                     lang: lang.as_deref(),
                     date: *date,
+                    archival: *archival,
                 },
                 progress,
             )?;
@@ -238,6 +272,7 @@ pub fn run_job(dir: &Path, job: &Job, progress: &mut dyn FnMut(&str)) -> Result<
             title,
             lang,
             date,
+            archival,
         } => {
             progress(&pack.label);
             let pack = read_input(dir, pack)?;
@@ -250,6 +285,7 @@ pub fn run_job(dir: &Path, job: &Job, progress: &mut dyn FnMut(&str)) -> Result<
                     title: title.as_deref(),
                     lang: lang.as_deref(),
                     date: *date,
+                    archival: *archival,
                 },
             )?;
             std::fs::write(dir.join(OUT), &stamped.bytes)
@@ -258,6 +294,14 @@ pub fn run_job(dir: &Path, job: &Job, progress: &mut dyn FnMut(&str)) -> Result<
                 pages: stamped.pages,
                 sha256: stamped.sha256,
             })
+        }
+        Job::Seal { file, reserve, at } => {
+            progress(&file.label);
+            let bytes = read_input(dir, file)?;
+            let (prepared, space) = prepare(&bytes, *reserve, at)?;
+            std::fs::write(dir.join(OUT), &prepared)
+                .map_err(|e| Error::msg(format!("the document could not be written: {e}")))?;
+            to_json(&space)
         }
     }
 }
@@ -430,9 +474,7 @@ impl PdfWorker {
     pub async fn merge(
         &self,
         parts: Vec<MergeInput>,
-        title: Option<String>,
-        lang: Option<String>,
-        date: Option<DateTime<FixedOffset>>,
+        describe: Describe,
         deadline: Instant,
     ) -> Result<MergeOutput> {
         let dir = JobDir::new()?;
@@ -451,9 +493,10 @@ impl PdfWorker {
         }
         let job = Job::Merge {
             parts: job_parts,
-            title,
-            lang,
-            date,
+            title: describe.title,
+            lang: describe.lang,
+            date: describe.date,
+            archival: describe.archival,
         };
         let value = self.run("pdf.build", &dir, job, deadline).await?;
         let answer: MergeAnswer = serde_json::from_value(value).map_err(|e| {
@@ -469,15 +512,12 @@ impl PdfWorker {
 
     /// Lay the pages of `overlay` over the pages `onto` of `pack` (from 0),
     /// and finish the result. Answers its bytes, pages and SHA-256.
-    #[allow(clippy::too_many_arguments, reason = "one job's fields")]
     pub async fn stamp(
         &self,
         pack: Vec<u8>,
         overlay: Vec<u8>,
         onto: Vec<usize>,
-        title: Option<String>,
-        lang: Option<String>,
-        date: Option<DateTime<FixedOffset>>,
+        describe: Describe,
         deadline: Instant,
     ) -> Result<(Vec<u8>, StampAnswer)> {
         let dir = JobDir::new()?;
@@ -493,9 +533,10 @@ impl PdfWorker {
                 label: "the stamps".to_owned(),
             },
             onto,
-            title,
-            lang,
-            date,
+            title: describe.title,
+            lang: describe.lang,
+            date: describe.date,
+            archival: describe.archival,
         };
         let value = self.run("stamp", &dir, job, deadline).await?;
         let answer: StampAnswer = serde_json::from_value(value).map_err(|e| {
@@ -506,6 +547,34 @@ impl PdfWorker {
         let bytes = std::fs::read(dir.0.join(OUT))
             .map_err(|e| Error::msg(format!("stamp: the stamped file could not be read: {e}")))?;
         Ok((bytes, answer))
+    }
+
+    /// Make room for a seal of `reserve` bytes in `bytes`, dated `at`: the
+    /// prepared bytes and where the room is, for [`crate::fill_seal`].
+    pub async fn prepare_seal(
+        &self,
+        bytes: Vec<u8>,
+        reserve: usize,
+        at: DateTime<FixedOffset>,
+        deadline: Instant,
+    ) -> Result<(Vec<u8>, SealSpace)> {
+        let dir = JobDir::new()?;
+        write_input(&dir.0, "document", &bytes)?;
+        let job = Job::Seal {
+            file: JobFile {
+                file: "document".to_owned(),
+                label: "the document".to_owned(),
+            },
+            reserve,
+            at,
+        };
+        let value = self.run("seal", &dir, job, deadline).await?;
+        let space: SealSpace = serde_json::from_value(value).map_err(|e| {
+            Error::msg(format!("seal: the worker's answer was not understood: {e}"))
+        })?;
+        let bytes = std::fs::read(dir.0.join(OUT))
+            .map_err(|e| Error::msg(format!("seal: the prepared file could not be read: {e}")))?;
+        Ok((bytes, space))
     }
 
     async fn run(

@@ -108,6 +108,12 @@ struct PdfPlan {
     /// HTML laid over every page (PD3).
     #[serde(default)]
     stamp: Option<String>,
+    /// PDF/A-2a and PDF/UA-1 (PD4.1).
+    #[serde(default)]
+    archival: bool,
+    /// Sealed with the instance's key (PD4.4, §10).
+    #[serde(default)]
+    seal: bool,
     /// What is left of the run's clock, written by the runtime.
     #[serde(default)]
     timeout_ms: Option<u64>,
@@ -244,6 +250,7 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
         title: title.as_deref(),
         lang: plan.lang.as_deref(),
         date,
+        archival: plan.archival,
     };
     let finished = match &plan.stamp {
         None => sc_pdf::finish(&bytes, &finish)?,
@@ -262,29 +269,96 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
             stamp::stamp_every_page(how, markup, title.as_deref(), &bytes, &finish).await?
         }
     };
-    if finished.bytes.len() as u64 > limits.max_copy_bytes {
-        return Err(Error::invalid(format!(
-            "pdf.render() made a file of {} MB, and the most one call may write is {} MB \
-             (`--code-max-copy-bytes`)",
-            finished.bytes.len() / (1024 * 1024),
-            limits.max_copy_bytes / (1024 * 1024)
-        )));
-    }
-
-    write_to(
+    let sealed = store(
         host,
         "pdf.render()",
-        &plan.to,
-        &finished.bytes,
-        Written {
-            owner: plan.owner,
-            min_role: plan.min_role,
-            filename: plan.filename,
+        Store {
+            to: &plan.to,
+            bytes: &finished.bytes,
+            seal: plan.seal.then(|| build::worker(host)),
+            written: Written {
+                owner: plan.owner,
+                min_role: plan.min_role,
+                filename: plan.filename,
+            },
+            max_copy_bytes: limits.max_copy_bytes,
+            date,
+            deadline,
         },
-        limits.max_copy_bytes,
     )
     .await?;
-    Ok(json!({ "pages": finished.pages, "sha256": finished.sha256 }))
+    let mut answer = json!({ "pages": finished.pages, "sha256": finished.sha256 });
+    if let Some(sealed) = &sealed {
+        record_seal(&mut answer, sealed);
+    }
+    Ok(answer)
+}
+
+/// Where and how [`store`] writes a finished file.
+pub(super) struct Store<'a> {
+    pub to: &'a Json,
+    pub bytes: &'a [u8],
+    /// Seal first, with this worker.
+    pub seal: Option<sc_pdf::PdfWorker>,
+    pub written: Written,
+    pub max_copy_bytes: u64,
+    pub date: Option<chrono::DateTime<chrono::FixedOffset>>,
+    pub deadline: Instant,
+}
+
+/// Seal finished bytes if asked, check their size, and write them to the
+/// file; answers the sealed bytes, where they were sealed.
+pub(super) async fn store(
+    host: &TableHost<'_>,
+    call: &str,
+    how: Store<'_>,
+) -> Result<Option<Vec<u8>>> {
+    let sealed = match &how.seal {
+        Some(worker) => {
+            Some(seal_bytes(host, worker, how.bytes.to_vec(), how.date, how.deadline).await?)
+        }
+        None => None,
+    };
+    let stored = sealed.as_deref().unwrap_or(how.bytes);
+    if stored.len() as u64 > how.max_copy_bytes {
+        return Err(Error::invalid(format!(
+            "{call} made a file of {} MB, and the most one call may write is {} MB \
+             (`--code-max-copy-bytes`)",
+            stored.len() / (1024 * 1024),
+            how.max_copy_bytes / (1024 * 1024)
+        )));
+    }
+    write_to(host, call, how.to, stored, how.written, how.max_copy_bytes).await?;
+    Ok(sealed)
+}
+
+/// Seal finished bytes (§10): the worker parses them and leaves room, and
+/// the server signs and fills it in, so the key never meets a parser of
+/// uploads. Dated `date`, or now.
+async fn seal_bytes(
+    host: &TableHost<'_>,
+    worker: &sc_pdf::PdfWorker,
+    bytes: Vec<u8>,
+    date: Option<chrono::DateTime<chrono::FixedOffset>>,
+    deadline: Instant,
+) -> Result<Vec<u8>> {
+    let signer = crate::pdf_seal_keys::sealing_signer(host.catalog).await?;
+    let at = date.unwrap_or_else(|| chrono::Utc::now().fixed_offset());
+    let (prepared, space) = worker
+        .prepare_seal(bytes, signer.reserve(), at, deadline)
+        .await?;
+    sc_pdf::fill_seal(prepared, space, &signer)
+}
+
+/// A sealed answer: `sha256` becomes the stored file's, and
+/// `content_sha256` keeps the hash before sealing (§6).
+fn record_seal(answer: &mut Json, sealed: &[u8]) {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(sealed);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let before = answer["sha256"].take();
+    answer["content_sha256"] = before;
+    answer["sha256"] = json!(hex);
 }
 
 /// Refused on a viewer's host, and inside a transaction.
@@ -375,10 +449,10 @@ async fn read_assets(
 }
 
 /// What a render sets on the file it writes, beside its bytes.
-struct Written {
-    owner: Option<Json>,
-    min_role: Option<i64>,
-    filename: Option<String>,
+pub(super) struct Written {
+    pub owner: Option<Json>,
+    pub min_role: Option<i64>,
+    pub filename: Option<String>,
 }
 
 /// Write the finished bytes to `to` as `file.write` writes, overwriting.
@@ -473,10 +547,12 @@ mod tests {
 
     #[test]
     fn an_unknown_field_is_refused() {
-        let plan = json!({ "op": "pdf", "what": "render", "to": {}, "archival": true });
+        let plan = json!({ "op": "pdf", "what": "render", "to": {}, "sealed": true });
         let err = serde_json::from_value::<PdfPlan>(plan)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("archival"), "{err}");
+        assert!(err.contains("sealed"), "{err}");
+        let plan = json!({ "op": "pdf", "what": "render", "to": {}, "archival": true });
+        assert!(serde_json::from_value::<PdfPlan>(plan).unwrap().archival);
     }
 }

@@ -16,6 +16,10 @@
 //!   (PD2.5).
 //! - [`stamp`] and [`page_boxes`] (PD3): HTML rendered once for every
 //!   stamped page, laid over each page as an artifact, the size it is seen at.
+//! - [`seal`] (PD4.4): a PAdES signature added as an incremental update, in
+//!   two steps ([`prepare_seal`], [`fill_seal`]) so the key stays in the
+//!   server while a stranger's file is prepared in the worker; [`seals`]
+//!   reads them back. [`Signer`] is the key and its certificate.
 //! - [`inspect`] and [`sniff`] (PD2.3): what a file is, PDF or not.
 //! - [`PdfWorker`] and [`worker_main`] (PD2.1): the same work in the
 //!   `feldspar pdf-worker` child, for files strangers sent (§9).
@@ -25,14 +29,19 @@
 //!   over its browser and puts it on the catalog as a [`PdfRenderer`]
 //!   extension, where the code host's `pdf` handle finds it.
 
+mod archive;
 mod clean;
+mod der;
 mod finish;
+mod icc;
 mod inspect;
 mod merge;
 mod names;
 mod page;
+mod pkcs12;
 mod render;
 mod repair;
+mod seal;
 mod sniff;
 mod stamp;
 mod worker;
@@ -43,9 +52,13 @@ pub use inspect::{Inspection, inspect};
 pub use merge::{Merged, PART_LINK, Part, Placed, merge, merge_reporting, part_pages};
 pub use page::{Margins, PageSetup};
 pub use render::{Asset, PdfRenderer, RenderJob, RenderSource, Renderer, Viewer};
+pub use seal::{
+    Certificate, SealCheck, SealSpace, Signer, fill as fill_seal, pem_certificates, pem_of,
+    prepare as prepare_seal, seal, seals,
+};
 pub use sniff::{Kind, sniff};
 pub use stamp::{PageBox, page_boxes, stamp};
 pub use worker::{
-    Input, Job, JobFile, JobPart, MEMORY_LIMIT, MergeAnswer, MergeInput, MergeOutput, PdfWorker,
-    PlacedPart, SUBCOMMAND, StampAnswer, run_job, worker_main,
+    Describe, Input, Job, JobFile, JobPart, MEMORY_LIMIT, MergeAnswer, MergeInput, MergeOutput,
+    PdfWorker, PlacedPart, SUBCOMMAND, StampAnswer, run_job, worker_main,
 };

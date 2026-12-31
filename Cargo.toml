@@ -633,6 +633,16 @@ chromiumoxide = { version = "0.9", default-features = false }
 # `rayon` pool beside tokio's, and no clock — the dates it would write are the
 # ones `sc-pdf` removes.
 lopdf = { version = "0.48", default-features = false }
+# A seal's certificates read for a person (TODO-pdf PD4.3): who they name,
+# when they lapse. Already in the tree under `rcgen`'s tests and `rustls`
+# tooling; pinned here so there is one version of it.
+x509-parser = "0.18"
+# The legacy PKCS#12 ciphers (SHA-1 with 3DES or RC2) that macOS Keychain and
+# `openssl pkcs12 -legacy` still write; aws-lc-rs has neither. Everything else
+# a PKCS#12 file needs (PBKDF2, AES, HMAC) is aws-lc-rs's.
+des = "0.8"
+rc2 = "0.8"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
 # The repo map's parsers (TODO §11). `tree-sitter-tags` is the tag extraction
 # GitHub's code navigation uses, over the vendored queries in `sc-repomap`.
 tree-sitter = "0.27"

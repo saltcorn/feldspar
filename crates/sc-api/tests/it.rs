@@ -81,6 +81,8 @@ mod history_users;
 mod live_connection;
 #[path = "ownership_relations.rs"]
 mod ownership_relations;
+#[path = "pdf_seal_keys.rs"]
+mod pdf_seal_keys;
 #[path = "public_datasets.rs"]
 mod public_datasets;
 #[path = "query_params.rs"]

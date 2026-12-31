@@ -2052,18 +2052,15 @@ Object.defineProperty(globalThis, "__scMakePdf", {
   writable: false, configurable: false, enumerable: false,
   value: (db) => {
     const keys = ["to", "owner", "minRole", "filename", "title", "lang", "page", "css",
-                  "assets", "app", "waitFor", "date", "stamp"];
+                  "assets", "app", "waitFor", "date", "stamp", "archival", "seal"];
     const later = {
-      archival: "PDF/A and PDF/UA files are not made yet (TODO-pdf PD4)",
-      seal: "a digital seal is not made yet (TODO-pdf PD4)",
       parts: "a document of parts is made with pdf.build({ parts, to, … })",
       as: "`as` names the user an application's page is opened as, in the page itself: " +
           "pdf.render({ app, path, as }, options)",
     };
     const buildKeys = ["parts", "to", "owner", "minRole", "filename", "title", "lang", "page",
-                       "css", "assets", "date", "stamp"];
+                       "css", "assets", "date", "stamp", "archival", "seal"];
     const buildLater = {
-      archival: later.archival, seal: later.seal,
       app: "`app` is set on each HTML part, the application its relative URLs belong to",
       waitFor: "`waitFor` is set on each application's page among the parts",
     };
@@ -2177,6 +2174,12 @@ Object.defineProperty(globalThis, "__scMakePdf", {
       if (o.minRole !== undefined && o.minRole !== null && typeof o.minRole !== "number") {
         throw new TypeError(call + "'s `minRole` is a role's number, as in 60");
       }
+      if (o.archival !== undefined && o.archival !== null && typeof o.archival !== "boolean") {
+        throw new TypeError(call + "'s `archival` is true or false");
+      }
+      if (o.seal !== undefined && o.seal !== null && typeof o.seal !== "boolean") {
+        throw new TypeError(call + "'s `seal` is true or false");
+      }
       return {
         to: fileOf(call + "'s `to`", o.to),
         // Absent and `null` differ, as `file.write`'s `owner` does: null is nobody.
@@ -2192,13 +2195,18 @@ Object.defineProperty(globalThis, "__scMakePdf", {
         wait_for: text("waitFor", o.waitFor, call),
         date: date,
         stamp: stampOf(call + "'s `stamp`", o.stamp, false),
+        archival: o.archival === true,
+        seal: o.seal === true,
       };
     };
     const render = async (s, o) => {
       // `page` is the paper; an application's page travels as `target`.
       const plan = Object.assign({ op: "pdf", what: "render" }, source(s), options(o));
       const made = await db.__scSend(plan);
-      return Object.freeze({ file: o.to, pages: made.pages, sha256: made.sha256 });
+      return Object.freeze(Object.assign(
+        { file: o.to, pages: made.pages, sha256: made.sha256 },
+        made.content_sha256 === undefined ? {} : { content_sha256: made.content_sha256 },
+      ));
     };
     const partKeys = ["id", "title", "html", "app", "path", "as", "waitFor", "file", "contents",
                       "stamp"];
@@ -2262,11 +2270,11 @@ Object.defineProperty(globalThis, "__scMakePdf", {
       delete opts.wait_for;
       const plan = Object.assign({ op: "pdf", what: "build", parts: o.parts.map(part) }, opts);
       const made = await db.__scSend(plan);
-      return Object.freeze({
+      return Object.freeze(Object.assign({
         file: o.to, pages: made.pages, sha256: made.sha256,
         parts: Object.freeze(made.parts.map((p) => Object.freeze(p))),
         removed: Object.freeze(made.removed),
-      });
+      }, made.content_sha256 === undefined ? {} : { content_sha256: made.content_sha256 }));
     };
     const inspect = async (file) => {
       const made = await db.__scSend({

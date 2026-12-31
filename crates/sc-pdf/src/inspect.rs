@@ -37,6 +37,10 @@ pub struct Inspection {
     /// Its PDF version, as its header says it: `1.7`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Its newest seal, where it has one (TODO-pdf PD4.5): who made it and
+    /// when, whether it is intact, and whether bytes were added since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<crate::seal::SealCheck>,
 }
 
 impl Inspection {
@@ -53,6 +57,7 @@ impl Inspection {
             forms: false,
             title: None,
             version: None,
+            sealed: None,
         }
     }
 }
@@ -154,5 +159,6 @@ pub fn inspect(bytes: &[u8]) -> Inspection {
         forms: form || cleaned.fields > 0,
         title,
         version,
+        sealed: crate::seal::seals(bytes).pop(),
     }
 }

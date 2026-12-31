@@ -19,7 +19,7 @@ them). PD6 needs only PD2's worker.
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
-**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 done 2026-12-31; PD3 done 2026-12-31 (its workflow test, which needs Postgres, not run where it was written).**
+**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 done 2026-12-31; PD3 done 2026-12-31 (its workflow test, which needs Postgres, not run where it was written); PD4 done 2026-12-31 (its Postgres tests, the seal key's backup and Settings page, not run where it was written; the seal not yet checked by hand in Adobe Reader and a second reader).**
 
 ---
 
@@ -372,17 +372,20 @@ A new crate, `sc-pdf`, over `lopdf`. It knows bytes, not catalogs or stores. The
 
 | Rule | Fix | State |
 |---|---|---|
-| UA-1 7.1-3: margin boxes are not artifacts | mark untagged content as artifacts | worked in the prototype |
-| UA-1 7.1-8, A-2 6.6.2.1-1: no XMP | write it | worked |
-| UA-1 7.18.1-2, 7.18.5-2: links without a description | write `Contents` | worked, but every link said "Link"; use its text |
-| A-2 6.2.4.3-2, 6.2.10-2: no output intent or group colour space | embed an sRGB profile with a permissive licence | worked with a local profile; one to ship must be found |
-| A-2 6.1.3-1: no file ID | §6 | worked |
-| UA-1 7.2-20: a link directly in a list item | wrap it in `LBody` | to do |
-| A-2a 6.6.2.3.1-1, -2: the PDF/UA property is not described | an XMP extension schema | to do |
+| UA-1 7.1-3: margin boxes are not artifacts | mark untagged content as artifacts | done (PD4.1) |
+| UA-1 7.1-8, A-2 6.6.2.1-1: no XMP | write it | done |
+| UA-1 7.18.1-2, 7.18.5-2: links without a description | write `Contents` | done, from the link's own text |
+| A-2 6.2.4.3-2, 6.2.10-2: no output intent or group colour space | embed an sRGB profile with a permissive licence | done: the profile is built in code from IEC 61966-2.1's numbers (`sc-pdf/src/icc.rs`), so it is ours, MIT like the rest, on `deny.toml`'s list |
+| A-2 6.1.3-1: no file ID | §6 | done |
+| UA-1 7.2-20: a link directly in a list item | wrap it in `LBody` | done |
+| A-2a 6.6.2.3.1-1, -2: the PDF/UA property is not described | an XMP extension schema | done |
+| UA-1 7.1-5 / A-2a 6.7.3: `Strong`, `Section` and other HTML tags | a role map to standard types | done |
+| UA-1 7.3-1: a Figure with no alt | `<img>` with no `alt` refused; `alt=""` an artifact; `<figure>` a `Div` | done |
 
 `archival: true` gives PDF/A-2a and PDF/UA-1, and refuses `file` parts, whose content cannot be
 vouched for. Tagging can only be as good as the HTML: an image without `alt` is an error under
-`archival`.
+`archival`. So is a call with no `lang`: Chromium writes `/Lang (en-US)` for a page that never said
+its language, so the catalog cannot be trusted to say whether it was given.
 
 ## 9. Uploads are untrusted
 
@@ -532,16 +535,16 @@ with a message where there is none, as the `view_app` tests do.
 
 ## PD4 — Archival format and seal
 
-- [ ] **PD4.1** The rest of the conformance table in §8, and `archival: true`. A permissively licensed
+- [x] **PD4.1** The rest of the conformance table in §8, and `archival: true`. A permissively licensed
   sRGB profile, checked against `deny.toml`'s list.
-- [ ] **PD4.2** veraPDF as a test that runs where it is installed and skips with a message elsewhere:
+- [x] **PD4.2** veraPDF as a test that runs where it is installed and skips with a message elsewhere:
   PDF/A-2a and PDF/UA-1 over minutes, a register table, nested lists, images and right-to-left text.
-- [ ] **PD4.3** The signing key: made at first use, sealed, in backup and restore. Settings page to see
+- [x] **PD4.3** The signing key: made at first use, sealed, in backup and restore. Settings page to see
   the certificate and upload another.
-- [ ] **PD4.4** `seal: true` (§10), and `content_sha256`. Tests: the signature verifies with OpenSSL; a
+- [x] **PD4.4** `seal: true` (§10), and `content_sha256`. Tests: the signature verifies with OpenSSL; a
   changed byte breaks it; a sealed file is still valid PDF/A. By hand: Adobe Reader and one other.
-- [ ] **PD4.5** `pdf.inspect` also answers `sealed`, and whether the file has changed since.
-- [ ] **PD4.6** Tutorial part 1 updated: minutes approved, signed, archived and sealed.
+- [x] **PD4.5** `pdf.inspect` also answers `sealed`, and whether the file has changed since.
+- [x] **PD4.6** Tutorial part 1 updated: minutes approved, signed, archived and sealed.
 
 ## PD5 — Without code, and by post
 

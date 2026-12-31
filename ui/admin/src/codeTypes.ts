@@ -1067,7 +1067,11 @@ interface ScPdfOptions {
   /** HTML laid over every page, the page's size, \`position: relative\`:
    * \`<span data-page>\`, \`<span data-pages>\` and \`<span data-part>\` show this
    * page's number, the pages and the title. */
-  stamp?: ScHtml;
+  stamp?: ScHtml;  /** PDF/A-2a and PDF/UA-1. Needs \`title\`, \`lang\` and an \`alt\` on every image. */
+  archival?: boolean;
+  /** Seal the stored file with the server's key (Settings → System → PDF seal).
+   * The answer then has \`content_sha256\` too. */
+  seal?: boolean;
 }
 
 interface ScPdfResult {
@@ -1076,6 +1080,8 @@ interface ScPdfResult {
   pages: number;
   /** Of the file as stored. */
   sha256: string;
+  /** With \`seal\`: of the document before it was sealed. */
+  content_sha256?: string;
 }
 
 /** One part of a pack: printed HTML, an application's page, a PDF file, or
@@ -1110,13 +1116,16 @@ interface ScPdfBuildOptions {
   date?: Date | string;
   /** HTML laid over every page of a part with no stamp of its own;
    * \`<span data-part>\` shows the part's title, \`data-page-of\` works too. */
-  stamp?: ScHtml;
+  stamp?: ScHtml;  /** As render's; refuses \`file\` parts, whose content it cannot vouch for. */
+  archival?: boolean;
+  seal?: boolean;
 }
 
 interface ScPdfBuildResult {
   file: ScFile;
   pages: number;
   sha256: string;
+  content_sha256?: string;
   /** Where each part landed: its first page and how many it has. */
   parts: { id: string; title: string | null; page: number; pages: number }[];
   /** What was taken out to make the pack safe to hand out. */
@@ -1140,6 +1149,28 @@ interface ScPdfInspection {
   forms: boolean;
   title: string | null;
   version: string | null;
+  /** Its newest seal, where it has one. */
+  sealed?: ScPdfSeal;
+}
+
+interface ScPdfSeal {
+  /** The signer's name, from its certificate. */
+  by: string;
+  /** When the seal says it was made, as PDF writes it: D:20261231100000+00'00'. */
+  at: string | null;
+  certificate: {
+    name: string; subject: string; issuer: string; serial: string;
+    not_before: string; not_after: string;
+    /** Compare with the certificate you seal with. */
+    sha256: string;
+    self_signed: boolean; algorithm: string;
+  } | null;
+  /** No byte it covers has changed, and the signature is the certificate's. */
+  intact: boolean;
+  /** Something was added to the file after it. */
+  changed_since: boolean;
+  /** Why it is not intact. */
+  problem?: string;
 }
 
 interface ScPdf {

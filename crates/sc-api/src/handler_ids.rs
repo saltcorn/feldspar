@@ -357,6 +357,9 @@ pub const RESTART_SERVER: HandlerId<AdminOnly> = HandlerId::new("restartServer")
 pub const SET_BRAND_NAME: HandlerId<AdminOnly> = HandlerId::new("setBrandName");
 pub const SET_BRAND_ICON: HandlerId<AdminOnly> = HandlerId::new("setBrandIcon");
 pub const DELETE_BRAND_ICON: HandlerId<AdminOnly> = HandlerId::new("deleteBrandIcon");
+pub const LIST_PDF_SEAL_KEYS: HandlerId<AdminOnly> = HandlerId::new("listPdfSealKeys");
+pub const MAKE_PDF_SEAL_KEY: HandlerId<AdminOnly> = HandlerId::new("makePdfSealKey");
+pub const UPLOAD_PDF_SEAL_KEY: HandlerId<AdminOnly> = HandlerId::new("uploadPdfSealKey");
 
 // --- `admin::streams` ---
 

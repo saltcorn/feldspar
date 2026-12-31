@@ -93,6 +93,7 @@ fn the_title_language_and_date_given_are_written() {
             title: Some("Minutes, Łódź"),
             lang: Some("pl"),
             date: Some(date),
+            archival: false,
         },
     )
     .unwrap();
@@ -131,6 +132,7 @@ fn the_title_language_and_date_given_are_written() {
             title: Some("Minutes, Łódź"),
             lang: Some("pl"),
             date: Some(date),
+            archival: false,
         },
     )
     .unwrap();
