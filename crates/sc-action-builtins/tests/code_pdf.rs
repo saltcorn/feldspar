@@ -1,0 +1,304 @@
+//! `pdf.render` in a code body (TODO-pdf PD1.6), against the real V8 engine, a
+//! real SQLite catalog and a real local store — with a stand-in renderer, so
+//! what is pinned is the host's side: the plan the guest builds, the bytes
+//! written where `to` says at the handle's authority with its `owner` and
+//! `minRole`, the result, the file attached to `mail.send`, and every refusal.
+//! Chromium's side is `sc-server`'s `pdf_render.rs`.
+//!
+//! The renderer is a typed catalog extension, so a catalog with none installed
+//! is a server with no browser, and the error says how to install one.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use lopdf::{Document, Object, dictionary};
+use sc_action::{ActionContext, Event, EventKind};
+use sc_action_builtins::builtin_actions;
+use sc_catalog::{Catalog, bootstrap_file_stores};
+use sc_db::DatabaseDriver;
+use sc_db_sqlite::SqliteDriver;
+use sc_email::{Mailer, RecordingMailer};
+use sc_error::Result;
+use sc_expr::{DenoEvaluator, JsEvaluator};
+use sc_files::LocalFileStore;
+use sc_pdf::{PdfRenderer, RenderJob, RenderSource, Renderer};
+use sc_test_harness::Teardown;
+use sc_types::{Attrs, Role};
+use serde_json::{Value as Json, json};
+
+/// A one-page PDF, as a browser would hand it back (dates and all).
+fn one_page() -> Vec<u8> {
+    let mut doc = Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+        }),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+/// The stand-in browser: keeps every job it is given.
+#[derive(Default)]
+struct Recorder(Mutex<Vec<RenderJob>>);
+
+#[async_trait::async_trait]
+impl Renderer for Recorder {
+    async fn render(&self, job: RenderJob) -> Result<Vec<u8>> {
+        self.0.lock().unwrap().push(job);
+        Ok(one_page())
+    }
+}
+
+struct Env {
+    catalog: Arc<Catalog>,
+    dir: PathBuf,
+    jobs: Arc<Recorder>,
+    _teardown: Teardown,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+impl Env {
+    fn jobs(&self) -> Vec<RenderJob> {
+        self.jobs.0.lock().unwrap().clone()
+    }
+}
+
+/// A catalog with a `records` store and, when `browser`, a renderer.
+async fn setup(tag: &str, browser: bool) -> Result<Env> {
+    let dir = std::env::temp_dir().join(format!(
+        "sc-code-pdf-{tag}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let driver: Arc<dyn DatabaseDriver> = Arc::new(SqliteDriver::open_in_memory()?);
+    let catalog = Arc::new(Catalog::init(driver).await?);
+    let teardown = Teardown::new();
+    teardown.add(catalog.teardown_hook());
+    bootstrap_file_stores(&catalog).await?;
+    catalog.connect_file_store(Arc::new(LocalFileStore::new("records", &dir)?))?;
+    std::fs::write(dir.join("logo.png"), b"not really a png").unwrap();
+    let jobs = Arc::new(Recorder::default());
+    if browser {
+        let renderer: Arc<dyn Renderer> = jobs.clone();
+        catalog.set_extension(Some(Arc::new(PdfRenderer(renderer))));
+    }
+    Ok(Env {
+        catalog,
+        dir,
+        jobs,
+        _teardown: teardown,
+    })
+}
+
+/// Run `code` as `run_js_code` does for a trigger, by `role`.
+async fn run(env: &Env, code: &str, role: Role, mailer: Option<&Arc<dyn Mailer>>) -> Result<Json> {
+    let engine: Arc<dyn JsEvaluator> = Arc::new(DenoEvaluator::new());
+    let registry = builtin_actions()?;
+    let action = registry.require("run_js_code")?.clone();
+    let cfg: Attrs = [("code".to_owned(), json!(code))].into_iter().collect();
+    let event = Event::new(EventKind::None)
+        .payload(json!({ "name": "Ada <b>& Co</b>" }))
+        .caller(
+            role,
+            Some(json!({ "id": "user-a", "email": "a@example.com" })),
+        );
+    let mut ctx =
+        ActionContext::new(&env.catalog, &event, &cfg, "pdf_test").with_evaluator(&engine);
+    if let Some(mailer) = mailer {
+        ctx = ctx.with_mailer(mailer);
+    }
+    action.run(&mut ctx).await
+}
+
+#[tokio::test]
+async fn a_trigger_renders_html_to_the_file_with_its_owner_and_role() -> Result<()> {
+    let env = setup("trigger", true).await?;
+    let out = run(
+        &env,
+        r#"const to = fs("records").open("minutes/12.pdf");
+           const made = await pdf.render(html`<h1>${payload.name}</h1><img src="logo.png">`, {
+             to, minRole: 40, owner: "user-b", lang: "en-GB",
+             page: { size: "Letter", landscape: true },
+             assets: { "logo.png": fs("records").open("logo.png") },
+             date: "2026-12-31T10:00:00Z",
+           });
+           const meta = await to.meta();
+           return { pages: made.pages, sha256: made.sha256, same: made.file === to,
+                    hex: await to.sha256(), meta };"#,
+        Role::ADMIN,
+        None,
+    )
+    .await?;
+    assert_eq!(out["pages"], json!(1));
+    assert_eq!(
+        out["same"],
+        json!(true),
+        "`file` is the handle passed as `to`"
+    );
+    assert_eq!(
+        out["sha256"], out["hex"],
+        "the digest is the written file's"
+    );
+    assert_eq!(out["meta"]["minRole"], json!(40));
+    assert_eq!(out["meta"]["owner"], json!("user-b"));
+    let written = std::fs::read(env.dir.join("minutes/12.pdf")).unwrap();
+    assert!(written.starts_with(b"%PDF"));
+
+    let jobs = env.jobs();
+    assert_eq!(jobs.len(), 1);
+    let job = &jobs[0];
+    // The title defaults to the file's name; the paper is as asked.
+    assert_eq!(job.title.as_deref(), Some("12.pdf"));
+    assert_eq!(job.lang.as_deref(), Some("en-GB"));
+    assert!(job.page.landscape);
+    let RenderSource::Html {
+        html,
+        assets,
+        viewer,
+        ..
+    } = &job.source
+    else {
+        panic!("an HTML render: {:?}", job.source);
+    };
+    assert_eq!(
+        html,
+        "<h1>Ada &lt;b&gt;&amp; Co&lt;/b&gt;</h1><img src=\"logo.png\">"
+    );
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].url, "logo.png");
+    assert_eq!(assets[0].bytes, b"not really a png");
+    assert_eq!(viewer.role, Role::ADMIN);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_same_content_is_the_same_file_and_it_can_be_mailed() -> Result<()> {
+    let env = setup("mail", true).await?;
+    let recorder = Arc::new(RecordingMailer::new());
+    let mailer: Arc<dyn Mailer> = recorder.clone();
+    let out = run(
+        &env,
+        r#"const a = await pdf.render(html`<p>x</p>`, { to: fs("records").open("a.pdf"), title: "Receipt" });
+           const b = await pdf.render(html`<p>x</p>`, { to: fs("records").open("b.pdf"), title: "Receipt" });
+           await mail.send({ to: "ada@example.com", subject: "Your receipt", text: "Attached.",
+                             attachments: [a.file] });
+           return { a: a.sha256, b: b.sha256 };"#,
+        Role::ADMIN,
+        Some(&mailer),
+    )
+    .await?;
+    assert_eq!(out["a"], out["b"], "{out}");
+    let sent = recorder.only()?;
+    assert_eq!(sent.attachments.len(), 1);
+    assert_eq!(sent.attachments[0].filename, "a.pdf");
+    assert_eq!(sent.attachments[0].content_type, "application/pdf");
+    assert_eq!(
+        sent.attachments[0].bytes,
+        std::fs::read(env.dir.join("a.pdf")).unwrap()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_body_with_its_own_pdf_keeps_it() -> Result<()> {
+    let env = setup("own", true).await?;
+    let out = run(
+        &env,
+        r#"const pdf = { render: () => "mine" };
+           return pdf.render();"#,
+        Role::ADMIN,
+        None,
+    )
+    .await?;
+    assert_eq!(out, json!("mine"));
+    assert!(env.jobs().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_pdf_render_refuses_it_names() -> Result<()> {
+    let env = setup("refused", true).await?;
+    let cases = [
+        (
+            r#"await pdf.render("<h1>x</h1>", { to: fs("records").open("x.pdf") });"#,
+            "plain string",
+        ),
+        (
+            r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), archival: "pdf/a-2b" });"#,
+            "`archival` is not available",
+        ),
+        (
+            r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), stamp: {} });"#,
+            "`stamp` is not available",
+        ),
+        (
+            r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), colour: "red" });"#,
+            "`colour` is not an option",
+        ),
+        (r#"await pdf.render(html`x`, {});"#, "needs `to`"),
+        (
+            r##"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), waitFor: "#ready" });"##,
+            "`waitFor` is for an application's page",
+        ),
+        (
+            r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), page: { size: "Napkin" } });"#,
+            "Napkin",
+        ),
+        (
+            r#"await db.transaction(async (tx) => {
+                 await pdf.render(html`x`, { to: fs("records").open("x.pdf") });
+               });"#,
+            "inside db.transaction()",
+        ),
+    ];
+    for (code, expected) in cases {
+        let err = run(&env, code, Role::ADMIN, None)
+            .await
+            .expect_err(code)
+            .to_string();
+        assert!(err.contains(expected), "{code}\n→ {err}");
+    }
+    assert!(
+        env.jobs().is_empty(),
+        "nothing refused reached the renderer"
+    );
+    assert!(!env.dir.join("x.pdf").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_with_no_browser_says_how_to_install_one() -> Result<()> {
+    let env = setup("nobrowser", false).await?;
+    let err = run(
+        &env,
+        r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf") });"#,
+        Role::ADMIN,
+        None,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("feldspar setup"), "{err}");
+    assert!(err.contains("--browser"), "{err}");
+    Ok(())
+}

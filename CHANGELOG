@@ -2,6 +2,40 @@
 
 Changes in reverse chronological order.
 
+## PDFs: `pdf.render()` prints HTML or an application's page to a stored file (TODO-pdf PD1)
+
+- **`pdf.render({ html, to })`** prints `` html`…` `` markup to a PDF and writes it to a file
+  handle. **`pdf.render({ target: { app, path, as }, to })`** prints an application's page as one of
+  its users. It answers `{ file, pages, sha256 }`.
+  - Options: `page` (A3–A5, Letter, Legal, Tabloid; `landscape`; `margin`), `css`, `assets` (files
+    the HTML names by URL), `title`, `lang`, `date`, `waitFor` (a selector, for a page), and the
+    file's `owner`, `minRole` and `filename`.
+  - Available in triggers, workflow steps and custom queries, a public query included. It is refused
+    in code that runs at its viewer's authority and inside `db.transaction()`, and when no browser
+    is installed. JavaScript only; Python bodies have no `pdf`.
+- **The same content gives the same bytes.** Chromium's dates are removed (or set to `date`). The
+  file's `/ID` comes from its content, and each render has its own browser context. So `sha256` can
+  be kept as the record of what was approved.
+- **HTML is printed with JavaScript off and nothing reaching the network.** Only the document, its
+  `assets`, `data:` URLs and (with `app`) that application's own URLs are answered. Anything else,
+  a frame included, is an error that names the URL. An application's page is opened with a session
+  minted for the viewer and ended afterwards. A login page, an error status or a missing `waitFor`
+  selector is an error.
+- **The browser now starts without a base domain or agents**, for PDFs. `view_app` still needs both.
+  Renders take turns, `--pdf-renders` at a time (default 2; `pdf_renders` in the configuration file).
+- **`live.document(…).html()`** reads a collaborative document as HTML: TipTap's headings, lists,
+  tables, marks, links and images, all escaped, with script URLs dropped. A `text` document is a
+  paragraph per line. In Python it answers a string.
+- **Fonts:** `feldspar setup` installs Liberation and Noto (with CJK) beside the browser, and the
+  Docker image adds Noto (about 140 MB). OPERATIONS.md §2.5.
+- New crate `sc-pdf` over `lopdf` (MIT), which needs Rust 1.88. The workspace's `rust-version`
+  stays 1.85, but building the server now needs 1.88. TECHNICAL_DESIGN §14.14,
+  `docs/tutorial-pdf.md` (minutes with a signature page, stored and hashed), the code API
+  reference, and the code editor's types.
+- Tests: `sc-pdf`'s own, `sc-live/tests/doc_html.rs`, `sc-action-builtins/tests/code_pdf.rs`,
+  `sc-server/tests/pdf_render.rs` and `app_code_pdf.rs` (both skip without Chromium), a setup
+  plan test, and `catalog_teardown.rs`.
+
 ## `build-static.sh -j N` also limits the smoke test
 
 - `-j N` was only cargo's parallelism. It is now also how many smoke test containers run at a time, so

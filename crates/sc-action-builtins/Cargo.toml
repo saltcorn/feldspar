@@ -76,6 +76,11 @@ uuid.workspace = true
 # exactly the mistakes these tests exist to catch.
 sc-db.workspace = true
 sc-db-postgres.workspace = true
+# SQLite for the `pdf.render` tests, which need no server; `sc-pdf` for the
+# stand-in renderer they install, `lopdf` for the PDF it hands back.
+sc-db-sqlite.workspace = true
+sc-pdf.workspace = true
+lopdf.workspace = true
 sc-test-harness = { workspace = true, features = ["catalog"] }
 sc-expr = { workspace = true, features = ["eval"] }
 # `RecordingMailer`, which is what makes `send_email`'s tests assertions about

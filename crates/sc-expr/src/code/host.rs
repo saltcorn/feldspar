@@ -208,6 +208,9 @@ pub trait LiveHost: Send + Sync {
 pub enum DocRequest {
     /// Read its text.
     Read,
+    /// Read it as HTML: TipTap's schema written as escaped markup, a `text`
+    /// root as a paragraph a line (TODO-pdf PD1.7). Changes nothing.
+    Html,
     /// On a `text` root: delete `delete` characters at `index` (UTF-16 code
     /// units, as JavaScript counts), then insert `insert` there.
     Edit {

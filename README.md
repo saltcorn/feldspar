@@ -1211,6 +1211,7 @@ name = "claude-haiku-4-5"
 | `--browser <path>` | the headless Chromium the coding agent's `view_app` drives | `chromium`, `chromium-browser` or `google-chrome` on `PATH`, not a snap |
 | `--no-browser-sandbox` | start that browser with `--no-sandbox` (a kernel that refuses its sandbox) | sandboxed |
 | `--browser-contexts <n>` | runs that may hold a browser context at once; a call beyond it waits | `6` |
+| `--pdf-renders <n>` | PDFs `pdf.render` may render at once, apart from the browser contexts; a render beyond it waits, within its run's timeout. Config file: `pdf_renders` | `2` |
 | `--preview-idle-minutes <n>` | unmount a coding run's preview after this long unused | `60` |
 
 Unknown flags in either group are rejected with a clear error rather than ignored.

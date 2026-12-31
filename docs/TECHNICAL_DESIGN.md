@@ -121,6 +121,9 @@ feldspar/
 │  ├─ sc-llm/                     # 6. object-safe LlmProvider seam over a provider crate
 │  │                              #    (OpenAI Responses + Anthropic), `_fd_llm_providers` (§11.1)
 │  ├─ sc-email/                   # 6. Email, the Mailer transport seam, SMTP over lettre (§18.2)
+│  ├─ sc-pdf/                     # 3. PDFs as bytes over lopdf: one rendered document made
+│  │                              #    repeatable (dates, `/ID`, title, language), page sizes,
+│  │                              #    and the `Renderer` seam the server's browser fills (§14.14)
 │  ├─ sc-access/                  # 6. the row-access layer: table row CRUD (`rows`), the
 │  │                              #    ownership rule (`ownership`, `write_as`), the filter,
 │  │                              #    search and vector vocabulary, and `Scoped` — a catalog
@@ -380,6 +383,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-migrate` | `sc-db` `sc-error` `sc-query` |
 | `sc-expr` | `sc-error` `sc-query` `sc-ratelimit` `sc-types` |
 | `sc-files` | `sc-error` `sc-proc` `sc-types` |
+| `sc-pdf` | `sc-error` `sc-types` |
 | `sc-catalog` | `sc-bus` `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-log` `sc-proc` `sc-query` `sc-types` |
 | `sc-config` | `sc-catalog` `sc-db` `sc-error` `sc-events` `sc-i18n` `sc-log` `sc-query` `sc-types` |
 | `sc-email` | `sc-catalog` `sc-config` `sc-error` `sc-net` |
@@ -396,7 +400,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-bayesreg` | `sc-error` `sc-model` `sc-stan` `sc-types` |
 | `sc-agent` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-llm` `sc-log` `sc-query` `sc-types` |
 | `sc-workflow` | `sc-action` `sc-agent` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-log` `sc-query` `sc-types` |
-| `sc-api` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-docs` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-model` `sc-net` `sc-query` `sc-ratelimit` `sc-types` |
+| `sc-api` | `sc-access` `sc-action` `sc-auth` `sc-catalog` `sc-config` `sc-dataset` `sc-db` `sc-docs` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-model` `sc-net` `sc-pdf` `sc-query` `sc-ratelimit` `sc-types` |
 | `sc-app` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-proc` `sc-query` `sc-stream` `sc-types` |
 | `sc-live` | `sc-access` `sc-auth` `sc-catalog` `sc-db` `sc-error` `sc-expr` `sc-log` `sc-query` `sc-stream` `sc-types` |
 | `sc-action-builtins` | `sc-access` `sc-action` `sc-api` `sc-auth` `sc-catalog` `sc-config` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-model` `sc-net` `sc-query` `sc-types` |
@@ -407,7 +411,7 @@ The complete direct dependencies, in layer order (dev-dependencies excluded):
 | `sc-agent-builtins` | `sc-access` `sc-action` `sc-agent` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-check` `sc-db` `sc-docs` `sc-error` `sc-expr` `sc-files` `sc-llm` `sc-log` `sc-mcp` `sc-net` `sc-proc` `sc-query` `sc-repomap` `sc-types` |
 | `sc-backup` | `sc-access` `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-email` `sc-error` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-model` `sc-module` `sc-net` `sc-query` `sc-stream` `sc-types` `sc-viewpattern` `sc-workflow` |
 | `sc-sync` | `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-error` `sc-files` `sc-i18n` `sc-llm` `sc-mcp` `sc-model` `sc-module` `sc-query` `sc-stream` `sc-types` `sc-viewpattern` `sc-workflow` |
-| `sc-server` | `sc-access` `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-db-postgres` `sc-docs` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-live` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-model` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-ratelimit` `sc-stan` `sc-stream` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
+| `sc-server` | `sc-access` `sc-action` `sc-action-builtins` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-catalog` `sc-check` `sc-config` `sc-dataset` `sc-db` `sc-db-postgres` `sc-docs` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-http` `sc-i18n` `sc-live` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-model` `sc-module` `sc-net` `sc-pdf` `sc-proc` `sc-python` `sc-query` `sc-ratelimit` `sc-stan` `sc-stream` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
 | `sc-cli` | `sc-action` `sc-agent` `sc-agent-builtins` `sc-analytics` `sc-api` `sc-app` `sc-auth` `sc-backup` `sc-bayesreg` `sc-bus` `sc-catalog` `sc-check` `sc-config` `sc-config-file` `sc-dataset` `sc-db` `sc-db-postgres` `sc-db-sqlite` `sc-dns` `sc-email` `sc-error` `sc-events` `sc-expr` `sc-files` `sc-i18n` `sc-llm` `sc-log` `sc-mcp` `sc-migrate` `sc-module` `sc-net` `sc-proc` `sc-python` `sc-query` `sc-server` `sc-stan` `sc-sync` `sc-types` `sc-viewpattern` `sc-workflow` |
 
 Four things the graph is worth reading for:
@@ -15227,6 +15231,105 @@ The surfaces:
 Every read through any of them is the security event `access_records_read`, with the surface
 (`admin`, `mcp`, `code`, `rest`, `cli`), the table, the row's key or the pseudonym of the account
 read about, the number of records answered, and the pseudonym of who asked.
+
+### 14.14 PDFs (`sc-pdf`, TODO-pdf PD1)
+
+The plan is `TODO-pdf.md`. Its Part I is the design and the reasons, its Part II the milestones.
+This is what PD1 built: rendering one document, from HTML or from an application's page.
+
+**Two halves.** Chromium renders, and Rust finishes the bytes. `sc-pdf` knows bytes, not catalogs
+or stores. It depends only on `sc-error` and `sc-types` (for `Role`), with `lopdf`
+(`default-features = false`). `lopdf` needs Rust 1.88, so `sc-pdf` declares that
+`rust-version` itself. The workspace stays at 1.85, so clippy's MSRV-gated lints do not change
+in the other crates, but building the server needs 1.88.
+`finish(bytes, &Finish{title, lang, date})` loads Chromium's output and drops its
+cross-reference stream, so a rewrite is stable. It removes `/CreationDate` and `/ModDate`, or
+sets both to `date`. It sets `/Title` and `/Lang`, and refuses more than `MAX_PAGES` (5,000).
+It writes the file once with an all-zero `/ID`, then takes the real one from the first 16 bytes
+of that file's SHA-256 (both halves). It answers `Finished{bytes, pages, sha256}`. `page.rs`
+parses `page: {size, landscape, margin}` into Chromium's inches. The named sizes are A3–A5,
+Letter, Legal and Tabloid, and a margin is in `cm`, `mm`, `in` or `px`.
+
+**The seam.** `#[async_trait] trait Renderer { async fn render(&self, RenderJob) ->
+Result<Vec<u8>> }`. A `RenderJob` carries its `RenderSource` (`Html{html, assets, app}` or
+`Page{app, path, wait_for}`), the `Viewer` (id, role, email), the paper and a deadline. The
+catalog holds it as an extension, `PdfRenderer(Arc<dyn Renderer>)`. `Catalog::teardown` clears it
+with the other extensions, and `catalog_teardown.rs` checks that it does. Tests install a fake
+that records the job and answers a one-page PDF, so the code host is tested without a browser.
+
+**The browser (the plan's §7.3).** `serve_browser` used to start Chromium only for `view_app`,
+which needs a base domain and agents. Now it starts the driver whenever there is a browser, and
+`install_pdf_renderer` puts a renderer over that driver on the catalog. The `view_app` listener
+and tools still need both. There is one process, started at first use. Renders take turns on a
+semaphore of `--pdf-renders` (default 2; `pdf_renders` in the configuration file). It is
+separate from `--browser-contexts`, so packs and agents do not starve each other.
+`browser/driver/pdf.rs` gives each render a browser context of its own and disposes of it
+afterwards. That also keeps Chromium's structure IDs (`node00000016`, from DOM node numbers) the
+same from one render to the next. `pdf_render.rs` renders the same HTML twice in one browser,
+with another document in between, and again after a restart, and checks that the bytes match.
+
+- **HTML** is printed with script execution disabled. CDP `Fetch` pauses every request, and the
+  driver answers it:
+  - the document itself, served at `https://pdf.invalid/`;
+  - an asset named in `assets`, from bytes the host read beforehand;
+  - a `data:` URL, which is let through;
+  - Chromium's own `/favicon.ico`, with a quiet 404.
+
+  Only images, fonts and stylesheets are answered. Anything else, a frame included, fails, and
+  the render's error names each URL it refused. **This departs from the plan's §7.1:** a
+  relative URL under `app` does not go through the router in process. It goes through the same
+  loopback listener as an application's page, with the viewer's session. The browser needs
+  something that speaks HTTP, and `view_app` already provides it.
+- **An application's page** is opened the way `view_app` opens one. A session is minted for the
+  viewer and ended afterwards, and host rules resolve only this server. JavaScript is on. The
+  page is printed when it has loaded, `document.fonts.ready` has resolved, and no request has
+  been open for 500 ms (live sockets not counted). `waitFor` also waits for a selector. A
+  redirect to the login page, an error status or a missing selector is an error. The driver's
+  own waits stop 250 ms before the deadline, so the error reported is theirs and not the outer
+  timeout.
+
+**The code host.** `pdf` is a handle in JavaScript bodies (`__scMakePdf(db)` in the prelude and
+in a library's consts). Like `mail`, it is on the `db` host. Its requests are `op: "pdf"`, which
+`sc_api::code_host::pdf` answers.
+
+- **The prelude** checks the options. An unknown key is refused by name, and so is a later
+  milestone's (`stamp`, `archival`, `seal`, `parts`). A plain string is refused, as `mail.send`
+  refuses one. Files are `__scFileSource` handles.
+- **The host** refuses on a `viewer_only` host and inside an open transaction
+  (`transaction::outside` lets the op through, so the refusal is in pdf's own words). With no
+  `PdfRenderer` it refuses and says how to install a browser.
+- It resolves `as` under `db.asUser`'s rule. It reads each asset at its handle's authority,
+  within `--code-max-copy-bytes`, and bounds the HTML by `--code-max-file-bytes`.
+- It renders within the body's remaining time and finishes the bytes. It writes them through the
+  file host with `overwrite`, `owner`, `minRole` and `filename`.
+- It answers `{pages, sha256}`, and the prelude adds `file`, the `to` handle.
+
+Python bodies have no `pdf` (the plan's decision 3).
+
+**Documents as HTML.** `DocRequest::Html` reads a collaborative document as HTML. It is read-only,
+so it does not count against the publish budget, and the hub does not persist anything.
+`CollabDoc::html` lives in `sc-live/src/doc_html.rs`.
+
+- An `xml` root is walked the way `y-prosemirror` stores TipTap's schema:
+  - paragraphs and headings (level clamped to 1–6);
+  - blockquotes, and bullet, ordered (`start`) and task lists;
+  - code blocks (plain text, with a language class), rules and images;
+  - tables (header cells, and `colspan` and `rowspan` when above 1), and hard breaks.
+- Text marks become `a`, `strong`, `em`, `u`, `s`, `code`, `sub`, `sup` and `mark`, in that
+  order.
+- All text and attribute values are escaped. A URL is kept only if it is not `javascript:` or
+  `vbscript:`, checked after whitespace and control characters are stripped.
+- An unknown node becomes a paragraph of its inline content, or failing that its children's
+  blocks. An unknown mark is dropped and its text kept.
+- A `text` root is a `<p>` per line.
+
+JavaScript wraps the answer with `html.raw`, so it is an Html value. Python answers a string.
+
+**Fonts.** A PDF embeds the fonts Chromium found. `feldspar setup` installs Liberation and Noto
+(with CJK) beside the browser, on each distribution family it knows, skipped when an `fc-list`
+probe finds them already. The Docker image adds `fonts-noto-core` and `fonts-noto-cjk` beside
+`fonts-liberation`. That is about 140 MB by Debian 13's `Installed-Size`, not measured on a
+built image. See OPERATIONS.md §2.5.
 
 ## 15. Code adapters and polyglot plugins (`sc-module`, `sc-python`)
 

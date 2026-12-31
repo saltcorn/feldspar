@@ -665,6 +665,10 @@ pub(crate) fn serving_defaults(db: &DbConfig) -> Vec<String> {
         flags.push("--max-upload-bytes".to_owned());
         flags.push(size);
     }
+    if let Some(renders) = serving.pdf_renders() {
+        flags.push("--pdf-renders".to_owned());
+        flags.push(renders.to_string());
+    }
     flags
 }
 

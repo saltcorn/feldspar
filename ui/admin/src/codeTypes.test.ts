@@ -617,6 +617,26 @@ describe("the types the code editor loads", () => {
     expect(check(`return await mail.send({ to: "a@b.c", text: "t" });`).join(" ")).toMatch(/subject/);
   });
 
+  it("type `pdf.render` over `html`-built markup and a document's `html()`, and refuse a string", () => {
+    expect(
+      check(
+        `const body = await live.document("minutes", 1).html();\n` +
+          `const made = await pdf.render(html\`<h1>Minutes</h1>\${body}\`, {\n` +
+          `  to: fs("records").open("m.pdf"), minRole: 40, date: new Date(),\n` +
+          `  page: { size: "A4", landscape: true }, assets: { "logo.png": fs("b").open("logo.png") } });\n` +
+          `await pdf.render({ app: "board", path: "/report", as: "u" }, { to: made.file, waitFor: ".ready" });\n` +
+          `return { pages: made.pages + 1, sha: made.sha256.length };`,
+      ),
+    ).toEqual([]);
+    expect(
+      check(`return await pdf.render("<p>x</p>", { to: fs("r").open("a.pdf") });`).join(" "),
+    ).toMatch(/ScHtml|ScPdfPage/);
+    expect(check(`return await pdf.render(html\`x\`, { title: "t" });`).join(" ")).toMatch(/to/);
+    expect(
+      check(`return await pdf.render(html\`x\`, { to: fs("r").open("a.pdf"), stamp: "s" });`).join(" "),
+    ).toMatch(/stamp/);
+  });
+
   it("type a model handle from `models.get`, its posterior methods as optional members", () => {
     expect(
       check(

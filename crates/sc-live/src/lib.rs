@@ -65,6 +65,7 @@
 pub mod access;
 pub mod changes;
 pub mod doc;
+mod doc_html;
 pub mod docroom;
 pub mod filter;
 pub mod hub;

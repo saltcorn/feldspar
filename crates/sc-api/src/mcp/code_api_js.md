@@ -70,7 +70,7 @@ from `payload`, never `row`. `user` is in scope for every event.
   `run_js_code` trigger's is; past it the caller gets a 503 `{ "error": "timeout" }`.
   `timeout_ms` does not raise the **one second of computing without an `await`** (Bounds,
   below): that one stops a long parse or loop however long the body may run.
-- `db`, `models`, `llm`, `oauth`, `mail`, `html`, `fetch`, `fs`, `trigger`, `modfn`, `console`, `lib` — below.
+- `db`, `models`, `llm`, `oauth`, `mail`, `html`, `pdf`, `fetch`, `fs`, `trigger`, `modfn`, `console`, `lib` — below.
 - `btoa`, `atob`, `TextEncoder`, `TextDecoder`, `crypto`, `httpError`, `response`,
   `ratelimit` — below.
 
@@ -726,6 +726,65 @@ await mail.send({
 - Each call is a database call of this run. Mail is **not** undone when a workflow step,
   `db.transaction` or `db.atomically` is rolled back. A checklist run holds the messages in its outbox, as it holds
   `send_email`'s. `mail` is not available where code runs at its viewer's authority.
+
+## `pdf`: printing HTML or a page to a file
+
+`pdf.render` prints with the server's own Chromium and writes the PDF straight to a file store.
+The bytes never enter the body. Give the body a `timeout_ms` (a trigger's or query's setting):
+the default 5 s is short for more than a page or two.
+
+```js
+const minutes = await live.document("meeting_minutes", meeting.id).html();  // an Html value
+const { file, pages, sha256 } = await pdf.render(
+  html`<h1>${meeting.title}</h1>${minutes}
+    <section style="break-before: page"><h2>Approval</h2><p>Approved by ${user.email}</p></section>`,
+  {
+    to: fs("records").open(`minutes/${meeting.id}.pdf`),   // required; written at its authority
+    title: `Minutes, ${meeting.title}`,     // default: the file's name
+    lang: "en-GB",
+    minRole: 40, owner: user.id, filename: "Minutes.pdf",  // as file.write takes them
+    page: { size: "A4", landscape: false, margin: "2cm" }, // the default; an @page rule wins
+    css: "body { font-family: 'Liberation Serif', serif }",
+    assets: { "logo.png": fs("branding").open("logo.png") }, // <img src="logo.png">
+    date: approvedAt,                       // the creation date; left out, the file has none
+  },
+);
+await db.meetings.where({ id: meeting.id }).update({ record_sha256: sha256 });
+
+// An application's page, as a named user (needs the server's base domain):
+await pdf.render({ app: "board", path: "/report", as: chair.id },
+  { to: fs("records").open("reports/2026.pdf"), waitFor: ".report-ready" });
+```
+
+- The HTML is an Html value (`` html`…` ``, `html.raw(markup)`, a document's `.html()`), as
+  `mail.send`'s is. A plain string is refused.
+- HTML is printed with JavaScript off, and nothing reaches the network. A request for anything
+  but the document, an `assets` entry or an allowed `data:` URL fails the call, naming the URL.
+  Only images, fonts and stylesheets are answered, never an `<iframe>`. With `app`, relative URLs
+  are that application's, fetched as the run's user.
+- An application's page is opened with a session for `as` (default: the run's user), which
+  follows `db.asUser`'s rule, and ended afterwards. JavaScript is on. It is printed once it has
+  loaded, its fonts are ready and no request has been open for 500 ms, and `waitFor` waits for a
+  selector too. A login page, an error status or a selector that never appears is an error.
+- `sha256` is the hash of the file as stored. The same HTML with the same `date` gives the same
+  bytes on one Chromium version, but an upgrade can change them: store the file and its hash,
+  and never print a record again.
+- An unknown option is refused by name. So are `stamp`, `archival`, `seal` and `parts`, which
+  come later. None of them is ignored.
+- Refused inside `db.transaction()` (render first, then write) and where code runs at its
+  viewer's authority. A server with no browser refuses with an error that says how to install
+  one. The file is not undone when a workflow step rolls back.
+- Each call is one database call of the run. The HTML is at most `--code-max-file-bytes`, the
+  assets read and the file written at most `--code-max-copy-bytes`, and a file at most 5,000
+  pages. At most `--pdf-renders` (default 2) print at once on a server, and a call beyond that
+  waits within its timeout.
+- A body that declares its own `pdf` keeps it.
+
+`live.document(stream, key).html()` is the document as HTML, everything typed in it escaped.
+That covers TipTap's headings, paragraphs, lists, task lists, quotes, code blocks, rules,
+tables, images, hard breaks, marks and links. A `javascript:` URL is dropped, and an unknown
+node keeps its text. A `text` root is a `<p>` per line. It answers an Html value, so it goes
+into `` html`…` `` as markup.
 
 ## The other handles
 

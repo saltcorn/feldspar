@@ -625,6 +625,7 @@ pub(crate) fn usage() -> String {
                              chromium-browser or google-chrome on PATH, not a snap)
     --no-browser-sandbox     start that browser with --no-sandbox
     --browser-contexts N     view_app runs that may hold a browser context at once (default 6)
+    --pdf-renders N          PDFs `pdf.render` may render at once; a render beyond waits (default 2)
     --language-server PATH   the typescript-language-server the IDE runs (default: the one
                              this release ships, else on PATH)
     --claude-cli PATH        the Claude Code the IDE's terminal runs (default: claude on PATH)
@@ -700,7 +701,7 @@ pub(crate) fn usage() -> String {
     out.push('\n');
     let _ = writeln!(out,
         "  a feldspar.toml environment may also carry `base_domain`, `bind`,
-  `secure_cookies`, `https_port`, `public_https_port`, `insecure_tls_hosts`, `browser`, `browser_sandbox`, `access_log`, `trusted_proxies`, `proxy_protocol`, `runner`, `max_upload_bytes`, `cmdstan` and the `stan_*` keys, so `serve --environment NAME` needs none of those flags —
+  `secure_cookies`, `https_port`, `public_https_port`, `insecure_tls_hosts`, `browser`, `browser_sandbox`, `pdf_renders`, `access_log`, `trusted_proxies`, `proxy_protocol`, `runner`, `max_upload_bytes`, `cmdstan` and the `stan_*` keys, so `serve --environment NAME` needs none of those flags —
   and so a build from the command line writes the same application URL into the
   generated documentation that the server would."
     );

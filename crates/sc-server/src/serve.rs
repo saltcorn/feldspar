@@ -81,8 +81,9 @@ pub async fn serve(
     // The marketing link (WA10): shared previews end, old calls go.
     crate::marketing::spawn_marketing(apps.clone());
 
-    // The coding agent's headless browser, and the loopback listener it reaches
-    // previews through (TODO §7b), where this host has a browser.
+    // The headless browser of the coding agent and `pdf.render`, and the
+    // loopback listener it reaches previews through (TODO §7b), where this
+    // host has a browser.
     let browser = serve_browser(&config, &endpoints, &handlers, &sessions, &apps).await?;
     // And `call_api`'s way into the applications, which needs no browser.
     crate::requests::install_app_requests(&config, &endpoints, &handlers, &sessions, &apps)?;
@@ -153,10 +154,16 @@ pub async fn serve(
     result
 }
 
-/// Start the headless browser `view_app` drives, and the listener it reaches
-/// previews through, where this server can: it has a base domain, agents, and a
-/// browser was found at boot. Installs the driver into the agents' view
-/// services and returns it.
+/// Start the headless browser `view_app` and `pdf.render` drive, where this
+/// host has one: the one found at boot for the agents, or else the configured
+/// or detected one. Installs the PDF renderer on the catalog (TODO-pdf §7.3)
+/// and, where there is a base domain and agents, the driver into the agents'
+/// view services with the listener it reaches previews through. Returns the
+/// driver, so the server can shut the browser down.
+///
+/// Without a base domain the browser reaches nothing at all: a PDF's HTML is
+/// answered by interception, and `view_app` and an application's page are
+/// refused naming the setting.
 ///
 /// **The listener is the browser's own**: bound on the loopback address only,
 /// on a port the system picks, serving the same routes as the public one. The
@@ -181,12 +188,60 @@ pub async fn serve_browser(
     sessions: &Arc<SessionStore>,
     apps: &Arc<AppMounts>,
 ) -> Result<Option<Arc<crate::browser::ChromiumDriver>>> {
-    let (Some(base_domain), Some(agents)) = (config.base_domain.clone(), apps.agents()) else {
+    let agents = apps.agents();
+    let executable = match agents {
+        Some(agents) => agents.registry().host().browser.clone(),
+        None => crate::browser::detect_browser(config.browser.as_deref()),
+    };
+    let Ok(executable) = executable else {
         return Ok(None);
     };
-    let Ok(executable) = agents.registry().host().browser.clone() else {
-        return Ok(None);
+    let (base_domain, port, certificate_pin) = match &config.base_domain {
+        Some(base_domain) => {
+            let (port, pin) = serve_loopback(config, endpoints, handlers, sessions, apps)?;
+            (Some(base_domain.clone()), port, pin)
+        }
+        None => (None, 0, String::new()),
     };
+    let driver = Arc::new(crate::browser::ChromiumDriver::new(
+        crate::browser::DriverConfig {
+            executable,
+            sandbox: config.browser_sandbox,
+            contexts: config.browser_contexts,
+            pdf_renders: config.pdf_renders,
+            base_domain: base_domain.clone(),
+            port,
+            certificate_pin,
+        },
+        sessions.clone(),
+        apps.clone(),
+    ));
+    if let Some(catalog) = apps.catalog() {
+        crate::browser::install_pdf_renderer(catalog, &driver);
+    }
+    if let (Some(agents), Some(_)) = (agents, &base_domain) {
+        agents
+            .registry()
+            .view_services()
+            .set_browser(driver.clone());
+        sc_log::log_info!("view_app's browser reaches previews through 127.0.0.1:{port}");
+    }
+    Ok(Some(driver))
+}
+
+/// The browser's loopback listener, serving this server's routes over TLS:
+/// its port, and the pin of its certificate.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "tokio::spawn: a background loop for the life of the process, at no caller's behalf, so it must not inherit the starting task's scope"
+)]
+fn serve_loopback(
+    config: &ServerConfig,
+    endpoints: &EndpointSet,
+    handlers: &HandlerRegistry,
+    sessions: &Arc<SessionStore>,
+    apps: &Arc<AppMounts>,
+) -> Result<(u16, String)> {
     let loopback = ServerConfig {
         // The scheme pages are reached by here, for cookies and absolute links.
         secure_cookies: true,
@@ -219,24 +274,7 @@ pub async fn serve_browser(
             sc_log::log_error!("the browser's loopback listener stopped: {e}");
         }
     });
-    let driver = Arc::new(crate::browser::ChromiumDriver::new(
-        crate::browser::DriverConfig {
-            executable,
-            sandbox: config.browser_sandbox,
-            contexts: config.browser_contexts,
-            base_domain,
-            port,
-            certificate_pin,
-        },
-        sessions.clone(),
-        apps.clone(),
-    ));
-    agents
-        .registry()
-        .view_services()
-        .set_browser(driver.clone());
-    sc_log::log_info!("view_app's browser reaches previews through 127.0.0.1:{port}");
-    Ok(Some(driver))
+    Ok((port, certificate_pin))
 }
 
 /// Serve `app` over both listeners: TLS on the configured HTTPS port, and plain

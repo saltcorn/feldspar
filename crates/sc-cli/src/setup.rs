@@ -1271,6 +1271,67 @@ fn browser_steps(steps: &mut Vec<Step>, c: &Choices, host: &Host) -> bool {
     true
 }
 
+/// Fonts for what the browser prints (`pdf.render`, TODO-pdf PD1.8): Liberation,
+/// metric-compatible with Arial, Times New Roman and Courier New, so a page
+/// written for those keeps its line breaks; and Noto, with its CJK faces, so a
+/// name in any script prints as letters rather than boxes. Installed beside the
+/// browser whether or not that was already here: a server that had Chromium
+/// before PDFs may well have no fonts but the one its desktop brought.
+fn font_steps(steps: &mut Vec<Step>, host: &Host) {
+    let packages: &[&str] = match (host.family, host.os_id.as_str()) {
+        (Family::Debian, _) => &["fonts-liberation", "fonts-noto-core", "fonts-noto-cjk"],
+        // Fedora renamed the CJK package; RHEL and its rebuilds keep the old name.
+        (Family::Fedora, "fedora") => &[
+            "liberation-fonts",
+            "google-noto-sans-fonts",
+            "google-noto-serif-fonts",
+            "google-noto-sans-cjk-fonts",
+        ],
+        (Family::Fedora, _) => &[
+            "liberation-fonts",
+            "google-noto-sans-fonts",
+            "google-noto-serif-fonts",
+            "google-noto-sans-cjk-ttc-fonts",
+        ],
+        (Family::Suse, _) => &[
+            "liberation-fonts",
+            "noto-sans-fonts",
+            "noto-serif-fonts",
+            "noto-sans-cjk-fonts",
+        ],
+        (Family::Arch, _) => &["ttf-liberation", "noto-fonts", "noto-fonts-cjk"],
+        (Family::Alpine, _) => &["font-liberation", "font-noto", "font-noto-cjk"],
+        (Family::Other, _) => {
+            steps.push(Step::Note(format!(
+                "setup cannot install fonts on {}: install Liberation and Noto (with CJK) \
+                 for PDFs to print every script",
+                host.os_name
+            )));
+            return;
+        }
+    };
+    steps.push(Step::Heading(
+        "installing fonts for PDFs (Liberation, and Noto with CJK)".into(),
+    ));
+    // Where the browser was already here, its package lists are too, and the
+    // fonts may be: skipped when fontconfig finds both families.
+    if host.browser.is_none() && host.family == Family::Debian {
+        once(steps, run(&["apt-get", "update"], true));
+    }
+    if let Some(Step::Run { argv, .. }) = pkg_install(host.family, packages) {
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        steps.push(run_unless(&argv, FONTS_PROBE));
+    }
+}
+
+/// Succeeds when fontconfig finds Liberation and a Chinese face (which Noto
+/// CJK is, here): the fonts [`font_steps`] would install are installed.
+const FONTS_PROBE: &[&str] = &[
+    "sh",
+    "-c",
+    "fc-list 'Liberation Serif' | grep -q . && fc-list :lang=zh | grep -q .",
+];
+
 /// The command that starts `browser` headless and prints an empty page's DOM,
 /// as `user` when there is one, with a profile directory made for it and
 /// removed after.
@@ -1333,6 +1394,9 @@ pub fn plan(c: &Choices, host: &Host, existing_config: Option<&str>) -> Result<V
         node_steps(&mut steps, host);
     }
     let check_browser = c.browser && browser_steps(&mut steps, c, host);
+    if c.browser {
+        font_steps(&mut steps, host);
+    }
 
     // --- PostgreSQL on this machine -------------------------------------------
     if let Database::LocalPostgres { role, database } = &c.database {

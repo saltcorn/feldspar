@@ -131,6 +131,9 @@ impl LiveHost for Notes {
         let mut text = self.text.lock().unwrap();
         match request {
             DocRequest::Read => {}
+            // The real host writes TipTap's schema (sc-live's `doc_html`); a
+            // paragraph is enough to see the answer arrive as markup.
+            DocRequest::Html => return Ok(format!("<p>{text}</p>")),
             DocRequest::Append { text: more } => text.push_str(&more),
             DocRequest::Edit {
                 index,

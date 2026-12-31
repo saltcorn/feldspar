@@ -1,0 +1,29 @@
+[package]
+name = "sc-pdf"
+description = "PDF finishing over lopdf, and the seam a renderer is reached through (TODO-pdf PD1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+# `lopdf` 0.48 needs 1.88. Only this crate says so: raised for the whole
+# workspace, the MSRV turns on clippy lints (let-chain `collapsible_if`,
+# `is_multiple_of`) across crates this change does not touch. A build of the
+# server needs 1.88 either way, since it depends on this crate.
+rust-version = "1.88"
+publish.workspace = true
+
+[dependencies]
+sc-error.workspace = true
+# `Role`, for whom an application's page is opened as (`Viewer`).
+sc-types.workspace = true
+lopdf.workspace = true
+# The file's `/ID`, from its content (§6).
+sha2.workspace = true
+# The one date a file may carry (`date`), written as PDF writes dates.
+chrono.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

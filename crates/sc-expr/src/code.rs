@@ -645,6 +645,12 @@ pub(crate) const OAUTH: &str = "oauth";
 #[cfg(feature = "eval")]
 pub(crate) const MAIL: &str = "mail";
 
+/// The name a code body makes PDFs by — `pdf.render(…)` (TODO-pdf §5) — a
+/// `const` over the run's `db` handle, bound wherever `db` is, as [`MAIL`] is.
+/// A body that declares its own `pdf` shadows it: a body is a nested function.
+#[cfg(feature = "eval")]
+pub(crate) const PDF: &str = "pdf";
+
 /// The name of the tag that builds markup with every inserted value escaped —
 /// `` html`<p>${name}</p>` `` — bound in every body, as [`REQUIRE`] is: it
 /// reaches nothing and carries no authority, so it needs no host.
@@ -2026,6 +2032,147 @@ Object.defineProperty(globalThis, "__scMakeMail", {
       preview: async (m) => db.__scSend(message("preview", m)),
       html: globalThis.__scHtml,
     });
+  },
+});
+// `pdf`: make a PDF from HTML or from an application's page (TODO-pdf §5),
+// over a run's own `db` handle as `mail` is — so a body with no `db` has no
+// `pdf`, and a call is one of the run's calls.
+//
+//   const { file, pages, sha256 } = await pdf.render(html`<h1>…</h1>`, {
+//     to: fs("records").open("minutes/12.pdf"), title, lang, minRole, owner, filename,
+//     page: { size: "A4", landscape: false, margin: "2cm" }, css, assets: { "logo.png": handle },
+//     app, date,
+//   });
+//   await pdf.render({ app: "board", path: "/report", as: userId }, { to, waitFor: ".ready" });
+//
+// The HTML is an Html value, as `mail.send`'s is: a plain string is refused.
+// Every file is a handle, read and written by the host at the handle's
+// authority. An option of a later milestone is refused by name, never ignored.
+Object.defineProperty(globalThis, "__scMakePdf", {
+  writable: false, configurable: false, enumerable: false,
+  value: (db) => {
+    const keys = ["to", "owner", "minRole", "filename", "title", "lang", "page", "css",
+                  "assets", "app", "waitFor", "date"];
+    const later = {
+      stamp: "stamps come with pdf.build (TODO-pdf PD3)",
+      archival: "PDF/A and PDF/UA files are not made yet (TODO-pdf PD4)",
+      seal: "a digital seal is not made yet (TODO-pdf PD4)",
+      parts: "parts are pdf.build's (TODO-pdf PD2), not pdf.render's",
+      as: "`as` names the user an application's page is opened as, in the page itself: " +
+          "pdf.render({ app, path, as }, options)",
+    };
+    const fileOf = (where, value) => {
+      const file = typeof globalThis.__scFileSource === "function"
+        ? globalThis.__scFileSource(value) : undefined;
+      if (file === undefined) {
+        throw new TypeError(where + " is a file handle, as in fs(\"records\").open(\"minutes.pdf\")");
+      }
+      return file;
+    };
+    const text = (key, v) => {
+      if (v === undefined || v === null) return null;
+      if (typeof v !== "string") throw new TypeError("pdf.render()'s `" + key + "` is a string");
+      return v;
+    };
+    const source = (s) => {
+      if (typeof s === "string") {
+        throw new TypeError(
+          "pdf.render()'s HTML is a plain string, which would be printed as markup with " +
+          "nothing in it escaped. Build it with html`<h1>${title}</h1>`, which escapes what " +
+          "it inserts, or say it is markup you trust with html.raw(string)"
+        );
+      }
+      if (globalThis.__scHtml.isHtml(s)) return { html: s.markup };
+      if (s === null || typeof s !== "object" || Array.isArray(s)) {
+        throw new TypeError(
+          "pdf.render() prints html`…` or an application's page, { app, path, as }"
+        );
+      }
+      for (const key of Object.keys(s)) {
+        if (!["app", "path", "as"].includes(key)) {
+          throw new TypeError(
+            "`" + key + "` is not part of an application's page; pdf.render() takes { app, path, as }"
+          );
+        }
+      }
+      if (typeof s.app !== "string" || s.app === "") {
+        throw new TypeError("pdf.render()'s page needs `app`, the application's subdomain");
+      }
+      if (typeof s.path !== "string" || !s.path.startsWith("/")) {
+        throw new TypeError("pdf.render()'s page needs `path`, starting with /, as in \"/report\"");
+      }
+      if (s.as !== undefined && s.as !== null && typeof s.as !== "string") {
+        throw new TypeError("pdf.render()'s `as` is a user's id, as a string");
+      }
+      return { target: { app: s.app, path: s.path, as: s.as ?? null } };
+    };
+    const options = (o) => {
+      if (o === null || typeof o !== "object" || Array.isArray(o)) {
+        throw new TypeError(
+          "pdf.render() needs its options, with `to`: the file to write, as in " +
+          "{ to: fs(\"records\").open(\"minutes.pdf\") }"
+        );
+      }
+      for (const key of Object.keys(o)) {
+        if (later[key] !== undefined) {
+          throw new TypeError("pdf.render()'s `" + key + "` is not available: " + later[key]);
+        }
+        if (!keys.includes(key)) {
+          throw new TypeError(
+            "`" + key + "` is not an option of pdf.render(); it takes " + keys.join(", ")
+          );
+        }
+      }
+      if (o.to === undefined || o.to === null) {
+        throw new TypeError("pdf.render() needs `to`, the file to write, as in fs(\"records\").open(\"minutes.pdf\")");
+      }
+      let assets = [];
+      if (o.assets !== undefined && o.assets !== null) {
+        if (typeof o.assets !== "object" || Array.isArray(o.assets)) {
+          throw new TypeError("pdf.render()'s `assets` maps a URL to a file handle, as in { \"logo.png\": handle }");
+        }
+        assets = Object.keys(o.assets).map((url) => ({
+          url: url, file: fileOf("pdf.render()'s assets[\"" + url + "\"]", o.assets[url]),
+        }));
+      }
+      let date = null;
+      if (o.date !== undefined && o.date !== null) {
+        const d = o.date instanceof Date ? o.date : new Date(o.date);
+        if (Number.isNaN(d.getTime())) {
+          throw new TypeError("pdf.render()'s `date` is a Date, or a date as a string");
+        }
+        date = d.toISOString();
+      }
+      if (o.page !== undefined && o.page !== null &&
+          (typeof o.page !== "object" || Array.isArray(o.page))) {
+        throw new TypeError("pdf.render()'s `page` is { size, landscape, margin }");
+      }
+      if (o.minRole !== undefined && o.minRole !== null && typeof o.minRole !== "number") {
+        throw new TypeError("pdf.render()'s `minRole` is a role's number, as in 60");
+      }
+      return {
+        to: fileOf("pdf.render()'s `to`", o.to),
+        // Absent and `null` differ, as `file.write`'s `owner` does: null is nobody.
+        owner: o.owner === undefined ? undefined : o.owner,
+        min_role: o.minRole ?? null,
+        filename: text("filename", o.filename),
+        title: text("title", o.title),
+        lang: text("lang", o.lang),
+        page: o.page ?? null,
+        css: text("css", o.css),
+        assets: assets,
+        app: text("app", o.app),
+        wait_for: text("waitFor", o.waitFor),
+        date: date,
+      };
+    };
+    const render = async (s, o) => {
+      // `page` is the paper; an application's page travels as `target`.
+      const plan = Object.assign({ op: "pdf", what: "render" }, source(s), options(o));
+      const made = await db.__scSend(plan);
+      return Object.freeze({ file: o.to, pages: made.pages, sha256: made.sha256 });
+    };
+    return Object.freeze({ render: render });
   },
 });
 "#;
@@ -3587,6 +3734,13 @@ pub(crate) const LIVE_PRELUDE: &str = r#"
       const ask = (op, args) => __scLiveDoc(__scTok, Object.assign({ op: op }, at, args));
       return Object.freeze({
         text() { return ask("read", {}); },
+        // The document as HTML, everything typed escaped (TODO-pdf PD1.7): an
+        // Html value, so it goes into html`…`, mail.send and pdf.render as it
+        // is — the server wrote the markup, and nothing in it is the editors'.
+        html() {
+          return ask("html", {}).then((markup) =>
+            globalThis.__scHtml === undefined ? markup : globalThis.__scHtml.raw(markup));
+        },
         append(s) { return ask("append", { text: text("the appended text", s) }); },
         edit(index, deleteCount, insert) {
           return ask("edit", {
@@ -5010,6 +5164,7 @@ pub fn document_request(plan: &Json) -> std::result::Result<(String, String, Doc
     };
     let request = match plan.get("op").and_then(Json::as_str).unwrap_or("read") {
         "read" => DocRequest::Read,
+        "html" => DocRequest::Html,
         "append" => DocRequest::Append {
             text: text("text")?,
         },
@@ -5049,7 +5204,7 @@ async fn live_document(state: &Rc<RefCell<OpState>>, token: &str, request: &str)
         let Some(host) = run.live.clone() else {
             return refuse("this code body cannot open a document");
         };
-        if request != DocRequest::Read {
+        if !matches!(request, DocRequest::Read | DocRequest::Html) {
             if run.publishes_left == 0 {
                 return refuse(format!(
                     "this code published or edited more than {MAX_LIVE_PUBLISHES} times in one run"
@@ -5418,7 +5573,7 @@ async fn fetch_call(state: &Rc<RefCell<OpState>>, token: &str, request: &str) ->
 /// point is a `RefCell` panic waiting for the next op.
 #[cfg(feature = "eval")]
 async fn host_call(state: &Rc<RefCell<OpState>>, token: &str, request: &str) -> Json {
-    let plan: Json = match serde_json::from_str(request) {
+    let mut plan: Json = match serde_json::from_str(request) {
         Ok(plan) => plan,
         Err(e) => return refuse(format!("the database plan is not JSON: {e}")),
     };
@@ -5451,6 +5606,21 @@ async fn host_call(state: &Rc<RefCell<OpState>>, token: &str, request: &str) -> 
             return refuse("this code body has no database access");
         };
         run.calls_left -= 1;
+        // A PDF is rendered within what is left of the run's clock, as a
+        // `fetch` is: written into the plan here, so the guest cannot choose it.
+        if plan.get("op").and_then(Json::as_str) == Some("pdf")
+            && let Some(object) = plan.as_object_mut()
+        {
+            let left = run.deadline.saturating_duration_since(Instant::now());
+            object.insert(
+                "timeout_ms".to_owned(),
+                Json::from(u64::try_from(left.as_millis()).unwrap_or(u64::MAX)),
+            );
+            object.insert(
+                "run_timeout_ms".to_owned(),
+                Json::from(u64::try_from(run.timeout.as_millis()).unwrap_or(u64::MAX)),
+            );
+        }
         if let Some(table) = plan.get("table").and_then(Json::as_str)
             && !run.tables_read.iter().any(|t| t == table)
         {
@@ -7403,6 +7573,9 @@ fn build_run_scripts(call: &CodeRun) -> Result<RunScripts> {
     }
     if wants_db && !call.bindings.contains_key(MAIL) {
         consts.push_str(&format!("const {MAIL} = __scMakeMail({DB});\n"));
+    }
+    if wants_db && !call.bindings.contains_key(PDF) {
+        consts.push_str(&format!("const {PDF} = __scMakePdf({DB});\n"));
     }
     if !call.bindings.contains_key(HTML) {
         consts.push_str(&format!("const {HTML} = __scHtml;\n"));

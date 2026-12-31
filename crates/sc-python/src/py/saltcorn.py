@@ -1711,6 +1711,11 @@ class Document:
         """The document's plain text."""
         return self._ask("read")
 
+    def html(self):
+        """The document as HTML, everything typed in it escaped: TipTap's schema
+        as markup, a text root as a paragraph a line."""
+        return self._ask("html")
+
     def append(self, text):
         """Append ``text``: to the end of a text root, as a paragraph of an xml one."""
         return self._ask("append", text=self._text("the appended text", text))

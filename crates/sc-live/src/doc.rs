@@ -294,6 +294,20 @@ impl CollabDoc {
         }
     }
 
+    /// The document as HTML (TODO-pdf PD1.7): TipTap's schema written as
+    /// markup with everything typed escaped, or a `text` root as a paragraph a
+    /// line. See [`crate::doc_html`].
+    pub fn html(&self) -> String {
+        match self.shape.kind {
+            RootKind::Text => crate::doc_html::text_html(&self.text()),
+            RootKind::Xml => {
+                let xml = self.xml_ref();
+                let txn = self.doc.transact();
+                crate::doc_html::xml_html(xml.children(&txn), &txn)
+            }
+        }
+    }
+
     /// `JSON.stringify(root.toJSON())` as Yjs computes it: the string of a
     /// `text` root, the XML serialisation of an `xml` root — except that text
     /// and attribute values are escaped, which Yjs (and `yrs`) leaves out, so

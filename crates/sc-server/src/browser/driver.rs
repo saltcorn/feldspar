@@ -95,6 +95,9 @@ use sc_auth::SessionStore;
 use sc_error::{Error, Result};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+mod pdf;
+pub use pdf::install_pdf_renderer;
+
 use super::keys::{Chord, typing};
 use super::locate::Tree;
 use super::snapshot::{AxNode, Refs, render};
@@ -122,9 +125,15 @@ pub struct DriverConfig {
     pub sandbox: bool,
     /// How many runs may hold a context at once.
     pub contexts: usize,
-    /// The domain applications are served under.
-    pub base_domain: String,
-    /// The loopback port the browser's listener is bound to.
+    /// How many PDFs may be rendered at once (`--pdf-renders`), apart from
+    /// the runs' contexts so packs and agents do not starve each other.
+    pub pdf_renders: usize,
+    /// The domain applications are served under. Without one the browser
+    /// still renders HTML to PDF (TODO-pdf §7.3), but reaches no application:
+    /// `view_app` and an application's page are refused.
+    pub base_domain: Option<String>,
+    /// The loopback port the browser's listener is bound to (none without a
+    /// base domain).
     pub port: u16,
     /// The base64 SHA-256 of that listener's public key, the one certificate
     /// the browser accepts without a CA.
@@ -320,12 +329,14 @@ impl Drop for RunPage {
 
 /// The server's headless Chromium.
 pub struct ChromiumDriver {
-    config: DriverConfig,
-    sessions: Arc<SessionStore>,
-    apps: Arc<AppMounts>,
+    pub(super) config: DriverConfig,
+    pub(super) sessions: Arc<SessionStore>,
+    pub(super) apps: Arc<AppMounts>,
     browser: Arc<tokio::sync::Mutex<Option<Launched>>>,
     runs: Mutex<HashMap<uuid::Uuid, Arc<tokio::sync::Mutex<RunPage>>>>,
     permits: Arc<Semaphore>,
+    /// The PDF renders' own turns (`--pdf-renders`).
+    pub(super) pdf_permits: Arc<Semaphore>,
     /// Held from putting text on the clipboard to pasting it: the browser has
     /// one clipboard for every context.
     clipboard: tokio::sync::Mutex<()>,
@@ -340,6 +351,7 @@ impl ChromiumDriver {
         apps: Arc<AppMounts>,
     ) -> ChromiumDriver {
         let permits = Arc::new(Semaphore::new(config.contexts.max(1)));
+        let pdf_permits = Arc::new(Semaphore::new(config.pdf_renders.max(1)));
         ChromiumDriver {
             config,
             sessions,
@@ -347,8 +359,26 @@ impl ChromiumDriver {
             browser: Arc::new(tokio::sync::Mutex::new(None)),
             runs: Mutex::new(HashMap::new()),
             permits,
+            pdf_permits,
             clipboard: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// The domain applications are served under, or `""` without one, which
+    /// no host is under.
+    pub(super) fn base_domain(&self) -> &str {
+        self.config.base_domain.as_deref().unwrap_or_default()
+    }
+
+    /// The domain applications are served under, or the refusal of something
+    /// that needs one.
+    pub(super) fn needs_base_domain(&self, what: &str) -> Result<&str> {
+        self.config.base_domain.as_deref().ok_or_else(|| {
+            Error::config(format!(
+                "{what} needs this server to serve applications on subdomains, and it has no \
+                 base domain (`--base-domain`)"
+            ))
+        })
     }
 
     /// The origin a preview host is reached at through the loopback listener.
@@ -361,10 +391,8 @@ impl ChromiumDriver {
     pub fn host(&self, target: &BrowserTarget) -> String {
         match &target.preview {
             Some(preview) => preview.host.clone(),
-            None if target.subdomain == sc_config::ROOT_SUBDOMAIN => {
-                self.config.base_domain.clone()
-            }
-            None => format!("{}.{}", target.subdomain, self.config.base_domain),
+            None if target.subdomain == sc_config::ROOT_SUBDOMAIN => self.base_domain().to_owned(),
+            None => format!("{}.{}", target.subdomain, self.base_domain()),
         }
     }
 
@@ -408,8 +436,12 @@ impl ChromiumDriver {
 
     /// The arguments the browser is started with.
     fn launch_config(&self, profile: &std::path::Path) -> Result<BrowserConfig> {
-        let base = &self.config.base_domain;
-        let rules = format!("MAP *.{base} 127.0.0.1, MAP {base} 127.0.0.1, MAP * ~NOTFOUND");
+        // Only this server resolves, and without a base domain nothing does:
+        // a PDF's HTML is answered by interception (TODO-pdf §7.1).
+        let rules = match &self.config.base_domain {
+            Some(base) => format!("MAP *.{base} 127.0.0.1, MAP {base} 127.0.0.1, MAP * ~NOTFOUND"),
+            None => "MAP * ~NOTFOUND".to_owned(),
+        };
         let mut builder = BrowserConfig::builder()
             .chrome_executable(&self.config.executable)
             .respect_https_errors()
@@ -442,7 +474,7 @@ impl ChromiumDriver {
         clippy::disallowed_methods,
         reason = "tokio::spawn: an I/O pump for a child process or connection; it writes no rows, so there is no task scope to carry"
     )]
-    async fn launched(&self) -> Result<Arc<Browser>> {
+    pub(super) async fn launched(&self) -> Result<Arc<Browser>> {
         let mut guard = self.browser.lock().await;
         let dead = match guard.as_mut() {
             Some(launched) => launched.handler.is_finished(),
@@ -480,7 +512,7 @@ impl ChromiumDriver {
                 }
             });
             sc_log::log_info!(
-                "started the browser at {} for view_app",
+                "started the browser at {} for view_app and PDFs",
                 self.config.executable.display()
             );
             let watchdog = browser
@@ -553,7 +585,7 @@ impl ChromiumDriver {
         let pass = new_csrf_token();
         self.allow(request.target, &pass);
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let listeners = listen(&page, &seen, &self.config.base_domain).await?;
+        let listeners = listen(&page, &seen, self.base_domain()).await?;
         let run_page = Arc::new(tokio::sync::Mutex::new(RunPage {
             context,
             page,
@@ -686,7 +718,7 @@ impl ChromiumDriver {
             let mut seen = run.seen.lock().unwrap_or_else(|e| e.into_inner());
             seen.in_flight.clear();
         }
-        run.listeners = listen(&page, &run.seen, &self.config.base_domain).await?;
+        run.listeners = listen(&page, &run.seen, self.base_domain()).await?;
         run.refs = Refs::default();
         let old = std::mem::replace(&mut run.page, page);
         old.close().await.map_err(cdp)?;
@@ -970,6 +1002,7 @@ impl ChromiumDriver {
 #[async_trait::async_trait]
 impl BrowserDriver for ChromiumDriver {
     async fn act(&self, request: BrowserRequest<'_>) -> Result<BrowserReport> {
+        self.needs_base_domain("view_app")?;
         let deadline = Instant::now() + request.timeout;
         let stage = Stage::default();
         match tokio::time::timeout(request.timeout, self.act_in(&request, deadline, &stage)).await {

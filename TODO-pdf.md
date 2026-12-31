@@ -19,7 +19,7 @@ them). PD6 needs only PD2's worker.
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
-**Status: plan written 2026-12-31. No work has started.**
+**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 not started.**
 
 ---
 
@@ -433,27 +433,39 @@ with a message where there is none, as the `view_app` tests do.
 
 ## PD1 — Render HTML and application pages
 
-- [ ] **PD1.1** `sc-pdf` crate with `lopdf`: page count, dates, `/ID`, title and language of one
+- [x] **PD1.1** `sc-pdf` crate with `lopdf`: page count, dates, `/ID`, title and language of one
   document. Workspace `rust-version` to 1.88. Check `cargo deny` and the static build.
-- [ ] **PD1.2** Start the browser without a base domain or agents (§7.3), leaving `view_app` as it
+  *Done differently:* only `sc-pdf` declares 1.88. Raising the workspace's MSRV turned on clippy's
+  let-chain `collapsible_if` and `is_multiple_of` in about 40 places, which CI's `-D warnings`
+  would fail. Building the server needs 1.88 either way. `cargo deny` is not installed here: the
+  new crates' licences were checked by hand (lopdf MIT; ecb, weezl, rangemap MIT/Apache-2.0). ecb
+  and weezl now come in two versions each, which `deny.toml` only warns about. The static build was
+  not run.
+- [x] **PD1.2** Start the browser without a base domain or agents (§7.3), leaving `view_app` as it
   is. A renderer seam in `sc-pdf`, implemented by `sc-server` over `ChromiumDriver` and held by the
   catalog as an extension. `--pdf-renders` and its config file key. Extend `catalog_teardown.rs`.
-- [ ] **PD1.3** HTML rendering by interception (§7.1). Tests: JavaScript does not run; an outside URL,
+- [x] **PD1.3** HTML rendering by interception (§7.1). Tests: JavaScript does not run; an outside URL,
   a missing asset and an `<iframe>` each fail by name; nothing reaches the network.
-- [ ] **PD1.4** Repeatability (§6): the same content rendered twice in one browser, and again after
+  *Deviation:* with `app`, relative URLs go through the server's loopback listener with the
+  viewer's session, the way `view_app` reaches a page, and not through the router in process
+  (TECHNICAL_DESIGN §14.14).
+- [x] **PD1.4** Repeatability (§6): the same content rendered twice in one browser, and again after
   a restart of it, gives the same bytes.
-- [ ] **PD1.5** Application pages (§7.2): a React page as a named user shows that user's rows only; a
+- [~] **PD1.5** Application pages (§7.2): a React page as a named user shows that user's rows only; a
   hosted v1 view; a login page is an error; the session is gone afterwards.
-- [ ] **PD1.6** The `pdf` handle and `op: "pdf"` (`code_host/pdf.rs`): options, refusals and limits of
+  *Open:* the hosted v1 view has no test yet. The rest is in `pdf_render.rs`.
+- [x] **PD1.6** The `pdf` handle and `op: "pdf"` (`code_host/pdf.rs`): options, refusals and limits of
   §5. Tests: from a trigger, a workflow step and a public query; the file's owner and role; attached
   with `mail.send`; a body with its own `const pdf`.
-- [ ] **PD1.7** `live.document(…).html()`: a `DocRequest` variant, and TipTap's schema (headings,
+- [x] **PD1.7** `live.document(…).html()`: a `DocRequest` variant, and TipTap's schema (headings,
   lists, tables, marks, links, images) to escaped HTML. An unknown node keeps its text. Also answer
   what a `text` root returns.
-- [ ] **PD1.8** Fonts: `feldspar setup` installs Liberation and Noto (with CJK) beside the browser, on
+- [x] **PD1.8** Fonts: `feldspar setup` installs Liberation and Noto (with CJK) beside the browser, on
   each distribution it knows. The Docker image has only `fonts-liberation`; add Noto and record what
   it adds to the image's size. OPERATIONS.md.
-- [ ] **PD1.9** `docs/tutorial-pdf.md`, part 1: minutes with a signature page, stored and hashed.
+  *Size:* about 140 MB, from Debian 13's `Installed-Size`; not measured from a built image. The
+  RHEL-family CJK package name is not checked on a real host.
+- [x] **PD1.9** `docs/tutorial-pdf.md`, part 1: minutes with a signature page, stored and hashed.
 
 ## PD2 — Build packs from parts
 

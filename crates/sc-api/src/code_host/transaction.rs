@@ -380,6 +380,9 @@ pub(super) fn outside(host: &TableHost<'_>, op: Option<&str>) -> Result<Option<S
     match op {
         // No rows of the application's: they do not wait for its locks.
         Some("llm" | "oauth" | "mail" | "visitor") => Ok(None),
+        // Refused by `pdf` itself, in its own words: a render would hold the
+        // transaction's locks for seconds.
+        Some("pdf") => Ok(None),
         Some("models") => Ok(Some(tx)),
         _ => Err(Error::invalid(
             "a db.transaction() is open, and this call was made on `db` instead of the handle \

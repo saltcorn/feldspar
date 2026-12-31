@@ -164,10 +164,7 @@ async fn setup() -> sc_error::Result<Server> {
 /// [`setup`] over a database the caller made — one with pgvector, say.
 async fn setup_in(db: TestDb) -> sc_error::Result<Server> {
     let mut server = empty_server(db).await?;
-    server
-        .client
-        .send("GET", "/api/auth/status", None)
-        .await;
+    server.client.send("GET", "/api/auth/status", None).await;
     let (status, body) = server
         .client
         .send(

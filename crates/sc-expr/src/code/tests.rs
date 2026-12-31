@@ -3982,6 +3982,9 @@ impl LiveHost for FakeDocs {
             .or_default();
         match request {
             DocRequest::Read => {}
+            // The real host writes TipTap's schema (sc-live's `doc_html`); a
+            // paragraph is enough to see the answer arrive as markup.
+            DocRequest::Html => return Ok(format!("<p>{text}</p>")),
             DocRequest::Append { text: more } => text.push_str(&more),
             DocRequest::Edit {
                 index,
@@ -4058,6 +4061,37 @@ async fn a_body_reads_and_edits_a_document() {
         docs.texts.lock().unwrap()[&("note_body".to_owned(), "7".to_owned())],
         "Hello there",
         "a number key crosses as text"
+    );
+}
+
+#[tokio::test]
+async fn a_documents_html_is_an_html_value() {
+    // TODO-pdf PD1.7: the markup the server wrote goes into html`…` as it is,
+    // not escaped a second time, and a plain string it is not.
+    let docs = Arc::new(FakeDocs::default());
+    let host: Arc<dyn LiveHost> = docs.clone();
+    let rt = CodeRuntime::with_workers(1);
+    let out = rt
+        .run(CodeCall {
+            code: r#"const doc = live.document("note_body", 7);
+                     await doc.append("Hello");
+                     const body = await doc.html();
+                     return { page: html`<main>${body}</main>`.markup,
+                              plain: typeof body === "string" };"#
+                .to_owned(),
+            live: Some(&host),
+            ..CodeCall::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(out["page"], json!("<main><p>Hello</p></main>"));
+    assert_eq!(out["plain"], json!(false));
+    assert_eq!(docs.asked.lock().unwrap()[1], DocRequest::Html);
+    assert_eq!(
+        document_request(&json!({ "stream": "s", "key": 1, "op": "html" }))
+            .unwrap()
+            .2,
+        DocRequest::Html
     );
 }
 

@@ -1033,6 +1033,53 @@ interface ScMailResult {
   html?: string | null;
 }
 
+/** Where an application's page is printed from, and as whom. */
+interface ScPdfPage {
+  /** The application's subdomain. */
+  app: string;
+  /** The page, starting with /. */
+  path: string;
+  /** The user it is opened as (default: the run's user), under \`db.asUser\`'s rule. */
+  as?: string | null;
+}
+
+/** \`pdf.render\`'s options. An option not listed is refused by name. */
+interface ScPdfOptions {
+  /** The file to write, at the handle's authority. Replaced if it is there. */
+  to: ScFile;
+  owner?: string | null;
+  minRole?: number | null;
+  filename?: string;
+  /** Default: the file's name. */
+  title?: string;
+  lang?: string;
+  /** A4 with 2 cm margins by default; an \`@page\` rule in the CSS wins. */
+  page?: { size?: "A3" | "A4" | "A5" | "Letter" | "Legal" | "Tabloid"; landscape?: boolean; margin?: string };
+  css?: string;
+  /** Images, fonts and stylesheets, by the URL the HTML uses. */
+  assets?: Record<string, ScFile>;
+  /** On HTML: the application its relative URLs belong to. */
+  app?: string;
+  /** On an application's page: a selector to wait for. */
+  waitFor?: string;
+  /** The creation date to record; left out, the file carries none. */
+  date?: Date | string;
+}
+
+interface ScPdfResult {
+  /** The handle given as \`to\`. */
+  file: ScFile;
+  pages: number;
+  /** Of the file as stored. */
+  sha256: string;
+}
+
+interface ScPdf {
+  /** Print HTML built with \`html\` (never a plain string), or an application's
+   * page, to a PDF in a file store. */
+  render(source: ScHtml | ScPdfPage, options: ScPdfOptions): Promise<ScPdfResult>;
+}
+
 interface ScMail {
   /** Send through Settings → Email. Not undone if the run is rolled back. */
   send(message: ScMailMessage): Promise<ScMailResult>;
@@ -1373,6 +1420,19 @@ export function scopeDeclarations(
       `declare const html: ScHtmlTag;`,
   );
   parts.push(
+    `/** Print HTML, or an application's page, to a PDF in a file store, with\n` +
+      ` * the server's own browser. The bytes never enter the body:\n` +
+      ` *\n` +
+      ` * \`\`\`js\n` +
+      ` * const { sha256 } = await pdf.render(html\`<h1>\${meeting.title}</h1>\${body}\`,\n` +
+      ` *   { to: fs("records").open("minutes/" + meeting.id + ".pdf"), minRole: 40 });\n` +
+      ` * \`\`\`\n` +
+      ` *\n` +
+      ` * Refused inside \`db.transaction()\`. Each call is a database call of this\n` +
+      ` * run: give the body a \`timeout_ms\` that leaves it time. */\n` +
+      `declare const pdf: ScPdf;`,
+  );
+  parts.push(
     `/** Call an HTTP endpoint. The web's \`fetch\`, with the web's rules: a\n` +
       ` * non-2xx status is an answer rather than a throw, and only a transport\n` +
       ` * failure rejects (with a \`TypeError\`).\n` +
@@ -1599,6 +1659,9 @@ declare const ratelimit: {
  * Every method answers the text after it. */
 interface ScLiveDocument {
   text(): Promise<string>;
+  /** The document as HTML, everything typed in it escaped: markup for
+   * \`html\`\`…\`\` and \`pdf.render\`. */
+  html(): Promise<ScHtml>;
   append(text: string): Promise<string>;
   insert(index: number, text: string): Promise<string>;
   delete(index: number, count: number): Promise<string>;
