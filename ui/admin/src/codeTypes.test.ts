@@ -637,6 +637,27 @@ describe("the types the code editor loads", () => {
     ).toMatch(/stamp/);
   });
 
+  it("type `pdf.build`'s parts and `pdf.inspect`'s answer", () => {
+    expect(
+      check(
+        `const made = await pdf.build({\n` +
+          `  parts: [{ id: "cover", html: html\`<h1>Pack</h1>\` }, { contents: true },\n` +
+          `    { title: "Report", app: "board", path: "/report", waitFor: ".ready" },\n` +
+          `    { id: "accounts", title: "Accounts", file: fs("d").open("a.pdf") }],\n` +
+          `  to: fs("records").open("pack.pdf"), minRole: 40, date: new Date() });\n` +
+          `const seen = await pdf.inspect(made.file);\n` +
+          `return { first: made.parts[0].page, gone: made.removed.scripts, pages: seen.pages ?? 0, ok: seen.pdf, why: seen.reason };`,
+      ),
+    ).toEqual([]);
+    expect(
+      check(`return await pdf.build({ parts: [{ html: "<p>x</p>" }], to: fs("r").open("a.pdf") });`).join(" "),
+    ).toMatch(/ScHtml|ScPdfPart/);
+    expect(check(`return await pdf.build({ parts: [] });`).join(" ")).toMatch(/to/);
+    expect(check(`const s = await pdf.inspect(fs("r").open("a")); return s.pages.toFixed();`).join(" ")).toMatch(
+      /null/,
+    );
+  });
+
   it("type a model handle from `models.get`, its posterior methods as optional members", () => {
     expect(
       check(

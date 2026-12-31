@@ -46,9 +46,9 @@
 //! allowed, once each. A test fixture outside it that starts a program says so
 //! with an `#[allow]` and a reason.
 //!
-//! May use `unsafe` (the workspace denies it) for the two `libc` calls a child
-//! process needs and std has no safe form of: `prctl(PR_SET_PDEATHSIG)` in
-//! `pre_exec`, and `killpg`.
+//! May use `unsafe` (the workspace denies it) for the `libc` calls a child
+//! process needs and std has no safe form of: `prctl(PR_SET_PDEATHSIG)` and
+//! `setrlimit(RLIMIT_AS)` in `pre_exec`, and `killpg`.
 #![allow(unsafe_code)]
 
 mod authority;
@@ -68,9 +68,9 @@ pub use env::{BASE_ENV, BASE_ENV_PREFIXES};
 pub use git::{Git, HARDENING_FLAGS, RepoRoot};
 #[cfg(feature = "pty")]
 pub use pty::spawn_on_pty;
+pub use session::{Runner, SessionKind, parse_stat, runner, set_runner};
 #[cfg(unix)]
 pub use session::{end_session, session_members, signal_all};
-pub use session::{Runner, SessionKind, parse_stat, runner, set_runner};
 pub use words::{EnvName, Operand, Program, Timeout};
 
 /// An [`EnvName`] checked at compile time: `env_name!("TERM")`. A name

@@ -19,7 +19,7 @@ them). PD6 needs only PD2's worker.
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
-**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 not started.**
+**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 done 2026-12-31.**
 
 ---
 
@@ -469,20 +469,39 @@ with a message where there is none, as the `view_app` tests do.
 
 ## PD2 — Build packs from parts
 
-- [ ] **PD2.1** `feldspar pdf-worker` (§9): job format, limits, errors. Tests in `sc-cli`: a file that
+- [x] **PD2.1** `feldspar pdf-worker` (§9): job format, limits, errors. Tests in `sc-cli`: a file that
   exhausts memory, one that runs past the deadline, one that crashes the parser.
-- [ ] **PD2.2** Merge with tags, links and outlines (§8). Small fixtures made by the tests, for each
+  *Done:* `crates/sc-cli/tests/pdf_worker.rs`. The crash test uses a stand-in executable that
+  names its file and kills itself with `SIGSEGV`: a fuzz run of 200,000 mutated fixtures found no
+  input that crashes lopdf. The debug binary needs about 400 MB of address space to start, so the
+  1 GB limit leaves about 600 MB for the work.
+- [x] **PD2.2** Merge with tags, links and outlines (§8). Small fixtures made by the tests, for each
   kind of failure the corpus showed: missing `Resources`, missing objects, no pages found, a wrong
   object type. Compare rendered pages before and after, not only counts.
-- [ ] **PD2.3** `pdf.inspect`. A Word file, an image and an empty file answer `pdf: false` with what
+  *Deviation:* there is no rasteriser until PD6 (`hayro`), so pages are compared by what decides
+  what they draw: decoded content, resources with every reference followed, boxes and rotation
+  (`crates/sc-pdf/tests/merge.rs`).
+- [x] **PD2.3** `pdf.inspect`. A Word file, an image and an empty file answer `pdf: false` with what
   they are.
-- [ ] **PD2.4** `pdf.build`: parts, contents, `data-page-of` and `#part:` links, bookmarks, and the
+- [x] **PD2.4** `pdf.build`: parts, contents, `data-page-of` and `#part:` links, bookmarks, and the
   refusals that name the part. Merging files alone works with no browser.
-- [ ] **PD2.5** Stripping scripts and attachments, and flattening forms.
-- [ ] **PD2.6** An ignored test that runs a directory of PDFs given in the environment, for the pdf.js
+- [x] **PD2.5** Stripping scripts and attachments, and flattening forms.
+- [x] **PD2.6** An ignored test that runs a directory of PDFs given in the environment, for the pdf.js
   corpus. Record the result here. Target: better than the prototype's 1,086 of 1,113, and no panic.
-- [ ] **PD2.7** Tutorial part 2: a due-diligence pack, behind a public query that checks an expiring
-  token.
+  *Result (2026-12-31, pdf.js `test/pdfs` at commit 19bbe887, 1,136 files):* 23 encrypted, so
+  1,113 to merge as in the prototype. **1,104 merged with the right page count, none with a wrong
+  one, 9 refused by name, no panic**, in 31 s (release build). Each file was merged with a page
+  after it, and its count checked against `lopdf`'s reading of its page tree. Refused: 6 with no
+  pages found (empty or fuzzed trees with no page objects), 2 too damaged to read
+  (REDHAT-1531897-0, issue9105_other), 1 that is not a PDF (bug1606566). Two mends came from the
+  run: a cross-reference table that leaves objects out is rebuilt by scanning (issue7229, an
+  incremental update), and a page whose dictionary cannot be parsed is kept as a blank page in its
+  place (issue22011). The slowest file, bug1978317, took 10 s. Appearance was compared only by the
+  fixtures in `tests/merge.rs`, not over the corpus. Run it with
+  `SC_PDF_CORPUS=…/pdf.js/test/pdfs cargo test -p sc-pdf --release --test corpus -- --ignored --nocapture`.
+- [x] **PD2.7** Tutorial part 2: a due-diligence pack, behind a public query that checks an expiring
+  token. *Done:* `docs/tutorial-pdf.md` steps 7–10. It is not run end to end as one test; its parts
+  are covered by `code_pdf.rs` and `pdf_build.rs`.
 
 ## PD3 — Stamps, and a pack per recipient
 

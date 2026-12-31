@@ -528,6 +528,20 @@ can remove `fonts-noto-cjk` afterwards; setup does not put it back while another
 Chinese face is installed. Only the server reads fonts: a PDF looks the same wherever
 it is opened.
 
+**Uploaded PDFs are read in a child process.** `pdf.build` and `pdf.inspect` read files that
+strangers sent, so they run `feldspar pdf-worker`, a hidden subcommand of the server's own
+binary, once per call. It needs nothing installed and no browser. The child gets a cleared
+environment, no database settings or secrets, a private temporary directory holding only its
+inputs, at most 1 GB of address space (`RLIMIT_AS`) and the code body's remaining time. A file
+that exhausts the memory, runs past the time or crashes the parser is an error naming the file,
+and the server carries on. Two consequences for an operator:
+
+- The service's own memory limit (systemd's `MemoryMax`, a container's limit) must leave room
+  for a worker per concurrent build beside the server, up to 1 GB each, though a typical merge
+  uses well under 100 MB.
+- The temporary directory is under `$TMPDIR` (systemd's `PrivateTmp` is fine), and holds a
+  build's files until it ends. A large pack needs about twice its size free there.
+
 ### 2.6 What setup does not do
 
 Four things, and three of them happen in a browser (README §2.7):

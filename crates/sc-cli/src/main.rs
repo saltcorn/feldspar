@@ -53,6 +53,15 @@ use sc_error::Result;
 const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> ExitCode {
+    // The PDF worker child (TODO-pdf §9) runs before anything else starts: no
+    // runtime, no threads, no panic hook that writes to a log. Its address
+    // space is limited (`RLIMIT_AS`), and every thread's stack and every
+    // allocator arena counts against that.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some(sc_pdf::SUBCOMMAND) {
+        let rest: Vec<String> = args.collect();
+        return ExitCode::from(u8::try_from(sc_pdf::worker_main(&rest)).unwrap_or(1));
+    }
     // Every panic is one line in the log, saying where (TODO-type-hardening
     // H5.2): a request's is answered with a 500 and a background loop's is
     // restarted, and this is what says that it happened.

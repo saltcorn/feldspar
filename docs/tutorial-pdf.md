@@ -12,7 +12,8 @@ It prints HTML that the code built, every value escaped. The server's own browse
 printing, with JavaScript off and no network, and the result goes straight into a file store.
 
 This is part 1 of the PDF tutorial: one document, from HTML. It covers TODO-pdf milestone PD1.
-Packs made of several parts (uploads, contents pages, page numbers across files) come in part 2.
+Packs made of several parts (uploads, contents pages, page numbers across files) are
+[part 2](#part-2--a-due-diligence-pack-behind-an-expiring-link).
 
 It assumes [tutorial-live.md](tutorial-live.md) part 5: you know what a **collaborative
 document** field and a **document stream** are. It also assumes
@@ -280,3 +281,214 @@ Applications are served on subdomains, so this needs the server's base domain. H
 Python bodies do not have `pdf` yet. A Python trigger that needs a PDF runs a JavaScript one with
 `trigger("approve_minutes").run(…)`. A Python `live.document(…).html()` answers the markup as a
 string.
+
+---
+
+# Part 2 — A due-diligence pack, behind an expiring link
+
+A company is being sold. Its deal team keeps a data room: articles, accounts, leases and
+contracts, uploaded as PDFs. A buyer's adviser is sent **one PDF** with a cover naming them, a
+contents page with page numbers, and every document after it, each with its own bookmark. The
+link to it stops working after a week. The adviser has no account, so the pack is handed out
+by a public query that checks the link's token and its expiry.
+
+This part covers TODO-pdf milestone PD2: `pdf.build` and `pdf.inspect`. It assumes part 1's
+roles and its `records` store.
+
+## Step 7 — The data room, checked as it is filled
+
+Create a file store `dataroom` (backend `local`, directory `/srv/dataroom`), and a table
+`dd_documents`:
+
+| Field | Type |
+|---|---|
+| `title` | String |
+| `position` | Integer |
+| `document` | File: store `dataroom`, folder `dd`, MIME types `["application/pdf"]` |
+| `pages` | Integer |
+| `problem` | String |
+
+Let `Chair (30)` read and write it, and give the deal team the Chair role.
+
+The MIME list only checks the name. A file called `accounts.pdf` that is really a Word
+document, a scan saved with a password, or a file of zero bytes all pass it. So a trigger
+looks inside each file as it arrives. Create **Triggers → New trigger** `check_dd_document`,
+event **Insert** on `dd_documents`, action `run_js_code`, timeout `30000`:
+
+```js
+const seen = await pdf.inspect(fs("dataroom").open(row.document));
+let problem = null;
+if (!seen.pdf) problem = seen.reason ?? `this is ${seen.what}, not a PDF`;
+else if (seen.encrypted) problem = "it is encrypted; upload it without a password";
+else if (!seen.pages) problem = "it has no pages";
+await db.dd_documents.where({ id: row.id }).update({ pages: seen.pages ?? null, problem });
+```
+
+`pdf.inspect` never throws because a file is not a PDF. It says what the file is instead.
+A Word file answers `{ pdf: false, kind: "word", what: "a Word document", reason: "this is a
+Word document; save it as a PDF and upload that", … }`, and an empty one
+`{ pdf: false, kind: "empty", what: "an empty file", … }`. A PDF answers its `pages`, its
+`title` and `version`, whether it is `encrypted`, whether it has `scripts`, `forms` or
+`attachments`, and how many. Show `problem` in the data room's list, and the team sees at
+once which upload to replace.
+
+It needs no browser: the file is read by the PDF worker, a child process of the server with
+1 GB of memory and the body's time limit. A file that would exhaust that, or crash a parser,
+is an error naming the file, and the server carries on.
+
+## Step 8 — The links
+
+Create `dd_links`:
+
+| Field | Type |
+|---|---|
+| `recipient` | String |
+| `token` | UUID, unique, default `gen_random_uuid()` |
+| `expires_at` | Date |
+| `pack` | String |
+| `pack_sha256` | String |
+
+Let `Chair (30)` read and write it, and give it the ownership formula
+`_read && token === _request.token`. A caller who presents a row's token may read that row and
+no other, and nobody may list the table without being a Chair.
+
+## Step 9 — Build the pack
+
+**Triggers → New trigger** `issue_dd_link`, minimum role `30`, event
+`Only when something asks (no event)`, action `run_js_code`, timeout `120000`:
+
+```js
+const docs = await db.dd_documents.where({ problem: { is_null: true } }).orderBy("position").rows();
+if (docs.length === 0) throw httpError(409, "the data room has no documents to send");
+const expires = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+const link = await db.dd_links.insert({ recipient: payload.recipient, expires_at: expires });
+const sent = new Date();
+
+const made = await pdf.build({
+  parts: [
+    {
+      id: "cover",
+      html: html`<h1>Project Granite</h1>
+        <p class="for">Prepared for ${payload.recipient}, ${sent.toDateString()}</p>
+        <p>Confidential. Supplied under the non-disclosure agreement of 1 December 2026.
+           The accounts start on page <span data-page-of="accounts"></span>;
+           <a href="#part:accounts">go to them</a>.</p>`,
+    },
+    { contents: true },
+    ...docs.map((d) => ({
+      id: d.title === "Accounts 2026" ? "accounts" : `doc-${d.id}`,
+      title: d.title,
+      file: fs("dataroom").open(d.document),
+    })),
+  ],
+  to: fs("records").open(`dd/${link.id}.pdf`),
+  title: "Project Granite — due diligence",
+  lang: "en-GB",
+  minRole: 1,
+  filename: "Project Granite.pdf",
+  date: sent,
+  css: `
+    body { font-family: "Liberation Sans", "Noto Sans", sans-serif; }
+    .for { font-size: 14pt; }
+  `,
+});
+
+await db.dd_links.where({ id: link.id }).update({ pack: `dd/${link.id}.pdf`, pack_sha256: made.sha256 });
+await mail.send({
+  to: payload.email,
+  subject: "Project Granite: due diligence documents",
+  text: `The documents are at https://dataroom.example.com/pack#${link.token}\n` +
+        `The link works until ${expires.toDateString()}.`,
+});
+return { pages: made.pages, parts: made.parts };
+```
+
+Run it with `{ "recipient": "Fenwick Advisory LLP", "email": "deals@fenwick.example" }`. The
+answer lists where each part landed:
+
+```json
+{ "pages": 214, "parts": [
+  { "id": "cover", "title": null, "page": 1, "pages": 1 },
+  { "id": "part-2", "title": "Contents", "page": 2, "pages": 1 },
+  { "id": "doc-1", "title": "Articles of association", "page": 3, "pages": 18 },
+  { "id": "accounts", "title": "Accounts 2026", "page": 21, "pages": 44 }, … ] }
+```
+
+What `pdf.build` did:
+
+1. It checked every part before doing anything. A part is `{ html }`, `{ app, path, as }` (an
+   application's page, as in step 6), `{ file }` or `{ contents: true }`, each with an optional
+   `id` and `title`. An id is letters, digits, `-` and `_`, unique in the pack. An option it does
+   not know is refused by name, and so is `stamp`, which comes in part 3.
+2. It read each file part and looked inside it, as `pdf.inspect` does. A part that is not a
+   PDF, is encrypted or has no pages is refused **naming the part**:
+   `pdf.build(): part 4, "Leases" (dataroom/dd/leases.pdf): this is a Word document; save it as
+   a PDF and upload that`.
+   Step 7's trigger keeps such files out, so this is the second line of defence.
+3. It printed the HTML parts. `{ contents: true }` is a list of the titled parts after it,
+   each linked to its first page with its page number. `<span data-page-of="accounts">` is
+   filled with the page the `accounts` part starts on. A number that moves the pages after it
+   (a contents page that grows to two) is printed again until the numbers hold. A
+   `data-page-of` or `#part:` link to an id that is not in the pack is refused, naming both.
+4. It merged the parts into one file. Each part's pages keep what they draw. Their tags are
+   joined, one `Part` each under the pack's `Document`, so a screen reader can move between
+   documents. Each titled part is a bookmark, its own bookmarks nested under it. A link to
+   `#part:accounts` goes to that part's first page, and links inside a document keep working.
+5. It made the pack safe to hand out. **Scripts** and actions that launch or submit are
+   removed, **attached files** are removed, and **form fields** are flattened into what they
+   show. The answer's `removed: { scripts, attachments, fields }` counts them. A file that a
+   buyer opens shows the data room's documents and does nothing else.
+6. It wrote the file at `minRole: 1`, readable only by admins and code. Its `sha256` is stored
+   beside the link: it records exactly what this recipient was sent.
+
+A pack of files alone needs no browser. Only HTML and application parts do, so a server with
+no Chromium can still join the data room's PDFs.
+
+## Step 10 — The public query
+
+Add a code query **`openDdPack`**: language JavaScript, `POST`, sub-path `/dd/pack`, minimum
+role `Public (100)`, parameter `token` (text), response type **bytes**:
+
+```js
+ratelimit.check("dd:" + body.token, { max: 10, window: "1h" });
+const link = await db.dd_links.withRequest({ token: body.token }).first();
+if (!link || !link.pack || new Date(link.expires_at) < new Date()) {
+  throw httpError(404, "this link has expired or is not valid");
+}
+return response({ file: fs("records").open(link.pack), filename: "Project Granite.pdf", download: true });
+```
+
+The query reads `dd_links` as the anonymous caller, presenting the token it was given. So the
+table's own rule finds the one row, and a wrong token finds nothing. The expiry is the code's
+check. An expired link and a forged one answer the same 404, so the answer does not tell a
+guesser which tokens once existed. The file is streamed by the server, Range requests and all,
+and its bytes never enter the sandbox. `fs("records")` reads at the server's authority, so the
+code is the whole access check, as it should be for a file whose `minRole` is 1.
+
+The token travels in the request's body, not its URL, so it is not in the server's access log.
+The mail's link puts it after a `#`, which a browser never sends. A small page at `/pack` hands
+it to the query:
+
+```js
+const token = location.hash.slice(1);
+const blob = await api.openDdPack({ token });
+const a = Object.assign(document.createElement("a"), {
+  href: URL.createObjectURL(blob), download: "Project Granite.pdf" });
+a.click();
+```
+
+To withdraw a link early, set its `expires_at` to now. To send the adviser a newer pack, run
+the trigger again: they get a new link to a new file, and the old record stays as it was.
+
+## Where `pdf.build` and `pdf.inspect` work, and their limits
+
+- Everywhere `pdf.render` works (see part 1's list). `pdf.inspect` also works inside
+  `db.transaction()`, since it is a read, and needs no browser.
+- The file parts, the assets and the pack itself are each at most `--code-max-copy-bytes`
+  (256 MB), and a pack at most 5,000 pages. The whole build is bounded by the body's
+  `timeout_ms`: set it generously (step 9 uses two minutes).
+- Files are read and merged in the PDF worker, a child process of the server with 1 GB of
+  memory. Files other programs made are often damaged. A page tree that is broken, a page
+  that cannot be read, a missing `Resources` or a cross-reference table with offsets that miss
+  are mended, as a reader would. Over the pdf.js test corpus, 1,104 of 1,113 unencrypted files
+  merged with the right page count, and the other 9 were refused by name.

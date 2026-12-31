@@ -70,7 +70,7 @@ pub fn pdf_date(date: &DateTime<FixedOffset>) -> String {
 
 /// A PDF text string: printable ASCII as it is, anything else as UTF-16BE
 /// with its byte order mark — the two encodings every reader knows.
-fn text_string(text: &str) -> Object {
+pub(crate) fn text_string(text: &str) -> Object {
     if text.bytes().all(|b| (0x20..0x7f).contains(&b)) {
         return Object::String(text.as_bytes().to_vec(), StringFormat::Literal);
     }
@@ -127,7 +127,11 @@ fn hex(bytes: &[u8]) -> String {
 ///
 /// Refused when it is not a PDF, or has more than [`MAX_PAGES`] pages.
 pub fn finish(bytes: &[u8], options: &Finish<'_>) -> Result<Finished> {
-    let mut doc = load(bytes)?;
+    finish_doc(load(bytes)?, options)
+}
+
+/// [`finish`], for a document already read.
+pub(crate) fn finish_doc(mut doc: Document, options: &Finish<'_>) -> Result<Finished> {
     let pages = doc.get_pages().len();
     if pages > MAX_PAGES {
         return Err(Error::invalid(format!(

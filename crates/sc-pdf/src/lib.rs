@@ -10,16 +10,38 @@
 //!   caller gave, its `/ID` derived from its content, its title and language
 //!   written, and its pages counted.
 //! - [`page_count`]: how many pages a PDF has.
+//! - [`merge`] (PD2.2): parts made one pack — pages, structure trees,
+//!   outlines and `#part:` links — each part mended where the corpus showed
+//!   files to be broken, and cleaned of scripts, attachments and form fields
+//!   (PD2.5).
+//! - [`inspect`] and [`sniff`] (PD2.3): what a file is, PDF or not.
+//! - [`PdfWorker`] and [`worker_main`] (PD2.1): the same work in the
+//!   `feldspar pdf-worker` child, for files strangers sent (§9).
 //! - [`PageSetup`]: the `page` option (`{ size, landscape, margin }`) read into
 //!   inches, which is what Chromium's `printToPDF` takes.
 //! - [`Renderer`] and [`RenderJob`]: the seam (PD1.2). `sc-server` implements it
 //!   over its browser and puts it on the catalog as a [`PdfRenderer`]
 //!   extension, where the code host's `pdf` handle finds it.
 
+mod clean;
 mod finish;
+mod inspect;
+mod merge;
+mod names;
 mod page;
 mod render;
+mod repair;
+mod sniff;
+mod worker;
 
+pub use clean::Cleaned;
 pub use finish::{Finish, Finished, MAX_PAGES, finish, page_count, pdf_date};
+pub use inspect::{Inspection, inspect};
+pub use merge::{Merged, PART_LINK, Part, Placed, merge, merge_reporting, part_pages};
 pub use page::{Margins, PageSetup};
 pub use render::{Asset, PdfRenderer, RenderJob, RenderSource, Renderer, Viewer};
+pub use sniff::{Kind, sniff};
+pub use worker::{
+    Input, Job, JobFile, JobPart, MEMORY_LIMIT, MergeAnswer, MergeInput, MergeOutput, PdfWorker,
+    PlacedPart, SUBCOMMAND, run_job, worker_main,
+};

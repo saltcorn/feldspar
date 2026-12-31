@@ -729,7 +729,8 @@ await mail.send({
 
 ## `pdf`: printing HTML or a page to a file
 
-`pdf.render` prints with the server's own Chromium and writes the PDF straight to a file store.
+`pdf.render` prints with the server's own Chromium and writes the PDF straight to a file store;
+`pdf.build` merges parts into a pack and `pdf.inspect` says what a file is (below).
 The bytes never enter the body. Give the body a `timeout_ms` (a trigger's or query's setting):
 the default 5 s is short for more than a page or two.
 
@@ -769,8 +770,8 @@ await pdf.render({ app: "board", path: "/report", as: chair.id },
 - `sha256` is the hash of the file as stored. The same HTML with the same `date` gives the same
   bytes on one Chromium version, but an upgrade can change them: store the file and its hash,
   and never print a record again.
-- An unknown option is refused by name. So are `stamp`, `archival`, `seal` and `parts`, which
-  come later. None of them is ignored.
+- An unknown option is refused by name. So are `stamp`, `archival` and `seal`, which come later,
+  and `parts`, which is `pdf.build`'s. None of them is ignored.
 - Refused inside `db.transaction()` (render first, then write) and where code runs at its
   viewer's authority. A server with no browser refuses with an error that says how to install
   one. The file is not undone when a workflow step rolls back.
@@ -779,6 +780,46 @@ await pdf.render({ app: "board", path: "/report", as: chair.id },
   pages. At most `--pdf-renders` (default 2) print at once on a server, and a call beyond that
   waits within its timeout.
 - A body that declares its own `pdf` keeps it.
+
+**A pack of parts** — uploads, printed HTML, application pages and a contents page, merged into
+one file with bookmarks, page numbers across parts and links between them:
+
+```js
+const { file, pages, sha256, parts, removed } = await pdf.build({
+  parts: [
+    { id: "cover", html: html`<h1>Board pack</h1>
+        <p>Accounts: page <span data-page-of="accounts"></span>, <a href="#part:accounts">open</a></p>` },
+    { contents: true },                                  // the titled parts after it, with pages
+    { id: "agenda", title: "Agenda", html: agendaHtml },
+    { title: "Report", app: "board", path: "/report", as: chair.id, waitFor: ".ready" },
+    { id: "accounts", title: "Accounts", file: fs("dataroom").open("accounts.pdf") },
+  ],
+  to: fs("records").open("packs/2026-12.pdf"),          // and title, lang, page, css, assets,
+  minRole: 40, date: new Date(),                         // date, owner, minRole, filename as render's
+});
+// parts: [{ id, title, page, pages }] where each landed; removed: { scripts, attachments, fields }
+
+const seen = await pdf.inspect(fs("uploads").open(row.attachment));
+// { pdf, kind, what, reason, pages, encrypted, scripts, attachments, forms, title, version }
+if (!seen.pdf) throw httpError(400, seen.reason);        // "this is a Word document; save it as a PDF …"
+```
+
+- A part is `{ html }` (with an optional `app` for relative URLs), `{ app, path, as, waitFor }`,
+  `{ file }` or `{ contents: true }`, each with an optional `id` (letters, digits, `-`, `_`;
+  unique; default `part-N`) and `title`. A titled part is a bookmark, its own nested under it.
+- `data-page-of="id"` on an element of an HTML part is filled with the page that part starts on;
+  `<a href="#part:id">` goes to it. An id not in the pack is refused, naming it. Parts are
+  printed again (at most twice) until the numbers hold.
+- A file part that is not a PDF, is encrypted or has no pages is refused naming the part:
+  `pdf.build(): part 3, "Accounts" (dataroom/accounts.pdf): this is a Word document; …`.
+- Tags are joined, one `Part` per part under the pack's `Document`. Scripts, launch and submit
+  actions and attached files are removed, and form fields flattened; `removed` counts them.
+  `stamp` is refused: it comes later.
+- Files alone need no browser. Files are read and merged in a child process with 1 GB of memory
+  and the body's time: a file that exhausts it or crashes a parser is an error naming the file.
+- `pdf.inspect` never throws because a file is not a PDF; it says what the file is. It needs no
+  browser and works inside `db.transaction()`. The file parts, assets and pack are each at most
+  `--code-max-copy-bytes`, and a pack at most 5,000 pages.
 
 `live.document(stream, key).html()` is the document as HTML, everything typed in it escaped.
 That covers TipTap's headings, paragraphs, lists, task lists, quotes, code blocks, rules,

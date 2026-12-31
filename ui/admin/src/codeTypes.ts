@@ -1074,10 +1074,74 @@ interface ScPdfResult {
   sha256: string;
 }
 
+/** One part of a pack: printed HTML, an application's page, a PDF file, or
+ * the contents (the titled parts after it, with their pages). */
+type ScPdfPart = {
+  /** Letters, digits, - and _; unique in the pack. Default: part-N. What
+   * \`data-page-of\` and \`#part:\` links name. */
+  id?: string;
+  /** Its bookmark, and its line in the contents. */
+  title?: string;
+} & (
+  | { html: ScHtml; app?: string }
+  | { app: string; path: string; as?: string | null; waitFor?: string }
+  | { file: ScFile }
+  | { contents: true }
+);
+
+/** \`pdf.build\`'s options: \`pdf.render\`'s, with the parts. */
+interface ScPdfBuildOptions {
+  parts: ScPdfPart[];
+  to: ScFile;
+  owner?: string | null;
+  minRole?: number | null;
+  filename?: string;
+  title?: string;
+  lang?: string;
+  page?: { size?: "A3" | "A4" | "A5" | "Letter" | "Legal" | "Tabloid"; landscape?: boolean; margin?: string };
+  css?: string;
+  assets?: Record<string, ScFile>;
+  date?: Date | string;
+}
+
+interface ScPdfBuildResult {
+  file: ScFile;
+  pages: number;
+  sha256: string;
+  /** Where each part landed: its first page and how many it has. */
+  parts: { id: string; title: string | null; page: number; pages: number }[];
+  /** What was taken out to make the pack safe to hand out. */
+  removed: { scripts: number; attachments: number; fields: number };
+}
+
+/** What a file is. Never thrown for a file that is not a PDF. */
+interface ScPdfInspection {
+  /** Whether it is a PDF that can be read. */
+  pdf: boolean;
+  /** In one word: pdf, word, excel, image, empty, …. */
+  kind: string;
+  /** In words: "a Word document". */
+  what: string;
+  /** Why it cannot be used as a PDF, where it cannot. */
+  reason: string | null;
+  pages: number | null;
+  encrypted: boolean;
+  scripts: boolean;
+  attachments: number;
+  forms: boolean;
+  title: string | null;
+  version: string | null;
+}
+
 interface ScPdf {
   /** Print HTML built with \`html\` (never a plain string), or an application's
    * page, to a PDF in a file store. */
   render(source: ScHtml | ScPdfPage, options: ScPdfOptions): Promise<ScPdfResult>;
+  /** Merge parts into one PDF, with bookmarks, a contents page, page numbers
+   * across parts and links between them. Files alone need no browser. */
+  build(options: ScPdfBuildOptions): Promise<ScPdfBuildResult>;
+  /** Say what a file is, and if it is a PDF, its pages and what it carries. */
+  inspect(file: ScFile): Promise<ScPdfInspection>;
 }
 
 interface ScMail {
@@ -1428,7 +1492,10 @@ export function scopeDeclarations(
       ` *   { to: fs("records").open("minutes/" + meeting.id + ".pdf"), minRole: 40 });\n` +
       ` * \`\`\`\n` +
       ` *\n` +
-      ` * Refused inside \`db.transaction()\`. Each call is a database call of this\n` +
+      ` * \`pdf.build({ parts, to })\` merges parts into a pack, and \`pdf.inspect(file)\`\n` +
+      ` * says what a file is.\n` +
+      ` *\n` +
+      ` * Rendering is refused inside \`db.transaction()\`. Each call is a database call of this\n` +
       ` * run: give the body a \`timeout_ms\` that leaves it time. */\n` +
       `declare const pdf: ScPdf;`,
   );

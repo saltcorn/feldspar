@@ -2,6 +2,51 @@
 
 Changes in reverse chronological order.
 
+## PDFs: `pdf.build()` merges packs from parts, and `pdf.inspect()` reads uploads (TODO-pdf PD2)
+
+- **`pdf.build({ parts, to, … })`** merges parts into one PDF in a file store. A part is
+  printed HTML, an application's page, a PDF file, or `{ contents: true }`. Each has an
+  optional `id` and `title`. It answers `{ file, pages, sha256, parts, removed }`, where `parts`
+  gives each part's first page and its page count.
+  - A titled part is a bookmark, with the part's own bookmarks nested under it. The tags are
+    joined, one `Part` per part, so the pack stays accessible.
+  - `<span data-page-of="accounts">` prints the page a part starts on, and `<a
+    href="#part:accounts">` goes to it, across files. A contents part lists the titled parts
+    after it with their pages. Parts are printed again until the numbers hold.
+  - Packs are safe to hand out. Scripts, actions that launch or submit, and attached files are
+    removed, and form fields are flattened into what they show. `removed` counts them.
+  - A part that is not a PDF, is encrypted, has no pages, or names an id that is not in the
+    pack is refused, naming the part (`part 4, "Leases" (dataroom/leases.pdf): this is a Word
+    document; …`).
+  - A pack of files alone needs no browser.
+- **`pdf.inspect(file)`** says what a file is, and never throws because it is not a PDF. A Word
+  file, an image or an empty file answers `pdf: false` with `kind`, `what` and `reason`. A PDF
+  answers its `pages`, `title` and `version`, and whether it is `encrypted` or has `scripts`,
+  `forms` or `attachments`.
+- **Files strangers sent are read in a child process**, `feldspar pdf-worker`, a hidden
+  subcommand of the same binary. It runs with a cleared environment, no secrets, 1 GB of address
+  space and the body's remaining time. A file that exhausts the memory, runs past the time or
+  crashes the parser is an error naming the file, and the server carries on.
+  `sc-proc`'s `HostCommand` gains `memory_limit` (`RLIMIT_AS`). OPERATIONS.md §2.5.
+- **Damaged files are mended, not refused.** This covers a page with no `Resources`, references
+  to missing objects, a broken page tree, objects of the wrong type, a cross-reference table
+  that leaves objects out (rebuilt by scanning), and a page that cannot be parsed (a blank page
+  in its place). Over the pdf.js test corpus, 1,104 of the 1,113 unencrypted files merged with
+  the right page count, and the other 9 were refused by name, with no panic. The prototype
+  managed 1,086.
+- `pdf.render`'s `parts` option now points to `pdf.build`.
+- Docs: TECHNICAL_DESIGN §14.14, `docs/tutorial-pdf.md` part 2 (a due-diligence pack behind a
+  public query that checks an expiring token), the code API reference, and the code editor's
+  types.
+- Tests:
+  - `sc-pdf/tests/merge.rs`: a fixture for each kind of damage, with pages compared by what they
+    draw;
+  - `sc-pdf/tests/corpus.rs`, ignored, over a directory named by `SC_PDF_CORPUS`;
+  - `sc-cli/tests/pdf_worker.rs`: memory, deadline, crash and path escape;
+  - `sc-action-builtins/tests/code_pdf.rs`: build, refusals, page numbers and inspect;
+  - `sc-server/tests/pdf_build.rs`: a real Chromium pack, which skips without Chromium;
+  - `ui/admin`'s `codeTypes.test.ts`.
+
 ## PDFs: `pdf.render()` prints HTML or an application's page to a stored file (TODO-pdf PD1)
 
 - **`pdf.render({ html, to })`** prints `` html`…` `` markup to a PDF and writes it to a file

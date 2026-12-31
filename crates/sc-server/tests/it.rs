@@ -294,6 +294,8 @@ mod catalog_teardown;
 mod oauth_sign_in;
 #[path = "oidc_provider.rs"]
 mod oidc_provider;
+#[path = "pdf_build.rs"]
+mod pdf_build;
 #[path = "pdf_render.rs"]
 mod pdf_render;
 #[path = "saltcorn_ui_admin_api.rs"]

@@ -54,10 +54,17 @@ use super::TableHost;
 use super::files::{FileStoreHost, HandleRead, read_handle};
 use sc_expr::FileHost as _;
 
+#[path = "pdf_build.rs"]
+mod build;
+
 /// What a server with no browser says, pointing at what installs one.
-const NO_BROWSER: &str = "pdf.render(): this server has no headless browser to render with. \
-     Install one with `feldspar setup` (or install Chromium and pass `--browser <path>`), \
-     then restart the server";
+fn no_browser(call: &str) -> Error {
+    Error::config(format!(
+        "{call}: this server has no headless browser to render with. Install one with \
+         `feldspar setup` (or install Chromium and pass `--browser <path>`), then restart the \
+         server"
+    ))
+}
 
 /// One `pdf` request, as the prelude builds it.
 #[derive(Debug, serde::Deserialize)]
@@ -126,6 +133,11 @@ fn present<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<Optio
 
 /// Answer one `pdf` request of `host`'s run.
 pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> {
+    match request.get("what").and_then(Json::as_str) {
+        Some("build") => return build::build(host, request).await,
+        Some("inspect") => return build::inspect(host, request).await,
+        _ => {}
+    }
     let plan: PdfPlan = serde_json::from_value(request).map_err(|e| {
         Error::invalid(format!(
             "this pdf request is not one the server understands: {e}"
@@ -133,26 +145,13 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
     })?;
     if plan.what != "render" {
         return Err(Error::invalid(format!(
-            "`pdf` has no `{}`; it has render",
+            "`pdf` has no `{}`; it has render, build and inspect",
             plan.what
         )));
     }
-    if host.viewer_only {
-        return Err(Error::invalid(
-            "pdf.render() is not available here: this code runs at its viewer's authority, \
-             and writing a file of the installation's is not its to do (use it in a trigger, \
-             a workflow step or a custom query)",
-        ));
-    }
-    if host.transaction.current().is_some() {
-        return Err(Error::invalid(
-            "pdf.render() is not available inside db.transaction(): a render takes seconds, \
-             and the transaction's locks would be held for all of them. Render before the \
-             transaction begins, or after it commits",
-        ));
-    }
+    refuse_here(host, "pdf.render()")?;
     let Some(renderer) = host.catalog.extension::<PdfRenderer>() else {
-        return Err(Error::config(NO_BROWSER));
+        return Err(no_browser("pdf.render()"));
     };
     let deadline = Instant::now() + Duration::from_millis(plan.timeout_ms.unwrap_or(5_000));
     let page = PageSetup::from_option(plan.page.as_ref())?;
@@ -160,6 +159,7 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
 
     let viewer = viewer(
         host,
+        "pdf.render()",
         plan.target.as_ref().and_then(|t| t.as_user.as_deref()),
     )
     .await?;
@@ -189,7 +189,8 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
                      JavaScript, so there is nothing to wait for",
                 ));
             }
-            let assets = read_assets(host, plan.assets, limits.max_copy_bytes).await?;
+            let assets =
+                read_assets(host, "pdf.render()", plan.assets, limits.max_copy_bytes).await?;
             RenderSource::Html {
                 html,
                 css: plan.css,
@@ -218,14 +219,7 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
         .title
         .or_else(|| plan.filename.clone())
         .or_else(|| file_name(&plan.to));
-    let date = plan
-        .date
-        .as_deref()
-        .map(|d| {
-            chrono::DateTime::parse_from_rfc3339(d)
-                .map_err(|e| Error::invalid(format!("pdf.render()'s `date` {d:?}: {e}")))
-        })
-        .transpose()?;
+    let date = parse_date("pdf.render()", plan.date.as_deref())?;
     let job = RenderJob {
         source,
         page,
@@ -233,16 +227,7 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
         lang: plan.lang.clone(),
         deadline,
     };
-    let bytes = renderer.0.render(job).await.map_err(|e| {
-        match (Instant::now() >= deadline, plan.run_timeout_ms) {
-            (true, Some(ms)) => Error::invalid(format!(
-                "{} (this body's `timeout_ms` is {ms}; a PDF takes seconds, so set it higher \
-                 on the trigger, step or query)",
-                sc_error::format_chain(&e)
-            )),
-            _ => e,
-        }
-    })?;
+    let bytes = render(&renderer, job, plan.run_timeout_ms).await?;
     let finished = sc_pdf::finish(
         &bytes,
         &Finish {
@@ -262,6 +247,7 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
 
     write_to(
         host,
+        "pdf.render()",
         &plan.to,
         &finished.bytes,
         Written {
@@ -275,10 +261,64 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
     Ok(json!({ "pages": finished.pages, "sha256": finished.sha256 }))
 }
 
+/// Refused on a viewer's host, and inside a transaction.
+fn refuse_here(host: &TableHost<'_>, call: &str) -> Result<()> {
+    if host.viewer_only {
+        return Err(Error::invalid(format!(
+            "{call} is not available here: this code runs at its viewer's authority, \
+             and writing a file of the installation's is not its to do (use it in a trigger, \
+             a workflow step or a custom query)"
+        )));
+    }
+    if host.transaction.current().is_some() {
+        return Err(Error::invalid(format!(
+            "{call} is not available inside db.transaction(): a render takes seconds, \
+             and the transaction's locks would be held for all of them. Render before the \
+             transaction begins, or after it commits"
+        )));
+    }
+    Ok(())
+}
+
+/// `date`, as the prelude sends it (an ISO string).
+fn parse_date(
+    call: &str,
+    date: Option<&str>,
+) -> Result<Option<chrono::DateTime<chrono::FixedOffset>>> {
+    date.map(|d| {
+        chrono::DateTime::parse_from_rfc3339(d)
+            .map_err(|e| Error::invalid(format!("{call}'s `date` {d:?}: {e}")))
+    })
+    .transpose()
+}
+
+/// Chromium's bytes for `job`; a render cut short by the body's clock says
+/// to raise it.
+async fn render(
+    renderer: &PdfRenderer,
+    job: RenderJob,
+    run_timeout_ms: Option<u64>,
+) -> Result<Vec<u8>> {
+    let deadline = job.deadline;
+    renderer
+        .0
+        .render(job)
+        .await
+        .map_err(|e| match (Instant::now() >= deadline, run_timeout_ms) {
+            (true, Some(ms)) => Error::invalid(format!(
+                "{} (this body's `timeout_ms` is {ms}; a PDF takes seconds, so set it higher \
+                 on the trigger, step or query)",
+                sc_error::format_chain(&e)
+            )),
+            _ => e,
+        })
+}
+
 /// Read each asset at its handle's authority, all of them together within
 /// `--code-max-copy-bytes`.
 async fn read_assets(
     host: &TableHost<'_>,
+    call: &str,
     plan_assets: Vec<AssetPlan>,
     max_copy_bytes: u64,
 ) -> Result<Vec<Asset>> {
@@ -291,8 +331,8 @@ async fn read_assets(
             asset.file.clone(),
             usize::try_from(left).unwrap_or(usize::MAX),
             HandleRead {
-                setting: "pdf.render()'s `assets`",
-                call: "pdf.render()",
+                setting: &format!("{call}'s `assets`"),
+                call,
                 verb: "print",
                 bounded: "the files one render reads are",
             },
@@ -318,6 +358,7 @@ struct Written {
 /// Write the finished bytes to `to` as `file.write` writes, overwriting.
 async fn write_to(
     host: &TableHost<'_>,
+    call: &str,
     to: &Json,
     bytes: &[u8],
     written: Written,
@@ -325,9 +366,9 @@ async fn write_to(
 ) -> Result<()> {
     // Written as `file.write` writes, at the handle's authority.
     let Json::Object(mut write) = to.clone() else {
-        return Err(Error::invalid(
-            "pdf.render()'s `to` is a file handle, as in fs(\"records\").open(\"minutes.pdf\")",
-        ));
+        return Err(Error::invalid(format!(
+            "{call}'s `to` is a file handle, as in fs(\"records\").open(\"minutes.pdf\")"
+        )));
     };
     write.insert("op".to_owned(), json!("write"));
     write.insert("overwrite".to_owned(), json!(true));
@@ -355,7 +396,7 @@ async fn write_to(
 
 /// Whom the page is opened as: the run's user, or the named one under
 /// `db.asUser`'s rule.
-async fn viewer(host: &TableHost<'_>, named: Option<&str>) -> Result<Viewer> {
+async fn viewer(host: &TableHost<'_>, call: &str, named: Option<&str>) -> Result<Viewer> {
     let Some(id) = named else {
         return Ok(Viewer {
             role: host.caller.role(),
@@ -369,12 +410,7 @@ async fn viewer(host: &TableHost<'_>, named: Option<&str>) -> Result<Viewer> {
     )
     .await?;
     let principal = Principal::narrowed(&host.caller, user.role(), Some(user.fields_json()))
-        .map_err(|e| {
-            Error::auth(format!(
-                "pdf.render()'s `as`: {}",
-                sc_error::format_chain(&e)
-            ))
-        })?;
+        .map_err(|e| Error::auth(format!("{call}'s `as`: {}", sc_error::format_chain(&e))))?;
     Ok(Viewer {
         role: principal.role(),
         user: principal.user().cloned(),

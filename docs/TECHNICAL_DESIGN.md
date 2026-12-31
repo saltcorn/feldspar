@@ -15232,10 +15232,11 @@ Every read through any of them is the security event `access_records_read`, with
 (`admin`, `mcp`, `code`, `rest`, `cli`), the table, the row's key or the pseudonym of the account
 read about, the number of records answered, and the pseudonym of who asked.
 
-### 14.14 PDFs (`sc-pdf`, TODO-pdf PD1)
+### 14.14 PDFs (`sc-pdf`, TODO-pdf PD1, PD2)
 
 The plan is `TODO-pdf.md`. Its Part I is the design and the reasons, its Part II the milestones.
-This is what PD1 built: rendering one document, from HTML or from an application's page.
+PD1 built rendering one document, from HTML or from an application's page. PD2 built packs of
+parts and reading uploads; it is described after PD1, under **Packs**.
 
 **Two halves.** Chromium renders, and Rust finishes the bytes. `sc-pdf` knows bytes, not catalogs
 or stores. It depends only on `sc-error` and `sc-types` (for `Role`), with `lopdf`
@@ -15293,7 +15294,7 @@ in a library's consts). Like `mail`, it is on the `db` host. Its requests are `o
 `sc_api::code_host::pdf` answers.
 
 - **The prelude** checks the options. An unknown key is refused by name, and so is a later
-  milestone's (`stamp`, `archival`, `seal`, `parts`). A plain string is refused, as `mail.send`
+  milestone's (`stamp`, `archival`, `seal`; `parts` points to `pdf.build`). A plain string is refused, as `mail.send`
   refuses one. Files are `__scFileSource` handles.
 - **The host** refuses on a `viewer_only` host and inside an open transaction
   (`transaction::outside` lets the op through, so the refusal is in pdf's own words). With no
@@ -15330,6 +15331,77 @@ JavaScript wraps the answer with `html.raw`, so it is an Html value. Python answ
 probe finds them already. The Docker image adds `fonts-noto-core` and `fonts-noto-cjk` beside
 `fonts-liberation`. That is about 140 MB by Debian 13's `Installed-Size`, not measured on a
 built image. See OPERATIONS.md §2.5.
+
+**Packs (PD2).** `pdf.build({ parts, … })` merges parts into one file, and `pdf.inspect(file)`
+says what a file is. The prelude no longer refuses `parts` on `render`'s behalf; it tells the
+caller to use `build`.
+
+- **Opening files others made** (`repair.rs`). `load` sniffs the bytes first (`sniff.rs`: PDF,
+  Word, Excel, PowerPoint, OpenDocument, images, zip, HTML, text, empty), so a file that is
+  not a PDF is named for what it is. lopdf reads it. If that fails, or leaves references to
+  objects it did not find, the file is read again with the cross-reference table rebuilt by
+  scanning (`force_reconstruct`), and the reading with fewer dangling references is kept. `mend`
+  then walks the page tree tolerantly, with a depth bound and a seen set. A kid that could not
+  be read becomes a blank page in its place. A tree that finds nothing falls back to every
+  `/Type /Page` object, in number order. Dangling references become `null`. Each page gets its
+  inherited `Resources`, `MediaBox`, `CropBox` and `Rotate` (wrong types give way to what is
+  inherited, then to Letter). The tree is flattened to one level.
+- **Merging** (`merge.rs`, `names.rs`). Each part is prepared alone: mended, cleaned, named
+  destinations resolved to explicit ones (`/Dests` and the `/Names` tree), its outline and
+  structure tree taken out. Its objects are then renumbered into the pack. The pack has one
+  outline, with a titled part's entry holding the part's own outline beneath it, and one
+  structure tree. Its `Document` holds one `Part` per part, the part's elements under it, with
+  `ParentTree` and `StructParents` renumbered so marked content still finds its element. A link
+  to `https://part.invalid/<id>`, what the host turns `#part:<id>` into before Chromium sees it,
+  becomes a `GoTo` the part's first page. `merge_reporting` reports each part's label before it
+  is read, which is how a crash is put down to a file.
+- **Cleaning** (`clean.rs`). A part's catalog is not copied into the pack, so its document
+  scripts, `OpenAction`, embedded files and `AcroForm` go with it. On the pages, actions are an
+  allow-list: `GoTo`, `Named`, and `URI` to `http:`, `https:` or `mailto:` stay. Any other action,
+  in a link's `A`, a `Next` chain or an `AA`, is removed. File attachment, sound, movie, screen
+  and rich media annotations are removed. Form fields are flattened: each widget's normal
+  appearance (its `AS` state where it has several) is drawn into the page's content as a form
+  XObject, and the widget is removed. It counts each kind, and `pdf.build` answers the counts as
+  `removed`.
+- **The worker** (`worker.rs`, TODO-pdf §9). `PdfWorker::child(exe)` writes the job's files and
+  `job.json` into a private temporary directory. It then runs `feldspar pdf-worker <dir>` through
+  `HostCommand`, with a cleared environment, `memory_limit(MEMORY_LIMIT)` (1 GB of `RLIMIT_AS`,
+  set in the child before it runs; sc-proc gained `memory_limit` for this) and the body's
+  remaining time. `main`
+  dispatches the subcommand before it builds a runtime or a panic hook. The child names only
+  files in its own directory, prints `working on: <label>` before each file, writes `out.pdf`
+  and prints one line of JSON. The host reads a timeout, a signal, an allocation failure in
+  stderr, or a reply that is not JSON, as an error naming the call and the last file the child
+  named. `serve` installs the child worker as a catalog extension. Without one (tests, other
+  tools) `PdfWorker::in_process` does the same work on a blocking thread. The debug binary
+  needs about 400 MB of address space just to start, so the limit cannot go much lower.
+- **The host** (`code_host/pdf_build.rs`). It plans the parts. Each part gets a label for errors
+  (`part 4, "Accounts" (dataroom/accounts.pdf)`) and an id (unique, `[A-Za-z0-9_-]{1,64}`,
+  default `part-N`). A field that is not the part's kind is refused. A `data-page-of` or
+  `#part:` that names no part is refused before anything is printed. The file parts are read,
+  within one `--code-max-copy-bytes` budget, and inspected in the worker: a part that is not
+  a PDF, is encrypted or has no pages is refused, naming it. Only if some part is HTML, an
+  application's page or the contents does it need the `PdfRenderer`, so files alone merge with
+  no browser. The contents part is HTML the host writes: the titled parts after it, each a link
+  and a `data-page-of` span. Page numbers come from CSS: `[data-page-of="id"]::after { content:
+  "N" }`, with the starts the last merge gave. Where the starts moved, the parts are printed
+  again, at most `RENDERS_AGAIN` (2) times, and then it is an error. The merge runs in the
+  worker with the pack's title, lang and date, then `finish`. The pack is written as
+  `pdf.render`'s file is, and the answer is `{pages, sha256, parts: [{id, title, page, pages}],
+  removed}`. `pdf.inspect` reads one file and answers the `Inspection`. It refuses nothing but a
+  file it may not read.
+- **Tests.** "Compare rendered pages before and after" has no rasteriser to work with until
+  PD6 (`hayro`). So `tests/merge.rs` compares a page's *drawing fingerprint*: its decoded content,
+  its resources with every reference followed, and its boxes and rotation. One fixture is made
+  for each kind of failure the prototype hit. The crash test in sc-cli uses a stand-in
+  executable that names a file and kills itself with `SIGSEGV`: a fuzz run of 200,000
+  mutations through `inspect` and `merge` found no panic, so there was no real crash to use.
+  `tests/corpus.rs` (ignored) runs a directory named by `SC_PDF_CORPUS`. Over pdf.js's
+  `test/pdfs` it merged 1,104 of the 1,113 unencrypted files with the right page count, and
+  refused the other 9 by name (TODO-pdf PD2.6). `sc-server/tests/pdf_build.rs` builds a pack
+  with real Chromium: a cover, contents, an agenda and a rendered file. It checks the pages,
+  the links' destinations, the bookmarks and the `Part` elements, and that two builds give the
+  same bytes.
 
 ## 15. Code adapters and polyglot plugins (`sc-module`, `sc-python`)
 

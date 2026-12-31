@@ -59,6 +59,19 @@ fn bundled_language_server_at(path: &str) -> Option<std::path::PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Uploaded PDFs are read in `feldspar pdf-worker`, a child of this same
+/// binary with limited memory and no secrets (TODO-pdf §9). Without its own
+/// path the code host reads them in process, which is what tests do.
+fn install_pdf_worker(catalog: &sc_catalog::Catalog) {
+    match std::env::current_exe() {
+        Ok(exe) => catalog.set_extension(Some(Arc::new(sc_pdf::PdfWorker::child(exe)))),
+        Err(e) => eprintln!(
+            "feldspar: warning: this binary's path is unknown ({e}), so uploaded PDFs are \
+             read in the server process rather than in `feldspar pdf-worker`"
+        ),
+    }
+}
+
 /// `feldspar serve [--database-url URL | --db-host H ...] [--bind ADDR] [...]`.
 ///
 /// Database flags are consumed by [`DbConfig::extract`]; whatever is left over is
@@ -140,6 +153,7 @@ pub(crate) async fn serve_command(args: &[String]) -> Result<()> {
     // with a clear message rather than a server that boots then 500s.
     service.notify_status("connecting to the database");
     let catalog = connect_catalog(&db).await?;
+    install_pdf_worker(&catalog);
     if let Some(bus) = catalog.bus() {
         eprintln!(
             "feldspar: message bus: {} (bus = \"{}\")",

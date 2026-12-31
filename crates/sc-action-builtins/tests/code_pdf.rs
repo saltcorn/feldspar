@@ -30,17 +30,27 @@ use serde_json::{Value as Json, json};
 
 /// A one-page PDF, as a browser would hand it back (dates and all).
 fn one_page() -> Vec<u8> {
+    pages(1)
+}
+
+/// A PDF of `n` empty pages.
+fn pages(n: usize) -> Vec<u8> {
     let mut doc = Document::with_version("1.4");
     let pages_id = doc.new_object_id();
-    let page = doc.add_object(dictionary! {
-        "Type" => "Page",
-        "Parent" => pages_id,
-        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
-    });
+    let kids: Vec<Object> = (0..n)
+        .map(|_| {
+            doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            })
+            .into()
+        })
+        .collect();
     doc.objects.insert(
         pages_id,
         Object::Dictionary(dictionary! {
-            "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+            "Type" => "Pages", "Kids" => kids, "Count" => i64::try_from(n).unwrap(),
         }),
     );
     let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
@@ -300,5 +310,245 @@ async fn a_server_with_no_browser_says_how_to_install_one() -> Result<()> {
     .to_string();
     assert!(err.contains("feldspar setup"), "{err}");
     assert!(err.contains("--browser"), "{err}");
+    Ok(())
+}
+
+/// The titles of a PDF's top-level bookmarks.
+fn bookmarks(bytes: &[u8]) -> Vec<String> {
+    let doc = Document::load_mem(bytes).unwrap();
+    let root = doc.catalog().unwrap();
+    let outlines = doc
+        .get_dictionary(root.get(b"Outlines").unwrap().as_reference().unwrap())
+        .unwrap();
+    let mut next = outlines
+        .get(b"First")
+        .ok()
+        .and_then(|o| o.as_reference().ok());
+    let mut titles = Vec::new();
+    while let Some(id) = next {
+        let item = doc.get_dictionary(id).unwrap();
+        titles.push(
+            String::from_utf8_lossy(item.get(b"Title").unwrap().as_str().unwrap()).into_owned(),
+        );
+        next = item.get(b"Next").ok().and_then(|o| o.as_reference().ok());
+    }
+    titles
+}
+
+#[tokio::test]
+async fn files_are_merged_into_a_pack_with_no_browser() -> Result<()> {
+    let env = setup("build-files", false).await?;
+    std::fs::write(env.dir.join("agenda.pdf"), one_page()).unwrap();
+    std::fs::write(env.dir.join("accounts.pdf"), pages(2)).unwrap();
+    let out = run(
+        &env,
+        r#"const records = fs("records");
+           const made = await pdf.build({
+             parts: [
+               { id: "agenda", title: "Agenda", file: records.open("agenda.pdf") },
+               { title: "Accounts", file: records.open("accounts.pdf") },
+             ],
+             to: records.open("packs/board.pdf"), title: "Board pack", minRole: 40,
+           });
+           return { pages: made.pages, parts: made.parts, removed: made.removed,
+                    same: made.sha256 === await records.open("packs/board.pdf").sha256() };"#,
+        Role::ADMIN,
+        None,
+    )
+    .await?;
+    assert_eq!(out["pages"], json!(3));
+    assert_eq!(
+        out["parts"],
+        json!([
+            { "id": "agenda", "title": "Agenda", "page": 1, "pages": 1 },
+            { "id": "part-2", "title": "Accounts", "page": 2, "pages": 2 },
+        ])
+    );
+    assert_eq!(
+        out["removed"],
+        json!({ "scripts": 0, "attachments": 0, "fields": 0 })
+    );
+    assert_eq!(out["same"], json!(true), "the digest is the written file's");
+    let written = std::fs::read(env.dir.join("packs/board.pdf")).unwrap();
+    assert_eq!(bookmarks(&written), ["Agenda", "Accounts"]);
+    assert!(env.jobs().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn html_parts_are_rendered_with_their_page_numbers_and_links() -> Result<()> {
+    let env = setup("build-html", true).await?;
+    std::fs::write(env.dir.join("accounts.pdf"), pages(2)).unwrap();
+    let out = run(
+        &env,
+        r##"const records = fs("records");
+           const made = await pdf.build({
+             parts: [
+               { html: html`<h1>Board pack</h1>` },
+               { contents: true },
+               { id: "agenda", title: "Agenda",
+                 html: html`<p>See <a href="#part:accounts">the accounts</a>, page
+                            <span data-page-of="accounts"></span>.</p>` },
+               { id: "accounts", title: "Accounts", file: records.open("accounts.pdf") },
+             ],
+             to: records.open("pack.pdf"), css: "h1 { color: navy }",
+           });
+           return made.parts;"##,
+        Role::ADMIN,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out,
+        json!([
+            { "id": "part-1", "page": 1, "pages": 1 },
+            { "id": "part-2", "title": "Contents", "page": 2, "pages": 1 },
+            { "id": "agenda", "title": "Agenda", "page": 3, "pages": 1 },
+            { "id": "accounts", "title": "Accounts", "page": 4, "pages": 2 },
+        ])
+    );
+    let html: Vec<(String, Option<String>)> = env
+        .jobs()
+        .into_iter()
+        .map(|job| match job.source {
+            RenderSource::Html { html, css, .. } => (html, css),
+            other @ RenderSource::App { .. } => panic!("{other:?}"),
+        })
+        .collect();
+    // Each HTML part once; then the two that show a page number, again,
+    // with the numbers filled in. Nothing moved, so that is all.
+    assert_eq!(html.len(), 5, "{html:#?}");
+    assert_eq!(
+        html[0],
+        (
+            "<h1>Board pack</h1>".to_owned(),
+            Some("h1 { color: navy }".to_owned())
+        )
+    );
+    let link = format!("href=\"{}accounts\"", sc_pdf::PART_LINK);
+    assert!(
+        html[1].0.contains("<h1>Contents</h1>") && html[1].0.contains(&link),
+        "{:?}",
+        html[1]
+    );
+    assert!(
+        html[2].0.contains(&link),
+        "#part: is the merge's link: {:?}",
+        html[2]
+    );
+    for again in &html[3..] {
+        let css = again.1.as_deref().unwrap();
+        assert!(css.starts_with("h1 { color: navy }"), "{css}");
+        assert!(
+            css.contains("[data-page-of=\"accounts\"]::after { content: \"4\"; }"),
+            "{css}"
+        );
+    }
+    let written = std::fs::read(env.dir.join("pack.pdf")).unwrap();
+    assert_eq!(bookmarks(&written), ["Contents", "Agenda", "Accounts"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_pdf_build_refuses_names_the_part() -> Result<()> {
+    let env = setup("build-refused", true).await?;
+    std::fs::write(
+        env.dir.join("accounts.docx"),
+        b"PK\x03\x04....word/document.xml....",
+    )
+    .unwrap();
+    std::fs::write(env.dir.join("ok.pdf"), one_page()).unwrap();
+    let cases = [
+        (
+            r#"await pdf.build({ parts: [{ file: fs("records").open("ok.pdf") },
+                 { title: "Accounts", file: fs("records").open("accounts.docx") }],
+                 to: fs("records").open("x.pdf") });"#,
+            r#"part 2, "Accounts" (records/accounts.docx): this is a Word document; save it as a PDF"#,
+        ),
+        (
+            r##"await pdf.build({ parts: [{ html: html`<a href="#part:nowhere">x</a>` }],
+                 to: fs("records").open("x.pdf") });"##,
+            "a link goes to `#part:nowhere`, and no part has that id",
+        ),
+        (
+            r#"await pdf.build({ parts: [{ html: html`<span data-page-of="b"></span>` }],
+                 to: fs("records").open("x.pdf") });"#,
+            r#"part 1: data-page-of="b" names no part"#,
+        ),
+        (
+            r#"await pdf.build({ parts: [{ id: "a", file: fs("records").open("ok.pdf") },
+                 { id: "a", file: fs("records").open("ok.pdf") }], to: fs("records").open("x.pdf") });"#,
+            r#"part 1 has the id "a" too"#,
+        ),
+        (
+            r#"await pdf.build({ parts: [{ html: "<p>" }], to: fs("records").open("x.pdf") });"#,
+            "plain string",
+        ),
+        (
+            r#"await pdf.build({ parts: [{ file: fs("records").open("ok.pdf"), stamp: html`x` }],
+                 to: fs("records").open("x.pdf") });"#,
+            "`stamp` is not available",
+        ),
+        (
+            r#"await pdf.build({ parts: [], to: fs("records").open("x.pdf") });"#,
+            "at least one part",
+        ),
+        (
+            r#"await pdf.render(html`x`, { to: fs("records").open("x.pdf"), parts: [] });"#,
+            "pdf.build({ parts, to, … })",
+        ),
+    ];
+    for (code, expected) in cases {
+        let err = run(&env, code, Role::ADMIN, None)
+            .await
+            .expect_err(code)
+            .to_string();
+        assert!(err.contains(expected), "{code}\n→ {err}");
+    }
+    assert!(
+        !env.dir.join("x.pdf").exists(),
+        "nothing refused was written"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn inspect_says_what_an_upload_is() -> Result<()> {
+    let env = setup("inspect", false).await?;
+    std::fs::write(
+        env.dir.join("letter.docx"),
+        b"PK\x03\x04....word/document.xml....",
+    )
+    .unwrap();
+    std::fs::write(env.dir.join("photo.png"), b"\x89PNG\r\n\x1a\n....").unwrap();
+    std::fs::write(env.dir.join("empty.pdf"), b"").unwrap();
+    std::fs::write(env.dir.join("report.pdf"), pages(3)).unwrap();
+    let out = run(
+        &env,
+        r#"const records = fs("records");
+           const out = {};
+           for (const name of ["letter.docx", "photo.png", "empty.pdf", "report.pdf"]) {
+             out[name] = await pdf.inspect(records.open(name));
+           }
+           return out;"#,
+        Role::ADMIN,
+        None,
+    )
+    .await?;
+    for (name, kind, what) in [
+        ("letter.docx", "word", "a Word document"),
+        ("photo.png", "image", "a PNG image"),
+        ("empty.pdf", "empty", "an empty file"),
+    ] {
+        assert_eq!(out[name]["pdf"], json!(false), "{name}: {}", out[name]);
+        assert_eq!(out[name]["kind"], json!(kind), "{name}: {}", out[name]);
+        assert_eq!(out[name]["what"], json!(what), "{name}: {}", out[name]);
+        assert!(out[name]["reason"].is_string(), "{name}: {}", out[name]);
+    }
+    let report = &out["report.pdf"];
+    assert_eq!(report["pdf"], json!(true), "{report}");
+    assert_eq!(report["pages"], json!(3));
+    assert_eq!(report["encrypted"], json!(false));
+    assert_eq!(report["scripts"], json!(false));
     Ok(())
 }

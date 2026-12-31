@@ -1,6 +1,6 @@
 [package]
 name = "sc-pdf"
-description = "PDF finishing over lopdf, and the seam a renderer is reached through (TODO-pdf PD1)"
+description = "PDF finishing, merging and inspection over lopdf, the worker child that does it, and the seam a renderer is reached through (TODO-pdf PD1, PD2)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -24,6 +24,12 @@ sha2.workspace = true
 chrono.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+# The worker child (PD2.1): started through `HostCommand`, and waited for on
+# a blocking thread where it runs in process.
+sc-proc.workspace = true
+tokio.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

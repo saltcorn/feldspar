@@ -179,6 +179,9 @@ pub struct HostCommand {
     timeout: Timeout,
     operator: bool,
     leave_descendants: bool,
+    /// The most address space the program may have (`RLIMIT_AS`), set in the
+    /// child before it runs.
+    memory_limit: Option<u64>,
     audit: String,
     /// What [`session`](Self::session) said: started by the runner when one
     /// is configured.
@@ -207,6 +210,7 @@ impl std::fmt::Debug for HostCommand {
             .field("timeout", &self.timeout)
             .field("operator", &self.operator)
             .field("leave_descendants", &self.leave_descendants)
+            .field("memory_limit", &self.memory_limit)
             .field("audit", &self.audit)
             .field("session", &self.session)
             .finish()
@@ -233,6 +237,7 @@ impl HostCommand {
             timeout,
             operator: false,
             leave_descendants: false,
+            memory_limit: None,
             audit: who.audit(),
             session: None,
         }
@@ -407,6 +412,17 @@ impl HostCommand {
         self
     }
 
+    /// Limit the program's address space to `bytes` (`RLIMIT_AS`), set in the
+    /// child before the program runs, so it holds from its first instruction.
+    /// An allocation past it fails, which a Rust program answers by aborting:
+    /// for a worker that reads files strangers sent (`feldspar pdf-worker`,
+    /// TODO-pdf §9). Unix only; elsewhere it does nothing. Not for a session
+    /// the runner starts, which has its own limits.
+    pub fn memory_limit(&mut self, bytes: u64) -> &mut Self {
+        self.memory_limit = Some(bytes);
+        self
+    }
+
     /// The program and its arguments, for a message. Arguments can hold what
     /// a user typed; not for a log line.
     pub fn command_line(&self) -> String {
@@ -470,6 +486,9 @@ impl HostCommand {
             command.process_group(0);
         }
         die_with_server(&mut command);
+        if let Some(bytes) = self.memory_limit {
+            limit_memory(&mut command, bytes);
+        }
         command
     }
 
@@ -536,7 +555,9 @@ impl HostCommand {
             source,
         };
         let Some(info) = self.session.take() else {
-            return Err(io(std::io::Error::other("only a session goes to the runner")));
+            return Err(io(std::io::Error::other(
+                "only a session goes to the runner",
+            )));
         };
         // The environment `std_command` would have built.
         let mut env = crate::env::base();
@@ -855,6 +876,31 @@ fn die_with_server(command: &mut std::process::Command) {
     let _ = command;
 }
 
+/// Set `RLIMIT_AS` to `bytes` in the child, before it runs its program.
+fn limit_memory(command: &mut std::process::Command, bytes: u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let limit = libc::rlimit {
+            rlim_cur: bytes as libc::rlim_t,
+            rlim_max: bytes as libc::rlim_t,
+        };
+        // SAFETY: `setrlimit` is a system call, async-signal-safe, which is all
+        // a `pre_exec` closure may call; `limit` is a plain value it copies.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (command, bytes);
+}
+
 /// Send `SIGKILL` to the process group `pgid`. A group that is gone is fine.
 pub(crate) fn kill_group(pgid: i32) {
     #[cfg(unix)]
@@ -1087,7 +1133,11 @@ impl Drop for Child {
 
 /// A [`RunnerError`](crate::runner::RunnerError) as the caller sees it.
 #[cfg(unix)]
-pub(crate) fn runner_error(e: crate::runner::RunnerError, program: &str, socket: &Path) -> ProcError {
+pub(crate) fn runner_error(
+    e: crate::runner::RunnerError,
+    program: &str,
+    socket: &Path,
+) -> ProcError {
     use crate::runner::RunnerError;
     match e {
         RunnerError::Unreachable(source) => ProcError::RunnerUnreachable {
@@ -1147,6 +1197,7 @@ mod tests {
     }
 
     #[tokio::test]
+
     async fn a_file_given_as_stdin_is_what_the_child_reads() {
         let path = std::env::temp_dir().join(format!("sc-proc-stdin-{}", std::process::id()));
         std::fs::write(&path, "echo from-the-file\n").unwrap();
@@ -1197,4 +1248,3 @@ mod tests {
         assert!(err.is_not_found(), "{err}");
     }
 }
-

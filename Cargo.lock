@@ -9742,6 +9742,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "flate2",
  "libc",
  "reqwest",
  "sc-action",
@@ -9775,6 +9776,7 @@ dependencies = [
  "sc-migrate",
  "sc-module",
  "sc-net",
+ "sc-pdf",
  "sc-proc",
  "sc-python",
  "sc-query",
@@ -10236,9 +10238,13 @@ dependencies = [
  "chrono",
  "lopdf",
  "sc-error",
+ "sc-proc",
  "sc-types",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
