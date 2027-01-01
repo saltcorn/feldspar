@@ -304,6 +304,8 @@ async fn a_whole_instance_comes_back_row_for_row_and_its_users_sign_in() -> sc_e
     let shots = old_data.join("checklist-screenshots/run");
     std::fs::create_dir_all(&shots)?;
     std::fs::write(shots.join("1.png"), "a picture")?;
+    // A real key: its readers parse the certificate, so no made-up row will do.
+    sc_api::pdf_seal_keys::make_seal_key(&source.catalog).await?;
     fill_empty_tables(&source).await;
     source
         .db

@@ -36,11 +36,9 @@ export function fingerprint(sha256: string): string {
 /** The largest PKCS#12 file the card sends: a key and a chain are a few KiB. */
 export const MAX_PKCS12_BYTES = 64 * 1024;
 
-/** Why a chosen file will not be sent, or null. */
-export function pkcs12Problem(file: { name: string; size: number }): string | null {
-  if (file.size === 0) return "The file is empty.";
-  if (file.size > MAX_PKCS12_BYTES) {
-    return "This file is too large for a PKCS#12 key and certificate (at most 64 KiB).";
-  }
+/** Why a chosen file will not be sent, or null. The card says it in words. */
+export function pkcs12Problem(file: { name: string; size: number }): "empty" | "too_large" | null {
+  if (file.size === 0) return "empty";
+  if (file.size > MAX_PKCS12_BYTES) return "too_large";
   return null;
 }

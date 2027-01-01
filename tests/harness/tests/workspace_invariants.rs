@@ -558,6 +558,9 @@ fn second_factor_waivers_are_used_only_where_listed() {
     const WAIVER_SITES: &[&str] = &[
         "crates/sc-cli/src/auth.rs",
         "crates/sc-server/src/browser/driver.rs",
+        // `pdf.render` of an application's page: as the run's user, or one named
+        // under `db.asUser`'s rule; on that application only, ended with the render.
+        "crates/sc-server/src/browser/driver/pdf.rs",
         "crates/sc-server/src/handlers/auth.rs",
         "crates/sc-server/src/handlers/users.rs",
         // `session_for_check_user`: only a check user, on one application, for

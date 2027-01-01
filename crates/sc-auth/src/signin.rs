@@ -225,7 +225,8 @@ pub enum SecondFactorWaiver {
     /// acts for; the session ends with the request.
     CallApi,
     /// An agent's or a checklist's browser on an application, as the user
-    /// the run acts for.
+    /// the run acts for; and `pdf.render` of an application's page, as its
+    /// viewer.
     BrowserDriver,
     /// `feldspar auth token`, run by whoever holds the database credentials.
     Cli,

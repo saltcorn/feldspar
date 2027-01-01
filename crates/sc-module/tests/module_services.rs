@@ -190,9 +190,12 @@ mod deno {
         // A crash: stopped, logged, restarted with backoff — on the same
         // worker, so with the same module state.
         command(&cat, "crash").await;
-        let before = ticks(&db).await.len();
+        // Counted from the stop's own row: the crashed run ticks until the command
+        // reaches it, and its stop ends before the supervisor records the crash.
         until(&db, "ticks after the crash", |rows| {
-            rows.len() > before + 5 && rows.iter().any(|(_, _, n)| n.as_deref() == Some("stopped"))
+            rows.iter()
+                .position(|(_, _, n)| n.as_deref() == Some("stopped"))
+                .is_some_and(|stop| rows.len() > stop + 6)
         })
         .await;
         let status = &supervisor.statuses_of(MODULE)[0];

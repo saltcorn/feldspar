@@ -1108,11 +1108,20 @@ impl Child {
         Ok(status)
     }
 
-    /// Kill the process group now, without waiting.
+    /// Kill the process group now, without waiting. For a session the runner
+    /// started, that is everything the session started, wherever it moved to:
+    /// the runner finds a process that left the group by its parents, and
+    /// could not once the program here killed is gone.
     pub fn kill_group(&self) {
-        if let Some(pgid) = self.pgid {
-            kill_group(pgid);
+        let Some(pgid) = self.pgid else { return };
+        #[cfg(unix)]
+        if matches!(self.inner, Inner::Remote(_)) && !self.exited {
+            // Listed before anything is killed, while the parents are there.
+            let members = crate::session::session_members(pgid);
+            crate::session::signal_all(pgid, &members, libc::SIGKILL);
+            return;
         }
+        kill_group(pgid);
     }
 
     /// Kill the process group and reap the program.

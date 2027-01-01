@@ -2,6 +2,24 @@
 
 Changes in reverse chronological order.
 
+## The whole test suite after the PDF work
+
+- **A `--everything` restore makes `_fd_pdf_seal_keys`** before it reads the rows, so a restored
+  instance keeps its PDF sealing keys.
+- **Ending a session the session runner started ends everything it started.** The server killed
+  the session's own process group first, and a process that had left the group (`setsid`, Node's
+  `detached`) could then no longer be found by the runner and kept running. The server now lists
+  the session's processes before it kills them.
+- The PDF seal card's two file messages are written at their `t()` call, so they can be extracted
+  and translated.
+- Documentation the tests check: the crate table, the ER diagram and the system-authority
+  inventory name what the PDF work added. The debug-info ceiling for a linked test binary is
+  1000 MB (the `sc-server` tests are 832 MB, the growth being code).
+- `pdf.render`'s browser is on the checked list of places that waive the second factor.
+- Two second-factor tests keep the code they replay. They made it again from the clock, so a new
+  30-second step between the two made a code that was rightly accepted, and the test failed.
+- The module service test waits for ticks after the crashed run's stop, not since the command.
+
 ## Reading uploaded PDFs: text and thumbnails (TODO-pdf PD6)
 
 - **`pdf.text(file, { pages })`** answers `[{ page, text }]`: lines top to bottom, a space

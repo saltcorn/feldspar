@@ -309,11 +309,13 @@ async fn an_admin_signs_in_with_a_code_once_turned_on() -> sc_error::Result<()> 
     if code(&secret, 1) != "000000" {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
+    // Kept, because a new time step would make the replays below a new code.
+    let used = code(&secret, 1);
     let (status, me) = laptop
         .send(
             "POST",
             "/_feldspar/second-factor/verify",
-            Some(verify(code(&secret, 1))),
+            Some(verify(used.clone())),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{me}");
@@ -326,7 +328,7 @@ async fn an_admin_signs_in_with_a_code_once_turned_on() -> sc_error::Result<()> 
         .send(
             "POST",
             "/_feldspar/second-factor/verify",
-            Some(verify(code(&secret, 1))),
+            Some(verify(used.clone())),
         )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -342,7 +344,7 @@ async fn an_admin_signs_in_with_a_code_once_turned_on() -> sc_error::Result<()> 
         .send(
             "POST",
             "/_feldspar/second-factor/verify",
-            Some(json!({ "token": token, "code": code(&secret, 1) })),
+            Some(json!({ "token": token, "code": used })),
         )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "a code is used once");

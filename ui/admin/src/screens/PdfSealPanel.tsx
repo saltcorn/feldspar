@@ -80,7 +80,11 @@ export function PdfSealPanel() {
     if (!file) return;
     const problem = pkcs12Problem(file);
     if (problem) {
-      setError(t(problem));
+      setError(
+        problem === "empty"
+          ? t("The file is empty.")
+          : t("This file is too large for a PKCS#12 key and certificate (at most 64 KiB)."),
+      );
       return;
     }
     void run(async () => {

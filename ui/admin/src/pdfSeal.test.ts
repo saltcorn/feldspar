@@ -41,8 +41,8 @@ describe("the PDF seal card", () => {
   });
 
   it("refuses an empty or oversized file before sending it", () => {
-    expect(pkcs12Problem({ name: "k.p12", size: 0 })).toMatch(/empty/);
-    expect(pkcs12Problem({ name: "k.p12", size: 100_000 })).toMatch(/too large/);
+    expect(pkcs12Problem({ name: "k.p12", size: 0 })).toBe("empty");
+    expect(pkcs12Problem({ name: "k.p12", size: 100_000 })).toBe("too_large");
     expect(pkcs12Problem({ name: "k.p12", size: 3000 })).toBeNull();
   });
 });
