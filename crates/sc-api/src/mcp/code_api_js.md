@@ -730,7 +730,8 @@ await mail.send({
 ## `pdf`: printing HTML or a page to a file
 
 `pdf.render` prints with the server's own Chromium and writes the PDF straight to a file store;
-`pdf.build` merges parts into a pack and `pdf.inspect` says what a file is (below).
+`pdf.build` merges parts into a pack, `pdf.inspect` says what a file is, and `pdf.text` and
+`pdf.thumbnail` read an upload (below).
 The bytes never enter the body. Give the body a `timeout_ms` (a trigger's or query's setting):
 the default 5 s is short for more than a page or two.
 
@@ -842,6 +843,30 @@ if (!seen.pdf) throw httpError(400, seen.reason);        // "this is a Word docu
 - `pdf.inspect` never throws because a file is not a PDF; it says what the file is. It needs no
   browser and works inside `db.transaction()`. The file parts, assets and pack are each at most
   `--code-max-copy-bytes`, and a pack at most 5,000 pages.
+
+**Reading an upload** — its text, for search, and a picture of a page:
+
+```js
+const paper = fs("papers").open(row.file);
+const pages = await pdf.text(paper);                 // [{ page, text }], every page
+const first = await pdf.text(paper, { pages: 1 });   // or [1, 2]
+const { width, height } = await pdf.thumbnail(paper, {
+  to: fs("papers").open(`thumbs/${row.id}.png`),     // required, a .png file
+  page: 1, width: 300,                               // the defaults; 16 to 2000 pixels
+  minRole: 40,                                       // and owner, filename, as file.write
+});
+```
+
+- `text` is lines top to bottom, with a space between words and between table cells and right-to-
+  left text (Arabic, Hebrew) in reading order. Shaped letters and ligatures read as typed. A
+  scanned page with no text layer is `""`: that is how to tell a scan.
+- A thumbnail keeps the page's shape as a reader sees it (a turned page is landscape), on white;
+  a page more than four times as tall as wide is drawn narrower. Its fonts are the file's own, or
+  built-in ones in their place.
+- Neither needs a browser. Both read the file at the handle's authority in the PDF worker, a
+  child process with 1 GB and the body's time, and refuse a file that is not a PDF, a password-
+  protected one or a missing page by name. `text` works inside `db.transaction()` and at a
+  viewer's authority; `thumbnail` writes a file, so it is refused there, as `render` is.
 
 `live.document(stream, key).html()` is the document as HTML, everything typed in it escaped.
 That covers TipTap's headings, paragraphs, lists, task lists, quotes, code blocks, rules,

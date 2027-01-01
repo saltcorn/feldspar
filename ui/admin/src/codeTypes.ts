@@ -1173,6 +1173,33 @@ interface ScPdfSeal {
   problem?: string;
 }
 
+interface ScPdfPageText {
+  /** From 1. */
+  page: number;
+  /** Lines top to bottom, words and table cells apart, right-to-left text
+   * in reading order. Empty for a scanned page with no text layer. */
+  text: string;
+}
+
+interface ScPdfThumbnailOptions {
+  /** The PNG to write: a \`.png\` file. */
+  to: ScFile;
+  /** From 1; the first page if not given. */
+  page?: number;
+  /** 16 to 2000 pixels; 300 if not given. */
+  width?: number;
+  owner?: string | null;
+  minRole?: number | null;
+  filename?: string;
+}
+
+interface ScPdfThumbnail {
+  /** The handle given as \`to\`. */
+  file: ScFile;
+  width: number;
+  height: number;
+}
+
 interface ScPdf {
   /** Print HTML built with \`html\` (never a plain string), or an application's
    * page, to a PDF in a file store. */
@@ -1182,6 +1209,10 @@ interface ScPdf {
   build(options: ScPdfBuildOptions): Promise<ScPdfBuildResult>;
   /** Say what a file is, and if it is a PDF, its pages and what it carries. */
   inspect(file: ScFile): Promise<ScPdfInspection>;
+  /** The text of a PDF's pages, all of them or those named. */
+  text(file: ScFile, options?: { pages?: number | number[] }): Promise<ScPdfPageText[]>;
+  /** Draw one page of a PDF as a PNG, written to \`to\`. Needs no browser. */
+  thumbnail(file: ScFile, options: ScPdfThumbnailOptions): Promise<ScPdfThumbnail>;
 }
 
 interface ScMail {
@@ -1532,8 +1563,9 @@ export function scopeDeclarations(
       ` *   { to: fs("records").open("minutes/" + meeting.id + ".pdf"), minRole: 40 });\n` +
       ` * \`\`\`\n` +
       ` *\n` +
-      ` * \`pdf.build({ parts, to })\` merges parts into a pack, and \`pdf.inspect(file)\`\n` +
-      ` * says what a file is.\n` +
+      ` * \`pdf.build({ parts, to })\` merges parts into a pack, \`pdf.inspect(file)\`\n` +
+      ` * says what a file is, \`pdf.text(file)\` reads its text and\n` +
+      ` * \`pdf.thumbnail(file, { to })\` draws a page as a PNG.\n` +
       ` *\n` +
       ` * Rendering is refused inside \`db.transaction()\`. Each call is a database call of this\n` +
       ` * run: give the body a \`timeout_ms\` that leaves it time. */\n` +

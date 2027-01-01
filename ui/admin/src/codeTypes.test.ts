@@ -696,6 +696,20 @@ describe("the types the code editor loads", () => {
     );
   });
 
+  it("type `pdf.text`'s pages and `pdf.thumbnail`'s answer", () => {
+    expect(
+      check(
+        `const paper = fs("papers").open("p.pdf");\n` +
+          `const pages = await pdf.text(paper, { pages: [1, 2] });\n` +
+          `const first = await pdf.text(paper, { pages: 1 });\n` +
+          `const thumb = await pdf.thumbnail(paper, { to: fs("papers").open("t.png"), width: 200, minRole: 40 });\n` +
+          `return { words: pages.map((p) => p.page + ": " + p.text).join(), n: first.length, w: thumb.width, h: thumb.height, f: thumb.file };`,
+      ),
+    ).toEqual([]);
+    expect(check(`return await pdf.thumbnail(fs("r").open("a.pdf"), { width: 200 });`).join(" ")).toMatch(/to/);
+    expect(check(`return await pdf.text(fs("r").open("a.pdf"), { pages: "1" });`).join(" ")).not.toEqual("");
+  });
+
   it("type a model handle from `models.get`, its posterior methods as optional members", () => {
     expect(
       check(

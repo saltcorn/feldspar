@@ -85,6 +85,71 @@ async fn a_good_file_is_read_in_the_child() {
     assert_eq!(answer[0].pages, Some(1));
 }
 
+/// PD6: text and thumbnails are read in the child too, with hayro.
+#[tokio::test]
+async fn text_and_a_thumbnail_are_read_in_the_child() {
+    let content = b"BT /F1 12 Tf 72 700 Td (Minutes) Tj ET BT /F1 12 Tf 200 700 Td (2026) Tj ET";
+    let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+    stream.extend(content);
+    stream.extend(b"\nendstream");
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+          /Resources << /Font << /F1 5 0 R >> >> >>"
+            .to_vec(),
+        stream,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend(format!("{} 0 obj\n", i + 1).bytes());
+        bytes.extend(body);
+        bytes.extend(b"\nendobj\n");
+    }
+    let xref = bytes.len();
+    bytes.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for at in offsets {
+        bytes.extend(format!("{at:010} 00000 n \n").bytes());
+    }
+    bytes.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    let worker = PdfWorker::child(feldspar());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let text = worker
+        .text(input("minutes.pdf", bytes.clone()), None, deadline)
+        .await
+        .unwrap();
+    assert_eq!(text.len(), 1);
+    assert_eq!(text[0].page, 1);
+    assert_eq!(text[0].text, "Minutes 2026");
+    let (png, answer) = worker
+        .thumbnail(input("minutes.pdf", bytes), 1, 102, deadline)
+        .await
+        .unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!((answer.width, answer.height), (102, 132));
+    let error = worker
+        .text(
+            input("scan.docx", b"PK\x03\x04word/document.xml".to_vec()),
+            None,
+            deadline,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("scan.docx"), "{error}");
+    assert!(error.contains("Word document"), "{error}");
+}
+
 /// An array of 40 million zeros: 80 MB deflated to a few hundred KB, well
 /// under the parser's own 256 MB bound on a stream, and gigabytes once each
 /// zero is an object. The child runs out of its gigabyte, not the server.

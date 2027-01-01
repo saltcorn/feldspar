@@ -2282,7 +2282,70 @@ Object.defineProperty(globalThis, "__scMakePdf", {
       });
       return Object.freeze(made);
     };
-    return Object.freeze({ render: render, build: build, inspect: inspect });
+    // Reading an upload (PD6): `pdf.text(file, { pages })` answers
+    // [{ page, text }]; `pdf.thumbnail(file, { to, page, width })` writes a PNG.
+    const optionsOf = (call, o, known) => {
+      if (o === undefined || o === null) return {};
+      if (typeof o !== "object" || Array.isArray(o)) {
+        throw new TypeError(call + "'s options are { " + known.join(", ") + " }");
+      }
+      for (const key of Object.keys(o)) {
+        if (!known.includes(key)) {
+          throw new TypeError(
+            "`" + key + "` is not an option of " + call + "; it takes " + known.join(", ")
+          );
+        }
+      }
+      return o;
+    };
+    const pageNumber = (where, v) => {
+      if (!Number.isInteger(v) || v < 1) {
+        throw new TypeError(where + " is a page number, from 1");
+      }
+      return v;
+    };
+    const readText = async (file, o) => {
+      const opts = optionsOf("pdf.text()", o, ["pages"]);
+      let pages = null;
+      if (opts.pages !== undefined && opts.pages !== null) {
+        pages = Array.isArray(opts.pages)
+          ? opts.pages.map((p, i) => pageNumber("pdf.text()'s pages[" + i + "]", p))
+          : [pageNumber("pdf.text()'s `pages`", opts.pages)];
+      }
+      const made = await db.__scSend({
+        op: "pdf", what: "text", file: fileOf("pdf.text()'s file", file), pages: pages,
+      });
+      return Object.freeze(made.map((p) => Object.freeze(p)));
+    };
+    const thumbnail = async (file, o) => {
+      const call = "pdf.thumbnail()";
+      const opts = optionsOf(call, o, ["to", "page", "width", "owner", "minRole", "filename"]);
+      if (opts.to === undefined || opts.to === null) {
+        throw new TypeError(
+          call + " needs `to`, the PNG to write, as in fs(\"papers\").open(\"thumbs/12.png\")"
+        );
+      }
+      if (opts.width !== undefined && opts.width !== null && !Number.isInteger(opts.width)) {
+        throw new TypeError(call + "'s `width` is a whole number of pixels, as in 300");
+      }
+      if (opts.minRole !== undefined && opts.minRole !== null && typeof opts.minRole !== "number") {
+        throw new TypeError(call + "'s `minRole` is a role's number, as in 60");
+      }
+      const made = await db.__scSend({
+        op: "pdf", what: "thumbnail", file: fileOf(call + "'s file", file),
+        page: opts.page === undefined || opts.page === null
+          ? null : pageNumber(call + "'s `page`", opts.page),
+        width: opts.width ?? null,
+        to: fileOf(call + "'s `to`", opts.to),
+        owner: opts.owner === undefined ? undefined : opts.owner,
+        min_role: opts.minRole ?? null,
+        filename: text("filename", opts.filename, call),
+      });
+      return Object.freeze({ file: opts.to, width: made.width, height: made.height });
+    };
+    return Object.freeze({
+      render: render, build: build, inspect: inspect, text: readText, thumbnail: thumbnail,
+    });
   },
 });
 "#;

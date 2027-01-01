@@ -629,3 +629,166 @@ async fn a_sealed_render_answers_both_hashes() -> Result<()> {
     assert!(seen["broken"]["sealed"]["problem"].is_string(), "{seen}");
     Ok(())
 }
+
+/// A PDF of one page for each of `lines`, each line in Helvetica, with a
+/// table row of two cells below it drawn with no space between them.
+fn lettered(lines: &[&str]) -> Vec<u8> {
+    use lopdf::Stream;
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let kids: Vec<Object> = lines
+        .iter()
+        .map(|line| {
+            let content = format!(
+                "BT /F1 12 Tf 72 750 Td ({line}) Tj ET \
+                 BT /F1 12 Tf 72 700 Td (Accounts) Tj ET BT /F1 12 Tf 200 700 Td (24) Tj ET"
+            );
+            let contents = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+            doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                "Contents" => contents,
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            })
+            .into()
+        })
+        .collect();
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => kids,
+            "Count" => i64::try_from(lines.len()).unwrap(),
+        }),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+/// `pdf.text` and `pdf.thumbnail` (TODO-pdf PD6.2, PD6.3) as a body sees
+/// them: the text of every page or the pages named, and a PNG written where
+/// `to` says, at the width asked, with no browser on the server.
+#[tokio::test]
+async fn text_and_a_thumbnail_are_read_from_an_upload() -> Result<()> {
+    let env = setup("read", false).await?;
+    std::fs::write(
+        env.dir.join("paper.pdf"),
+        lettered(&["Finance report", "Risk register"]),
+    )
+    .unwrap();
+    let out = run(
+        &env,
+        r#"const paper = fs("records").open("paper.pdf");
+           const all = await pdf.text(paper);
+           const second = await pdf.text(paper, { pages: [2] });
+           const thumb = await pdf.thumbnail(paper, {
+             to: fs("records").open("thumbs/paper.png"), width: 120, minRole: 40,
+           });
+           return { all, second, width: thumb.width, height: thumb.height,
+                    same: thumb.file !== undefined };"#,
+        Role::ADMIN,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        out["all"],
+        json!([
+            { "page": 1, "text": "Finance report\nAccounts 24" },
+            { "page": 2, "text": "Risk register\nAccounts 24" },
+        ]),
+        "{out}"
+    );
+    assert_eq!(
+        out["second"],
+        json!([{ "page": 2, "text": "Risk register\nAccounts 24" }])
+    );
+    assert_eq!((&out["width"], &out["height"]), (&json!(120), &json!(170)));
+    assert_eq!(out["same"], json!(true));
+    let png = std::fs::read(env.dir.join("thumbs/paper.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG was written");
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_pdf_text_and_thumbnail_refuse_they_name() -> Result<()> {
+    let env = setup("read-refused", false).await?;
+    std::fs::write(env.dir.join("paper.pdf"), lettered(&["One page"])).unwrap();
+    std::fs::write(
+        env.dir.join("letter.docx"),
+        b"PK\x03\x04....word/document.xml....",
+    )
+    .unwrap();
+    let thumb =
+        |opts: &str| format!(r#"await pdf.thumbnail(fs("records").open("paper.pdf"), {opts});"#);
+    let cases = [
+        (
+            r#"await pdf.text(fs("records").open("letter.docx"));"#.to_owned(),
+            "this is a Word document; save it as a PDF",
+        ),
+        (
+            r#"await pdf.text(fs("records").open("paper.pdf"), { pages: [2] });"#.to_owned(),
+            "there is no page 2: the PDF has 1 page",
+        ),
+        (
+            r#"await pdf.text(fs("records").open("paper.pdf"), { pages: [0] });"#.to_owned(),
+            "pages[0] is a page number, from 1",
+        ),
+        (
+            r#"await pdf.text(fs("records").open("paper.pdf"), { page: 1 });"#.to_owned(),
+            "`page` is not an option of pdf.text(); it takes pages",
+        ),
+        (
+            r#"await pdf.text("paper.pdf");"#.to_owned(),
+            "pdf.text()'s file is a file handle",
+        ),
+        (
+            r#"await pdf.text(fs("records").open("missing.pdf"));"#.to_owned(),
+            "missing.pdf",
+        ),
+        (thumb("{}"), "needs `to`, the PNG to write"),
+        (
+            thumb(r#"{ to: fs("records").open("thumb.jpg") }"#),
+            "`to` is a .png file",
+        ),
+        (
+            thumb(r#"{ to: fs("records").open("t.png"), width: 5000 }"#),
+            "`width` is 16 to 2000 pixels",
+        ),
+        (
+            thumb(r#"{ to: fs("records").open("t.png"), width: 1.5 }"#),
+            "`width` is a whole number of pixels",
+        ),
+        (
+            thumb(r#"{ to: fs("records").open("t.png"), page: 3 }"#),
+            "there is no page 3",
+        ),
+        (
+            thumb(r#"{ to: fs("records").open("t.png"), colour: "red" }"#),
+            "`colour` is not an option of pdf.thumbnail()",
+        ),
+        (
+            format!(
+                "await db.transaction(async (tx) => {{ {} }});",
+                thumb(r#"{ to: fs("records").open("t.png") }"#)
+            ),
+            "inside db.transaction()",
+        ),
+    ];
+    for (code, expected) in cases {
+        let err = run(&env, &code, Role::ADMIN, None)
+            .await
+            .expect_err(&code)
+            .to_string();
+        assert!(err.contains(expected), "{code}\n→ {err}");
+    }
+    assert!(!env.dir.join("t.png").exists());
+    assert!(!env.dir.join("thumb.jpg").exists());
+    Ok(())
+}

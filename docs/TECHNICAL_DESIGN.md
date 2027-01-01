@@ -15239,7 +15239,7 @@ Every read through any of them is the security event `access_records_read`, with
 (`admin`, `mcp`, `code`, `rest`, `cli`), the table, the row's key or the pseudonym of the account
 read about, the number of records answered, and the pseudonym of who asked.
 
-### 14.14 PDFs (`sc-pdf`, TODO-pdf PD1–PD5)
+### 14.14 PDFs (`sc-pdf`, TODO-pdf PD1–PD6)
 
 The plan is `TODO-pdf.md`. Its Part I is the design and the reasons, its Part II the milestones.
 PD1 built rendering one document, from HTML or from an application's page. PD2 built packs of
@@ -15488,6 +15488,31 @@ is v1's PDF action, made a trigger action that any event, button or workflow ste
   it opened. `tutorial_pdf_agm.rs` runs tutorial part 5: a `ForEach` of 500 `make_pdf` steps,
   and one render of 500 letters in real Chromium, the address block measured at 45 mm by 20 mm
   on its pages.
+
+**Reading uploads (PD6).** `pdf.text(file, { pages })` answers `[{ page, text }]`, and
+`pdf.thumbnail(file, { to, page, width })` writes a PNG and answers `{ file, width, height }`.
+Both run in the PDF worker as `Job::Text` and `Job::Thumbnail` (`sc-pdf/src/read.rs`), over
+`hayro` 0.10 (MIT/Apache, no unsafe code, with its fonts and CMaps built in). `hayro` needs Rust
+1.92, so `sc-pdf`'s own `rust-version` rises to that; the workspace's stays at 1.85. It adds
+40.7 MB to `feldspar` at the release profile's opt-level 0 (stripped, 391.2 → 431.9 MB; the
+prototype measured 9.7 MB optimised).
+- **Text** comes from a `Device` that is sent every glyph drawn, invisible ones too (an OCR
+  layer), with its Unicode. Each glyph is measured along its own baseline, quarter turns
+  apart, so a turned page or sideways content reads as it is seen. Glyphs on baselines within
+  40 % of their size make a line, read top to bottom and left to right. A gap over 0.1 em
+  (poppler's `minWordBreakSpace`) is a space: Chromium leaves 0.125 em between table cells as
+  wide as their text, and draws no space glyph there. A glyph drawn again where it was (fake
+  bold) counts once. Presentation forms (U+FB00–FDFF, U+FE70–FEFF) are decomposed, since
+  Chromium's ToUnicode maps shaped Arabic to them. A line with right-to-left letters is put in
+  reading order by UAX #9's L2 over the levels of its visual order, with each glyph kept whole.
+  A page with no glyphs (a scan) is `""`. `crates/sc-server/tests/pdf_read.rs` checks that
+  against what Chromium prints.
+- **A thumbnail** is drawn with `hayro::render_into` on white at exactly the width asked
+  (16–2000), at the page's seen shape; a page over four times taller than wide is drawn
+  narrower. The host checks that `to` is a `.png` and writes it as `file.write` does, refusing
+  on a viewer's host and inside a transaction as `pdf.render` does. `pdf.text` only reads.
+- The host side is `sc-api/src/code_host/pdf_read.rs`; each file is read at its handle's
+  authority, as `pdf.inspect` reads.
 
 **Formula isolates and many scripts.** Each formula evaluation is a script whose bound values
 are written into its source. V8 keeps compiled scripts in its compilation cache past an

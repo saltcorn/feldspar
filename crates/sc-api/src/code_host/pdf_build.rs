@@ -203,7 +203,7 @@ pub(super) fn worker(host: &TableHost<'_>) -> PdfWorker {
         .map_or_else(PdfWorker::in_process, |w| (*w).clone())
 }
 
-fn deadline(timeout_ms: Option<u64>) -> Instant {
+pub(super) fn deadline(timeout_ms: Option<u64>) -> Instant {
     Instant::now() + Duration::from_millis(timeout_ms.unwrap_or(5_000))
 }
 

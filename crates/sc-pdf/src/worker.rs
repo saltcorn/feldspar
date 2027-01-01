@@ -41,6 +41,9 @@ pub const SUBCOMMAND: &str = "pdf-worker";
 /// The file the child writes a merged document to.
 const OUT: &str = "out.pdf";
 
+/// The file the child writes a thumbnail to.
+const OUT_PNG: &str = "out.png";
+
 /// One input file of a job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,6 +120,23 @@ pub enum Job {
         /// When it is sealed.
         at: DateTime<FixedOffset>,
     },
+    /// The text of a document's pages (PD6.2).
+    Text {
+        /// The document.
+        file: JobFile,
+        /// The pages, from 1; all of them when absent.
+        #[serde(default)]
+        pages: Option<Vec<usize>>,
+    },
+    /// Draw one page as a PNG (PD6.3), into `out.png`.
+    Thumbnail {
+        /// The document.
+        file: JobFile,
+        /// The page, from 1.
+        page: usize,
+        /// The width in pixels.
+        width: u32,
+    },
 }
 
 /// What a merged or stamped document is to say of itself: its
@@ -160,6 +180,15 @@ pub struct StampAnswer {
     pub pages: usize,
     /// The SHA-256 of its bytes.
     pub sha256: String,
+}
+
+/// What drawing a thumbnail answers: its size in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThumbnailAnswer {
+    /// Its width.
+    pub width: u32,
+    /// Its height.
+    pub height: u32,
 }
 
 /// Where a part landed, as the job answers it.
@@ -302,6 +331,25 @@ pub fn run_job(dir: &Path, job: &Job, progress: &mut dyn FnMut(&str)) -> Result<
             std::fs::write(dir.join(OUT), &prepared)
                 .map_err(|e| Error::msg(format!("the document could not be written: {e}")))?;
             to_json(&space)
+        }
+        Job::Text { file, pages } => {
+            progress(&file.label);
+            let bytes = read_input(dir, file)?;
+            let text = crate::read::text(&bytes, pages.as_deref())
+                .map_err(|e| Error::invalid(format!("{}: {e}", file.label)))?;
+            to_json(&text)
+        }
+        Job::Thumbnail { file, page, width } => {
+            progress(&file.label);
+            let bytes = read_input(dir, file)?;
+            let made = crate::read::thumbnail(&bytes, *page, *width)
+                .map_err(|e| Error::invalid(format!("{}: {e}", file.label)))?;
+            std::fs::write(dir.join(OUT_PNG), &made.png)
+                .map_err(|e| Error::msg(format!("the thumbnail could not be written: {e}")))?;
+            to_json(&ThumbnailAnswer {
+                width: made.width,
+                height: made.height,
+            })
         }
     }
 }
@@ -575,6 +623,63 @@ impl PdfWorker {
         let bytes = std::fs::read(dir.0.join(OUT))
             .map_err(|e| Error::msg(format!("seal: the prepared file could not be read: {e}")))?;
         Ok((bytes, space))
+    }
+
+    /// The text of `pages` (from 1) of `file`, or of every page (PD6.2).
+    pub async fn text(
+        &self,
+        file: Input,
+        pages: Option<Vec<usize>>,
+        deadline: Instant,
+    ) -> Result<Vec<crate::read::PageText>> {
+        let dir = JobDir::new()?;
+        write_input(&dir.0, "document", &file.bytes)?;
+        let job = Job::Text {
+            file: JobFile {
+                file: "document".to_owned(),
+                label: file.label,
+            },
+            pages,
+        };
+        let value = self.run("pdf.text", &dir, job, deadline).await?;
+        serde_json::from_value(value).map_err(|e| {
+            Error::msg(format!(
+                "pdf.text: the worker's answer was not understood: {e}"
+            ))
+        })
+    }
+
+    /// Page `page` (from 1) of `file` drawn `width` pixels wide, as a PNG
+    /// (PD6.3): its bytes and size.
+    pub async fn thumbnail(
+        &self,
+        file: Input,
+        page: usize,
+        width: u32,
+        deadline: Instant,
+    ) -> Result<(Vec<u8>, ThumbnailAnswer)> {
+        let dir = JobDir::new()?;
+        write_input(&dir.0, "document", &file.bytes)?;
+        let job = Job::Thumbnail {
+            file: JobFile {
+                file: "document".to_owned(),
+                label: file.label,
+            },
+            page,
+            width,
+        };
+        let value = self.run("pdf.thumbnail", &dir, job, deadline).await?;
+        let answer: ThumbnailAnswer = serde_json::from_value(value).map_err(|e| {
+            Error::msg(format!(
+                "pdf.thumbnail: the worker's answer was not understood: {e}"
+            ))
+        })?;
+        let png = std::fs::read(dir.0.join(OUT_PNG)).map_err(|e| {
+            Error::msg(format!(
+                "pdf.thumbnail: the thumbnail could not be read: {e}"
+            ))
+        })?;
+        Ok((png, answer))
     }
 
     async fn run(

@@ -2,6 +2,26 @@
 
 Changes in reverse chronological order.
 
+## Reading uploaded PDFs: text and thumbnails (TODO-pdf PD6)
+
+- **`pdf.text(file, { pages })`** answers `[{ page, text }]`: lines top to bottom, a space
+  between words and between table cells, right-to-left text in reading order, shaped Arabic
+  letters and ligatures read as typed. A scanned page with no text layer answers `""`, so an
+  application can tell; a scan's OCR layer is read. Works inside `db.transaction()` and at a
+  viewer's authority, as `pdf.inspect` does.
+- **`pdf.thumbnail(file, { to, page, width })`** draws a page as a PNG and writes it to `to` (a
+  `.png` file, with `owner`, `minRole` and `filename` as `file.write`), answering
+  `{ file, width, height }`. 16 to 2000 pixels wide, default 300, in the page's shape as a
+  reader shows it. Refused where `pdf.render` is.
+- Neither needs a browser. Both run in the PDF worker child, over **`hayro`** (MIT/Apache, pure
+  Rust). `sc-pdf` now needs Rust 1.92 (the workspace's minimum stays 1.85). The server binary
+  grows by about 41 MB at the release profile's opt-level 0.
+- The editor's types (`ui/admin/src/codeTypes.ts`) and `code_api_js.md` describe both calls, and
+  docs/OPERATIONS.md lists them among what runs in the worker.
+- **Tutorial**, docs/tutorial-pdf.md part 6: a library of papers, each read by an Insert trigger
+  that checks it, stores its page count and text for full-text search, names scanned pages, and
+  makes a thumbnail. A test runs the tutorial's own code.
+
 ## PDFs without code, and by post (TODO-pdf PD5)
 
 - **`make_pdf`**, a built-in action and v1's PDF action's successor. It prints an HTML template or

@@ -21,6 +21,8 @@
 //!   server while a stranger's file is prepared in the worker; [`seals`]
 //!   reads them back. [`Signer`] is the key and its certificate.
 //! - [`inspect`] and [`sniff`] (PD2.3): what a file is, PDF or not.
+//! - [`text`] and [`thumbnail`] (PD6): the text on an upload's pages, in
+//!   reading order, and a picture of one page, over `hayro`.
 //! - [`PdfWorker`] and [`worker_main`] (PD2.1): the same work in the
 //!   `feldspar pdf-worker` child, for files strangers sent (§9).
 //! - [`PageSetup`]: the `page` option (`{ size, landscape, margin }`) read into
@@ -39,6 +41,7 @@ mod merge;
 mod names;
 mod page;
 mod pkcs12;
+mod read;
 mod render;
 mod repair;
 mod seal;
@@ -51,6 +54,7 @@ pub use finish::{Finish, Finished, MAX_PAGES, finish, page_count, pdf_date};
 pub use inspect::{Inspection, inspect};
 pub use merge::{Merged, PART_LINK, Part, Placed, merge, merge_reporting, part_pages};
 pub use page::{Margins, PageSetup};
+pub use read::{MAX_THUMBNAIL_WIDTH, MIN_THUMBNAIL_WIDTH, PageText, Thumbnail, text, thumbnail};
 pub use render::{Asset, PdfRenderer, RenderJob, RenderSource, Renderer, Viewer};
 pub use seal::{
     Certificate, SealCheck, SealSpace, Signer, fill as fill_seal, pem_certificates, pem_of,
@@ -60,5 +64,5 @@ pub use sniff::{Kind, sniff};
 pub use stamp::{PageBox, page_boxes, stamp};
 pub use worker::{
     Describe, Input, Job, JobFile, JobPart, MEMORY_LIMIT, MergeAnswer, MergeInput, MergeOutput,
-    PdfWorker, PlacedPart, SUBCOMMAND, StampAnswer, run_job, worker_main,
+    PdfWorker, PlacedPart, SUBCOMMAND, StampAnswer, ThumbnailAnswer, run_job, worker_main,
 };

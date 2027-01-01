@@ -1,16 +1,17 @@
 [package]
 name = "sc-pdf"
-description = "PDF finishing, merging and inspection over lopdf, the worker child that does it, and the seam a renderer is reached through (TODO-pdf PD1–PD4)"
+description = "PDF finishing, merging and inspection over lopdf, reading over hayro, the worker child that does it, and the seam a renderer is reached through (TODO-pdf PD1–PD6)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-# `lopdf` 0.48 needs 1.88. Only this crate says so: raised for the whole
-# workspace, the MSRV turns on clippy lints (let-chain `collapsible_if`,
-# `is_multiple_of`) across crates this change does not touch. A build of the
-# server needs 1.88 either way, since it depends on this crate.
-rust-version = "1.88"
+# `hayro` 0.10 needs 1.92 (`lopdf` 0.48 needed 1.88). Only this crate says so:
+# raised for the whole workspace, the MSRV turns on clippy lints (let-chain
+# `collapsible_if`, `is_multiple_of`) across crates this change does not
+# touch. A build of the server needs 1.92 either way, since it depends on
+# this crate.
+rust-version = "1.92"
 publish.workspace = true
 
 [dependencies]
@@ -18,6 +19,10 @@ sc-error.workspace = true
 # `Role`, for whom an application's page is opened as (`Viewer`).
 sc-types.workspace = true
 lopdf.workspace = true
+# Reading pages (PD6): the text on them and a picture of one.
+hayro.workspace = true
+unicode-bidi.workspace = true
+unicode-normalization.workspace = true
 # The file's `/ID`, from its content (§6).
 sha2.workspace = true
 # The one date a file may carry (`date`), written as PDF writes dates.
@@ -43,6 +48,10 @@ base64.workspace = true
 des.workspace = true
 rc2.workspace = true
 cbc.workspace = true
+
+[dev-dependencies]
+# Decoding the thumbnails the tests make (PD6.3).
+image.workspace = true
 
 [lints]
 workspace = true

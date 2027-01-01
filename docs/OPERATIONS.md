@@ -528,8 +528,8 @@ can remove `fonts-noto-cjk` afterwards; setup does not put it back while another
 Chinese face is installed. Only the server reads fonts: a PDF looks the same wherever
 it is opened.
 
-**Uploaded PDFs are read in a child process.** `pdf.build` and `pdf.inspect` read files that
-strangers sent, so they run `feldspar pdf-worker`, a hidden subcommand of the server's own
+**Uploaded PDFs are read in a child process.** `pdf.build`, `pdf.inspect`, `pdf.text` and
+`pdf.thumbnail` read files that strangers sent, so they run `feldspar pdf-worker`, a hidden subcommand of the server's own
 binary, once per call. It needs nothing installed and no browser. The child gets a cleared
 environment, no database settings or secrets, a private temporary directory holding only its
 inputs, at most 1 GB of address space (`RLIMIT_AS`) and the code body's remaining time. A file

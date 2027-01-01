@@ -298,6 +298,8 @@ mod oidc_provider;
 mod pdf_archival;
 #[path = "pdf_build.rs"]
 mod pdf_build;
+#[path = "pdf_read.rs"]
+mod pdf_read;
 #[path = "pdf_render.rs"]
 mod pdf_render;
 #[path = "pdf_stamp.rs"]
@@ -358,6 +360,8 @@ mod tutorial_payments_credits;
 mod tutorial_payments_saas;
 #[path = "tutorial_pdf_agm.rs"]
 mod tutorial_pdf_agm;
+#[path = "tutorial_pdf_library.rs"]
+mod tutorial_pdf_library;
 #[path = "tutorial_workflows.rs"]
 mod tutorial_workflows;
 #[path = "view_app.rs"]

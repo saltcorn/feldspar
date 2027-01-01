@@ -56,6 +56,8 @@ use sc_expr::FileHost as _;
 
 #[path = "pdf_build.rs"]
 mod build;
+#[path = "pdf_read.rs"]
+mod read;
 #[path = "pdf_stamp.rs"]
 mod stamp;
 
@@ -147,6 +149,8 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
     match request.get("what").and_then(Json::as_str) {
         Some("build") => return build::build(host, request).await,
         Some("inspect") => return build::inspect(host, request).await,
+        Some("text") => return read::text(host, request).await,
+        Some("thumbnail") => return read::thumbnail(host, request).await,
         _ => {}
     }
     let plan: PdfPlan = serde_json::from_value(request).map_err(|e| {
@@ -156,7 +160,7 @@ pub(super) async fn answer(host: &TableHost<'_>, request: Json) -> Result<Json> 
     })?;
     if plan.what != "render" {
         return Err(Error::invalid(format!(
-            "`pdf` has no `{}`; it has render, build and inspect",
+            "`pdf` has no `{}`; it has render, build, inspect, text and thumbnail",
             plan.what
         )));
     }
@@ -456,7 +460,7 @@ pub(super) struct Written {
 }
 
 /// Write the finished bytes to `to` as `file.write` writes, overwriting.
-async fn write_to(
+pub(super) async fn write_to(
     host: &TableHost<'_>,
     call: &str,
     to: &Json,

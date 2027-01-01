@@ -19,7 +19,7 @@ them). PD6 needs only PD2's worker.
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
-**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 done 2026-12-31; PD3 done 2026-12-31 (its workflow test, which needs Postgres, not run where it was written); PD4 done 2026-12-31 (its Postgres tests, the seal key's backup and Settings page, not run where it was written; the seal not yet checked by hand in Adobe Reader and a second reader); PD5 done 2026-12-31 (its Postgres tests, the admin API's action list and a Saltcorn UI page's Save as PDF button, not run where it was written).**
+**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 done 2026-12-31; PD3 done 2026-12-31 (its workflow test, which needs Postgres, not run where it was written); PD4 done 2026-12-31 (its Postgres tests, the seal key's backup and Settings page, not run where it was written; the seal not yet checked by hand in Adobe Reader and a second reader); PD5 done 2026-12-31 (its Postgres tests, the admin API's action list and a Saltcorn UI page's Save as PDF button, not run where it was written); PD6 done 2027-01-01.**
 
 ---
 
@@ -560,10 +560,28 @@ with a message where there is none, as the `view_app` tests do.
 
 ## PD6 — Read uploads
 
-- [ ] **PD6.1** `hayro` in the worker. `rust-version` to 1.92. Record what it adds to the binary (the
+- [x] **PD6.1** `hayro` in the worker. `rust-version` to 1.92. Record what it adds to the binary (the
   prototype's reader was 9.7 MB, lightly optimised).
-- [ ] **PD6.2** `pdf.text`: spaces between table cells, and right-to-left text in reading order. A
+  *Done:* `hayro` 0.10 (MIT/Apache, no unsafe code) in `sc-pdf`, whose own `rust-version` is now
+  1.92; the workspace's stays at 1.85. Measured on `feldspar` built as the release profile
+  builds (opt-level 0), before and after: 753.6 → 806.6 MB unstripped, **391.2 → 431.9 MB
+  stripped, +40.7 MB**. That is four times the prototype's optimised 9.7 MB, as opt-level 0
+  makes everything larger; it comes with `vello_cpu`, `skrifa`, the JPEG, JPEG 2000, JBIG2 and
+  CCITT decoders, and about 490 KB of built-in fonts and CMaps. `unicode-normalization` and
+  `unicode-bidi` were already in the tree.
+- [x] **PD6.2** `pdf.text`: spaces between table cells, and right-to-left text in reading order. A
   scanned page answers empty text, so an application can tell.
-- [ ] **PD6.3** `pdf.thumbnail`, to a PNG in a store.
-- [ ] **PD6.4** Tutorial part 6: a trigger on upload that checks a paper, stores its page count and
+  *Done:* `sc-pdf/src/read.rs`, over a glyph-collecting `hayro` device; the rules are in
+  TECHNICAL_DESIGN §14.14, **Reading uploads**. Checked against Chromium's own output
+  (`sc-server/tests/pdf_read.rs`), which found two things lopdf fixtures did not: cells as wide
+  as their text are 0.125 em apart (the word gap is 0.1 em, as poppler's), and Arabic comes back
+  as presentation forms, now decomposed. Turned pages and sideways content, fake bold, an OCR
+  layer over a scan, and Word files and damaged bytes refused by name are tested in
+  `sc-pdf/tests/read.rs`.
+- [x] **PD6.3** `pdf.thumbnail`, to a PNG in a store.
+  *Done:* drawn at the width asked (16–2000, default 300) on white, the page's seen shape, a till
+  roll drawn narrower; `to` must be a `.png`. Refused on a viewer's host and in a transaction.
+- [x] **PD6.4** Tutorial part 6: a trigger on upload that checks a paper, stores its page count and
   text for search, and makes a thumbnail.
+  *Done:* docs/tutorial-pdf.md steps 24–26; `sc-server/tests/tutorial_pdf_library.rs` runs the
+  tutorial's own trigger and search, read from the document, over SQLite.

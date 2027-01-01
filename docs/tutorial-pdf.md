@@ -18,8 +18,9 @@ Packs made of several parts (uploads, contents pages, page numbers across files)
 [part 2](#part-2--a-due-diligence-pack-behind-an-expiring-link), and a pack per recipient,
 stamped with their name, is [part 3](#part-3--a-board-pack-for-each-trustee). A "Save as PDF"
 button with no code, for people coming from Saltcorn 1, is
-[part 4](#part-4--save-as-pdf-with-no-code), and a letter per member for windowed envelopes is
-[part 5](#part-5--notices-of-the-annual-general-meeting-by-post).
+[part 4](#part-4--save-as-pdf-with-no-code), a letter per member for windowed envelopes is
+[part 5](#part-5--notices-of-the-annual-general-meeting-by-post), and reading what is uploaded
+(its text for search, and a thumbnail) is [part 6](#part-6--a-library-of-papers-searchable).
 
 It assumes [tutorial-live.md](tutorial-live.md) part 5: you know what a **collaborative
 document** field and a **document stream** are. It also assumes
@@ -1001,3 +1002,100 @@ from the paper's edge, so measuring the envelope tells you the numbers.
   (`@page { margin: 0 }`, or `margin: "0"` in the settings) and the printer prints at actual
   size.
 - A printer can't print to the very edge. Keep text at least 5 mm in, as this letter does.
+
+# Part 6 — A library of papers, searchable
+
+Part 3's `papers` are uploads: reports, accounts and letters, in PDF. After a year there are
+hundreds of them, and the trustees ask for two things: to find the paper that mentioned the
+roof, and to see which one it is at a glance. A trigger reads each paper as it arrives. It checks
+the file, stores its page count and its text for search, and draws a thumbnail of its first page.
+This part covers TODO-pdf milestone PD6.
+
+## Step 24 — The fields
+
+Add four fields to `papers`:
+
+| Field | Type |
+|---|---|
+| `pages` | Integer |
+| `text` | String |
+| `thumbnail` | File: store `records`, folder `thumbs`, MIME types `["image/png"]` |
+| `problem` | String |
+
+Then add a **Full-text search** constraint to `papers` ([tutorial-constraints.md](tutorial-constraints.md)
+step 3). It indexes every text field, so `text` is searched together with `title`.
+
+## Step 25 — The trigger
+
+Create **Triggers → New trigger** `read_paper`, event **Insert** on `papers`, action
+`run_js_code`, timeout `30000`. It replaces part 2's `check_dd_document` on this table, since it
+does that check too:
+
+```js
+const store = fs("records");
+const paper = store.open(row.document);
+const seen = await pdf.inspect(paper);
+if (!seen.pdf || seen.encrypted || !seen.pages) {
+  const problem = !seen.pdf ? seen.reason
+    : seen.encrypted ? "it is encrypted; upload it without a password"
+    : "it has no pages";
+  await db.papers.where({ id: row.id }).update({ problem });
+  return;
+}
+const pages = await pdf.text(paper);
+const thumbnail = `thumbs/${row.id}.png`;
+await pdf.thumbnail(paper, { to: store.open(thumbnail), width: 300, minRole: 30 });
+const scans = pages.filter((p) => p.text === "").map((p) => p.page);
+await db.papers.where({ id: row.id }).update({
+  pages: seen.pages,
+  text: pages.map((p) => p.text).join("\n\n"),
+  thumbnail,
+  problem: scans.length
+    ? `scanned, with no text for a search to find: page ${scans.join(", ")}`
+    : null,
+});
+```
+
+`pdf.text` answers one `{ page, text }` for each page, lines from top to bottom. A table's cells
+have a space between them, as do words that a browser or a word processor placed one by one
+without a space glyph. Arabic and Hebrew come out in reading order. A shaped Arabic letter reads
+as the letter that was typed, so a search for a word finds it. `{ pages: [1, 2] }` reads only
+those pages.
+
+A scanned page has no text, only a picture of some, so it answers `""`. The trigger names those
+pages in `problem`, which tells the chair to ask for a version with text. A scan with an OCR
+layer (most scanners' "searchable PDF") has its text drawn invisibly over the picture, and
+`pdf.text` reads that.
+
+`pdf.thumbnail` draws the page as a PNG at `width` pixels, keeping its shape as a reader shows
+it, so a landscape or turned page is wide. It writes the PNG to `to`, a `.png` file, with
+`minRole` and `owner` as `file.write` takes them. Show `thumbnail` as an image in the papers list.
+
+Both calls need no browser. Like `pdf.inspect`, they read the file in the PDF worker, a child
+process with 1 GB of memory and the body's time, and refuse a file that is not a PDF or a page
+that is not there, naming it. The check above comes first so that a Word file gets its `problem`
+rather than failing the trigger.
+
+## Step 26 — Search
+
+The papers list's search box now finds papers by what they say. So does the REST API
+(`GET /api/papers?search=roof repairs`), and so does a code body:
+
+```js
+return await db.papers.search("roof -quote").select("id", "title", "pages", "thumbnail").limit(20).rows();
+```
+
+The best match comes first. The text is stored, so a search never reads a PDF.
+
+## Where reading works, and its limits
+
+- `pdf.text` and `pdf.inspect` only read, so they work inside `db.transaction()` and where code
+  runs at its viewer's authority. `pdf.thumbnail` writes a file, so it is refused in both places,
+  as `pdf.render` is.
+- Text is as good as the file's fonts make it. A font that says nothing of which letters its
+  glyphs are gives no text, or the wrong text, as in any PDF reader's copy and paste.
+- The reading order of columns is left to right, line by line. Two columns of a newsletter come out
+  interleaved: the words are all there for a search, but not in order for reading aloud.
+- A thumbnail is 16 to 2000 pixels wide. A page more than four times taller than it is wide (a
+  till roll) is drawn narrower, so the PNG is never more than four times taller than wide.
+- At most 5,000 pages are read in one call, and the file is at most `--code-max-copy-bytes`.

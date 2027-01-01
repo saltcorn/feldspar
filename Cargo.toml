@@ -633,6 +633,14 @@ chromiumoxide = { version = "0.9", default-features = false }
 # `rayon` pool beside tokio's, and no clock — the dates it would write are the
 # ones `sc-pdf` removes.
 lopdf = { version = "0.48", default-features = false }
+# Reading uploads (TODO-pdf PD6): text and thumbnails, in the `pdf-worker`
+# child only. MIT or Apache-2.0, no unsafe code. Its default features embed
+# substitutes for the 14 standard fonts (~240 KB) and the predefined CMaps
+# (~250 KB), so a file that relies on either reads and draws without fonts
+# on the server.
+hayro = "0.10"
+# Right-to-left text put back in reading order (PD6.2). Already in the tree.
+unicode-bidi = "0.3"
 # A seal's certificates read for a person (TODO-pdf PD4.3): who they name,
 # when they lapse. Already in the tree under `rcgen`'s tests and `rustls`
 # tooling; pinned here so there is one version of it.
