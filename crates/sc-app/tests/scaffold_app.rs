@@ -155,7 +155,8 @@ async fn the_server_writes_a_complete_project_against_the_apps_own_tables() -> s
     // was given — so it cannot drift from the columns that are actually there.
     let agents = std::fs::read_to_string(project.join("AGENTS.md"))?;
     assert!(agents.contains("src/feldspar/README.md"), "{agents}");
-    assert!(agents.contains("`tasks`"), "{agents}");
+    // It is written once, so it names where the tables are described, not the tables.
+    assert!(agents.contains("src/feldspar/schema.sql"), "{agents}");
     let schema = std::fs::read_to_string(project.join("src/feldspar/schema.sql"))?;
     assert!(schema.contains(r#"CREATE TABLE "tasks""#), "{schema}");
     assert!(schema.contains(r#""title" text NOT NULL"#), "{schema}");

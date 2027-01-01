@@ -13,10 +13,12 @@
 
 #[path = "code_fetch.rs"]
 mod code_fetch;
-#[path = "code_mail.rs"]
-mod code_mail;
 #[path = "code_files.rs"]
 mod code_files;
+#[path = "code_mail.rs"]
+mod code_mail;
+#[path = "code_pdf.rs"]
+mod code_pdf;
 #[path = "code_run_triggers.rs"]
 mod code_run_triggers;
 #[path = "code_transaction.rs"]
@@ -27,6 +29,8 @@ mod fetch_action;
 mod grant_role;
 #[path = "insert_or_update_trigger.rs"]
 mod insert_or_update_trigger;
+#[path = "make_pdf.rs"]
+mod make_pdf;
 #[path = "rls_cause.rs"]
 mod rls_cause;
 #[path = "row_actions.rs"]

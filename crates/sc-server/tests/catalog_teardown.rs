@@ -23,7 +23,7 @@ use sc_server::{
 use sc_test_harness::TestDb;
 use tower::ServiceExt;
 
-/// What one test would build — the agents, the LLM usage log, models and
+/// What one test would build — the agents, the PDF renderer, the LLM usage log, models and
 /// triggers, the workflow engine, the streams (whose registry is a typed extension on the catalog),
 /// the mount registry, the router — exercised once, and the weak ends of the
 /// catalog and the evaluator handed back.
@@ -64,6 +64,24 @@ async fn a_server_test(teardown: bool) -> Result<(Weak<Catalog>, Weak<dyn sc_exp
             .with_models(models)
             .with_streams(streams),
     );
+    // The PDF renderer (TODO-pdf PD1.2): a typed extension holding the
+    // browser driver, which holds the mounts and so the catalog. Its browser
+    // starts at first use, so none is needed here.
+    let driver = Arc::new(sc_server::ChromiumDriver::new(
+        sc_server::DriverConfig {
+            executable: "/nonexistent/chromium".into(),
+            sandbox: false,
+            contexts: 1,
+            pdf_renders: 1,
+            base_domain: None,
+            port: 0,
+            certificate_pin: String::new(),
+        },
+        Arc::new(SessionStore::default()),
+        apps.clone(),
+    ));
+    sc_server::install_pdf_renderer(&catalog, &driver);
+    drop(driver);
     let router = build_router_with_apps(
         &sc_api::admin_endpoints(),
         admin_handlers(catalog.clone(), apps.clone()),
@@ -87,6 +105,10 @@ async fn a_server_test(teardown: bool) -> Result<(Weak<Catalog>, Weak<dyn sc_exp
         assert!(
             catalog.extension::<sc_llm::UsageLog>().is_none(),
             "teardown drops the usage log"
+        );
+        assert!(
+            catalog.extension::<sc_pdf::PdfRenderer>().is_none(),
+            "teardown drops the PDF renderer, and with it the browser driver"
         );
     }
     Ok((Arc::downgrade(&catalog), weak_evaluator))

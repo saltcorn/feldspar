@@ -907,6 +907,13 @@ async fn write_entries<W: Write + Seek>(
                 &Json::Object(values),
             )?;
         }
+        // The key PDFs are sealed with (TODO-pdf PD4.3) is a setting: still
+        // sealed, so the key that opens it goes too.
+        let seal_keys = sc_api::pdf_seal_keys::export_seal_keys(catalog).await?;
+        if !seal_keys.is_empty() {
+            zip.json(super::PDF_SEAL_KEYS_FILE, &Json::Array(seal_keys))?;
+            sealed_rows = true;
+        }
         contents.settings = true;
     }
 

@@ -801,6 +801,8 @@ async fn the_actions_describe_their_own_settings() -> sc_error::Result<()> {
             // A role for a while (TODO-payments P3.4): trials, comps.
             "grant_role",
             "insert_row",
+            // A PDF with no code (TODO-pdf PD5.1).
+            "make_pdf",
             "publish",
             "run_agent",
             // Scheduled checklist runs (TODO-checklists C4.4).

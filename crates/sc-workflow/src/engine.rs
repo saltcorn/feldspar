@@ -48,7 +48,9 @@ use sc_types::clock::{Clock, SystemClock};
 ///
 /// Long enough that an ordinary step finishes inside it, short enough that a
 /// crashed node's run is picked up while somebody is still looking at it. The
-/// driver renews it between steps, so a long run is not a long lease.
+/// driver renews it between steps, so a long run is not a long lease, and every
+/// half lease while a step runs ([`crate::lease`]), so a long step is not one
+/// either.
 pub const DEFAULT_LEASE_SECONDS: i64 = 60;
 
 /// How often the polling queue looks for work.
@@ -179,7 +181,10 @@ impl WorkflowEngineTask {
     /// Drive one claimed run, renewing its lease between steps so a slow workflow
     /// is not picked up by somebody else half way through.
     async fn advance_claimed(&self, run: &mut Run) -> Result<Advanced> {
-        let driver = Driver::new(&self.catalog, &self.dispatcher, self.clock.as_ref());
+        let keeper =
+            crate::lease::LeaseKeeper::new(self.queue.as_ref(), self.clock.as_ref(), self.lease);
+        let driver =
+            Driver::new(&self.catalog, &self.dispatcher, self.clock.as_ref()).with_keeper(&keeper);
         loop {
             let advanced = driver.advance(run).await?;
             if !advanced.is_runnable() {

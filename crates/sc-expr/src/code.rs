@@ -645,6 +645,12 @@ pub(crate) const OAUTH: &str = "oauth";
 #[cfg(feature = "eval")]
 pub(crate) const MAIL: &str = "mail";
 
+/// The name a code body makes PDFs by — `pdf.render(…)` (TODO-pdf §5) — a
+/// `const` over the run's `db` handle, bound wherever `db` is, as [`MAIL`] is.
+/// A body that declares its own `pdf` shadows it: a body is a nested function.
+#[cfg(feature = "eval")]
+pub(crate) const PDF: &str = "pdf";
+
 /// The name of the tag that builds markup with every inserted value escaped —
 /// `` html`<p>${name}</p>` `` — bound in every body, as [`REQUIRE`] is: it
 /// reaches nothing and carries no authority, so it needs no host.
@@ -2025,6 +2031,320 @@ Object.defineProperty(globalThis, "__scMakeMail", {
       send: async (m) => db.__scSend(message("send", m)),
       preview: async (m) => db.__scSend(message("preview", m)),
       html: globalThis.__scHtml,
+    });
+  },
+});
+// `pdf`: make a PDF from HTML or from an application's page (TODO-pdf §5),
+// over a run's own `db` handle as `mail` is — so a body with no `db` has no
+// `pdf`, and a call is one of the run's calls.
+//
+//   const { file, pages, sha256 } = await pdf.render(html`<h1>…</h1>`, {
+//     to: fs("records").open("minutes/12.pdf"), title, lang, minRole, owner, filename,
+//     page: { size: "A4", landscape: false, margin: "2cm" }, css, assets: { "logo.png": handle },
+//     app, date,
+//   });
+//   await pdf.render({ app: "board", path: "/report", as: userId }, { to, waitFor: ".ready" });
+//
+// The HTML is an Html value, as `mail.send`'s is: a plain string is refused.
+// Every file is a handle, read and written by the host at the handle's
+// authority. An option of a later milestone is refused by name, never ignored.
+Object.defineProperty(globalThis, "__scMakePdf", {
+  writable: false, configurable: false, enumerable: false,
+  value: (db) => {
+    const keys = ["to", "owner", "minRole", "filename", "title", "lang", "page", "css",
+                  "assets", "app", "waitFor", "date", "stamp", "archival", "seal"];
+    const later = {
+      parts: "a document of parts is made with pdf.build({ parts, to, … })",
+      as: "`as` names the user an application's page is opened as, in the page itself: " +
+          "pdf.render({ app, path, as }, options)",
+    };
+    const buildKeys = ["parts", "to", "owner", "minRole", "filename", "title", "lang", "page",
+                       "css", "assets", "date", "stamp", "archival", "seal"];
+    const buildLater = {
+      app: "`app` is set on each HTML part, the application its relative URLs belong to",
+      waitFor: "`waitFor` is set on each application's page among the parts",
+    };
+    const fileOf = (where, value) => {
+      const file = typeof globalThis.__scFileSource === "function"
+        ? globalThis.__scFileSource(value) : undefined;
+      if (file === undefined) {
+        throw new TypeError(where + " is a file handle, as in fs(\"records\").open(\"minutes.pdf\")");
+      }
+      return file;
+    };
+    const text = (key, v, call) => {
+      if (v === undefined || v === null) return null;
+      if (typeof v !== "string") {
+        throw new TypeError((call ?? "pdf.render()") + "'s `" + key + "` is a string");
+      }
+      return v;
+    };
+    // A stamp is html`…`, laid over every page; on a part, false is none.
+    const stampOf = (where, v, part) => {
+      if (v === undefined || v === null) return null;
+      if (part && v === false) return false;
+      if (typeof v === "string") {
+        throw new TypeError(
+          where + " is a plain string; build it with html`…`, as in " +
+          "html`<div class=\"n\">Page <span data-page></span> of <span data-pages></span></div>`"
+        );
+      }
+      if (!globalThis.__scHtml.isHtml(v)) {
+        throw new TypeError(where + " is html`…`" + (part ? ", or false for none" : ""));
+      }
+      return v.markup;
+    };
+    const source = (s, call) => {
+      call = call ?? "pdf.render()";
+      if (typeof s === "string") {
+        throw new TypeError(
+          call + "'s HTML is a plain string, which would be printed as markup with " +
+          "nothing in it escaped. Build it with html`<h1>${title}</h1>`, which escapes what " +
+          "it inserts, or say it is markup you trust with html.raw(string)"
+        );
+      }
+      if (globalThis.__scHtml.isHtml(s)) return { html: s.markup };
+      if (s === null || typeof s !== "object" || Array.isArray(s)) {
+        throw new TypeError(
+          call + " prints html`…` or an application's page, { app, path, as }"
+        );
+      }
+      for (const key of Object.keys(s)) {
+        if (!["app", "path", "as"].includes(key)) {
+          throw new TypeError(
+            "`" + key + "` is not part of an application's page; " + call + " takes { app, path, as }"
+          );
+        }
+      }
+      if (typeof s.app !== "string" || s.app === "") {
+        throw new TypeError(call + "'s page needs `app`, the application's subdomain");
+      }
+      if (typeof s.path !== "string" || !s.path.startsWith("/")) {
+        throw new TypeError(call + "'s page needs `path`, starting with /, as in \"/report\"");
+      }
+      if (s.as !== undefined && s.as !== null && typeof s.as !== "string") {
+        throw new TypeError(call + "'s `as` is a user's id, as a string");
+      }
+      return { target: { app: s.app, path: s.path, as: s.as ?? null } };
+    };
+    const options = (o, call, known, refused) => {
+      call = call ?? "pdf.render()";
+      known = known ?? keys;
+      refused = refused ?? later;
+      if (o === null || typeof o !== "object" || Array.isArray(o)) {
+        throw new TypeError(
+          call + " needs its options, with `to`: the file to write, as in " +
+          "{ to: fs(\"records\").open(\"minutes.pdf\") }"
+        );
+      }
+      for (const key of Object.keys(o)) {
+        if (refused[key] !== undefined) {
+          throw new TypeError(call + "'s `" + key + "` is not available: " + refused[key]);
+        }
+        if (!known.includes(key)) {
+          throw new TypeError(
+            "`" + key + "` is not an option of " + call + "; it takes " + known.join(", ")
+          );
+        }
+      }
+      if (o.to === undefined || o.to === null) {
+        throw new TypeError(call + " needs `to`, the file to write, as in fs(\"records\").open(\"minutes.pdf\")");
+      }
+      let assets = [];
+      if (o.assets !== undefined && o.assets !== null) {
+        if (typeof o.assets !== "object" || Array.isArray(o.assets)) {
+          throw new TypeError(call + "'s `assets` maps a URL to a file handle, as in { \"logo.png\": handle }");
+        }
+        assets = Object.keys(o.assets).map((url) => ({
+          url: url, file: fileOf(call + "'s assets[\"" + url + "\"]", o.assets[url]),
+        }));
+      }
+      let date = null;
+      if (o.date !== undefined && o.date !== null) {
+        const d = o.date instanceof Date ? o.date : new Date(o.date);
+        if (Number.isNaN(d.getTime())) {
+          throw new TypeError(call + "'s `date` is a Date, or a date as a string");
+        }
+        date = d.toISOString();
+      }
+      if (o.page !== undefined && o.page !== null &&
+          (typeof o.page !== "object" || Array.isArray(o.page))) {
+        throw new TypeError(call + "'s `page` is { size, landscape, margin }");
+      }
+      if (o.minRole !== undefined && o.minRole !== null && typeof o.minRole !== "number") {
+        throw new TypeError(call + "'s `minRole` is a role's number, as in 60");
+      }
+      if (o.archival !== undefined && o.archival !== null && typeof o.archival !== "boolean") {
+        throw new TypeError(call + "'s `archival` is true or false");
+      }
+      if (o.seal !== undefined && o.seal !== null && typeof o.seal !== "boolean") {
+        throw new TypeError(call + "'s `seal` is true or false");
+      }
+      return {
+        to: fileOf(call + "'s `to`", o.to),
+        // Absent and `null` differ, as `file.write`'s `owner` does: null is nobody.
+        owner: o.owner === undefined ? undefined : o.owner,
+        min_role: o.minRole ?? null,
+        filename: text("filename", o.filename, call),
+        title: text("title", o.title, call),
+        lang: text("lang", o.lang, call),
+        page: o.page ?? null,
+        css: text("css", o.css, call),
+        assets: assets,
+        app: text("app", o.app, call),
+        wait_for: text("waitFor", o.waitFor, call),
+        date: date,
+        stamp: stampOf(call + "'s `stamp`", o.stamp, false),
+        archival: o.archival === true,
+        seal: o.seal === true,
+      };
+    };
+    const render = async (s, o) => {
+      // `page` is the paper; an application's page travels as `target`.
+      const plan = Object.assign({ op: "pdf", what: "render" }, source(s), options(o));
+      const made = await db.__scSend(plan);
+      return Object.freeze(Object.assign(
+        { file: o.to, pages: made.pages, sha256: made.sha256 },
+        made.content_sha256 === undefined ? {} : { content_sha256: made.content_sha256 },
+      ));
+    };
+    const partKeys = ["id", "title", "html", "app", "path", "as", "waitFor", "file", "contents",
+                      "stamp"];
+    const part = (p, i) => {
+      const where = "pdf.build()'s parts[" + i + "]";
+      if (p === null || typeof p !== "object" || Array.isArray(p) || globalThis.__scHtml.isHtml(p)) {
+        throw new TypeError(
+          where + " is { html }, { app, path, as }, { file } or { contents: true }, " +
+          "each with an optional id and title"
+        );
+      }
+      for (const key of Object.keys(p)) {
+        if (!partKeys.includes(key)) {
+          throw new TypeError(
+            "`" + key + "` is not part of a part; " + where + " takes " + partKeys.join(", ")
+          );
+        }
+      }
+      if (p.id !== undefined && p.id !== null &&
+          (typeof p.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(p.id))) {
+        throw new TypeError(
+          where + "'s `id` is letters, digits, - and _, as in \"accounts\"; " +
+          "<a href='#part:accounts'> links to it"
+        );
+      }
+      const common = {
+        id: p.id ?? null, title: text("title", p.title, where),
+        stamp: stampOf(where + "'s `stamp`", p.stamp, true),
+      };
+      if (p.contents !== undefined) {
+        if (p.contents !== true) throw new TypeError(where + "'s `contents` is true");
+        return Object.assign(common, { kind: "contents" });
+      }
+      if (p.path !== undefined) {
+        const target = source({ app: p.app, path: p.path, as: p.as }, where).target;
+        return Object.assign(common, {
+          kind: "app", target: target, wait_for: text("waitFor", p.waitFor, where),
+        });
+      }
+      if (p.as !== undefined || p.waitFor !== undefined) {
+        throw new TypeError(where + "'s `as` and `waitFor` are for an application's page, { app, path }");
+      }
+      if (p.file !== undefined) {
+        return Object.assign(common, { kind: "file", file: fileOf(where + "'s `file`", p.file) });
+      }
+      if (p.html !== undefined) {
+        const { html } = source(p.html, where + "'s `html`");
+        if (html === undefined) throw new TypeError(where + "'s `html` is built with html`…`");
+        return Object.assign(common, { kind: "html", html: html, app: text("app", p.app, where) });
+      }
+      throw new TypeError(
+        where + " is { html }, { app, path, as }, { file } or { contents: true }"
+      );
+    };
+    const build = async (o) => {
+      const opts = options(o, "pdf.build()", buildKeys, buildLater);
+      if (!Array.isArray(o.parts) || o.parts.length === 0) {
+        throw new TypeError("pdf.build() needs `parts`, an array of at least one part");
+      }
+      delete opts.app;
+      delete opts.wait_for;
+      const plan = Object.assign({ op: "pdf", what: "build", parts: o.parts.map(part) }, opts);
+      const made = await db.__scSend(plan);
+      return Object.freeze(Object.assign({
+        file: o.to, pages: made.pages, sha256: made.sha256,
+        parts: Object.freeze(made.parts.map((p) => Object.freeze(p))),
+        removed: Object.freeze(made.removed),
+      }, made.content_sha256 === undefined ? {} : { content_sha256: made.content_sha256 }));
+    };
+    const inspect = async (file) => {
+      const made = await db.__scSend({
+        op: "pdf", what: "inspect", file: fileOf("pdf.inspect()'s file", file),
+      });
+      return Object.freeze(made);
+    };
+    // Reading an upload (PD6): `pdf.text(file, { pages })` answers
+    // [{ page, text }]; `pdf.thumbnail(file, { to, page, width })` writes a PNG.
+    const optionsOf = (call, o, known) => {
+      if (o === undefined || o === null) return {};
+      if (typeof o !== "object" || Array.isArray(o)) {
+        throw new TypeError(call + "'s options are { " + known.join(", ") + " }");
+      }
+      for (const key of Object.keys(o)) {
+        if (!known.includes(key)) {
+          throw new TypeError(
+            "`" + key + "` is not an option of " + call + "; it takes " + known.join(", ")
+          );
+        }
+      }
+      return o;
+    };
+    const pageNumber = (where, v) => {
+      if (!Number.isInteger(v) || v < 1) {
+        throw new TypeError(where + " is a page number, from 1");
+      }
+      return v;
+    };
+    const readText = async (file, o) => {
+      const opts = optionsOf("pdf.text()", o, ["pages"]);
+      let pages = null;
+      if (opts.pages !== undefined && opts.pages !== null) {
+        pages = Array.isArray(opts.pages)
+          ? opts.pages.map((p, i) => pageNumber("pdf.text()'s pages[" + i + "]", p))
+          : [pageNumber("pdf.text()'s `pages`", opts.pages)];
+      }
+      const made = await db.__scSend({
+        op: "pdf", what: "text", file: fileOf("pdf.text()'s file", file), pages: pages,
+      });
+      return Object.freeze(made.map((p) => Object.freeze(p)));
+    };
+    const thumbnail = async (file, o) => {
+      const call = "pdf.thumbnail()";
+      const opts = optionsOf(call, o, ["to", "page", "width", "owner", "minRole", "filename"]);
+      if (opts.to === undefined || opts.to === null) {
+        throw new TypeError(
+          call + " needs `to`, the PNG to write, as in fs(\"papers\").open(\"thumbs/12.png\")"
+        );
+      }
+      if (opts.width !== undefined && opts.width !== null && !Number.isInteger(opts.width)) {
+        throw new TypeError(call + "'s `width` is a whole number of pixels, as in 300");
+      }
+      if (opts.minRole !== undefined && opts.minRole !== null && typeof opts.minRole !== "number") {
+        throw new TypeError(call + "'s `minRole` is a role's number, as in 60");
+      }
+      const made = await db.__scSend({
+        op: "pdf", what: "thumbnail", file: fileOf(call + "'s file", file),
+        page: opts.page === undefined || opts.page === null
+          ? null : pageNumber(call + "'s `page`", opts.page),
+        width: opts.width ?? null,
+        to: fileOf(call + "'s `to`", opts.to),
+        owner: opts.owner === undefined ? undefined : opts.owner,
+        min_role: opts.minRole ?? null,
+        filename: text("filename", opts.filename, call),
+      });
+      return Object.freeze({ file: opts.to, width: made.width, height: made.height });
+    };
+    return Object.freeze({
+      render: render, build: build, inspect: inspect, text: readText, thumbnail: thumbnail,
     });
   },
 });
@@ -3587,6 +3907,13 @@ pub(crate) const LIVE_PRELUDE: &str = r#"
       const ask = (op, args) => __scLiveDoc(__scTok, Object.assign({ op: op }, at, args));
       return Object.freeze({
         text() { return ask("read", {}); },
+        // The document as HTML, everything typed escaped (TODO-pdf PD1.7): an
+        // Html value, so it goes into html`…`, mail.send and pdf.render as it
+        // is — the server wrote the markup, and nothing in it is the editors'.
+        html() {
+          return ask("html", {}).then((markup) =>
+            globalThis.__scHtml === undefined ? markup : globalThis.__scHtml.raw(markup));
+        },
         append(s) { return ask("append", { text: text("the appended text", s) }); },
         edit(index, deleteCount, insert) {
           return ask("edit", {
@@ -5010,6 +5337,7 @@ pub fn document_request(plan: &Json) -> std::result::Result<(String, String, Doc
     };
     let request = match plan.get("op").and_then(Json::as_str).unwrap_or("read") {
         "read" => DocRequest::Read,
+        "html" => DocRequest::Html,
         "append" => DocRequest::Append {
             text: text("text")?,
         },
@@ -5049,7 +5377,7 @@ async fn live_document(state: &Rc<RefCell<OpState>>, token: &str, request: &str)
         let Some(host) = run.live.clone() else {
             return refuse("this code body cannot open a document");
         };
-        if request != DocRequest::Read {
+        if !matches!(request, DocRequest::Read | DocRequest::Html) {
             if run.publishes_left == 0 {
                 return refuse(format!(
                     "this code published or edited more than {MAX_LIVE_PUBLISHES} times in one run"
@@ -5418,7 +5746,7 @@ async fn fetch_call(state: &Rc<RefCell<OpState>>, token: &str, request: &str) ->
 /// point is a `RefCell` panic waiting for the next op.
 #[cfg(feature = "eval")]
 async fn host_call(state: &Rc<RefCell<OpState>>, token: &str, request: &str) -> Json {
-    let plan: Json = match serde_json::from_str(request) {
+    let mut plan: Json = match serde_json::from_str(request) {
         Ok(plan) => plan,
         Err(e) => return refuse(format!("the database plan is not JSON: {e}")),
     };
@@ -5451,6 +5779,21 @@ async fn host_call(state: &Rc<RefCell<OpState>>, token: &str, request: &str) -> 
             return refuse("this code body has no database access");
         };
         run.calls_left -= 1;
+        // A PDF is rendered within what is left of the run's clock, as a
+        // `fetch` is: written into the plan here, so the guest cannot choose it.
+        if plan.get("op").and_then(Json::as_str) == Some("pdf")
+            && let Some(object) = plan.as_object_mut()
+        {
+            let left = run.deadline.saturating_duration_since(Instant::now());
+            object.insert(
+                "timeout_ms".to_owned(),
+                Json::from(u64::try_from(left.as_millis()).unwrap_or(u64::MAX)),
+            );
+            object.insert(
+                "run_timeout_ms".to_owned(),
+                Json::from(u64::try_from(run.timeout.as_millis()).unwrap_or(u64::MAX)),
+            );
+        }
         if let Some(table) = plan.get("table").and_then(Json::as_str)
             && !run.tables_read.iter().any(|t| t == table)
         {
@@ -7403,6 +7746,9 @@ fn build_run_scripts(call: &CodeRun) -> Result<RunScripts> {
     }
     if wants_db && !call.bindings.contains_key(MAIL) {
         consts.push_str(&format!("const {MAIL} = __scMakeMail({DB});\n"));
+    }
+    if wants_db && !call.bindings.contains_key(PDF) {
+        consts.push_str(&format!("const {PDF} = __scMakePdf({DB});\n"));
     }
     if !call.bindings.contains_key(HTML) {
         consts.push_str(&format!("const {HTML} = __scHtml;\n"));

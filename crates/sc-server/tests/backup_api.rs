@@ -164,10 +164,7 @@ async fn setup() -> sc_error::Result<Server> {
 /// [`setup`] over a database the caller made — one with pgvector, say.
 async fn setup_in(db: TestDb) -> sc_error::Result<Server> {
     let mut server = empty_server(db).await?;
-    server
-        .client
-        .send("GET", "/api/auth/status", None)
-        .await;
+    server.client.send("GET", "/api/auth/status", None).await;
     let (status, body) = server
         .client
         .send(
@@ -5388,5 +5385,63 @@ async fn access_records_go_in_a_backup_only_when_ticked() -> sc_error::Result<()
     let again = restore_everything(&mut second, &ticked).await;
     assert!(report_has(&again, "restored", "2 already here"), "{again}");
     assert_eq!(ar::count(&second.catalog).await?, 2);
+    Ok(())
+}
+
+/// The key PDFs are sealed with travels with the settings, with the instance
+/// key that opens it (TODO-pdf PD4.3): restored onto an instance with
+/// **another** key it seals there, and the one made there is retired. A backup
+/// without the key that sealed it says so, and a new key is made.
+#[tokio::test]
+async fn the_pdf_sealing_key_travels_with_the_settings() -> sc_error::Result<()> {
+    use sc_api::pdf_seal_keys::{list_seal_keys, sealing_signer};
+    let fingerprint = |s: &sc_pdf::Signer| s.certificate().unwrap().sha256;
+    let mut source = setup().await?;
+    source
+        .catalog
+        .set_secret_key(sc_catalog::SecretKey::generate()?);
+    let sealing = fingerprint(&sealing_signer(&source.catalog).await?);
+
+    let archive = backup_everything(&mut source).await;
+    assert!(has_entry(&archive, "keys/pdf-seal-keys.json"));
+    assert!(has_entry(&archive, "keys/secrets.key"));
+    assert!(
+        !entry(&archive, "keys/pdf-seal-keys.json").contains("PRIVATE KEY"),
+        "the private half travels sealed"
+    );
+
+    let mut target = setup().await?;
+    target
+        .catalog
+        .set_secret_key(sc_catalog::SecretKey::generate()?);
+    let made_there = fingerprint(&sealing_signer(&target.catalog).await?);
+    let report = restore_everything(&mut target, &archive).await;
+    assert!(
+        report_has(&report, "restored", "PDF sealing keys restored"),
+        "{report}"
+    );
+    assert_eq!(
+        fingerprint(&sealing_signer(&target.catalog).await?),
+        sealing
+    );
+    let keys = list_seal_keys(&target.catalog).await?;
+    let there = keys.iter().find(|k| k.id == made_there).unwrap();
+    assert!(there.retired_at.is_some());
+
+    // Without the key that sealed it: said so, and never used.
+    let keyless = without_entry(&archive, "keys/secrets.key");
+    let mut elsewhere = setup().await?;
+    elsewhere
+        .catalog
+        .set_secret_key(sc_catalog::SecretKey::generate()?);
+    let report = restore_everything(&mut elsewhere, &keyless).await;
+    assert!(
+        report_has(&report, "warnings", "PDF sealing keys"),
+        "{report}"
+    );
+    assert_ne!(
+        fingerprint(&sealing_signer(&elsewhere.catalog).await?),
+        sealing
+    );
     Ok(())
 }

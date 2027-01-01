@@ -121,6 +121,8 @@ RUN set -eu; \
         nodejs \
         chromium \
         fonts-liberation \
+        fonts-noto-core \
+        fonts-noto-cjk \
         git \
         libpython3.13 \
         python3 \

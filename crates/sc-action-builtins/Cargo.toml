@@ -69,6 +69,9 @@ base64.workspace = true
 # A role grant's period and its user (TODO-payments P3.4, `grant_role`).
 chrono.workspace = true
 uuid.workspace = true
+# `make_pdf` checks its paper and margins on save with the parser `pdf.render`
+# reads them with (TODO-pdf PD5.1). `sc-api` depends on it already.
+sc-pdf.workspace = true
 
 [dev-dependencies]
 # Every action is pinned against a real database (principle 4) and, where its
@@ -76,6 +79,12 @@ uuid.workspace = true
 # exactly the mistakes these tests exist to catch.
 sc-db.workspace = true
 sc-db-postgres.workspace = true
+# SQLite for the `pdf.render` tests, which need no server; `lopdf` for the
+# PDF their stand-in renderer hands back.
+sc-db-sqlite.workspace = true
+lopdf.workspace = true
+# `make_pdf`'s test checks the answer's digest against the stored file.
+sha2.workspace = true
 sc-test-harness = { workspace = true, features = ["catalog"] }
 sc-expr = { workspace = true, features = ["eval"] }
 # `RecordingMailer`, which is what makes `send_email`'s tests assertions about

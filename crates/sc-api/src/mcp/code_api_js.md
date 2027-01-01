@@ -70,7 +70,7 @@ from `payload`, never `row`. `user` is in scope for every event.
   `run_js_code` trigger's is; past it the caller gets a 503 `{ "error": "timeout" }`.
   `timeout_ms` does not raise the **one second of computing without an `await`** (Bounds,
   below): that one stops a long parse or loop however long the body may run.
-- `db`, `models`, `llm`, `oauth`, `mail`, `html`, `fetch`, `fs`, `trigger`, `modfn`, `console`, `lib` — below.
+- `db`, `models`, `llm`, `oauth`, `mail`, `html`, `pdf`, `fetch`, `fs`, `trigger`, `modfn`, `console`, `lib` — below.
 - `btoa`, `atob`, `TextEncoder`, `TextDecoder`, `crypto`, `httpError`, `response`,
   `ratelimit` — below.
 
@@ -726,6 +726,153 @@ await mail.send({
 - Each call is a database call of this run. Mail is **not** undone when a workflow step,
   `db.transaction` or `db.atomically` is rolled back. A checklist run holds the messages in its outbox, as it holds
   `send_email`'s. `mail` is not available where code runs at its viewer's authority.
+
+## `pdf`: printing HTML or a page to a file
+
+`pdf.render` prints with the server's own Chromium and writes the PDF straight to a file store;
+`pdf.build` merges parts into a pack, `pdf.inspect` says what a file is, and `pdf.text` and
+`pdf.thumbnail` read an upload (below).
+The bytes never enter the body. Give the body a `timeout_ms` (a trigger's or query's setting):
+the default 5 s is short for more than a page or two.
+
+```js
+const minutes = await live.document("meeting_minutes", meeting.id).html();  // an Html value
+const { file, pages, sha256 } = await pdf.render(
+  html`<h1>${meeting.title}</h1>${minutes}
+    <section style="break-before: page"><h2>Approval</h2><p>Approved by ${user.email}</p></section>`,
+  {
+    to: fs("records").open(`minutes/${meeting.id}.pdf`),   // required; written at its authority
+    title: `Minutes, ${meeting.title}`,     // default: the file's name
+    lang: "en-GB",
+    minRole: 40, owner: user.id, filename: "Minutes.pdf",  // as file.write takes them
+    page: { size: "A4", landscape: false, margin: "2cm" }, // the default; an @page rule wins
+    css: "body { font-family: 'Liberation Serif', serif }",
+    assets: { "logo.png": fs("branding").open("logo.png") }, // <img src="logo.png">
+    date: approvedAt,                       // the creation date; left out, the file has none
+  },
+);
+await db.meetings.where({ id: meeting.id }).update({ record_sha256: sha256 });
+
+// An application's page, as a named user (needs the server's base domain):
+await pdf.render({ app: "board", path: "/report", as: chair.id },
+  { to: fs("records").open("reports/2026.pdf"), waitFor: ".report-ready" });
+```
+
+- The HTML is an Html value (`` html`…` ``, `html.raw(markup)`, a document's `.html()`), as
+  `mail.send`'s is. A plain string is refused.
+- HTML is printed with JavaScript off, and nothing reaches the network. A request for anything
+  but the document, an `assets` entry or an allowed `data:` URL fails the call, naming the URL.
+  Only images, fonts and stylesheets are answered, never an `<iframe>`. With `app`, relative URLs
+  are that application's, fetched as the run's user.
+- An application's page is opened with a session for `as` (default: the run's user), which
+  follows `db.asUser`'s rule, and ended afterwards. JavaScript is on. It is printed once it has
+  loaded, its fonts are ready and no request has been open for 500 ms, and `waitFor` waits for a
+  selector too. A login page, an error status or a selector that never appears is an error.
+- `sha256` is the hash of the file as stored. The same HTML with the same `date` gives the same
+  bytes on one Chromium version, but an upgrade can change them: store the file and its hash,
+  and never print a record again.
+- `stamp: html\`…\`` is drawn over every page, on top of its content: a fragment, placed with
+  `position: absolute` in a box the size of the page as a reader sees it (landscape and turned
+  pages included). `<span data-page>`, `<span data-pages>` and `<span data-part>` (the title) are
+  filled; the call's `css` applies. It paints no background and is an artifact, not a tag.
+- `archival: true` writes PDF/A-2a and PDF/UA-1: an sRGB output intent, XMP metadata, every
+  tag a standard type, untagged content an artifact. It needs a `title` and a `lang`, and an
+  `alt` on every `<img>` (`alt=""` marks a decorative one). What it cannot vouch for is refused,
+  never written half-conforming: a `{ file }` part of `pdf.build`, a document with no tags.
+- `seal: true` seals the stored file with the server's key: a PAdES B-B signature that any PDF
+  reader shows, over every byte, as the last step. The key and its self-signed certificate are
+  made at first use; Settings → System → PDF seal shows the certificate and takes another
+  (PKCS#12). A sealed file differs each time, since the seal carries its time (`date`, or now):
+  `sha256` is of the stored file, and `content_sha256` of the document before it was sealed,
+  the same as an unsealed render's. There is no trusted timestamp.
+- An unknown option is refused by name, as is `parts`, which is `pdf.build`'s. None of them is
+  ignored.
+- Refused inside `db.transaction()` (render first, then write) and where code runs at its
+  viewer's authority. A server with no browser refuses with an error that says how to install
+  one. The file is not undone when a workflow step rolls back.
+- Each call is one database call of the run. The HTML is at most `--code-max-file-bytes`, the
+  assets read and the file written at most `--code-max-copy-bytes`, and a file at most 5,000
+  pages. At most `--pdf-renders` (default 2) print at once on a server, and a call beyond that
+  waits within its timeout.
+- A body that declares its own `pdf` keeps it.
+
+**A pack of parts** — uploads, printed HTML, application pages and a contents page, merged into
+one file with bookmarks, page numbers across parts and links between them:
+
+```js
+const { file, pages, sha256, parts, removed } = await pdf.build({
+  parts: [
+    { id: "cover", html: html`<h1>Board pack</h1>
+        <p>Accounts: page <span data-page-of="accounts"></span>, <a href="#part:accounts">open</a></p>` },
+    { contents: true },                                  // the titled parts after it, with pages
+    { id: "agenda", title: "Agenda", html: agendaHtml },
+    { title: "Report", app: "board", path: "/report", as: chair.id, waitFor: ".ready" },
+    { id: "accounts", title: "Accounts", file: fs("dataroom").open("accounts.pdf") },
+  ],
+  to: fs("records").open("packs/2026-12.pdf"),          // and title, lang, page, css, assets,
+  minRole: 40, date: new Date(),                         // date, owner, minRole, filename as render's
+});
+// parts: [{ id, title, page, pages }] where each landed; removed: { scripts, attachments, fields }
+
+const seen = await pdf.inspect(fs("uploads").open(row.attachment));
+// { pdf, kind, what, reason, pages, encrypted, scripts, attachments, forms, title, version,
+//   sealed }: sealed, where it has a seal, is its newest:
+//   { by, at, certificate: { name, subject, issuer, serial, not_before, not_after, sha256,
+//   self_signed, algorithm }, intact, changed_since, problem }
+if (!seen.pdf) throw httpError(400, seen.reason);        // "this is a Word document; save it as a PDF …"
+```
+
+- A part is `{ html }` (with an optional `app` for relative URLs), `{ app, path, as, waitFor }`,
+  `{ file }` or `{ contents: true }`, each with an optional `id` (letters, digits, `-`, `_`;
+  unique; default `part-N`) and `title`. A titled part is a bookmark, its own nested under it.
+- `data-page-of="id"` on an element of an HTML part is filled with the page that part starts on;
+  `<a href="#part:id">` goes to it. An id not in the pack is refused, naming it. Parts are
+  printed again (at most twice) until the numbers hold.
+- A file part that is not a PDF, is encrypted or has no pages is refused naming the part:
+  `pdf.build(): part 3, "Accounts" (dataroom/accounts.pdf): this is a Word document; …`.
+- Tags are joined, one `Part` per part under the pack's `Document`. Scripts, launch and submit
+  actions and attached files are removed, and form fields flattened; `removed` counts them.
+- `stamp` on the build is drawn over every page of the pack — uploads and scans too — with
+  `data-page` and `data-pages` counted across the pack, `data-part` the part's title and
+  `data-page-of`. A part's own `stamp` replaces it there; `stamp: false` leaves the part bare.
+- Files alone need no browser. Files are read and merged in a child process with 1 GB of memory
+  and the body's time: a file that exhausts it or crashes a parser is an error naming the file.
+- `sealed.intact` is false (with `problem`) if a byte the seal covers has changed or the
+  signature is not its certificate's; `changed_since` is true if anything was added after it.
+  Compare `certificate.sha256` with the one you seal with to know the seal is yours.
+- `pdf.inspect` never throws because a file is not a PDF; it says what the file is. It needs no
+  browser and works inside `db.transaction()`. The file parts, assets and pack are each at most
+  `--code-max-copy-bytes`, and a pack at most 5,000 pages.
+
+**Reading an upload** — its text, for search, and a picture of a page:
+
+```js
+const paper = fs("papers").open(row.file);
+const pages = await pdf.text(paper);                 // [{ page, text }], every page
+const first = await pdf.text(paper, { pages: 1 });   // or [1, 2]
+const { width, height } = await pdf.thumbnail(paper, {
+  to: fs("papers").open(`thumbs/${row.id}.png`),     // required, a .png file
+  page: 1, width: 300,                               // the defaults; 16 to 2000 pixels
+  minRole: 40,                                       // and owner, filename, as file.write
+});
+```
+
+- `text` is lines top to bottom, with a space between words and between table cells and right-to-
+  left text (Arabic, Hebrew) in reading order. Shaped letters and ligatures read as typed. A
+  scanned page with no text layer is `""`: that is how to tell a scan.
+- A thumbnail keeps the page's shape as a reader sees it (a turned page is landscape), on white;
+  a page more than four times as tall as wide is drawn narrower. Its fonts are the file's own, or
+  built-in ones in their place.
+- Neither needs a browser. Both read the file at the handle's authority in the PDF worker, a
+  child process with 1 GB and the body's time, and refuse a file that is not a PDF, a password-
+  protected one or a missing page by name. `text` works inside `db.transaction()` and at a
+  viewer's authority; `thumbnail` writes a file, so it is refused there, as `render` is.
+
+`live.document(stream, key).html()` is the document as HTML, everything typed in it escaped.
+That covers TipTap's headings, paragraphs, lists, task lists, quotes, code blocks, rules,
+tables, images, hard breaks, marks and links. A `javascript:` URL is dropped, and an unknown
+node keeps its text. A `text` root is a `<p>` per line. It answers an Html value, so it goes
+into `` html`…` `` as markup.
 
 ## The other handles
 

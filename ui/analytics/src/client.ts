@@ -279,6 +279,10 @@ export type SetBrandNameResponse = { name?: string | null; icon_url?: string | n
 export type SetBrandIconRequest = { base64: string };
 export type SetBrandIconResponse = { name?: string | null; icon_url?: string | null };
 export type DeleteBrandIconResponse = { name?: string | null; icon_url?: string | null };
+export type ListPdfSealKeysResponse = { keys: Array<{ id: string; certificate: { subject: string; name: string; issuer: string; serial: string; not_before: string; not_after: string; sha256: string; self_signed: boolean; algorithm: string }; chain: Array<{ subject: string; name: string; issuer: string; serial: string; not_before: string; not_after: string; sha256: string; self_signed: boolean; algorithm: string }>; pem: string; origin: string; created_at: string; retired_at?: string | null }> };
+export type MakePdfSealKeyResponse = { id: string; certificate: { subject: string; name: string; issuer: string; serial: string; not_before: string; not_after: string; sha256: string; self_signed: boolean; algorithm: string }; chain: Array<{ subject: string; name: string; issuer: string; serial: string; not_before: string; not_after: string; sha256: string; self_signed: boolean; algorithm: string }>; pem: string; origin: string; created_at: string; retired_at?: string | null };
+export type UploadPdfSealKeyRequest = { base64: string; password: string };
+export type UploadPdfSealKeyResponse = { id: string; certificate: { subject: string; name: string; issuer: string; serial: string; not_before: string; not_after: string; sha256: string; self_signed: boolean; algorithm: string }; chain: Array<{ subject: string; name: string; issuer: string; serial: string; not_before: string; not_after: string; sha256: string; self_signed: boolean; algorithm: string }>; pem: string; origin: string; created_at: string; retired_at?: string | null };
 export type GetAccountEmailsResponse = { kinds: Array<{ kind: string; label: string; placeholders: Array<string>; required: string }>; templates: Array<{ app?: string | null; kind: string; locale: string; subject: string; text?: string | null; html?: string | null }>; senders: Array<{ app: string; from: string }>; builtin_locales: Array<string>; default_locale: string; enabled_locales: Array<string> };
 export type GetEffectiveAccountEmailQuery = { kind?: string; locale?: string; app?: string };
 export type GetEffectiveAccountEmailResponse = { subject: string; text?: string | null; html?: string | null; locale: string; source: string; stored: boolean };
@@ -858,6 +862,9 @@ export interface ApiClient {
   setBrandName(body: SetBrandNameRequest): Promise<SetBrandNameResponse>;
   setBrandIcon(body: SetBrandIconRequest): Promise<SetBrandIconResponse>;
   deleteBrandIcon(): Promise<DeleteBrandIconResponse>;
+  listPdfSealKeys(): Promise<ListPdfSealKeysResponse>;
+  makePdfSealKey(): Promise<MakePdfSealKeyResponse>;
+  uploadPdfSealKey(body: UploadPdfSealKeyRequest): Promise<UploadPdfSealKeyResponse>;
   getAccountEmails(): Promise<GetAccountEmailsResponse>;
   getEffectiveAccountEmail(query?: GetEffectiveAccountEmailQuery): Promise<GetEffectiveAccountEmailResponse>;
   saveAccountEmail(body: SaveAccountEmailRequest): Promise<SaveAccountEmailResponse>;
@@ -2765,6 +2772,31 @@ export function createClient(options: ClientOptions = {}): ApiClient {
       });
       if (!res.ok) throw await clientError("deleteBrandIcon", res);
       return (await res.json()) as DeleteBrandIconResponse;
+    },
+    async listPdfSealKeys() {
+      const res = await doFetch(`${baseUrl}/api/pdf-seal-keys`, {
+        method: "GET",
+        headers: requestHeaders("GET", false),
+      });
+      if (!res.ok) throw await clientError("listPdfSealKeys", res);
+      return (await res.json()) as ListPdfSealKeysResponse;
+    },
+    async makePdfSealKey() {
+      const res = await doFetch(`${baseUrl}/api/pdf-seal-keys/make`, {
+        method: "POST",
+        headers: requestHeaders("POST", false),
+      });
+      if (!res.ok) throw await clientError("makePdfSealKey", res);
+      return (await res.json()) as MakePdfSealKeyResponse;
+    },
+    async uploadPdfSealKey(body) {
+      const res = await doFetch(`${baseUrl}/api/pdf-seal-keys/upload`, {
+        method: "POST",
+        headers: requestHeaders("POST", true),
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw await clientError("uploadPdfSealKey", res);
+      return (await res.json()) as UploadPdfSealKeyResponse;
     },
     async getAccountEmails() {
       const res = await doFetch(`${baseUrl}/api/account-emails`, {

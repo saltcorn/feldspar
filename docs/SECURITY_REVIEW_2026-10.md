@@ -1251,7 +1251,7 @@ old `Option<&CallerContext>` with `None` silently failed closed on such a table,
 | sc-sync `ledger.rs` (`INTERNAL_TABLES`) | source control: the deployment ledger (`_fd_deployments`) and the sync lock (`_fd_sync_lock`), written by a deploy or discard an administrator (or the operator) confirmed; module-private |
 | sc-sync `link.rs` (`SYNC_STATE`) | source control: the sync link, its credential (an HTTPS token sealed with the instance key; a deploy key's path and public half) and the base (`_fd_sync`), written by an administrator's link, commit or deploy; module-private |
 | sc-workflow `driver.rs` | workflow: record run state |
-| `INTERNAL_TABLES` in the `lib.rs` of sc-action, sc-agent, sc-agent-builtins, sc-analytics, sc-api, sc-app, sc-auth, sc-check, sc-config, sc-dataset, sc-llm, sc-mcp, sc-model, sc-module, sc-stream, sc-viewpattern, sc-workflow | the crate's own tables (`_fd_*`, and `users` for sc-auth and sc-check's check users; sc-analytics' demo dataset; sc-api's change-log user names for the history reader): the one `Unchecked::system` each crate's stores reach `Catalog::primary` with, crate-private (Q3.5) |
+| `INTERNAL_TABLES` in the `lib.rs` of sc-action, sc-agent, sc-agent-builtins, sc-analytics, sc-api, sc-app, sc-auth, sc-check, sc-config, sc-dataset, sc-llm, sc-mcp, sc-model, sc-module, sc-stream, sc-viewpattern, sc-workflow | the crate's own tables (`_fd_*`, and `users` for sc-auth and sc-check's check users; sc-analytics' demo dataset; sc-api's change-log user names for the history reader and its PDF sealing keys, `_fd_pdf_seal_keys`): the one `Unchecked::system` each crate's stores reach `Catalog::primary` with, crate-private (Q3.5) |
 
 **Admin principals (TODO-type-hardening H3.1, H3.3).** A `Principal` whose role is the
 administrator's meets every floor, as the rule says, but it is not the admin proof: the unchecked
@@ -1335,6 +1335,7 @@ admin run's feature commit. The rest name a reason, found with
 | sc-agent-builtins `coding/commit.rs` | `implement_feature: commit the run's paths` | a feature run with no administrator committing what it changed: git with hooks off, the message after `-m`, the paths after `--` |
 | sc-server `terminal.rs` | `Claude Code version probe` | `claude --version` for the Development tab's status of the executable it found, with the terminal's environment |
 | sc-server `browser/detect.rs`, `browser/driver.rs` | `browser sandbox check`, `browser watchdog` | the boot's sandbox check (a fixed page, a scratch profile); the watchdog that ends the browser after a killed server (`spawn_detached`) |
+| sc-pdf `worker.rs` | `pdf worker` | the server's own executable run as `feldspar pdf-worker`, for one PDF job (merging, stamping, sealing, reading): fixed arguments and a private job directory, bounded by the job's deadline |
 | sc-cli `setup.rs`, `eval.rs`, `cmdstan.rs` | `setup`, `eval`, `cmdstan install` | the operator's own CLI; `setup` and `eval` run at the operator's terminal (`operator_terminal`: their environment, stdin and process group) |
 
 The one process not started by `sc-proc` is the headless browser, which chromiumoxide launches

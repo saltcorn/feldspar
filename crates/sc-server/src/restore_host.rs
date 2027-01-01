@@ -111,6 +111,7 @@ impl sc_backup::RestoreHost for AppMounts {
         sc_workflow::bootstrap_workflow_versions(catalog).await?;
         sc_workflow::bootstrap_run_traces(catalog).await?;
         sc_sync::bootstrap_ledger(catalog).await?;
+        sc_api::pdf_seal_keys::bootstrap_seal_keys(catalog).await?;
         Ok(())
     }
 

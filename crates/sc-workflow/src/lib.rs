@@ -61,6 +61,7 @@ pub(crate) const INTERNAL_TABLES: sc_catalog::Unchecked<'static> =
 
 pub mod driver;
 pub mod engine;
+pub mod lease;
 pub mod machine;
 pub mod ops;
 pub mod queue;

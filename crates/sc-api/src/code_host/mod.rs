@@ -134,6 +134,7 @@ mod llm;
 mod mail;
 mod models;
 mod oauth;
+mod pdf;
 mod plan;
 pub mod schema;
 mod transaction;
@@ -1422,6 +1423,11 @@ impl TableHost<'_> {
         // context's transport, on the same budget.
         if request.get("op").and_then(Json::as_str) == Some("mail") {
             return mail::answer(self, request).await;
+        }
+        // A PDF made in code (`pdf.render`): through the server's browser, on
+        // the same budget, written to the body's file handle.
+        if request.get("op").and_then(Json::as_str) == Some("pdf") {
+            return pdf::answer(self, request).await;
         }
         // Whoever is looking at the page this body renders (TODO-web-analytics
         // WA9): not a row, so no authority decides it.

@@ -1033,6 +1033,188 @@ interface ScMailResult {
   html?: string | null;
 }
 
+/** Where an application's page is printed from, and as whom. */
+interface ScPdfPage {
+  /** The application's subdomain. */
+  app: string;
+  /** The page, starting with /. */
+  path: string;
+  /** The user it is opened as (default: the run's user), under \`db.asUser\`'s rule. */
+  as?: string | null;
+}
+
+/** \`pdf.render\`'s options. An option not listed is refused by name. */
+interface ScPdfOptions {
+  /** The file to write, at the handle's authority. Replaced if it is there. */
+  to: ScFile;
+  owner?: string | null;
+  minRole?: number | null;
+  filename?: string;
+  /** Default: the file's name. */
+  title?: string;
+  lang?: string;
+  /** A4 with 2 cm margins by default; an \`@page\` rule in the CSS wins. */
+  page?: { size?: "A3" | "A4" | "A5" | "Letter" | "Legal" | "Tabloid"; landscape?: boolean; margin?: string };
+  css?: string;
+  /** Images, fonts and stylesheets, by the URL the HTML uses. */
+  assets?: Record<string, ScFile>;
+  /** On HTML: the application its relative URLs belong to. */
+  app?: string;
+  /** On an application's page: a selector to wait for. */
+  waitFor?: string;
+  /** The creation date to record; left out, the file carries none. */
+  date?: Date | string;
+  /** HTML laid over every page, the page's size, \`position: relative\`:
+   * \`<span data-page>\`, \`<span data-pages>\` and \`<span data-part>\` show this
+   * page's number, the pages and the title. */
+  stamp?: ScHtml;  /** PDF/A-2a and PDF/UA-1. Needs \`title\`, \`lang\` and an \`alt\` on every image. */
+  archival?: boolean;
+  /** Seal the stored file with the server's key (Settings → System → PDF seal).
+   * The answer then has \`content_sha256\` too. */
+  seal?: boolean;
+}
+
+interface ScPdfResult {
+  /** The handle given as \`to\`. */
+  file: ScFile;
+  pages: number;
+  /** Of the file as stored. */
+  sha256: string;
+  /** With \`seal\`: of the document before it was sealed. */
+  content_sha256?: string;
+}
+
+/** One part of a pack: printed HTML, an application's page, a PDF file, or
+ * the contents (the titled parts after it, with their pages). */
+type ScPdfPart = {
+  /** Letters, digits, - and _; unique in the pack. Default: part-N. What
+   * \`data-page-of\` and \`#part:\` links name. */
+  id?: string;
+  /** Its bookmark, and its line in the contents. */
+  title?: string;
+  /** Its own stamp in place of the build's; false: none. */
+  stamp?: ScHtml | false;
+} & (
+  | { html: ScHtml; app?: string }
+  | { app: string; path: string; as?: string | null; waitFor?: string }
+  | { file: ScFile }
+  | { contents: true }
+);
+
+/** \`pdf.build\`'s options: \`pdf.render\`'s, with the parts. */
+interface ScPdfBuildOptions {
+  parts: ScPdfPart[];
+  to: ScFile;
+  owner?: string | null;
+  minRole?: number | null;
+  filename?: string;
+  title?: string;
+  lang?: string;
+  page?: { size?: "A3" | "A4" | "A5" | "Letter" | "Legal" | "Tabloid"; landscape?: boolean; margin?: string };
+  css?: string;
+  assets?: Record<string, ScFile>;
+  date?: Date | string;
+  /** HTML laid over every page of a part with no stamp of its own;
+   * \`<span data-part>\` shows the part's title, \`data-page-of\` works too. */
+  stamp?: ScHtml;  /** As render's; refuses \`file\` parts, whose content it cannot vouch for. */
+  archival?: boolean;
+  seal?: boolean;
+}
+
+interface ScPdfBuildResult {
+  file: ScFile;
+  pages: number;
+  sha256: string;
+  content_sha256?: string;
+  /** Where each part landed: its first page and how many it has. */
+  parts: { id: string; title: string | null; page: number; pages: number }[];
+  /** What was taken out to make the pack safe to hand out. */
+  removed: { scripts: number; attachments: number; fields: number };
+}
+
+/** What a file is. Never thrown for a file that is not a PDF. */
+interface ScPdfInspection {
+  /** Whether it is a PDF that can be read. */
+  pdf: boolean;
+  /** In one word: pdf, word, excel, image, empty, …. */
+  kind: string;
+  /** In words: "a Word document". */
+  what: string;
+  /** Why it cannot be used as a PDF, where it cannot. */
+  reason: string | null;
+  pages: number | null;
+  encrypted: boolean;
+  scripts: boolean;
+  attachments: number;
+  forms: boolean;
+  title: string | null;
+  version: string | null;
+  /** Its newest seal, where it has one. */
+  sealed?: ScPdfSeal;
+}
+
+interface ScPdfSeal {
+  /** The signer's name, from its certificate. */
+  by: string;
+  /** When the seal says it was made, as PDF writes it: D:20261231100000+00'00'. */
+  at: string | null;
+  certificate: {
+    name: string; subject: string; issuer: string; serial: string;
+    not_before: string; not_after: string;
+    /** Compare with the certificate you seal with. */
+    sha256: string;
+    self_signed: boolean; algorithm: string;
+  } | null;
+  /** No byte it covers has changed, and the signature is the certificate's. */
+  intact: boolean;
+  /** Something was added to the file after it. */
+  changed_since: boolean;
+  /** Why it is not intact. */
+  problem?: string;
+}
+
+interface ScPdfPageText {
+  /** From 1. */
+  page: number;
+  /** Lines top to bottom, words and table cells apart, right-to-left text
+   * in reading order. Empty for a scanned page with no text layer. */
+  text: string;
+}
+
+interface ScPdfThumbnailOptions {
+  /** The PNG to write: a \`.png\` file. */
+  to: ScFile;
+  /** From 1; the first page if not given. */
+  page?: number;
+  /** 16 to 2000 pixels; 300 if not given. */
+  width?: number;
+  owner?: string | null;
+  minRole?: number | null;
+  filename?: string;
+}
+
+interface ScPdfThumbnail {
+  /** The handle given as \`to\`. */
+  file: ScFile;
+  width: number;
+  height: number;
+}
+
+interface ScPdf {
+  /** Print HTML built with \`html\` (never a plain string), or an application's
+   * page, to a PDF in a file store. */
+  render(source: ScHtml | ScPdfPage, options: ScPdfOptions): Promise<ScPdfResult>;
+  /** Merge parts into one PDF, with bookmarks, a contents page, page numbers
+   * across parts and links between them. Files alone need no browser. */
+  build(options: ScPdfBuildOptions): Promise<ScPdfBuildResult>;
+  /** Say what a file is, and if it is a PDF, its pages and what it carries. */
+  inspect(file: ScFile): Promise<ScPdfInspection>;
+  /** The text of a PDF's pages, all of them or those named. */
+  text(file: ScFile, options?: { pages?: number | number[] }): Promise<ScPdfPageText[]>;
+  /** Draw one page of a PDF as a PNG, written to \`to\`. Needs no browser. */
+  thumbnail(file: ScFile, options: ScPdfThumbnailOptions): Promise<ScPdfThumbnail>;
+}
+
 interface ScMail {
   /** Send through Settings → Email. Not undone if the run is rolled back. */
   send(message: ScMailMessage): Promise<ScMailResult>;
@@ -1373,6 +1555,23 @@ export function scopeDeclarations(
       `declare const html: ScHtmlTag;`,
   );
   parts.push(
+    `/** Print HTML, or an application's page, to a PDF in a file store, with\n` +
+      ` * the server's own browser. The bytes never enter the body:\n` +
+      ` *\n` +
+      ` * \`\`\`js\n` +
+      ` * const { sha256 } = await pdf.render(html\`<h1>\${meeting.title}</h1>\${body}\`,\n` +
+      ` *   { to: fs("records").open("minutes/" + meeting.id + ".pdf"), minRole: 40 });\n` +
+      ` * \`\`\`\n` +
+      ` *\n` +
+      ` * \`pdf.build({ parts, to })\` merges parts into a pack, \`pdf.inspect(file)\`\n` +
+      ` * says what a file is, \`pdf.text(file)\` reads its text and\n` +
+      ` * \`pdf.thumbnail(file, { to })\` draws a page as a PNG.\n` +
+      ` *\n` +
+      ` * Rendering is refused inside \`db.transaction()\`. Each call is a database call of this\n` +
+      ` * run: give the body a \`timeout_ms\` that leaves it time. */\n` +
+      `declare const pdf: ScPdf;`,
+  );
+  parts.push(
     `/** Call an HTTP endpoint. The web's \`fetch\`, with the web's rules: a\n` +
       ` * non-2xx status is an answer rather than a throw, and only a transport\n` +
       ` * failure rejects (with a \`TypeError\`).\n` +
@@ -1599,6 +1798,9 @@ declare const ratelimit: {
  * Every method answers the text after it. */
 interface ScLiveDocument {
   text(): Promise<string>;
+  /** The document as HTML, everything typed in it escaped: markup for
+   * \`html\`\`…\`\` and \`pdf.render\`. */
+  html(): Promise<ScHtml>;
   append(text: string): Promise<string>;
   insert(index: number, text: string): Promise<string>;
   delete(index: number, count: number): Promise<string>;

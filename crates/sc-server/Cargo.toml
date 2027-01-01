@@ -41,6 +41,7 @@ sc-catalog.workspace = true
 sc-expr = { workspace = true, features = ["eval"] }
 sc-auth.workspace = true
 sc-files.workspace = true
+sc-pdf.workspace = true
 sc-app.workspace = true
 # Deleting an application deletes its views and pages (Saltcorn UI §1).
 sc-viewpattern.workspace = true
@@ -209,6 +210,8 @@ sc-auth = { workspace = true, features = ["testing"] }
 # The Saltcorn UI golden-HTML test normalises what legitimately differs between
 # two renders (a user's UUID, v1's random element ids).
 regex-lite.workspace = true
+# The PDF tests look inside what the browser printed.
+lopdf.workspace = true
 sc-test-harness = { workspace = true, features = ["catalog"] }
 # The SQLite backend, for the one test that connects a SQLite file as a
 # secondary database through the admin API: the test has to *create* the file

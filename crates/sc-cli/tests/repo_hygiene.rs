@@ -151,13 +151,19 @@ fn the_workspace_keeps_debug_info_off_dependencies() {
 /// when the budget landed (440 MB against 173 MB) for a far smaller tree, which
 /// is already more than the 176 MB of headroom this leaves.
 ///
+/// Measured again in January 2027, after the PDF reader and its crates: the same
+/// aggregate is 832 MB with the budget applying (the only dependencies with
+/// `.debug_info` are V8 and ring, from their C and C++ objects) — about 145 MB of DWARF against 325 MB of `.text` and 263 MB
+/// of symbol tables. Code again, so the ceiling moves to 1000 MB, still less
+/// headroom than the 267 MB dependency DWARF cost in the smallest tree.
+///
 /// A partial build (`-p sc-cli` alone) may have linked nothing large yet, in
 /// which case there is simply nothing to measure and the test passes — this is a
 /// second line of defence behind the manifest assertion above, which is the one
 /// that always holds.
 #[test]
 fn linked_test_binaries_stay_within_the_debug_info_budget() {
-    const CEILING_MB: u64 = 800;
+    const CEILING_MB: u64 = 1000;
 
     // `<target>/debug/deps/` — derived from this binary rather than assumed, so
     // it follows CARGO_TARGET_DIR and a `--target` build.

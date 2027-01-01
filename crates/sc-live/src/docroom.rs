@@ -406,6 +406,11 @@ impl DocRoom {
         Ok(self.doc()?.text())
     }
 
+    /// The document as HTML.
+    pub fn html(&self) -> Result<String> {
+        Ok(self.doc()?.html())
+    }
+
     /// Apply a member's update, relay it to the other members and schedule a
     /// persist.
     fn apply_from(&self, seat: u64, update: &[u8]) -> std::result::Result<(), DocRefusal> {
@@ -635,6 +640,11 @@ impl DocSeat {
     /// The document's plain text.
     pub fn text(&self) -> Result<String> {
         self.room.text()
+    }
+
+    /// The document as HTML.
+    pub fn html(&self) -> Result<String> {
+        self.room.html()
     }
 
     /// Edit the document on the server (`live.document`): `edit` makes the

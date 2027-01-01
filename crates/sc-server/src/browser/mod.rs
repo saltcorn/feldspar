@@ -1,5 +1,6 @@
 //! The headless browser behind the coding agent's `view_app` (TODO §7b) and
-//! the checklists' `browser.*` steps (TODO-checklists C2).
+//! the checklists' `browser.*` steps (TODO-checklists C2), and `pdf.render`'s
+//! renderer (TODO-pdf §7).
 //!
 //! - [`detect`] finds the binary at boot.
 //! - [`snapshot`] renders a page's accessibility tree for the model.
@@ -12,6 +13,6 @@ mod keys;
 pub mod locate;
 pub mod snapshot;
 
-pub use driver::{ChromiumDriver, DriverConfig};
+pub use driver::{ChromiumDriver, DriverConfig, install_pdf_renderer};
 
 pub use detect::{BROWSER_NAMES, check_browser_sandbox, detect_browser};

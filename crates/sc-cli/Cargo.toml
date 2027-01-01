@@ -139,6 +139,10 @@ sc-email.workspace = true
 # `add-user` / `modify-user` turn terminal echo off while a password is typed.
 libc.workspace = true
 
+# `feldspar pdf-worker` (TODO-pdf PD2.1): the hidden subcommand that reads
+# uploaded PDFs in a child, and the worker `serve` installs for it.
+sc-pdf.workspace = true
+
 [dev-dependencies]
 # The scripted provider (`sc-agent`'s `testing` feature, decision 7): the eval
 # harness's self-test drives two whole runs, and §13 says no test may spend a
@@ -156,6 +160,8 @@ tower.workspace = true
 serde_json.workspace = true
 # The report's read is an `access_records_read` event, seen in the log (SM10.6).
 sc-log = { workspace = true, features = ["capture"] }
+# The PDF worker's tests compress a stream that expands past its memory.
+flate2.workspace = true
 
 [lints]
 workspace = true

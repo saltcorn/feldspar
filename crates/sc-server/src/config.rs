@@ -264,6 +264,10 @@ pub struct ServerConfig {
     /// How many runs may hold a browser context at once
     /// (`--browser-contexts`). A call beyond it waits, within its timeout.
     pub browser_contexts: usize,
+    /// How many PDFs may be rendered at once (`--pdf-renders`), apart from
+    /// the runs' contexts. A render beyond it waits, within its run's timeout
+    /// (TODO-pdf §5).
+    pub pdf_renders: usize,
     /// The `typescript-language-server` the IDE runs (`--language-server`).
     /// `None` when the option is not given: then the copy this binary was
     /// packaged with, where `feldspar serve` finds one (`crates/sc-cli/build.rs`,
@@ -340,6 +344,9 @@ pub const DEFAULT_HTTPS_PORT: u16 = 443;
 /// How many runs may hold a browser context at once, by default.
 pub const DEFAULT_BROWSER_CONTEXTS: usize = 6;
 
+/// How many PDFs may be rendered at once, by default.
+pub const DEFAULT_PDF_RENDERS: usize = 2;
+
 /// How long a preview may go unused before it is swept, by default.
 pub const DEFAULT_PREVIEW_IDLE_MINUTES: u64 = 60;
 
@@ -377,6 +384,7 @@ impl Default for ServerConfig {
             browser: None,
             browser_sandbox: true,
             browser_contexts: DEFAULT_BROWSER_CONTEXTS,
+            pdf_renders: DEFAULT_PDF_RENDERS,
             language_server: None,
             claude_cli: None,
             preview_idle: std::time::Duration::from_secs(DEFAULT_PREVIEW_IDLE_MINUTES * 60),
@@ -632,6 +640,10 @@ impl ServerConfig {
                         &next_value(&mut it, "--browser-contexts")?,
                         "--browser-contexts",
                     )?;
+                }
+                "--pdf-renders" => {
+                    cfg.pdf_renders =
+                        positive(&next_value(&mut it, "--pdf-renders")?, "--pdf-renders")?;
                 }
                 "--preview-idle-minutes" => {
                     let minutes = positive(
@@ -937,6 +949,7 @@ mod tests {
         assert!(cfg.browser.is_none());
         assert!(cfg.browser_sandbox);
         assert_eq!(cfg.browser_contexts, DEFAULT_BROWSER_CONTEXTS);
+        assert_eq!(cfg.pdf_renders, DEFAULT_PDF_RENDERS);
         assert_eq!(cfg.preview_idle.as_secs(), 3600);
 
         let cfg = ServerConfig::from_args([
@@ -945,6 +958,8 @@ mod tests {
             "--no-browser-sandbox",
             "--browser-contexts",
             "2",
+            "--pdf-renders",
+            "3",
             "--preview-idle-minutes",
             "5",
         ])
@@ -955,8 +970,10 @@ mod tests {
         );
         assert!(!cfg.browser_sandbox);
         assert_eq!(cfg.browser_contexts, 2);
+        assert_eq!(cfg.pdf_renders, 3);
         assert_eq!(cfg.preview_idle.as_secs(), 300);
         assert!(ServerConfig::from_args(["--browser-contexts", "0"]).is_err());
+        assert!(ServerConfig::from_args(["--pdf-renders", "0"]).is_err());
         assert!(ServerConfig::from_args(["--preview-idle-minutes", "soon"]).is_err());
     }
 

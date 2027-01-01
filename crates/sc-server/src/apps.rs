@@ -384,6 +384,11 @@ impl AppMounts {
     /// A registry whose apps build and run against `catalog`.
     pub fn new(catalog: Arc<Catalog>) -> AppMounts {
         install_compiled_frameworks();
+        // Where each application serves its files, for an action a trigger runs
+        // from one of them (`make_pdf`'s `then`). It holds no catalog.
+        catalog.set_extension(Some(Arc::new(sc_action::AppFileRoutes(Arc::new(
+            sc_app::StoredAppFiles,
+        )))));
         AppMounts {
             catalog: Some(catalog),
             evaluator: None,

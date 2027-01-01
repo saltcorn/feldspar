@@ -289,7 +289,7 @@ impl LiveHub {
 
     /// Read or edit a document from the server (L5.5): open its room — the
     /// one its editors are in, if it is open — make the change, persist, and
-    /// answer the text.
+    /// answer the text (or, for [`DocRequest::Html`], the document as HTML).
     pub async fn document(&self, stream: &str, key: &str, request: DocRequest) -> Result<String> {
         let running = self.running(stream)?;
         if running.provider_name() != sc_stream::DOCUMENT {
@@ -317,6 +317,8 @@ impl LiveHub {
         })?;
         match request {
             DocRequest::Read => {}
+            // Read-only, so nothing to persist.
+            DocRequest::Html => return seat.html(),
             DocRequest::Edit {
                 index,
                 delete,

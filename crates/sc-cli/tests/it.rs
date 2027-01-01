@@ -57,6 +57,8 @@ mod install_tree;
 mod llm;
 #[path = "mcp_token.rs"]
 mod mcp_token;
+#[path = "pdf_worker.rs"]
+mod pdf_worker;
 #[path = "registry.rs"]
 mod registry;
 #[path = "repo_hygiene.rs"]

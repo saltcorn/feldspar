@@ -134,6 +134,22 @@ pub fn set_file_limits(max_file_bytes: u64, max_copy_bytes: u64) {
     COPY_BYTES.store(max_copy_bytes, Ordering::Relaxed);
 }
 
+/// The server's two file bounds as they stand: what one read or write may carry
+/// across the seam, and what one host-side copy may move.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FileLimits {
+    pub max_bytes: u64,
+    pub max_copy_bytes: u64,
+}
+
+/// [`FileLimits`] now, as [`set_file_limits`] left them.
+pub(super) fn current_limits() -> FileLimits {
+    FileLimits {
+        max_bytes: FILE_BYTES.load(Ordering::Relaxed),
+        max_copy_bytes: COPY_BYTES.load(Ordering::Relaxed),
+    }
+}
+
 /// The `fs` handle of one code-body run, on the host's side.
 ///
 /// **One per run**, like [`TableHost`](super::TableHost): the event's caller

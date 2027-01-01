@@ -171,6 +171,8 @@ async fn setting_up_takes_a_code_and_a_code_works_once() -> Result<()> {
         );
     }
     // A code from the step before is accepted (clock drift), and turns it on.
+    // (Each code is kept for its replay: a new time step would make a new one.)
+    let first = code(&secret, -1);
     let codes = enable(cat, id, &secret, -1).await?;
     assert_eq!(codes.len(), RECOVERY_CODE_COUNT);
     assert!(second_factor_enabled(cat, id).await?);
@@ -185,15 +187,11 @@ async fn setting_up_takes_a_code_and_a_code_works_once() -> Result<()> {
 
     // The step-before code was used to turn it on: it, and the same step's
     // code again, are replays now. The current one is not.
-    assert!(!right(cat, id, &code(&secret, -1)).await?);
-    let proof = check(cat, id, &code(&secret, 0))
-        .await?
-        .expect("the current code");
+    assert!(!right(cat, id, &first).await?);
+    let current = code(&secret, 0);
+    let proof = check(cat, id, &current).await?.expect("the current code");
     assert_eq!(proof.user(), id);
-    assert!(
-        !right(cat, id, &code(&secret, 0)).await?,
-        "the same code twice"
-    );
+    assert!(!right(cat, id, &current).await?, "the same code twice");
 
     // A recovery code once, however it is typed; then never again.
     let typed = codes[0].to_uppercase().replace('-', " ");

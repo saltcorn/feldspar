@@ -3037,3 +3037,117 @@ async fn a_saltcorn_ui_applications_strings_are_translated_from_the_same_screen(
 
     Ok(())
 }
+
+/// A one-page PDF, as a browser would hand it back.
+fn one_page_pdf() -> Vec<u8> {
+    use lopdf::{Document, Object, dictionary};
+    let mut doc = Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+        }),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+/// The stand-in browser: keeps the HTML of every job it is given.
+#[derive(Default)]
+struct PrintedHtml(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl sc_pdf::Renderer for PrintedHtml {
+    async fn render(&self, job: sc_pdf::RenderJob) -> sc_error::Result<Vec<u8>> {
+        if let sc_pdf::RenderSource::Html { html, .. } = job.source {
+            self.0.lock().unwrap().push(html);
+        }
+        Ok(one_page_pdf())
+    }
+}
+
+/// Tutorial part 4 (TODO-pdf PD5.2): "Save as PDF" with no code. A page's
+/// button runs a `make_pdf` trigger the application declares, which prints a
+/// template into the application's store and answers `goto` — the file's
+/// `/files/serve` URL, which v1's `common_done` opens in a new tab — and that
+/// URL serves the PDF.
+#[tokio::test]
+async fn a_save_as_pdf_button_prints_and_opens_the_file() -> sc_error::Result<()> {
+    let Some(bundle) = bundle_dir() else {
+        eprintln!(
+            "skipping: the Saltcorn UI bundle is not built (npm ci && npm run build in ui/saltcorn-ui)"
+        );
+        return Ok(());
+    };
+    let mut server = setup("save-as-pdf", bundle).await?;
+    let catalog = server._catalog.clone();
+    let printed = Arc::new(PrintedHtml::default());
+    let renderer: Arc<dyn sc_pdf::Renderer> = printed.clone();
+    catalog.set_extension(Some(Arc::new(sc_pdf::PdfRenderer(renderer))));
+
+    let (status, created) = server
+        .client
+        .send(
+            "POST",
+            "/api/triggers",
+            Some(json!({
+                "name": "SaveAsPdf", "description": "", "when": "none", "channel": Value::Null,
+                "only_if": Value::Null, "action": "make_pdf",
+                "configuration": {
+                    "source": "html",
+                    "html": "<h1>Reading list</h1><p>Printed for {{ user.email }}</p>",
+                    "store": "BooksDB",
+                    "file": "pdf/reading-list.pdf",
+                    "then": "open",
+                },
+                "min_role": Value::Null, "enabled": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let mut app = booksdb(&catalog).await;
+    app.triggers.push(sc_app::TriggerRef::new("SaveAsPdf"));
+    let app = save_application(&catalog, &app).await?;
+    let page = Page::new(app.id, "Reading").layout(json!({ "above": [{
+        "type": "action", "action_name": "SaveAsPdf", "rndid": "5a7ef0",
+        "action_style": "btn-primary", "action_label": "Save as PDF",
+    }]}));
+    sc_viewpattern::save_page(&catalog, &page).await?;
+    build_and_mount(&server.apps, booksdb(&catalog).await).await?;
+
+    let client = &mut server.client;
+    let csrf = client.cookies.get(CSRF_COOKIE).cloned().unwrap();
+    let shown = client.app_get("/page/Reading", &[]).await;
+    assert!(shown.body.contains("Save as PDF"), "{}", shown.body);
+    let pressed = post_page_action(client, "/page/Reading/action/5a7ef0", Some(&csrf)).await;
+    assert_eq!(pressed.status, StatusCode::OK, "{}", pressed.body);
+    let answer: Value = serde_json::from_str(&pressed.body).unwrap();
+    assert_eq!(
+        answer["goto"],
+        json!("/files/serve/BooksDB/pdf/reading-list.pdf"),
+        "{answer}"
+    );
+    assert_eq!(answer["target"], json!("_blank"), "{answer}");
+    assert_eq!(
+        printed.0.lock().unwrap().as_slice(),
+        [format!("<h1>Reading list</h1><p>Printed for {ADMIN}</p>")]
+    );
+
+    // Where the browser is sent, the PDF is.
+    let opened = client
+        .app_get("/files/serve/BooksDB/pdf/reading-list.pdf", &[])
+        .await;
+    assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
+    assert_eq!(opened.headers[header::CONTENT_TYPE], "application/pdf");
+    assert!(opened.body.starts_with("%PDF-"), "{}", opened.body);
+    Ok(())
+}

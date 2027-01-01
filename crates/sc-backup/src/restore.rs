@@ -259,6 +259,7 @@ pub async fn restore_backup(
             let result = restore_settings_section(catalog, &archive, section.name).await;
             report.outcome(&format!("the {} settings", section.name), result);
         }
+        restore_seal_keys(catalog, &archive, &backup_key, &mut report).await;
     }
 
     // --- access records, only when the backup has them and they are ticked --
@@ -3644,6 +3645,53 @@ async fn restore_signing_keys(
             }
         }
         Err(e) => report.skipped(format!("identity provider signing keys: {}", e.causes())),
+    }
+}
+
+/// The keys PDFs are sealed with (TODO-pdf PD4.3), as the signing keys are:
+/// each opened with the backup's key and sealed again with this server's. The
+/// backup's live key seals from then on; one its key does not open is left
+/// out and said so.
+async fn restore_seal_keys(
+    catalog: &Catalog,
+    archive: &Archive,
+    backup_key: &BackupKey,
+    report: &mut RestoreReport,
+) {
+    if !archive.contains(super::PDF_SEAL_KEYS_FILE) {
+        return;
+    }
+    let result = async {
+        let document = archive.json(super::PDF_SEAL_KEYS_FILE)?;
+        let keys = document
+            .as_array()
+            .ok_or_else(|| Error::invalid("the PDF sealing keys must be a list"))?;
+        let open = |sealed: &str| match backup_key {
+            BackupKey::Key(key) => key.open(sealed).ok(),
+            BackupKey::Missing(_) => None,
+        };
+        sc_api::pdf_seal_keys::import_seal_keys(catalog, keys, &open).await
+    }
+    .await;
+    match result {
+        Ok(imported) => {
+            if !imported.unreadable.is_empty() {
+                report.skipped(format!(
+                    "PDF sealing keys {}: {}, so they are not restored; a new key is made \
+                     when a document is next sealed, and files the old ones sealed go on \
+                     verifying",
+                    imported.unreadable.join(", "),
+                    backup_key.why_not()
+                ));
+            }
+            if !imported.restored.is_empty() {
+                report.did(format!(
+                    "PDF sealing keys restored: {}",
+                    imported.restored.join(", ")
+                ));
+            }
+        }
+        Err(e) => report.skipped(format!("PDF sealing keys: {}", e.causes())),
     }
 }
 

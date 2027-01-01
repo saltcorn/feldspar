@@ -147,6 +147,7 @@ pub use apps::{
 };
 pub use browser::{
     BROWSER_NAMES, ChromiumDriver, DriverConfig, check_browser_sandbox, detect_browser,
+    install_pdf_renderer,
 };
 pub use chat::AGENT_CHAT_ROUTE;
 pub use oauth::{

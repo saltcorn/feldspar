@@ -6,6 +6,8 @@
 mod changes;
 #[path = "doc_format.rs"]
 mod doc_format;
+#[path = "doc_html.rs"]
+mod doc_html;
 #[path = "documents.rs"]
 mod documents;
 #[path = "filters.rs"]

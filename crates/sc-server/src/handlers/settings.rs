@@ -574,6 +574,52 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
         }
     });
 
+    // Settings → System's PDF seal card (TODO-pdf PD4.3).
+    reg.handle(sc_api::handler_ids::LIST_PDF_SEAL_KEYS, {
+        let catalog = catalog.clone();
+        move |_ctx| {
+            let catalog = catalog.clone();
+            async move {
+                let keys = sc_api::pdf_seal_keys::list_seal_keys(&catalog).await?;
+                Ok(HandlerResponse::ok(json!({ "keys": keys })))
+            }
+        }
+    });
+    reg.handle(sc_api::handler_ids::MAKE_PDF_SEAL_KEY, {
+        let catalog = catalog.clone();
+        move |_ctx| {
+            let catalog = catalog.clone();
+            async move {
+                let key = sc_api::pdf_seal_keys::make_seal_key(&catalog).await?;
+                Ok(HandlerResponse::ok(json!(key)))
+            }
+        }
+    });
+    reg.handle(sc_api::handler_ids::UPLOAD_PDF_SEAL_KEY, {
+        let catalog = catalog.clone();
+        move |ctx| {
+            let catalog = catalog.clone();
+            async move {
+                let data = ctx
+                    .body
+                    .get("base64")
+                    .and_then(Json::as_str)
+                    .ok_or_else(|| Error::invalid("`base64` is required"))?;
+                let password = ctx
+                    .body
+                    .get("password")
+                    .and_then(Json::as_str)
+                    .unwrap_or("");
+                let bytes = BASE64
+                    .decode(data.trim())
+                    .map_err(|e| Error::invalid(format!("the file is not base64: {e}")))?;
+                let key =
+                    sc_api::pdf_seal_keys::upload_seal_key(&catalog, &bytes, password).await?;
+                Ok(HandlerResponse::ok(json!(key)))
+            }
+        }
+    });
+
     // Settings → System: which build this is, its database, and what the
     // process is doing to the machine (`crate::system`).
     reg.handle(sc_api::handler_ids::GET_SYSTEM_INFO, {

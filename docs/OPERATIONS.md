@@ -503,6 +503,45 @@ feldspar: view_app will use the browser at /usr/bin/google-chrome
 feldspar: view_app is unavailable: no browser found (…); install Chromium or set `browser` in feldspar.toml
 ```
 
+The same browser prints PDFs (`pdf.render`, `docs/tutorial-pdf.md`), at most
+`pdf_renders` at once (default 2, §4.2), and a server with no browser refuses a render
+with a message that says to install one. A PDF embeds whatever fonts the browser
+found, so setup also installs fonts beside the browser, whether or not the browser
+was already there. These are Liberation, which has the same metrics as Arial, Times
+New Roman and Courier New, so a page written for those keeps its line breaks. They
+are also Noto with its CJK faces, so a name in any script prints as letters, not
+boxes:
+
+| Distribution | Fonts installed |
+|---|---|
+| Debian, Ubuntu | `fonts-liberation fonts-noto-core fonts-noto-cjk` |
+| Fedora | `liberation-fonts google-noto-sans-fonts google-noto-serif-fonts google-noto-sans-cjk-fonts` |
+| RHEL, AlmaLinux, Rocky | the same, with `google-noto-sans-cjk-ttc-fonts` for CJK |
+| openSUSE | `liberation-fonts noto-sans-fonts noto-serif-fonts noto-sans-cjk-fonts` |
+| Arch | `ttf-liberation noto-fonts noto-fonts-cjk` |
+| Alpine | `font-liberation font-noto font-noto-cjk` |
+
+The install is skipped when fontconfig already finds Liberation Serif and a Chinese
+face (`fc-list 'Liberation Serif'`, `fc-list :lang=zh`). Noto is large, about 135 MB
+installed on Debian, most of it CJK. A server that will never print in those scripts
+can remove `fonts-noto-cjk` afterwards; setup does not put it back while another
+Chinese face is installed. Only the server reads fonts: a PDF looks the same wherever
+it is opened.
+
+**Uploaded PDFs are read in a child process.** `pdf.build`, `pdf.inspect`, `pdf.text` and
+`pdf.thumbnail` read files that strangers sent, so they run `feldspar pdf-worker`, a hidden subcommand of the server's own
+binary, once per call. It needs nothing installed and no browser. The child gets a cleared
+environment, no database settings or secrets, a private temporary directory holding only its
+inputs, at most 1 GB of address space (`RLIMIT_AS`) and the code body's remaining time. A file
+that exhausts the memory, runs past the time or crashes the parser is an error naming the file,
+and the server carries on. Two consequences for an operator:
+
+- The service's own memory limit (systemd's `MemoryMax`, a container's limit) must leave room
+  for a worker per concurrent build beside the server, up to 1 GB each, though a typical merge
+  uses well under 100 MB.
+- The temporary directory is under `$TMPDIR` (systemd's `PrivateTmp` is fine), and holds a
+  build's files until it ends. A large pack needs about twice its size free there.
+
 ### 2.6 What setup does not do
 
 Four things, and three of them happen in a browser (README §2.7):
@@ -772,6 +811,7 @@ Every key an environment may hold:
 | `secure_cookies` | boolean | set `Secure` on session and CSRF cookies |
 | `browser` | string | the headless Chromium the coding agent's `view_app` drives. Unset: `chromium`, `chromium-browser` or `google-chrome` on `PATH`, skipping a snap (§2.5) |
 | `browser_sandbox` | boolean | `false` starts that browser with `--no-sandbox`, for a kernel that refuses its sandbox. Default `true` |
+| `pdf_renders` | integer | how many PDFs that browser renders at once — `--pdf-renders`. Default 2; more wait their turn (§2.5) |
 | `cmdstan` | string | the CmdStan Stan models use — `--cmdstan` (§9.1) |
 | `stan_cache_dir` | string | where compiled Stan programs are kept — `--stan-cache-dir` (§9.3) |
 | `stan_max_processes` | integer | chain processes at once, across every fit — `--stan-max-processes` (§9.2) |
@@ -2794,7 +2834,10 @@ fourth way to get the executable onto a host, and nothing in §2–§3 needs it.
   against its `.sha256` and unpacked at `/opt/feldspar`. It is not built from source.
   Each release writes its own version there, so the Dockerfile at tag `vX.Y.Z` builds
   `X.Y.Z` and the one on `main` builds the newest release. Chromium for
-  `view_app`, Node and npm from NodeSource, git and `tini` are installed with it.
+  `view_app` and PDFs, Node and npm from NodeSource, git and `tini` are installed with it.
+  So are Liberation and Noto with CJK (§2.5), which add about 140 MB: Debian 13's
+  `Installed-Size` for `fonts-noto-core`, `fonts-noto-mono` and `fonts-noto-cjk` is
+  135 MB, beside 4 MB for `fonts-liberation`.
 - **The base** is Docker Hardened Images' Debian 13 (`dhi.io/debian-base`, the `-dev`
   variant, which has apt). Only building the image needs it, and pulling it needs a
   free Docker account: run `docker login dhi.io` once before the first build. Running

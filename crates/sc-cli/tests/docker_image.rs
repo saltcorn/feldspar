@@ -351,6 +351,11 @@ fn the_image_serves_and_keeps_chromium_sandboxed() {
         "data:text/html,<p>SANDBOXED</p>",
     ]);
     assert!(ok && page.contains("<p>SANDBOXED</p>"), "{page}");
+    // Fonts for PDFs (TODO-pdf PD1.8): Liberation, and Noto with CJK.
+    for (pattern, face) in [("Liberation Serif", "Liberation"), (":lang=zh", "Noto")] {
+        let (ok, fonts) = docker(&["exec", &app, "fc-list", pattern]);
+        assert!(ok && fonts.contains(face), "{pattern}: {fonts}");
+    }
 
     // The same image under Docker's default profile: it serves, and says why
     // view_app is off and what to change, rather than dropping the sandbox.

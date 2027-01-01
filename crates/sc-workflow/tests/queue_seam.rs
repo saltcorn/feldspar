@@ -234,6 +234,34 @@ impl Action for Slow {
     }
 }
 
+/// An action that takes `for` in **real** time, and notes how many renewals
+/// the queue had seen when it ended — a step such as `pdf.build` over a long
+/// pack (TODO-pdf PD3.3).
+struct Sleeps {
+    queue: Arc<MemoryQueue>,
+    r#for: std::time::Duration,
+    seen: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Action for Sleeps {
+    fn name(&self) -> &str {
+        "sleeps"
+    }
+    fn description(&self) -> &str {
+        "Take a while in real time"
+    }
+    fn config_spec(&self) -> Vec<FormField> {
+        Vec::new()
+    }
+    async fn run(&self, _ctx: &mut ActionContext<'_>) -> Result<Json> {
+        tokio::time::sleep(self.r#for).await;
+        self.seen
+            .store(self.queue.renewals().len(), Ordering::SeqCst);
+        Ok(Json::Null)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The fixture.
 // ---------------------------------------------------------------------------
@@ -546,6 +574,78 @@ async fn a_step_that_outlives_half_its_lease_has_it_renewed_through_the_seam() -
         calls.lock().map(|c| c.clone()).unwrap_or_default(),
         vec!["after".to_owned()],
         "and the run carried on through the renewal"
+    );
+    assert_eq!(require_run(&catalog, run.id).await?.state, RunState::Done);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_longer_than_its_lease_has_it_renewed_while_it_runs() -> Result<()> {
+    let db = TestDb::new().await?;
+    let catalog = catalog(&db).await?;
+    db.on_teardown(catalog.teardown_hook());
+    let clock = Arc::new(ManualClock::new(Utc::now()));
+    let queue = Arc::new(MemoryQueue::new("in-memory"));
+    let seen = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    // A lease of 400 ms and a step of 1.2 s: three leases long, so without
+    // renewals during the step another node could claim it twice over.
+    let dispatcher = dispatcher(vec![
+        Arc::new(Counter {
+            calls: Arc::clone(&calls),
+        }),
+        Arc::new(Sleeps {
+            queue: Arc::clone(&queue),
+            r#for: std::time::Duration::from_millis(1200),
+            seen: Arc::clone(&seen),
+        }),
+    ])?;
+    let trigger = trigger("long");
+    let workflow = Workflow::of(
+        trigger.id,
+        1,
+        vec![
+            hold("build"),
+            step("build", "sleeps").then(Next::step("after")),
+            step("after", "record").then(Next::End),
+        ],
+    );
+    save_workflow(&catalog, &workflow, "v1", None).await?;
+    let engine = Arc::new(
+        WorkflowEngineTask::with_queue(
+            Arc::clone(&catalog),
+            Arc::clone(&dispatcher),
+            Arc::clone(&queue) as Arc<dyn WorkQueue>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        )
+        .with_lease(Duration::milliseconds(400)),
+    );
+    let run = start_run(
+        &catalog,
+        &dispatcher,
+        clock.as_ref(),
+        &trigger,
+        &insert_event(),
+        vec!["long".to_owned()],
+    )
+    .await?;
+    clock.advance(Duration::hours(1) + Duration::seconds(1));
+    let woken = clock.now();
+    queue.enqueue(&run);
+    assert_eq!(engine.tick().await, vec![run.id]);
+
+    // Renewed every 200 ms while the step ran, not only after it.
+    let during = seen.load(Ordering::SeqCst);
+    assert!(during >= 4, "{:?}", queue.renewals());
+    assert!(
+        queue
+            .renewals()
+            .iter()
+            .all(|(id, until)| *id == run.id && *until == woken + Duration::milliseconds(400))
+    );
+    assert_eq!(
+        calls.lock().map(|c| c.clone()).unwrap_or_default(),
+        vec!["after".to_owned()]
     );
     assert_eq!(require_run(&catalog, run.id).await?.state, RunState::Done);
     Ok(())

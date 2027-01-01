@@ -2,6 +2,241 @@
 
 Changes in reverse chronological order.
 
+## The whole test suite after the PDF work
+
+- **A `--everything` restore makes `_fd_pdf_seal_keys`** before it reads the rows, so a restored
+  instance keeps its PDF sealing keys.
+- **Ending a session the session runner started ends everything it started.** The server killed
+  the session's own process group first, and a process that had left the group (`setsid`, Node's
+  `detached`) could then no longer be found by the runner and kept running. The server now lists
+  the session's processes before it kills them.
+- The PDF seal card's two file messages are written at their `t()` call, so they can be extracted
+  and translated.
+- Documentation the tests check: the crate table, the ER diagram and the system-authority
+  inventory name what the PDF work added. The debug-info ceiling for a linked test binary is
+  1000 MB (the `sc-server` tests are 832 MB, the growth being code).
+- `pdf.render`'s browser is on the checked list of places that waive the second factor.
+- Two second-factor tests keep the code they replay. They made it again from the clock, so a new
+  30-second step between the two made a code that was rightly accepted, and the test failed.
+- The module service test waits for ticks after the crashed run's stop, not since the command.
+
+## Reading uploaded PDFs: text and thumbnails (TODO-pdf PD6)
+
+- **`pdf.text(file, { pages })`** answers `[{ page, text }]`: lines top to bottom, a space
+  between words and between table cells, right-to-left text in reading order, shaped Arabic
+  letters and ligatures read as typed. A scanned page with no text layer answers `""`, so an
+  application can tell; a scan's OCR layer is read. Works inside `db.transaction()` and at a
+  viewer's authority, as `pdf.inspect` does.
+- **`pdf.thumbnail(file, { to, page, width })`** draws a page as a PNG and writes it to `to` (a
+  `.png` file, with `owner`, `minRole` and `filename` as `file.write`), answering
+  `{ file, width, height }`. 16 to 2000 pixels wide, default 300, in the page's shape as a
+  reader shows it. Refused where `pdf.render` is.
+- Neither needs a browser. Both run in the PDF worker child, over **`hayro`** (MIT/Apache, pure
+  Rust). `sc-pdf` now needs Rust 1.92 (the workspace's minimum stays 1.85). The server binary
+  grows by about 41 MB at the release profile's opt-level 0.
+- The editor's types (`ui/admin/src/codeTypes.ts`) and `code_api_js.md` describe both calls, and
+  docs/OPERATIONS.md lists them among what runs in the worker.
+- **Tutorial**, docs/tutorial-pdf.md part 6: a library of papers, each read by an Insert trigger
+  that checks it, stores its page count and text for full-text search, names scanned pages, and
+  makes a thumbnail. A test runs the tutorial's own code.
+
+## PDFs without code, and by post (TODO-pdf PD5)
+
+- **`make_pdf`**, a built-in action and v1's PDF action's successor. It prints an HTML template or
+  an application's page, and writes the file to a store. Settings: store and path (a template),
+  owner and minimum role, title and language, paper, landscape, margins, a stamp on every page,
+  archival and seal. Templates are `send_email`'s: `{{ }}` is escaped, `{{! }}` is not, and a
+  button's row is `payload`, a workflow step's run is `context`. It answers
+  `{ file, pages, sha256 }` to the steps after it.
+  - It builds the same `pdf.render` request a code body does, so escaping, bounds, the viewer,
+    archival, the seal and the write are the code path's.
+  - Every setting is checked on save: templates, the page path, archival without a language,
+    and the paper and margins, each refused by name.
+  - Its guide (`describe_action("make_pdf")`) says when to use `pdf` in code instead.
+- **Then: `open` or `download`.** A button that runs `make_pdf` sends the browser to the file
+  it made, as v1's `goto` (a new tab, or `?download=1`), at the URL the pressing application
+  serves the store at. The URL is worked out before printing. A store the application doesn't
+  serve, or a run with no application, is refused, naming the store, and writes no file.
+  - `sc-action` gains `AppFiles` and `AppFileRoutes`, a catalog extension that finds an
+    application's file URLs from the event's origin, and `ActionContext::app_file_urls`.
+    `sc-app`'s `StoredAppFiles` answers it, and `AppMounts::new` installs it.
+- **Fixed: a workflow's formulas filled the formula isolate's heap.** Each evaluation's values
+  are written into its script, and V8 kept the compiled scripts. 44 iterations of a `ForEach`
+  whose template read a context of 500 loaded members failed with "used more than the 64 MB a
+  formula may". This affected `send_email` and every other template too. Past half the heap,
+  the isolate now collects in full after an evaluation.
+- **Tutorial**, docs/tutorial-pdf.md:
+  - Part 4: a "Save as PDF" button in a Saltcorn UI application, with no code, printing a
+    template or the page itself, and a table from v1's PDF module to `make_pdf`.
+  - Part 5: AGM notices for 500 members. One file each from a `ForEach` of `make_pdf`, and one
+    file for the printer from a code body, a page per letter, the address placed in millimetres
+    for a DL window envelope. It says to raise the step budget (two steps a member).
+  - tutorial-saltcorn-ui.md points to part 4 from its actions section.
+  - Part 3's code step had a 120-second timeout, which saving refuses (a code body may have
+    60). It now says 60000.
+- **Tests:**
+  - `sc-action-builtins/tests/make_pdf.rs`.
+  - `sc-server/tests/app_code_pdf.rs`: a button sent to its file through a static dir.
+  - `sc-server/tests/saltcorn_ui_render.rs` (Postgres): a page's Save as PDF button, and
+    fetching what it opened.
+  - `sc-server/tests/tutorial_pdf_agm.rs`: the 500-member `ForEach`, and 500 letters in real
+    Chromium, the address measured at 20 mm by 45 mm.
+  - `sc-expr`: 2000 formulas over a 100 KB value.
+
+## PDFs: archival files and a seal (TODO-pdf PD4)
+
+- **`archival: true`** on `pdf.render` and `pdf.build` writes PDF/A-2a and PDF/UA-1. It adds
+  XMP metadata with the PDF/UA extension schema, an sRGB output intent, a role map from HTML's
+  tags to standard types, `LBody` around a link directly in a list item, and `Contents` on links
+  from their own text. Untagged content, such as `@page` margin boxes, is marked as an artifact.
+  - The sRGB profile is built in code from IEC 61966-2.1's numbers (`sc-pdf/src/icc.rs`), so it
+    carries no third-party licence.
+  - It refuses what it cannot vouch for, by name: no `title`, no `lang`, an `<img>` without `alt`
+    (`alt=""` marks decoration), an untagged document, and a `{ file }` part of a pack.
+  - veraPDF runs as a test where it is installed (`sc-server/tests/pdf_archival.rs`) over
+    minutes, a register table, nested lists, images and right-to-left text, sealed files and
+    the tutorial's minutes. Elsewhere it skips with a message.
+- **`seal: true`** seals the stored file with the server's key, as the last step. The seal is a
+  PAdES B-B signature: a detached CMS over a `/ByteRange`, appended as an incremental update.
+  OpenSSL verifies it, and a changed byte breaks it. A sealed archival file is still PDF/A-2a and
+  PDF/UA-1.
+  - The PDF worker (the child that parses) leaves the room and answers the byte range. The
+    server signs and fills it in, so the key never meets a parser of uploads. The worker gains a
+    `seal` job.
+  - The answer's `sha256` is of the sealed file as stored. The new `content_sha256` is of the
+    document before sealing, the same as an unsealed render's.
+  - A seal carries its time (`date`, or now). There is no trusted timestamp.
+  - `sc-pdf` gains `der`, `pkcs12` and `seal`. They cover RSA, ECDSA P-256 and P-384, and
+    PKCS#12 with PBES2/AES or the legacy 3DES/RC2 ciphers. New workspace dependencies:
+    `x509-parser`, `des`, `rc2`, `cbc`.
+- **The sealing key** is made at first use: a self-signed RSA-2048 certificate named "<brand>
+  document seal", valid for thirty years. Keys live in a new internal table, `_fd_pdf_seal_keys`
+  (bootstrap, no migration). The private key is sealed with the instance's `SecretKey`.
+  - One key is live. Replacing it retires the old one, and files sealed earlier stay valid,
+    since each holds its certificate.
+  - A key this instance cannot open (a secret key that changed) is retired with a warning, and a
+    new one is made.
+  - The settings backup carries the keys as `keys/pdf-seal-keys.json`, re-sealed for the
+    backup's key as the signing keys are. A restore reports the keys restored and skipped, and
+    a restored live key becomes the one in use.
+- **Settings → System → PDF seal** shows the live certificate: its name, issuer, fingerprint and
+  validity. It can be downloaded as PEM, replaced by a new key, or replaced by an upload of a
+  PKCS#12 file with its password. An upload is refused if its certificate has lapsed, is not yet
+  valid, or is already the live one. Retired certificates are listed.
+  - New admin endpoints: `GET /api/pdf-seal-keys`, `POST /api/pdf-seal-keys/make` and
+    `POST /api/pdf-seal-keys/upload`. client.ts is regenerated in the four UIs.
+- **`pdf.inspect`** also answers `sealed` for a sealed file: its newest seal's `by`, `at`,
+  `certificate`, `intact` (with `problem` when it is not), and `changed_since`, which is true
+  when bytes were added after the seal. It is read in the worker.
+- The code editor's types know `archival`, `seal`, `content_sha256` and `sealed`.
+- **docs/tutorial-pdf.md part 1**: the minutes are approved, signed, archived and sealed. It shows
+  the PDF seal settings, and step 5 checks the seal with `pdf.inspect`. A test runs the step's
+  code.
+
+## PDFs: stamps, and a board pack per trustee (TODO-pdf PD3)
+
+- **`stamp: html\`…\``** on `pdf.render`, on `pdf.build` and on a part draws a fragment of HTML
+  over every page, on top of what the page shows, scans included. It is placed with
+  `position: absolute` in a box the size of the page as a reader sees it: landscape pages, and
+  pages turned by `/Rotate`, get it upright in the same corner. `<span data-page>`,
+  `<span data-pages>` and `<span data-part>` (the part's title) are filled, and `data-page-of`
+  works as in parts. A part's own `stamp` replaces the build's; `stamp: false` leaves a part
+  bare. A plain string, a whole HTML document, or a stamp that overflows its page is refused.
+  - A pack's stamps are printed once, as one document of a page per stamped page, each the size
+    of its page, and laid over the pack in the PDF worker as artifacts (not tags), after the
+    page's own content. The same stamps give the same bytes.
+  - The worker gains a `stamp` job. `MergeAnswer` gains `boxes`, each page's seen size.
+  - Flattened form fields are now placed with six decimals instead of four, so their bytes
+    differ from 0.3.2's; what they show does not.
+- **A workflow step longer than its lease keeps it.** The engine renewed a run's 60-second lease
+  only between steps, so one step that took longer (a long `pdf.build`) could be claimed by a
+  second server and run twice. The lease is now also renewed every half lease while a step
+  runs, and the step's write carries the latest lease (`sc-workflow/src/lease.rs`).
+- **docs/tutorial-pdf.md part 3**: a board pack for each trustee from a `ForEach`. The server
+  chooses the papers, so a conflicted trustee's pack holds no trace of a part B paper; part B
+  pages carry the recipient's name; progress goes to the chair's page; a link goes by email.
+- Measured (TODO-pdf PD3.5): a 300-page, 52 MB pack on 2 cores and 4 GB builds in 6.5 s, and in
+  10.6 s stamped on every page, peaking at 629 MB.
+
+## PDFs: `pdf.build()` merges packs from parts, and `pdf.inspect()` reads uploads (TODO-pdf PD2)
+
+- **`pdf.build({ parts, to, … })`** merges parts into one PDF in a file store. A part is
+  printed HTML, an application's page, a PDF file, or `{ contents: true }`. Each has an
+  optional `id` and `title`. It answers `{ file, pages, sha256, parts, removed }`, where `parts`
+  gives each part's first page and its page count.
+  - A titled part is a bookmark, with the part's own bookmarks nested under it. The tags are
+    joined, one `Part` per part, so the pack stays accessible.
+  - `<span data-page-of="accounts">` prints the page a part starts on, and `<a
+    href="#part:accounts">` goes to it, across files. A contents part lists the titled parts
+    after it with their pages. Parts are printed again until the numbers hold.
+  - Packs are safe to hand out. Scripts, actions that launch or submit, and attached files are
+    removed, and form fields are flattened into what they show. `removed` counts them.
+  - A part that is not a PDF, is encrypted, has no pages, or names an id that is not in the
+    pack is refused, naming the part (`part 4, "Leases" (dataroom/leases.pdf): this is a Word
+    document; …`).
+  - A pack of files alone needs no browser.
+- **`pdf.inspect(file)`** says what a file is, and never throws because it is not a PDF. A Word
+  file, an image or an empty file answers `pdf: false` with `kind`, `what` and `reason`. A PDF
+  answers its `pages`, `title` and `version`, and whether it is `encrypted` or has `scripts`,
+  `forms` or `attachments`.
+- **Files strangers sent are read in a child process**, `feldspar pdf-worker`, a hidden
+  subcommand of the same binary. It runs with a cleared environment, no secrets, 1 GB of address
+  space and the body's remaining time. A file that exhausts the memory, runs past the time or
+  crashes the parser is an error naming the file, and the server carries on.
+  `sc-proc`'s `HostCommand` gains `memory_limit` (`RLIMIT_AS`). OPERATIONS.md §2.5.
+- **Damaged files are mended, not refused.** This covers a page with no `Resources`, references
+  to missing objects, a broken page tree, objects of the wrong type, a cross-reference table
+  that leaves objects out (rebuilt by scanning), and a page that cannot be parsed (a blank page
+  in its place). Over the pdf.js test corpus, 1,104 of the 1,113 unencrypted files merged with
+  the right page count, and the other 9 were refused by name, with no panic. The prototype
+  managed 1,086.
+- `pdf.render`'s `parts` option now points to `pdf.build`.
+- Docs: TECHNICAL_DESIGN §14.14, `docs/tutorial-pdf.md` part 2 (a due-diligence pack behind a
+  public query that checks an expiring token), the code API reference, and the code editor's
+  types.
+- Tests:
+  - `sc-pdf/tests/merge.rs`: a fixture for each kind of damage, with pages compared by what they
+    draw;
+  - `sc-pdf/tests/corpus.rs`, ignored, over a directory named by `SC_PDF_CORPUS`;
+  - `sc-cli/tests/pdf_worker.rs`: memory, deadline, crash and path escape;
+  - `sc-action-builtins/tests/code_pdf.rs`: build, refusals, page numbers and inspect;
+  - `sc-server/tests/pdf_build.rs`: a real Chromium pack, which skips without Chromium;
+  - `ui/admin`'s `codeTypes.test.ts`.
+
+## PDFs: `pdf.render()` prints HTML or an application's page to a stored file (TODO-pdf PD1)
+
+- **`pdf.render({ html, to })`** prints `` html`…` `` markup to a PDF and writes it to a file
+  handle. **`pdf.render({ target: { app, path, as }, to })`** prints an application's page as one of
+  its users. It answers `{ file, pages, sha256 }`.
+  - Options: `page` (A3–A5, Letter, Legal, Tabloid; `landscape`; `margin`), `css`, `assets` (files
+    the HTML names by URL), `title`, `lang`, `date`, `waitFor` (a selector, for a page), and the
+    file's `owner`, `minRole` and `filename`.
+  - Available in triggers, workflow steps and custom queries, a public query included. It is refused
+    in code that runs at its viewer's authority and inside `db.transaction()`, and when no browser
+    is installed. JavaScript only; Python bodies have no `pdf`.
+- **The same content gives the same bytes.** Chromium's dates are removed (or set to `date`). The
+  file's `/ID` comes from its content, and each render has its own browser context. So `sha256` can
+  be kept as the record of what was approved.
+- **HTML is printed with JavaScript off and nothing reaching the network.** Only the document, its
+  `assets`, `data:` URLs and (with `app`) that application's own URLs are answered. Anything else,
+  a frame included, is an error that names the URL. An application's page is opened with a session
+  minted for the viewer and ended afterwards. A login page, an error status or a missing `waitFor`
+  selector is an error.
+- **The browser now starts without a base domain or agents**, for PDFs. `view_app` still needs both.
+  Renders take turns, `--pdf-renders` at a time (default 2; `pdf_renders` in the configuration file).
+- **`live.document(…).html()`** reads a collaborative document as HTML: TipTap's headings, lists,
+  tables, marks, links and images, all escaped, with script URLs dropped. A `text` document is a
+  paragraph per line. In Python it answers a string.
+- **Fonts:** `feldspar setup` installs Liberation and Noto (with CJK) beside the browser, and the
+  Docker image adds Noto (about 140 MB). OPERATIONS.md §2.5.
+- New crate `sc-pdf` over `lopdf` (MIT), which needs Rust 1.88. The workspace's `rust-version`
+  stays 1.85, but building the server now needs 1.88. TECHNICAL_DESIGN §14.14,
+  `docs/tutorial-pdf.md` (minutes with a signature page, stored and hashed), the code API
+  reference, and the code editor's types.
+- Tests: `sc-pdf`'s own, `sc-live/tests/doc_html.rs`, `sc-action-builtins/tests/code_pdf.rs`,
+  `sc-server/tests/pdf_render.rs` and `app_code_pdf.rs` (both skip without Chromium), a setup
+  plan test, and `catalog_teardown.rs`.
+
 ## `build-static.sh -j N` also limits the smoke test
 
 - `-j N` was only cargo's parallelism. It is now also how many smoke test containers run at a time, so

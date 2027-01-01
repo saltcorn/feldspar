@@ -68,6 +68,8 @@ mod app_builder_agent;
 mod app_calling_app;
 #[path = "app_code_files.rs"]
 mod app_code_files;
+#[path = "app_code_pdf.rs"]
+mod app_code_pdf;
 #[path = "app_constructor_module.rs"]
 mod app_constructor_module;
 #[path = "app_email_verification.rs"]
@@ -292,6 +294,16 @@ mod catalog_teardown;
 mod oauth_sign_in;
 #[path = "oidc_provider.rs"]
 mod oidc_provider;
+#[path = "pdf_archival.rs"]
+mod pdf_archival;
+#[path = "pdf_build.rs"]
+mod pdf_build;
+#[path = "pdf_read.rs"]
+mod pdf_read;
+#[path = "pdf_render.rs"]
+mod pdf_render;
+#[path = "pdf_stamp.rs"]
+mod pdf_stamp;
 #[path = "saltcorn_ui_admin_api.rs"]
 mod saltcorn_ui_admin_api;
 #[path = "saltcorn_ui_configure.rs"]
@@ -346,6 +358,10 @@ mod tutorial_payments;
 mod tutorial_payments_credits;
 #[path = "tutorial_payments_saas.rs"]
 mod tutorial_payments_saas;
+#[path = "tutorial_pdf_agm.rs"]
+mod tutorial_pdf_agm;
+#[path = "tutorial_pdf_library.rs"]
+mod tutorial_pdf_library;
 #[path = "tutorial_workflows.rs"]
 mod tutorial_workflows;
 #[path = "view_app.rs"]

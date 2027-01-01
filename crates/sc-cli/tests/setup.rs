@@ -326,7 +326,13 @@ fn a_running_postgres_is_not_installed_again() {
     host.postgres_running = true;
     let steps = plan(&server_choices(&[], &host), &host, None).unwrap();
     let cmds = commands(&steps);
-    assert!(!cmds.iter().any(|c| c.contains("apt-get")), "{cmds:#?}");
+    // Only the fonts, which are probed for first.
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| c.contains("apt-get") && !c.contains("fonts-noto")),
+        "{cmds:#?}"
+    );
     assert!(cmds.iter().any(|c| c.contains("createuser feldspar")));
 }
 
@@ -1291,4 +1297,57 @@ fn setup_warns_about_an_untrusted_reverse_proxy() {
     assert!(proxy_warning(&on_443, None, true).is_none());
     let development = resolve(&args(&["--dev"]), &debian(), None).expect("resolve");
     assert!(proxy_warning(&development, None, true).is_none());
+}
+
+/// Fonts for PDFs (TODO-pdf PD1.8) come with the browser on every family setup
+/// knows, after it, and also where the browser was already here.
+#[test]
+fn the_browser_brings_liberation_and_noto_with_cjk() {
+    let fonts = |host: &Host| {
+        let steps = plan(&server_choices(&[], host), host, None).unwrap();
+        commands(&steps)
+            .into_iter()
+            .find(|c| c.contains("liberation"))
+            .unwrap_or_else(|| panic!("no fonts in {:#?}", commands(&steps)))
+    };
+    let bare_debian = bare(debian());
+    let steps = plan(&server_choices(&[], &bare_debian), &bare_debian, None).unwrap();
+    let cmds = commands(&steps);
+    let chromium = cmds
+        .iter()
+        .position(|c| c.ends_with("apt-get install -y chromium"))
+        .unwrap();
+    let at = cmds
+        .iter()
+        .position(|c| c.contains("fonts-liberation"))
+        .unwrap();
+    assert!(chromium < at);
+    assert_eq!(
+        cmds[at],
+        "env DEBIAN_FRONTEND=noninteractive apt-get install -y fonts-liberation \
+         fonts-noto-core fonts-noto-cjk"
+    );
+    // Skipped where fontconfig finds them already.
+    assert!(steps.iter().any(|s| matches!(
+        s,
+        Step::Run { argv, unless: Some(probe), .. }
+            if argv.join(" ") == cmds[at] && probe.join(" ").contains("fc-list :lang=zh")
+    )));
+
+    assert!(fonts(&debian()).ends_with("fonts-noto-cjk"));
+    let mut fedora = host(Family::Fedora, ServiceManager::Systemd);
+    fedora.os_id = "fedora".into();
+    assert!(fonts(&fedora).starts_with("dnf install -y liberation-fonts"));
+    assert!(fonts(&fedora).ends_with(" google-noto-sans-cjk-fonts"));
+    let mut rocky = fedora.clone();
+    rocky.os_id = "rocky".into();
+    assert!(fonts(&rocky).ends_with(" google-noto-sans-cjk-ttc-fonts"));
+    let suse = host(Family::Suse, ServiceManager::Systemd);
+    assert!(fonts(&suse).ends_with(" noto-sans-cjk-fonts"));
+    let arch = host(Family::Arch, ServiceManager::Systemd);
+    assert!(fonts(&arch).ends_with("ttf-liberation noto-fonts noto-fonts-cjk"));
+    assert_eq!(
+        fonts(&alpine()),
+        "apk add --no-cache font-liberation font-noto font-noto-cjk"
+    );
 }

@@ -617,6 +617,99 @@ describe("the types the code editor loads", () => {
     expect(check(`return await mail.send({ to: "a@b.c", text: "t" });`).join(" ")).toMatch(/subject/);
   });
 
+  it("type `pdf.render` over `html`-built markup and a document's `html()`, and refuse a string", () => {
+    expect(
+      check(
+        `const body = await live.document("minutes", 1).html();\n` +
+          `const made = await pdf.render(html\`<h1>Minutes</h1>\${body}\`, {\n` +
+          `  to: fs("records").open("m.pdf"), minRole: 40, date: new Date(),\n` +
+          `  page: { size: "A4", landscape: true }, assets: { "logo.png": fs("b").open("logo.png") } });\n` +
+          `await pdf.render({ app: "board", path: "/report", as: "u" }, { to: made.file, waitFor: ".ready" });\n` +
+          `return { pages: made.pages + 1, sha: made.sha256.length };`,
+      ),
+    ).toEqual([]);
+    expect(
+      check(`return await pdf.render("<p>x</p>", { to: fs("r").open("a.pdf") });`).join(" "),
+    ).toMatch(/ScHtml|ScPdfPage/);
+    expect(check(`return await pdf.render(html\`x\`, { title: "t" });`).join(" ")).toMatch(/to/);
+    // A stamp is html`…`, as the page is: a plain string is refused.
+    expect(
+      check(`return await pdf.render(html\`x\`, { to: fs("r").open("a.pdf"), stamp: "s" });`).join(" "),
+    ).toMatch(/ScHtml/);
+    expect(
+      check(
+        `return await pdf.render(html\`x\`, { to: fs("r").open("a.pdf"),\n` +
+          `  stamp: html\`<div>Page <span data-page></span> of <span data-pages></span></div>\` });`,
+      ),
+    ).toEqual([]);
+  });
+
+  it("type `pdf.build`'s parts and `pdf.inspect`'s answer", () => {
+    expect(
+      check(
+        `const made = await pdf.build({\n` +
+          `  parts: [{ id: "cover", html: html\`<h1>Pack</h1>\` }, { contents: true },\n` +
+          `    { title: "Report", app: "board", path: "/report", waitFor: ".ready" },\n` +
+          `    { id: "accounts", title: "Accounts", file: fs("d").open("a.pdf") }],\n` +
+          `  to: fs("records").open("pack.pdf"), minRole: 40, date: new Date() });\n` +
+          `const seen = await pdf.inspect(made.file);\n` +
+          `return { first: made.parts[0].page, gone: made.removed.scripts, pages: seen.pages ?? 0, ok: seen.pdf, why: seen.reason };`,
+      ),
+    ).toEqual([]);
+    expect(
+      check(`return await pdf.build({ parts: [{ html: "<p>x</p>" }], to: fs("r").open("a.pdf") });`).join(" "),
+    ).toMatch(/ScHtml|ScPdfPart/);
+    expect(check(`return await pdf.build({ parts: [] });`).join(" ")).toMatch(/to/);
+    expect(
+      check(
+        `return await pdf.build({ parts: [{ html: html\`x\`, stamp: false },\n` +
+          `  { file: fs("d").open("a.pdf"), stamp: html\`<b>Copy</b>\` }],\n` +
+          `  stamp: html\`<span data-part></span>\`, to: fs("r").open("a.pdf") });`,
+      ),
+    ).toEqual([]);
+    expect(
+      check(`return await pdf.build({ parts: [{ html: html\`x\`, stamp: true }], to: fs("r").open("a.pdf") });`).join(
+        " ",
+      ),
+    ).not.toEqual("");
+    expect(check(`const s = await pdf.inspect(fs("r").open("a")); return s.pages.toFixed();`).join(" ")).toMatch(
+      /null/,
+    );
+  });
+
+  it("type `archival`, `seal`, `content_sha256` and `pdf.inspect`'s `sealed`", () => {
+    expect(
+      check(
+        `const made = await pdf.render(html\`<h1>Minutes</h1>\`, { to: fs("r").open("m.pdf"),\n` +
+          `  title: "Minutes", lang: "en-GB", archival: true, seal: true });\n` +
+          `const seen = await pdf.inspect(made.file);\n` +
+          `const ok = seen.sealed?.intact === true && !seen.sealed.changed_since;\n` +
+          `return { ok, mine: seen.sealed?.certificate?.sha256, content: made.content_sha256 ?? made.sha256 };`,
+      ),
+    ).toEqual([]);
+    expect(
+      check(`return await pdf.render(html\`x\`, { to: fs("r").open("a.pdf"), seal: "yes" });`).join(" "),
+    ).toMatch(/boolean/);
+    // Not every file is sealed: \`sealed\` may be absent.
+    expect(check(`const s = await pdf.inspect(fs("r").open("a")); return s.sealed.intact;`).join(" ")).toMatch(
+      /undefined/,
+    );
+  });
+
+  it("type `pdf.text`'s pages and `pdf.thumbnail`'s answer", () => {
+    expect(
+      check(
+        `const paper = fs("papers").open("p.pdf");\n` +
+          `const pages = await pdf.text(paper, { pages: [1, 2] });\n` +
+          `const first = await pdf.text(paper, { pages: 1 });\n` +
+          `const thumb = await pdf.thumbnail(paper, { to: fs("papers").open("t.png"), width: 200, minRole: 40 });\n` +
+          `return { words: pages.map((p) => p.page + ": " + p.text).join(), n: first.length, w: thumb.width, h: thumb.height, f: thumb.file };`,
+      ),
+    ).toEqual([]);
+    expect(check(`return await pdf.thumbnail(fs("r").open("a.pdf"), { width: 200 });`).join(" ")).toMatch(/to/);
+    expect(check(`return await pdf.text(fs("r").open("a.pdf"), { pages: "1" });`).join(" ")).not.toEqual("");
+  });
+
   it("type a model handle from `models.get`, its posterior methods as optional members", () => {
     expect(
       check(

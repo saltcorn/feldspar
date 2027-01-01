@@ -51,6 +51,7 @@
 //!                                  # outbound HTTPS to these hosts skips the
 //!                                  # certificate check (fetch, agents)
 //! max_upload_bytes = "50G"         # --max-upload-bytes; default 256M
+//! pdf_renders = 4                  # --pdf-renders; PDFs rendered at once, default 2
 //! secure_cookies = true
 //! ssl_mode = "letsencrypt"         # pins the TLS settings; the admin UI shows
 //! acme_contact_email = "ops@example.com" # them read-only
@@ -273,6 +274,9 @@ pub struct Environment {
     /// the unprivileged user namespaces the sandbox needs, which
     /// `feldspar setup` detects and names.
     pub browser_sandbox: Option<bool>,
+    /// How many PDFs this host's browser renders at once — `--pdf-renders`
+    /// (TODO-pdf §5). Two without the key; a render beyond it waits.
+    pub pdf_renders: Option<u32>,
     /// `access_log`: whether every finished request is written as a `request`
     /// security event on stderr, whatever the log verbosity — `--access-log`
     /// (TODO-security-monitoring SM1.4). Off without the key; `feldspar setup`

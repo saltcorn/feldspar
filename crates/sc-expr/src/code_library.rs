@@ -143,7 +143,8 @@ pub(crate) fn library_definition(code: &str, handles: &[&str], wants_db: bool) -
         .join(", ");
     let models = if wants_db {
         "const models = __scMakeModels(db); const llm = __scMakeLlm(db); \
-         const oauth = __scMakeOauth(db); const mail = __scMakeMail(db); "
+         const oauth = __scMakeOauth(db); const mail = __scMakeMail(db); \
+         const pdf = __scMakePdf(db); "
     } else {
         ""
     };

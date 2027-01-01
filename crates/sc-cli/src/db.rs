@@ -209,6 +209,11 @@ impl Serving<'_> {
         self.section.and_then(|s| s.browser_sandbox)
     }
 
+    /// How many PDFs the file says may be rendered at once.
+    pub fn pdf_renders(&self) -> Option<u32> {
+        self.section.and_then(|s| s.pdf_renders)
+    }
+
     /// The file's upload ceiling, as `--max-upload-bytes`' value.
     pub fn max_upload_bytes(&self) -> Option<String> {
         self.section
@@ -864,6 +869,24 @@ mod tests {
         .expect("parse");
         assert_eq!(cfg.max_upload_bytes, 1024 * 1024 * 1024);
         assert!(Serving { section: None }.max_upload_bytes().is_none());
+    }
+
+    /// The file's `pdf_renders` is read for `serve`, which passes it on as
+    /// `--pdf-renders` (`commands::serve::serving_defaults`).
+    #[test]
+    fn the_file_s_pdf_renders_becomes_the_flag() {
+        let section = Environment {
+            pdf_renders: Some(4),
+            ..Environment::default()
+        };
+        let serving = Serving {
+            section: Some(&section),
+        };
+        assert_eq!(serving.pdf_renders(), Some(4));
+        let flags = ["--pdf-renders".to_owned(), "4".to_owned()];
+        let cfg = sc_server::ServerConfig::from_args(flags.iter()).expect("parse");
+        assert_eq!(cfg.pdf_renders, 4);
+        assert!(Serving { section: None }.pdf_renders().is_none());
     }
 
     /// A public HTTPS port is the port and scheme a build writes, as `serve`

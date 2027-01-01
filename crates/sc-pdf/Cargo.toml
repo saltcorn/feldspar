@@ -1,0 +1,57 @@
+[package]
+name = "sc-pdf"
+description = "PDF finishing, merging and inspection over lopdf, reading over hayro, the worker child that does it, and the seam a renderer is reached through (TODO-pdf PD1–PD6)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+# `hayro` 0.10 needs 1.92 (`lopdf` 0.48 needed 1.88). Only this crate says so:
+# raised for the whole workspace, the MSRV turns on clippy lints (let-chain
+# `collapsible_if`, `is_multiple_of`) across crates this change does not
+# touch. A build of the server needs 1.92 either way, since it depends on
+# this crate.
+rust-version = "1.92"
+publish.workspace = true
+
+[dependencies]
+sc-error.workspace = true
+# `Role`, for whom an application's page is opened as (`Viewer`).
+sc-types.workspace = true
+lopdf.workspace = true
+# Reading pages (PD6): the text on them and a picture of one.
+hayro.workspace = true
+unicode-bidi.workspace = true
+unicode-normalization.workspace = true
+# The file's `/ID`, from its content (§6).
+sha2.workspace = true
+# The one date a file may carry (`date`), written as PDF writes dates.
+chrono.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+# The worker child (PD2.1): started through `HostCommand`, and waited for on
+# a blocking thread where it runs in process.
+sc-proc.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+# The seal (PD4.4): signing and verifying with aws-lc-rs, the one crypto
+# provider of the tree; the self-signed certificate made at first use by
+# rcgen (which takes `time`); certificates read by x509-parser; the PEM a
+# chain is kept as.
+aws-lc-rs.workspace = true
+rcgen.workspace = true
+time.workspace = true
+x509-parser.workspace = true
+base64.workspace = true
+# An uploaded PKCS#12 file's legacy ciphers (PD4.3).
+des.workspace = true
+rc2.workspace = true
+cbc.workspace = true
+
+[dev-dependencies]
+# Decoding the thumbnails the tests make (PD6.3).
+image.workspace = true
+
+[lints]
+workspace = true
