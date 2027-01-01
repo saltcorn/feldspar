@@ -671,6 +671,25 @@ impl sc_action::FileUrls for AppFileUrls {
     }
 }
 
+/// [`sc_action::AppFiles`] over the stored applications: what a trigger's
+/// action asks for the file routes of the application its event came through
+/// (`make_pdf`'s `then`, TODO-pdf PD5.2). Reads the application each time, so
+/// it holds no catalog and an edit to its static directories is seen at once.
+pub struct StoredAppFiles;
+
+#[async_trait::async_trait]
+impl sc_action::AppFiles for StoredAppFiles {
+    async fn file_urls(
+        &self,
+        catalog: &sc_catalog::Catalog,
+        app: Uuid,
+    ) -> sc_error::Result<Option<std::sync::Arc<dyn sc_action::FileUrls>>> {
+        Ok(crate::store::load_application(catalog, AppId(app))
+            .await?
+            .map(|app| std::sync::Arc::new(AppFileUrls::of(&app)) as _))
+    }
+}
+
 impl Application {
     /// The URL a store file is served at on this application: through a static
     /// directory that covers it, or a Saltcorn UI application's `/files/serve`.

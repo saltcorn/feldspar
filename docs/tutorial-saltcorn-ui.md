@@ -435,6 +435,12 @@ triggers. A trigger button posts to `/page/<name>/action/<id>`, under the page's
 the viewer's authority, and answers with a notice; *GoBack* and *Clear* work in the browser and post
 nothing.
 
+A trigger's answer reaches the page as v1's did: `goto` sends the browser to a URL (with `target:
+"_blank"`, a new tab), and `download` saves a file. **Save as PDF**, v1's PDF action, is a trigger
+with the built-in action **make_pdf** and **Then** set to `open`: it prints the row or the page,
+stores the file in one of the application's stores and opens it from `/files/serve/…`.
+[tutorial-pdf.md](tutorial-pdf.md) part 4 builds one.
+
 ## View patterns from a module
 
 A Saltcorn 1 plugin whose content is view templates supplies patterns here too. Install

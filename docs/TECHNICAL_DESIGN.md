@@ -15239,7 +15239,7 @@ Every read through any of them is the security event `access_records_read`, with
 (`admin`, `mcp`, `code`, `rest`, `cli`), the table, the row's key or the pseudonym of the account
 read about, the number of records answered, and the pseudonym of who asked.
 
-### 14.14 PDFs (`sc-pdf`, TODO-pdf PD1–PD3)
+### 14.14 PDFs (`sc-pdf`, TODO-pdf PD1–PD5)
 
 The plan is `TODO-pdf.md`. Its Part I is the design and the reasons, its Part II the milestones.
 PD1 built rendering one document, from HTML or from an application's page. PD2 built packs of
@@ -15450,6 +15450,52 @@ serves printed parts, uploads and scans alike.
   image before the stamp, and that stamping is deterministic. `sc-server/tests/pdf_stamp.rs`
   stamps a pack with real Chromium (a bare cover, a landscape part, a scan with its own stamp,
   one page turned) and reads the stamp's text back through its form.
+
+**Without code (PD5).** The built-in action **`make_pdf`** (`sc-action-builtins/src/make_pdf.rs`)
+is v1's PDF action, made a trigger action that any event, button or workflow step can run.
+
+- **Settings.** `source` is `html`, a template, or `app`, with `app` (a subdomain), `page` (a
+  path template, starting with `/`), `as_user` and `wait_for`. Then `store` and `file` (a path
+  template), `owner`, `min_role`, `title`, `lang`, `paper` (one of the named sizes), `landscape`,
+  `margin` (one length), `stamp` (a template), `archival`, `seal`, `then` and `timeout_ms`.
+  Templates are `send_email`'s: `{{ }}` is a formula over the event's scope (`payload`, `row`,
+  `user`, and `context` in a workflow step) and its value is HTML-escaped in `html` and `stamp`;
+  `{{! }}` is not. `validate_config` checks every template against the trigger's channel, the
+  page path's `/`, `archival` without `lang`, and the paper through `PageSetup::from_option`, so
+  a bad setting is refused on save, named.
+- **One plan, the code host's.** `run` renders the templates and builds the same `pdf.render`
+  request a code body sends, which goes through `Hosts::new(ctx, evaluator, client)` to
+  `code_host::pdf`. Escaping, the asset and size bounds, the viewer (`as_user` under
+  `db.asUser`'s rule), `archival`, `seal` and the write are exactly the code path's. It answers
+  `{ file: { store, path }, pages, sha256 }` (and `content_sha256` when sealed) to the next
+  step.
+- **`then`** is `nothing`, `open` or `download`. The last two add v1's `goto` (with `target:
+  "_blank"` for `open`, `?download=1` for `download`) for `saltcorn-common.js`'s `common_done`.
+  The URL is the calling application's (`ActionContext::app_file_urls`). That is the event's
+  `file_urls` when a code run has them. Otherwise it is the event's origin app looked up through
+  the catalog extension `AppFileRoutes(Arc<dyn AppFiles>)`. `sc_app::StoredAppFiles` loads the
+  application and answers `AppFileUrls::of`. `AppMounts::new` installs it, and it holds no
+  catalog. The URL is worked out before anything renders: a store the application does not
+  serve, or no application at all, is an error naming `then` and writes no file.
+- **Its guide** (`MAKE_PDF_GUIDE`, `Action::guide`) tells an agent when `pdf` in code is the
+  better tool: loops and one file of many letters, packs, store assets, per-side margins,
+  attachments.
+- **Tests.** `sc-action-builtins/tests/make_pdf.rs` (SQLite, a recording renderer) covers a
+  template's escaping and path, an application page, a workflow context and the seal's two
+  hashes, no browser, refusals on save, and `then`. `sc-server/tests/app_code_pdf.rs` sends a
+  code application's button to `/papers/<id>.pdf` through a `StaticDir`, and
+  `saltcorn_ui_render.rs` (Postgres) presses a Saltcorn UI page's button and fetches the file
+  it opened. `tutorial_pdf_agm.rs` runs tutorial part 5: a `ForEach` of 500 `make_pdf` steps,
+  and one render of 500 letters in real Chromium, the address block measured at 45 mm by 20 mm
+  on its pages.
+
+**Formula isolates and many scripts.** Each formula evaluation is a script whose bound values
+are written into its source. V8 keeps compiled scripts in its compilation cache past an
+ordinary collection, so 500 iterations of a template's tokens over a context holding the
+loaded list (about 100 KB a script) filled the 64 MB heap with finished formulas. After each
+evaluation, past half the heap, the isolate gets `low_memory_notification()`, a full collection
+that drops that cache (`sc-expr/src/eval.rs`, tested by
+`many_formulas_over_a_large_value_do_not_fill_the_heap`).
 
 ## 15. Code adapters and polyglot plugins (`sc-module`, `sc-python`)
 

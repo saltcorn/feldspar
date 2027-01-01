@@ -19,7 +19,7 @@ them). PD6 needs only PD2's worker.
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
 
-**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 done 2026-12-31; PD3 done 2026-12-31 (its workflow test, which needs Postgres, not run where it was written); PD4 done 2026-12-31 (its Postgres tests, the seal key's backup and Settings page, not run where it was written; the seal not yet checked by hand in Adobe Reader and a second reader).**
+**Status: plan written 2026-12-31. PD1 done 2026-12-31 except a hosted v1 view in PD1.5; PD2 done 2026-12-31; PD3 done 2026-12-31 (its workflow test, which needs Postgres, not run where it was written); PD4 done 2026-12-31 (its Postgres tests, the seal key's backup and Settings page, not run where it was written; the seal not yet checked by hand in Adobe Reader and a second reader); PD5 done 2026-12-31 (its Postgres tests, the admin API's action list and a Saltcorn UI page's Save as PDF button, not run where it was written).**
 
 ---
 
@@ -548,13 +548,13 @@ with a message where there is none, as the `view_app` tests do.
 
 ## PD5 — Without code, and by post
 
-- [ ] **PD5.1** Built-in action `make_pdf`, v1's successor. Its source is an HTML template (`{{ }}`
+- [x] **PD5.1** Built-in action `make_pdf`, v1's successor. Its source is an HTML template (`{{ }}`
   escaped, as in `send_email`) or an application and path. Settings: store and path, owner and role,
   page size, orientation, margins, stamp, archival, seal. It answers `{ file, pages, sha256 }` to the
   steps after it. An `Action::guide` that says when to use `pdf` in code instead.
-- [ ] **PD5.2** Tutorial part 4: a "Save as PDF" button in an application with no code, for people
+- [x] **PD5.2** Tutorial part 4: a "Save as PDF" button in an application with no code, for people
   coming from v1.
-- [ ] **PD5.3** Tutorial part 5: AGM notices. One file per member with `ForEach`, and one combined
+- [x] **PD5.3** Tutorial part 5: AGM notices. One file per member with `ForEach`, and one combined
   file with a page break per letter. The address block at fixed millimetre positions for a windowed
   envelope. Test with 500 members.
 

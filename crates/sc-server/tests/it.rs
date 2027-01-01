@@ -356,6 +356,8 @@ mod tutorial_payments;
 mod tutorial_payments_credits;
 #[path = "tutorial_payments_saas.rs"]
 mod tutorial_payments_saas;
+#[path = "tutorial_pdf_agm.rs"]
+mod tutorial_pdf_agm;
 #[path = "tutorial_workflows.rs"]
 mod tutorial_workflows;
 #[path = "view_app.rs"]

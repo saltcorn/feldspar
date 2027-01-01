@@ -16,7 +16,10 @@ This is part 1 of the PDF tutorial: one document, from HTML. It covers TODO-pdf 
 (printing) and PD4 (archival and sealed).
 Packs made of several parts (uploads, contents pages, page numbers across files) are
 [part 2](#part-2--a-due-diligence-pack-behind-an-expiring-link), and a pack per recipient,
-stamped with their name, is [part 3](#part-3--a-board-pack-for-each-trustee).
+stamped with their name, is [part 3](#part-3--a-board-pack-for-each-trustee). A "Save as PDF"
+button with no code, for people coming from Saltcorn 1, is
+[part 4](#part-4--save-as-pdf-with-no-code), and a letter per member for windowed envelopes is
+[part 5](#part-5--notices-of-the-annual-general-meeting-by-post).
 
 It assumes [tutorial-live.md](tutorial-live.md) part 5: you know what a **collaborative
 document** field and a **document stream** are. It also assumes
@@ -604,14 +607,14 @@ Create an internal stream `pack_progress`, keys `message` (text, required) and `
 |---|---|---|
 | `recipients` | Action: **run_js_code** | `return await db.board_members.orderBy("name").rows();` |
 | `each` | For each | over `context.recipients` as `recipient`, body `pack`; then `done` |
-| `pack` | Action: **run_js_code** | step 13's code, timeout `120000`, error policy: retry 3 times |
+| `pack` | Action: **run_js_code** | step 13's code, timeout `60000`, error policy: retry 3 times |
 | `done` | Action: **publish** | stream `pack_progress`, value `message` = `"All packs sent"` |
 
 A `ForEach` is durable per item. Each recipient's pack is one step, written when it ends, so a
 server that restarts after the twelfth pack carries on with the thirteenth, and a pack that
 fails is retried on its own without sending the other packs again.
 
-One pack can take longer than the engine's 60-second lease on a run. The engine renews the
+One pack can take most of a minute, as long as the engine's 60-second lease on a run. The engine renews the
 lease every 30 seconds while the step runs, so no other server takes the run over half way
 through. The step's own `timeout` is its limit.
 
@@ -698,3 +701,303 @@ finds one row. `sha256` on that row records exactly what each trustee was sent.
 - A stamp is printed by the browser, so a pack of files alone needs Chromium once it has one.
 - The stamp is drawn last, over everything, and paints no background of its own. To make it
   readable on a dark scan, give its element a `background`.
+
+# Part 4 — "Save as PDF", with no code
+
+Saltcorn 1's PDF module put a button on a page that printed the page. This part does the same
+in a Saltcorn UI application, with no code: a trigger with the built-in action **make_pdf**
+and a button that runs it. The trustees press **Save as PDF** on a meeting, and the minutes
+open in a new tab as a PDF, stored in `records` like part 1's.
+
+This part covers TODO-pdf milestone PD5.1 and PD5.2. It assumes part 1's `meetings` table and
+`records` store, and [tutorial-saltcorn-ui.md](tutorial-saltcorn-ui.md) part B: you can make a
+Saltcorn UI application, a Show view and a button.
+
+## Step 15 — The application
+
+**Applications → New**: name `Board`, subdomain `board`, framework **Saltcorn UI**. Under
+**Tables**, add `meetings`. Under **File stores**, add `records`. The second one matters: an
+application serves files only from its own stores, at `/files/serve/<store>/<path>`, and that
+is where the button sends the browser.
+
+Make a **Show** view of `meetings`, `Show meeting`, with the title, the date and
+`minutes_text`, and a **List** of meetings whose rows link to it, as tutorial-saltcorn-ui.md
+steps B3 to B5 do with books.
+
+## Step 16 — The trigger
+
+**Triggers → New** `SaveMinutesAsPdf`, event **None**, action **make_pdf**, minimum role
+Member (40):
+
+| Setting | Value |
+|---|---|
+| Print | `html` |
+| HTML template | below |
+| File store | `records` |
+| File path | `minutes/{{ payload.id }}.pdf` |
+| Owner | empty |
+| Minimum role to read it | `40` |
+| Title | `Minutes, {{ payload.title }}` |
+| Language | `en-GB` |
+| Paper | `A4` |
+| Margins | `2cm` |
+| Stamp on every page | `<div style="position:absolute; bottom:12mm; right:20mm; font:8pt sans-serif">Page <span data-page></span> of <span data-pages></span></div>` |
+| Then, in the browser that pressed the button | `open` |
+
+The HTML template:
+
+```html
+<style>
+  body { font: 11pt 'Liberation Serif', serif; }
+  h1 { font-size: 18pt; margin: 0 0 4mm; }
+  .minutes { white-space: pre-wrap; }
+</style>
+<h1>{{ payload.title }}</h1>
+<p>Held on {{ payload.held_on }}</p>
+<div class="minutes">{{ payload.minutes_text }}</div>
+```
+
+A button in a view hands its trigger the row it is on, as the event's **payload**, so the
+template reads `payload.title`. In Saltcorn 1 you wrote `{{ title }}`.
+
+`{{ }}` is a formula, and what it gives is **HTML-escaped**: minutes that say `<b>` print
+`<b>`, not bold. `{{! x }}` is not escaped. Use it only for markup the server made, such as a
+field that already holds HTML from a rich-text editor.
+
+Then, in the application's **Triggers** card, add `SaveMinutesAsPdf`. A view's button may run
+only a trigger its application declares.
+
+Saving the trigger checks every template and setting. A margin with no unit (`2`), an unknown
+paper, **Archival** without a language and a page path without its `/` are all refused with
+the setting's name.
+
+## Step 17 — The button
+
+Open `Show meeting` in the builder, drag an **Action** under the minutes, and choose
+`SaveMinutesAsPdf`. Label it `Save as PDF`, and style it as a button. Save.
+
+Open a meeting on `board.<your domain>` as a trustee and press **Save as PDF**. Here is what
+happens:
+
+1. The button posts to the view, which runs `SaveMinutesAsPdf` as the trustee, with the
+   meeting as its payload. The trigger's minimum role is checked first.
+2. The trigger's templates are filled in from the row, and the HTML is printed by the server's
+   browser with JavaScript off and no network, as in part 1.
+3. The file is written to `records/minutes/<id>.pdf`, over any earlier one, with minimum role
+   40. That role decides who may read it, wherever it is served.
+4. The action answers `{ goto: "/files/serve/records/minutes/<id>.pdf", target: "_blank" }`,
+   which the page reads as v1 did, and a new tab opens on the file.
+
+With **Then** set to `download`, the browser saves the file instead of showing it. With
+`nothing`, the action answers only `{ file, pages, sha256 }`, which is what a workflow step
+after it reads (part 5).
+
+The URL is worked out **before** anything is printed. A store the application doesn't serve is
+refused with a message that names it, and no file is written that the button could not
+open. The same trigger run from **Triggers → Run** has no application, so `open` refuses
+there. Use `nothing` for a trigger you also run by hand.
+
+## Step 18 — Printing the page itself
+
+To print what the trustee sees, styled like the application rather than like a template, set
+**Print** to `app`:
+
+| Setting | Value |
+|---|---|
+| Application | `board` |
+| Page path | `/view/Show%20meeting?id={{ payload.id }}` |
+| Open the page as | empty: the trustee who pressed the button |
+| Wait for this selector | empty |
+
+This is Saltcorn 1's "print this page". It needs the server's base domain (step 6), and the
+page is opened as the trustee, so it shows only what they may see. The page's navbar and
+buttons are printed too. Hide them with an `@media print` rule in the application's CSS.
+
+## Coming from Saltcorn 1
+
+| Saltcorn 1's PDF module | make_pdf |
+|---|---|
+| Prints the current page or a view | **Print** `app`, with the view's path |
+| An HTML template with `{{ }}` | **Print** `html`; `{{ }}` escapes, `{{! }}` does not |
+| A new browser per PDF, with the caller's session cookie | The server's one browser, with the page opened as a user it names |
+| Downloads the PDF and keeps nothing | Writes it to a store, with a role and an owner, and answers its hash; **Then** opens or downloads it |
+| Page size, orientation, margins | **Paper**, **Landscape**, **Margins** (one length for every side) |
+| Header and footer templates | **Stamp on every page**, with `<span data-page>` and `<span data-pages>` |
+| | **Archival** (PDF/A-2a and PDF/UA-1) and **Seal**, as in part 1 |
+
+## When to use `pdf` in code instead
+
+make_pdf prints one document from one event. Write a `run_js_code` body with `pdf.render` or
+`pdf.build` (parts 1 to 3) when you need:
+
+- a table of rows, or anything else built with a loop: templates have no loops;
+- one file of many letters (part 5, step 22);
+- a pack of several parts, uploads or a contents page (part 2);
+- images or fonts from a file store (`assets`);
+- a paper size other than A3, A4, A5, Letter, Legal or Tabloid, or different margins per side;
+- a PDF attached to an email (`mail.send`).
+
+`describe_action("make_pdf")` tells an agent the same.
+
+# Part 5 — Notices of the annual general meeting, by post
+
+The charity's 500 members must each be sent notice of the AGM by post. The notice is a letter
+whose address shows through the window of a DL envelope. The office wants two things: a PDF
+per member, kept in `records` as the record of what each member was sent, and one file of all
+the letters, a page each, to send to the printer.
+
+This part covers TODO-pdf milestone PD5.3. The first file needs no code, apart from the line
+that loads the members. The second is a code body, because it has a loop.
+
+## Step 19 — Members
+
+Create `members`:
+
+| Field | Type |
+|---|---|
+| `name` | String |
+| `address_1` | String |
+| `address_2` | String |
+| `town` | String |
+| `postcode` | String |
+| `number` | Integer, the membership number |
+
+Import the members from a CSV (**Tables → members → Import**).
+
+## Step 20 — The letter
+
+A window envelope shows a fixed rectangle of the page. Measure yours. A DL envelope with its
+window on the left has the window's top-left corner about 20 mm from the left edge and 45 mm
+from the top of an A4 page folded in three (DIN 5008 form B uses the same), and it is about
+90 mm wide and 35 mm tall. The address goes inside it, whatever else the letter says, so it
+is placed **absolutely, in millimetres from the paper's edge**:
+
+```css
+@page { size: A4; margin: 0; }
+body { margin: 0; font: 11pt 'Liberation Sans', sans-serif; }
+.letter { position: relative; width: 210mm; height: 297mm; overflow: hidden;
+          break-after: page; }
+.letter:last-child { break-after: auto; }
+.address { position: absolute; top: 45mm; left: 20mm; width: 90mm; height: 35mm;
+           overflow: hidden; line-height: 1.25; }
+.body { position: absolute; top: 100mm; left: 25mm; right: 20mm; }
+.ref { position: absolute; top: 45mm; left: 130mm; font-size: 9pt; }
+```
+
+`@page { margin: 0 }` makes the page's edge the paper's: the browser's own margin would move
+every position by 2 cm. Each letter is exactly one page tall (`height: 297mm`) and hides what
+does not fit (`overflow: hidden`), so a long address can't push a letter onto a second page
+and put every later address in the wrong place. A name too long for the window is cut off,
+not wrapped below it. Check the longest names in the list before printing.
+
+## Step 21 — One file per member, with no code
+
+**Triggers → New** `agm_notices`, event **None**, body **Workflow**, minimum role Chair (30):
+
+| Step | Kind | What it does |
+|---|---|---|
+| `load` | Action: **run_js_code** | `return await db.members.orderBy("name").rows();` |
+| `each` | For each | over `context.load` as `member`, body `notice` |
+| `notice` | Action: **make_pdf** | the settings below, error policy: retry 3 times |
+
+`notice`'s settings:
+
+| Setting | Value |
+|---|---|
+| Print | `html` |
+| HTML template | step 20's CSS in a `<style>`, then the letter below |
+| File store | `records` |
+| File path | `agm/2027/{{ context.member.number }}.pdf` |
+| Title | `Notice of the AGM, {{ context.member.name }}` |
+| Language | `en-GB` |
+| Margins | `0` |
+| Then | `nothing` |
+
+```html
+<div class="letter">
+  <div class="address">{{ context.member.name }}<br>{{ context.member.address_1 }}<br>
+    {{ context.member.address_2 }}<br>{{ context.member.town }}<br>{{ context.member.postcode }}</div>
+  <div class="ref">Membership no. {{ context.member.number }}</div>
+  <div class="body">
+    <p>Dear {{ context.member.name }},</p>
+    <p>Notice is given that the Annual General Meeting of the charity will be held on
+       Saturday 6 March 2027 at 11:00, at the Friends Meeting House.</p>
+    <p>Yours sincerely,<br>The Secretary</p>
+  </div>
+</div>
+```
+
+In **This workflow**, set **Step budget** to `1100`. Each member takes two steps, `each` and
+`notice`, so the default of 1000 stops the run at member 499. Give it twice the members, plus
+a few. Leave **Record a trace** off: a trace copies the whole context, all 500 members, after
+every step.
+
+Run it. Each member is one iteration of the loop, durable on its own: a server that restarts
+part of the way through carries on from the next member, and a print that fails is retried
+without printing the others again. Each step's answer, `{ file, pages, sha256 }`, is in the
+run's context under `notice` while the next member is printed. The files themselves are the
+record, in `records/agm/2027/`.
+
+A workflow step's templates read the run's **context**, so the letter reads
+`context.member`. The member's values are escaped, so a name with `&` in it prints as
+written.
+
+## Step 22 — One file for the printer
+
+A printer wants one file. That is a loop over the members inside one document, which
+templates can't do, so it is a code body. **Triggers → New** `agm_print_run`, event
+**None**, action **run_js_code**, timeout `60000` (the most a code body may have):
+
+```js
+const members = await db.members.orderBy("name").rows();
+const letters = members.map((m) => html`<div class="letter">
+  <div class="address">${m.name}<br>${m.address_1}<br>${m.address_2 ?? ""}<br>
+    ${m.town}<br>${m.postcode}</div>
+  <div class="ref">Membership no. ${m.number}</div>
+  <div class="body">
+    <p>Dear ${m.name},</p>
+    <p>Notice is given that the Annual General Meeting of the charity will be held on
+       Saturday 6 March 2027 at 11:00, at the Friends Meeting House.</p>
+    <p>Yours sincerely,<br>The Secretary</p>
+  </div>
+</div>`);
+const made = await pdf.render(html`${letters}`, {
+  to: fs("records").open("agm/2027/print-run.pdf"),
+  title: "Notices of the AGM, 2027",
+  lang: "en-GB",
+  minRole: 30,
+  page: { size: "A4", margin: "0" },
+  css: CSS, // step 20's CSS, as a string constant at the top of the body
+});
+if (made.pages !== members.length) {
+  throw new Error(`${members.length} letters printed on ${made.pages} pages: one ran over`);
+}
+return { letters: members.length, pages: made.pages, sha256: made.sha256 };
+```
+
+`break-after: page` on each letter starts the next one on a new sheet. The check at the end
+is the one that matters for the post: one letter to a page, or every address after the one
+that ran over is in the wrong place.
+
+The whole run is one render. 500 letters take a few seconds, well inside the one-minute
+timeout, and the HTML is about half a megabyte, well under the store's size limit.
+
+## Step 23 — Check against an envelope
+
+Print the first page of `print-run.pdf` at **actual size** (not "fit to page", which shrinks
+it), fold it in three, and hold it behind the envelope's window. The address should sit inside
+with a few millimetres to spare on every side. If it doesn't, move `.address`. The positions are
+from the paper's edge, so measuring the envelope tells you the numbers.
+
+## Where make_pdf and letters work, and their limits
+
+- make_pdf prints from one event. In a workflow, that is one file per iteration. The combined
+  file is code.
+- A `ForEach` takes two steps per item from the workflow's step budget. Raise the budget with
+  the list.
+- A template has no loops and no conditions. An empty `address_2` prints an empty line. In code,
+  leave the line out.
+- Positions in `mm` are exact on paper only when the page has no margin of its own
+  (`@page { margin: 0 }`, or `margin: "0"` in the settings) and the printer prints at actual
+  size.
+- A printer can't print to the very edge. Keep text at least 5 mm in, as this letter does.

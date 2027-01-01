@@ -652,6 +652,18 @@ fn runtime_thread(
                 }
             }
         }
+        // Each evaluation is a script of its own, its bound values written
+        // into its source, and V8 keeps compiled scripts (and their source)
+        // in its compilation cache longer than an ordinary collection. A
+        // `ForEach` whose templates read a context holding a loaded list ran
+        // hundreds of such scripts of 100 KB each and filled the heap with
+        // formulas that had finished. Past half the heap, a low-memory
+        // notification collects in full and drops that cache; the reply has
+        // already gone, so no evaluation waits for it.
+        let isolate_v8 = isolate.runtime.v8_isolate();
+        if isolate_v8.get_heap_statistics().used_heap_size() > FORMULA_MAX_HEAP / 2 {
+            isolate_v8.low_memory_notification();
+        }
     }
     // rx closed: last DenoEvaluator handle dropped. The isolate's watchdog
     // channel drops with it, which ends the watchdog thread's loop too.
@@ -1246,6 +1258,34 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    /// Many small formulas over one large value (a workflow template's
+    /// tokens over a context that holds a loaded list, once per iteration of
+    /// a `ForEach`) each finish: what one evaluation bound is not kept after
+    /// it, so 2000 of them over 100 KB each, five times the heap, all run.
+    #[tokio::test]
+    async fn many_formulas_over_a_large_value_do_not_fill_the_heap() {
+        let ev = DenoEvaluator::new();
+        let members: Vec<serde_json::Value> = (0..1000)
+            .map(
+                |n| serde_json::json!({ "id": n, "name": format!("Member {n:04} of the society") }),
+            )
+            .collect();
+        let rows = serde_json::Value::Array(members);
+        assert!(rows.to_string().len() > 40_000);
+        for n in 0..2000_usize {
+            let c = with_relation(
+                call(&format!("members[{}].id", n % 1000), Operation::Read),
+                "members",
+                rows.clone(),
+            );
+            let out = ev
+                .eval_value(c)
+                .await
+                .unwrap_or_else(|e| panic!("#{n}: {e}"));
+            assert_eq!(out, serde_json::json!(n % 1000));
+        }
     }
 
     #[tokio::test]

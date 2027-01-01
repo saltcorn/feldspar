@@ -201,6 +201,46 @@ pub trait FileUrls: Send + Sync {
     fn file_url(&self, store: &str, path: &str) -> Option<String>;
 }
 
+/// Every application's file routes, by the application's id: what an action
+/// run by a trigger, rather than a custom query, asks for the [`FileUrls`] of
+/// the application its event came through (`make_pdf`'s `then`, TODO-pdf
+/// PD5.2). Installed on the catalog as an extension, [`AppFileRoutes`], by the
+/// server; reading the stored application each time, so that it holds nothing
+/// the catalog's teardown would need to clear.
+#[async_trait::async_trait]
+pub trait AppFiles: Send + Sync {
+    /// The file routes of the application with this id, or `None` when there
+    /// is no such application.
+    async fn file_urls(
+        &self,
+        catalog: &Catalog,
+        app: uuid::Uuid,
+    ) -> Result<Option<Arc<dyn FileUrls>>>;
+}
+
+/// The catalog extension that holds the server's [`AppFiles`].
+pub struct AppFileRoutes(pub Arc<dyn AppFiles>);
+
+impl ActionContext<'_> {
+    /// The file routes of the application this run came through: those it was
+    /// handed ([`with_file_urls`](ActionContext::with_file_urls)), or else
+    /// those of the application the event's origin names, looked up through
+    /// [`AppFileRoutes`]. `None` outside an application, or on a server that
+    /// installed no [`AppFileRoutes`].
+    pub async fn app_file_urls(&self) -> Result<Option<Arc<dyn FileUrls>>> {
+        if let Some(urls) = self.file_urls() {
+            return Ok(Some(urls.clone()));
+        }
+        let Some(app) = self.event.origin().app else {
+            return Ok(None);
+        };
+        match self.catalog.extension::<AppFileRoutes>() {
+            Some(routes) => routes.0.file_urls(self.catalog, app.id).await,
+            None => Ok(None),
+        }
+    }
+}
+
 /// What stands behind an action's admin authority: a trigger is server-side
 /// configuration an administrator wrote, and its action runs as admin in its
 /// event's user's name (§10.2). Listed in the system-authority inventory.

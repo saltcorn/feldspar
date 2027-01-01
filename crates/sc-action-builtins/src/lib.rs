@@ -1,7 +1,7 @@
 //! The core built-in actions (layer 9; technical design §10.1, TODO Phase 3).
 //!
 //! Every action Saltcorn ships with, in one crate: [`InsertRow`], [`UpdateRows`],
-//! [`DeleteRows`], [`Fetch`], [`RunJsCode`], [`RunPythonCode`], [`SendEmail`],
+//! [`DeleteRows`], [`Fetch`], [`RunJsCode`], [`RunPythonCode`], [`SendEmail`], [`MakePdf`],
 //! [`Publish`], [`Undo`], [`GrantRole`] and [`FitModel`]. The set is **deliberately small** — GOALS asks for a
 //! minimal one, because control flow belongs to the workflow engine (§10.3)
 //! rather than to a proliferation of actions — and [`builtin_actions`] is the
@@ -47,6 +47,7 @@ mod fetch;
 mod fit_model;
 mod grant_role;
 mod insert_row;
+mod make_pdf;
 mod publish;
 mod rows_scope;
 mod run_js_code;
@@ -67,6 +68,7 @@ pub use fetch::Fetch;
 pub use fit_model::FitModel;
 pub use grant_role::{GRANT_ROLE_SOURCE, GrantRole};
 pub use insert_row::InsertRow;
+pub use make_pdf::{MAKE_PDF_GUIDE, MakePdf};
 pub use publish::{INTERNAL_STREAMS_QUERY, Publish};
 pub use run_js_code::RunJsCode;
 pub use run_python_code::RunPythonCode;
@@ -100,6 +102,7 @@ pub fn register_builtin_actions(registry: &mut ActionRegistry) -> Result<()> {
     registry.register(Arc::new(RunJsCode::new()?))?;
     registry.register(Arc::new(RunPythonCode::new()?))?;
     registry.register(Arc::new(SendEmail))?;
+    registry.register(Arc::new(MakePdf::new()?))?;
     registry.register(Arc::new(Publish))?;
     registry.register(Arc::new(Undo))?;
     registry.register(Arc::new(GrantRole))?;
@@ -142,6 +145,7 @@ mod tests {
                 "fetch",
                 "grant_role",
                 "insert_row",
+                "make_pdf",
                 "publish",
                 "run_js_code",
                 "run_python_code",

@@ -287,3 +287,100 @@ async fn a_public_query_renders_as_its_visitor_and_writes_at_its_handles_authori
     assert_eq!(env.viewer_role(0), Role::PUBLIC);
     Ok(())
 }
+
+/// `make_pdf` from a button (TODO-pdf PD5.2): a trigger run through an
+/// application is handed no file routes, and finds them through the lookup
+/// `AppMounts::new` installs — the stored application's, read when it runs —
+/// so its `then: open` answers the URL the application serves the file at.
+#[tokio::test]
+async fn a_make_pdf_button_is_sent_to_the_file_where_its_application_serves_it() -> Result<()> {
+    use sc_action::save_trigger;
+    use sc_app::StaticDir;
+    use sc_catalog::{AdminPrincipal, Authority, CallingApp, Origin};
+
+    let env = setup("button").await?;
+    let catalog = env.catalog.clone();
+    let evaluator = default_js_evaluator();
+    let agents = sc_server::install_agents(&catalog).await?;
+    let models = sc_server::install_models(&catalog, sc_model::DEFAULT_MAX_ROWS).await?;
+    let dispatcher = install_triggers(&catalog, evaluator.clone(), &agents, &models).await?;
+    // What installs the lookup: the server's registry of applications.
+    let _apps = AppMounts::new(catalog.clone());
+    let mut app = Application::new(
+        "Minutes",
+        "minutes",
+        FrameworkRef::new("code")
+            .with("store", "files")
+            .with("source", "web")
+            .with("output", "web/dist")
+            .with("command", "sh build.sh"),
+    )
+    .with_file_store(FileStoreId("files".to_owned()));
+    app.static_dirs.push(StaticDir::new(
+        "/papers",
+        FileStoreId("files".to_owned()),
+        "minutes",
+    ));
+    let app = sc_app::save_application(&catalog, &app).await?;
+
+    let config: Attrs = [
+        (
+            "html",
+            json!("<h1>Minutes of meeting {{ payload.id }}</h1>"),
+        ),
+        ("store", json!("files")),
+        ("file", json!("minutes/{{ payload.id }}.pdf")),
+        ("then", json!("open")),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    let trigger = Trigger::new("SaveAsPdf", EventKind::None, "make_pdf").with_configuration(config);
+    save_trigger(&catalog, &dispatcher.registry(), &trigger).await?;
+    dispatcher.reload(&catalog).await?;
+
+    let through = |app: Option<uuid::Uuid>| Origin {
+        app: app.map(|id| CallingApp {
+            id,
+            url: "https://minutes.example.com".to_owned(),
+            scheme: None,
+        }),
+        ..Origin::default()
+    };
+    let admin = AdminPrincipal::vouched(Some(json!({ "id": "1" })), "a test presses the button")
+        .from_origin(through(Some(app.id.0)));
+    let answer = dispatcher
+        .run_trigger(
+            &catalog,
+            "SaveAsPdf",
+            json!({ "id": 3 }),
+            Authority::caller(admin.principal()),
+        )
+        .await?;
+    assert_eq!(answer["goto"], json!("/papers/3.pdf"), "{answer}");
+    assert_eq!(answer["target"], json!("_blank"), "{answer}");
+    assert_eq!(
+        answer["file"],
+        json!({ "store": "files", "path": "minutes/3.pdf" })
+    );
+    assert!(exists(&env.files().join("minutes/3.pdf")));
+    assert_eq!(env.html_of(0), "<h1>Minutes of meeting 3</h1>");
+
+    // Pressed from nowhere (the admin's Run), there is no URL: refused before
+    // anything is printed.
+    let nowhere = AdminPrincipal::vouched(Some(json!({ "id": "1" })), "a test runs it");
+    let err = dispatcher
+        .run_trigger(
+            &catalog,
+            "SaveAsPdf",
+            json!({ "id": 4 }),
+            Authority::caller(nowhere.principal()),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`then`"), "{err}");
+    assert!(!exists(&env.files().join("minutes/4.pdf")));
+    assert_eq!(env.jobs.0.lock().unwrap().len(), 1);
+    Ok(())
+}
