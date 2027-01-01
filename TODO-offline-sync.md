@@ -94,7 +94,8 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done.
       reloads its tables. The same for `_fd_sync_keys`: a pair is only needed until the device
       has the upload's answer, so it can go with the same retention. One cleanup job with row
       history: done as H5.3 in [TODO-history.md](./TODO-history.md).
-- [ ] S5.2 A tutorial for an offline-first app; TECHNICAL_DESIGN §14.11 brought up to date.
+- [~] S5.2 A tutorial for an offline-first app (to do); TECHNICAL_DESIGN §14.11 brought up to date
+      (done).
 
 ## Later
 

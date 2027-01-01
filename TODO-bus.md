@@ -1,4 +1,4 @@
-# Saltcorn Feldspar — The message bus (milestones B0–B3)
+# Saltcorn Feldspar — The message bus (milestones B0–B7)
 
 The message bus planned in TECHNICAL_DESIGN §8.1 and §16 ("Message bus": one `BusDriver` trait,
 several drivers) and in the crate tree (`sc-bus/`, "not yet created"). It is how a running
@@ -13,12 +13,13 @@ The first users are the response commands of TODO-security-monitoring SM7.4, SM7
 `feldspar user end-sessions` and `feldspar app disable|read-only` / `route disable`, which
 must take effect in a running server within 5 s. They are the first slice (B1) because they are
 small, have a clear test and need what multi-node needs. Clearing the catalog cache on every
-node comes next (B2). The other users of §16 (the workflow queue, chat and collaboration pushes,
-a Redis driver) come later (B3).
+node comes next (B2). Full multi-node operation follows: jobs that run once (B3), the workflow
+queue (B4), pushes between nodes (B5) and a Redis driver (B6).
 
-The bus alone does not make Feldspar multi-node. Live sockets, the scheduler running once and
-stream triggers firing once (TECHNICAL_DESIGN, "One process, one subscription") each need work of
-their own. B3 lists them so they are not forgotten; they are not part of this file.
+The bus alone does not make Feldspar multi-node. Running a job once and firing a stream trigger
+once (TECHNICAL_DESIGN, "One process, one subscription") need a lease in the database (§4), and a
+live push needs its content stored where the other nodes can read it (§5). Two things multi-node
+needs are not planned here; B7 lists them. There is no Kafka driver in this plan.
 
 Each milestone is prefixed **B** and its tasks are numbered B1.1, B1.2, …. Work through them in
 order.
@@ -91,6 +92,36 @@ The seams already exist and say they wait for the bus:
 - `Catalog` (`crates/sc-catalog/src/catalog.rs`): §8.1 has a `bus` field that the code does not
   have yet; `reload` and the per-entity loads are what a hint calls.
 - `reload.rs`: the `SIGHUP` reload becomes one subscriber among others, and stays for operators.
+
+## 4. Running a job once: a lease, not a message
+
+*Proposed for B3.* A message cannot decide who does a job, because it can be lost. The database
+decides, the way it already does for workflow runs (TECHNICAL_DESIGN §10.3): a table `_fd_leases`
+(`name`, `holder`, `lease_until`), claimed with a conditional write that only one node can win,
+renewed while the job runs, and free again once it expires. A crashed node needs no detection.
+
+- **The lease stops two nodes running a job at the same time. It does not say whether the job is
+  due.** After claiming, a node reads the stored last run again (`_fd_triggers.last_run_at`, a
+  backup schedule's status) and stops if another node has just done it.
+- The database's clock decides when a lease expires, not each node's own.
+- A single server claims every lease at once, so it behaves as it does today.
+
+## 5. Pushes between nodes: the content in a table, the hint on the bus
+
+*Proposed for B5.* A hint is at most 1 KiB and carries no content (§1), and a live push is content:
+a changed row with its old image, a document edit, a chat delta. So the publishing node writes the
+element to a short-lived table, `_fd_live_outbox` (sequence, stream or run, topic, payload,
+origin, time), and publishes `{ "seq": … }`. The other nodes read the rows past the last one they
+saw and hand them to their own subscribers.
+
+- **Access is checked by the node that holds the socket**, by the same code as for a local
+  element. The table is a system table that no API reads.
+- **Nothing is written when nobody else listens.** Nodes announce themselves in `_fd_nodes` (id,
+  last seen) and the topics they have subscribers for. A single server writes no outbox rows.
+- **After a resync** a node continues from its last sequence. If those rows are already pruned, it
+  tells its subscribers to reload, as a subscriber that falls behind is told today.
+- **Cost to measure first:** one more insert per pushed element. Presence and chat deltas are
+  frequent, so they are batched.
 
 ---
 
@@ -198,18 +229,115 @@ The seams already exist and say they wait for the bus:
       _Done in `crates/sc-cli/tests/bus_nodes.rs` (sc-cli's `it` binary), not sc-server's: the
       tests drive `sc_cli::respond`, and sc-server cannot depend on sc-cli._
 
-## B3 — Later: the rest of §16, and what multi-node needs besides the bus
+## B3 — Jobs that run once
 
-Not planned in detail; each gets its own TODO when it is picked up.
+First, because two servers on one database run these jobs twice today.
 
-- [ ] B3.1 The durable workflow queue on the bus (`WorkQueue`'s claim and lease stay in the
-      database; the bus wakes).
-- [ ] B3.2 Chat, collaboration and server-driven UI pushes between nodes (a live socket on node A
-      gets a change made on node B).
-- [ ] B3.3 A Redis driver, for a deployment that has one.
-- [ ] B3.4 Multi-node work outside the bus, listed so it is not mistaken for done:
-      - the scheduler and the backup scheduler running once (a lease in the database);
-      - stream triggers firing once ("One process, one subscription");
-      - sticky sessions or a shared store for live sockets;
-      - module installs on every node;
-      - file stores on a shared disk or object storage.
+- [ ] B3.1 The lease (§4): `_fd_leases`, made by the bootstrap on both databases, and a helper that
+      claims, renews and releases, with its keeper modelled on `crates/sc-workflow/src/lease.rs`.
+      Tests: of two catalogs claiming one name, one wins; a holder that stops renewing loses it; a
+      long job keeps it; a clock that is wrong on one node changes nothing.
+- [ ] B3.2 The trigger scheduler (`crates/sc-action/src/scheduler.rs`). Its clocks are in memory,
+      and `last_run_at` is written only after a run, so each node fires every periodic trigger.
+      Claim a lease per trigger, then re-read `last_run_at` from the database. "Skip it if it is
+      still running" then holds across nodes.
+      Decide: if the node dies during a run, does the run start again when the lease expires (what a
+      restart does today) or is it skipped?
+      Tests: two schedulers on one database fire a due trigger once; an overdue trigger fires once
+      when both start; a slow run is not started by the other node.
+- [ ] B3.3 The backup scheduler (`crates/sc-backup/src/schedule.rs`): a lease per schedule, and the
+      schedule's stored status read again after claiming. Test: two servers write one backup.
+- [ ] B3.4 The other timers. Go through each and write down whether it needs a lease:
+      - the marketing link's scheduled pages and call pruning
+        (`crates/sc-server/src/marketing/mod.rs`). Starting a server also resets briefs that are
+        "building" (`reset_building`), which would cut off another node's build;
+      - the change-log and LLM usage cleanups: deletes that may be harmless twice, but wasteful;
+      - the upload and preview sweeps: they may be about this node's own files or memory, and then
+        must run on every node;
+      - services of installed modules, which run on every node that has the module.
+- [ ] B3.5 Stream triggers firing once. Every server subscribes to an outside stream (MQTT, polling),
+      so its triggers fire once per server. One node holds the lease for a stream and fires its
+      triggers; another takes over when the lease expires. Live subscribers on every node still
+      get the elements: either each node keeps its own subscription and only the holder fires, or
+      only the holder subscribes and passes elements on (needs B5). The first is simpler; the
+      second is needed for a source that allows one connection.
+      Streams whose elements start inside a server (`table_changes`, internal streams) already
+      fire once, on the node where the element started, and B5 must keep it that way.
+      Tests: two servers on one MQTT stream fire a trigger once per message; when the holder
+      stops, the other takes over.
+
+## B4 — The workflow queue
+
+Claiming is already safe for several nodes: the lease on `_fd_runs` and a conditional `UPDATE`.
+Another node already hears of a new run through `wakeups` (B2.2). The queue stays in the database;
+the bus only wakes it.
+
+- [ ] B4.1 Two-node tests of what should already hold: many runs on two engines, each step run once;
+      a node killed during a run, which the other continues after the lease expires; a form answered
+      on node A for a run that node B started.
+- [ ] B4.2 A resync makes the engine look again at once, with every driver. Check this path and test it
+      with a dropped `wakeups` message.
+- [ ] B4.3 Lengthen the trust window (five minutes, `crates/sc-catalog/src/wakeups.rs`) while the bus is
+      connected, and keep it as it is with `bus = "off"` or while the bus is down.
+- [ ] B4.4 Cancelling a run on node A stops it on node B: check what happens today, and publish a hint
+      if the other node would otherwise finish the step and carry on.
+- [ ] B4.5 Spreading the work: many due runs wake every node at once, and each tries to claim them. Measure
+      it, and limit a claim to what the node can start. The running node's name is already
+      recorded for the operator.
+
+## B5 — Pushes between nodes
+
+A live socket on node A gets what happened on node B. Today every item here stays inside one process.
+
+- [ ] B5.1 The outbox and the node list (§5): `_fd_live_outbox` and `_fd_nodes`, made by the bootstrap;
+      topic `live`; pruning; what each node listens to. Measure the cost of a write with and without
+      a second node. Tests: a single server writes no outbox rows; a lost hint is made good; pruning
+      past a node's position tells its subscribers to reload.
+- [ ] B5.2 Server-driven UI pushes: `table_changes` streams and internal streams (the `publish` action,
+      `live.publish`). Elements are relayed after commit. Ownership, filters and the
+      `insert`/`enter`/`leave` decision (`crates/sc-live/src/changes.rs`) are worked out on the
+      receiving node, which needs the old image too. A relayed element fires no trigger.
+      Tests, with two servers: a row written on B reaches a subscriber on A; a row the subscriber may
+      not read never does; a stream trigger fires once.
+- [ ] B5.3 Collaborative documents (`crates/sc-live/src/docroom.rs`). Two nodes with one document open
+      lose nothing today, because persisting merges, but each sees the other's edits only when it
+      persists. Relay each edit to rooms for the same document on other nodes. Edits merge in any
+      order, so a repeat is harmless; after a gap the room re-reads the stored document.
+      Test: two editors on two servers see each other's text within a second and end up equal.
+- [ ] B5.4 Presence (`crates/sc-live/src/presence.rs`): each node publishes its own members of a room, and
+      a room's list is the sum over nodes. Members of a node that has not been seen for a while are
+      dropped. Member changes are batched. Test: a node that is killed disappears from the list.
+- [ ] B5.5 Chat (`crates/sc-server/src/chat.rs`, and the application agents' SSE): a turn belongs to the
+      node and the connection that started it, and stops when that connection closes. Two steps:
+      - a turn that keeps running without its client and can be rejoined (TECHNICAL_DESIGN §11
+        leaves this "for when it is needed");
+      - rejoining it, or stopping it, from another node: its events go through the outbox.
+      Without the first step there is nothing to relay, so it comes first. The rule that a dropped
+      connection stops the turn must stay the default for existing applications.
+- [ ] B5.6 The admin interface's own sockets (Observe, checklists, build and fit progress): list which show
+      something that only happens on one node, and for each either relay it or name the node shown.
+
+## B6 — A Redis driver
+
+- [ ] B6.1 `BusDriver` over Redis publish/subscribe, for a deployment that already has Redis:
+      `bus = "redis"` and a connection URL in `feldspar.toml` (a secret: never logged or shown in
+      `/health/ready`). It is never picked by `auto`. Reconnects with backoff, with a resync after
+      each, as `NOTIFY` does. Choose whether `_fd_bus` stays behind it, as it does behind `NOTIFY`.
+      The channel name includes an id of the database, so two installations can share one Redis.
+      Tests: the shared driver tests run against Redis, skipped with a message when there is none;
+      a killed connection gives a resync, and delivery again.
+- [ ] B6.2 The CLI publishes through the same driver, and a node with a different `bus` setting is
+      noticed: nodes on different drivers do not hear each other. Show it in `/health/ready`.
+- [ ] B6.3 If B5.1's measurements call for it: the live outbox in Redis (a capped stream) instead of a
+      table. State stays in the database. Losing Redis costs speed, never data.
+- [ ] B6.4 OPERATIONS.md: when Redis is worth having, and the setting.
+
+## B7 — Later: what multi-node needs besides this
+
+Listed so it is not mistaken for done. Each gets its own TODO when it is picked up.
+
+- [ ] B7.1 Module installs on every node.
+- [ ] B7.2 File stores on a shared disk or object storage.
+
+When B3–B5 are done: a section in OPERATIONS.md on running several servers (the load balancer, what
+is shared, what is not), and TECHNICAL_DESIGN §8.1, §10.3, §14.10 and §16 brought up to date.
