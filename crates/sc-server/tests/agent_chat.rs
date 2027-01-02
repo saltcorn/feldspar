@@ -111,14 +111,24 @@ struct Server {
 impl Server {
     /// Open the chat socket as the given session.
     async fn connect(&self, session: Option<&str>) -> std::result::Result<Socket, WsError> {
-        let mut request = format!("ws://{}{AGENT_CHAT_ROUTE}", self.addr)
+        connect_to(self.addr, session).await
+    }
+}
+
+/// Open the chat socket at `addr` as the given session.
+async fn connect_to(
+    addr: std::net::SocketAddr,
+    session: Option<&str>,
+) -> std::result::Result<Socket, WsError> {
+    {
+        let mut request = format!("ws://{addr}{AGENT_CHAT_ROUTE}")
             .into_client_request()
             .unwrap();
         // A browser sends its page's origin on every handshake, and the server
         // accepts an upgrade only from its own (TODO.md "Live updates" §3).
         request.headers_mut().insert(
             header::ORIGIN,
-            HeaderValue::from_str(&format!("http://{}", self.addr)).unwrap(),
+            HeaderValue::from_str(&format!("http://{addr}")).unwrap(),
         );
         if let Some(token) = session {
             request.headers_mut().insert(
@@ -139,18 +149,38 @@ async fn serve_with(
     providers: Arc<dyn sc_agent::ProviderConnector>,
 ) -> Result<Server> {
     let TestServer { db, catalog, .. } = TestServer::builder().build().await?;
-    sc_auth::bootstrap(&catalog).await?;
-    sc_llm::bootstrap_llm_providers(&catalog).await?;
+    prepare(&db, &catalog).await?;
+    let (addr, sessions) = listen(&catalog, providers, Some(&agent)).await?;
+    Ok(Server {
+        addr,
+        admin: sessions
+            .login(User::new(Uuid::new_v4(), Role::ADMIN))
+            .await
+            .unwrap(),
+        public: sessions
+            .login(User::new(Uuid::new_v4(), Role::PUBLIC))
+            .await
+            .unwrap(),
+        catalog,
+        sessions,
+        _db: db,
+    })
+}
+
+/// The provider records and `books`, in `catalog`.
+async fn prepare(db: &TestDb, catalog: &Arc<Catalog>) -> Result<()> {
+    sc_auth::bootstrap(catalog).await?;
+    sc_llm::bootstrap_llm_providers(catalog).await?;
     sc_llm::save_llm_provider(
-        &catalog,
+        catalog,
         &sc_llm::LlmProviderDef::new("house", sc_llm::ANTHROPIC_BACKEND)
             .with(sc_llm::CFG_API_KEY, "sk-ant-test"),
     )
     .await?;
     // The model an agent naming no model calls: the provider's default row.
-    let provider = sc_llm::require_llm_provider(&catalog, "house").await?;
+    let provider = sc_llm::require_llm_provider(catalog, "house").await?;
     sc_llm::save_llm_model(
-        &catalog,
+        catalog,
         &sc_llm::LlmModelDef::new(provider.id, "claude-sonnet-4-5").default_model(),
     )
     .await?;
@@ -170,11 +200,21 @@ async fn serve_with(
         .batch_execute("INSERT INTO books (id, title) VALUES (1, 'Dune')")
         .await
         .map_err(|e| sc_error::Error::database(e.to_string()))?;
+    Ok(())
+}
 
-    let services = sc_server::install_agents(&catalog)
+/// Serve `catalog`'s chat socket, storing `agent` first when given.
+async fn listen(
+    catalog: &Arc<Catalog>,
+    providers: Arc<dyn sc_agent::ProviderConnector>,
+    agent: Option<&Agent>,
+) -> Result<(std::net::SocketAddr, Arc<SessionStore>)> {
+    let services = sc_server::install_agents(catalog)
         .await?
         .with_providers(providers);
-    sc_agent::save_agent(&catalog, &services.registry(), &agent).await?;
+    if let Some(agent) = agent {
+        sc_agent::save_agent(catalog, &services.registry(), agent).await?;
+    }
 
     let sessions = Arc::new(SessionStore::default());
     let apps = Arc::new(AppMounts::new(catalog.clone()).with_agents(services));
@@ -191,20 +231,7 @@ async fn serve_with(
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    Ok(Server {
-        addr,
-        admin: sessions
-            .login(User::new(Uuid::new_v4(), Role::ADMIN))
-            .await
-            .unwrap(),
-        public: sessions
-            .login(User::new(Uuid::new_v4(), Role::PUBLIC))
-            .await
-            .unwrap(),
-        catalog,
-        sessions,
-        _db: db,
-    })
+    Ok((addr, sessions))
 }
 
 /// An agent with no traits: the shape that only talks.
@@ -837,5 +864,200 @@ async fn ending_the_session_closes_the_chat_socket() -> Result<()> {
     server.sessions.end_user_sessions(other.id()).await?;
     let reason = closed_with(&mut socket).await;
     assert!(reason.contains("session ended"), "{reason}");
+    Ok(())
+}
+
+// --- 5. a turn that outlives its socket (TODO-bus B5.5) ----------------------
+
+/// A model that takes its time: each reply waits, so a turn of many steps is
+/// still running when a test reaches it.
+struct Slow(Arc<FakeProvider>);
+
+#[async_trait]
+impl LlmProvider for Slow {
+    fn model(&self) -> &str {
+        self.0.model()
+    }
+
+    async fn stream(&self, req: sc_llm::LlmRequest) -> Result<sc_llm::LlmStream> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        self.0.stream(req).await
+    }
+}
+
+struct SlowScripted(Arc<FakeProvider>);
+
+#[async_trait]
+impl sc_agent::ProviderConnector for SlowScripted {
+    async fn connect(
+        &self,
+        _catalog: &Catalog,
+        _agent: &Agent,
+        _role: sc_agent::ModelRole,
+    ) -> Result<ConnectedModel> {
+        Ok(ConnectedModel::unconfigured(
+            Arc::new(Slow(Arc::clone(&self.0))) as Arc<dyn LlmProvider>,
+        ))
+    }
+}
+
+/// A model that keeps calling the tool, slowly: a turn of some seconds.
+fn slow_tool_caller() -> Arc<dyn sc_agent::ProviderConnector> {
+    // Each call different, so the loop does not stop it as stuck.
+    Arc::new(SlowScripted(Arc::new(FakeProvider::new((1..=40).map(
+        |limit| Reply::calls("query_books", json!({ "limit": limit })),
+    )))))
+}
+
+/// Events until one of type `kind`, which is returned with those before it.
+async fn until_event(socket: &mut Socket, kind: &str) -> (Vec<Value>, Value) {
+    let mut before = Vec::new();
+    loop {
+        let event = next_event(socket).await;
+        if event["type"] == json!(kind) {
+            return (before, event);
+        }
+        before.push(event);
+    }
+}
+
+async fn the_run(catalog: &Catalog) -> Result<sc_agent::Run> {
+    Ok(sc_agent::list_runs(catalog, "librarian")
+        .await?
+        .into_iter()
+        .next()
+        .expect("a run"))
+}
+
+/// With `keep_running`, closing the socket leaves the turn running; a new
+/// socket that starts on the run rejoins it, is handed what the turn has said
+/// so far, and can stop it.
+#[tokio::test]
+async fn a_turn_kept_running_is_rejoined_from_a_new_socket_and_stopped_there() -> Result<()> {
+    let server = serve_with(reader(), slow_tool_caller()).await?;
+    let mut first = server.connect(Some(&server.admin)).await.expect("connect");
+    send(
+        &mut first,
+        json!({"type": "start", "agent": "librarian", "keep_running": true}),
+    )
+    .await;
+    send(&mut first, json!({"type": "message", "text": "keep going"})).await;
+    assert_eq!(next_event(&mut first).await["type"], json!("tool_call"));
+    drop(first);
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let run = the_run(&server.catalog).await?;
+    assert_eq!(
+        run.state,
+        RunState::Running,
+        "the turn goes on without its socket"
+    );
+
+    let mut again = server.connect(Some(&server.admin)).await.expect("connect");
+    send(
+        &mut again,
+        json!({"type": "start", "agent": "librarian", "run": run.id.0}),
+    )
+    .await;
+    let rejoined = next_event(&mut again).await;
+    assert_eq!(rejoined["type"], json!("rejoined"), "{rejoined}");
+    assert_eq!(rejoined["elsewhere"], json!(false));
+    // The replay: the turn from its beginning, its first tool call first.
+    assert_eq!(next_event(&mut again).await["type"], json!("tool_call"));
+
+    send(&mut again, json!({"type": "abort"})).await;
+    let (before, done) = until_event(&mut again, "done").await;
+    assert_eq!(done["state"], json!("aborted"), "{before:?} {done}");
+    assert_eq!(the_run(&server.catalog).await?.state, RunState::Aborted);
+
+    // And the socket carries on with the conversation it rejoined.
+    send(&mut again, json!({"type": "message", "text": "and now?"})).await;
+    let (_, done) = until_event(&mut again, "done").await;
+    assert_eq!(done["run"], json!(run.id.0.to_string()));
+    Ok(())
+}
+
+/// Two servers on one database, with the live outbox: a turn running on A is
+/// followed from a socket on B, and B's stop ends it on A.
+#[tokio::test]
+async fn a_turn_on_one_server_is_followed_and_stopped_from_another() -> Result<()> {
+    use sc_catalog::sc_bus::{Bus, InProcess, LiveOutbox, OutboxSettings};
+
+    let TestServer { db, catalog: a, .. } = TestServer::builder().build().await?;
+    prepare(&db, &a).await?;
+    let hints = Arc::new(InProcess::new());
+    let fast = OutboxSettings {
+        heartbeat: Duration::from_millis(200),
+        node_ttl: Duration::from_secs(2),
+        poll: Duration::from_millis(100),
+        ..OutboxSettings::default()
+    };
+    let relay = async |catalog: &Arc<Catalog>| -> Result<()> {
+        let bus = Arc::new(Bus::new(hints.clone()));
+        catalog.set_bus(Some(bus.clone()));
+        catalog.ensure_live_outbox_tables().await?;
+        let driver = Arc::new(sc_db_postgres::PgDriver::from_pool(db.pool().clone()));
+        catalog.set_live_outbox(Some(LiveOutbox::with_settings(driver, bus, fast.clone())));
+        Ok(())
+    };
+    relay(&a).await?;
+    let providers = slow_tool_caller();
+    let (a_addr, a_sessions) = listen(&a, providers.clone(), Some(&reader())).await?;
+    // B reads the catalog A has made, as a second server would.
+    let b = Arc::new(
+        Catalog::init(Arc::new(sc_db_postgres::PgDriver::from_pool(
+            db.pool().clone(),
+        )))
+        .await?,
+    );
+    db.on_teardown(b.teardown_hook());
+    relay(&b).await?;
+    let (b_addr, b_sessions) = listen(&b, providers, None).await?;
+    let admin = User::new(Uuid::new_v4(), Role::ADMIN);
+    let on_a = a_sessions.login(admin.clone()).await.unwrap();
+    let on_b = b_sessions.login(admin).await.unwrap();
+
+    let mut starter = connect_to(a_addr, Some(&on_a)).await.expect("connect to A");
+    send(&mut starter, json!({"type": "start", "agent": "librarian"})).await;
+    send(
+        &mut starter,
+        json!({"type": "message", "text": "keep going"}),
+    )
+    .await;
+    assert_eq!(next_event(&mut starter).await["type"], json!("tool_call"));
+    let run = the_run(&a).await?;
+
+    // B learns that A runs the turn from A's heartbeat.
+    let b_outbox = b.live_outbox().expect("B's outbox");
+    for _ in 0..100 {
+        if b_outbox.wanted(&format!("chatctl:{}", run.id.0)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let mut follower = connect_to(b_addr, Some(&on_b)).await.expect("connect to B");
+    send(
+        &mut follower,
+        json!({"type": "start", "agent": "librarian", "run": run.id.0}),
+    )
+    .await;
+    let rejoined = next_event(&mut follower).await;
+    assert_eq!(rejoined["type"], json!("rejoined"), "{rejoined}");
+    assert_eq!(rejoined["elsewhere"], json!(true));
+    // A's turn, as it goes on, arrives on B.
+    let (_, call) = until_event(&mut follower, "tool_call").await;
+    assert_eq!(call["name"], json!("query_books"));
+
+    send(&mut follower, json!({"type": "abort"})).await;
+    let (_, done) = until_event(&mut follower, "done").await;
+    assert_eq!(
+        done["state"],
+        json!("aborted"),
+        "B's stop ends the turn on A"
+    );
+    let (_, done) = until_event(&mut starter, "done").await;
+    assert_eq!(done["state"], json!("aborted"));
+    assert_eq!(the_run(&a).await?.state, RunState::Aborted);
     Ok(())
 }

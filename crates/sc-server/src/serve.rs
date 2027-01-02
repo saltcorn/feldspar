@@ -101,6 +101,16 @@ pub async fn serve(
         }
         TlsSettings::Off => {}
     }
+    // This server's outbox to the others on its database (TODO-bus B5): what
+    // is written or published here reaches their pages' subscriptions. One
+    // that cannot start leaves a single server's live updates, not a refusal.
+    if let Some(catalog) = apps.catalog()
+        && catalog.live_outbox().is_none()
+        && catalog.bus().is_some()
+        && let Err(e) = catalog.install_live_outbox().await
+    {
+        sc_log::log_warn!("feldspar: live updates are not relayed to the other servers: {e}");
+    }
     let app = build_router_with_apps(&endpoints, handlers, sessions, &config, apps)?;
 
     // The service manager that started this process, if one did. Read here

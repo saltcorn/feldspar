@@ -31,6 +31,21 @@
 //! is **skipped** when nothing changed since the last one, so a room closing
 //! after its last persist writes nothing.
 //!
+//! ## Several servers
+//!
+//! With an outbox (TODO-bus B5.3), a room listens to `doc:{stream}:{key}` and
+//! pushes each edit applied here on it, so a room for the same document on
+//! another server applies it and hands it to its own members: each sees the
+//! other's edits as they are made, not when the other persists. A relayed edit
+//! is not persisted by the room that receives it — the room where it was made
+//! persists it — but any persist here writes the whole merged state, so it is
+//! kept either way. Edits merge in any order, so a repeat is harmless.
+//!
+//! A room that opens asks the rooms open elsewhere for what its stored copy
+//! lacks (their edits not yet persisted), by pushing its state vector; each
+//! answers with the difference. After a loss the room re-reads the stored
+//! document, merges it and asks again; its members are sent what was new.
+//!
 //! ## Size
 //!
 //! An update that would take the document past
@@ -40,6 +55,12 @@
 //! measure it exactly only when that bound says it might be too big.
 
 use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use sc_catalog::sc_bus::{Listening, LiveOutbox, OutboxHandler, Relayed};
+use serde_json::{Value as Json, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -60,6 +81,24 @@ use crate::doc::{CollabDoc, DocShape, MirrorFormat, RootKind};
 /// How many updates one connection's inbox holds before a seat's are dropped
 /// for a resync.
 pub const DOC_INBOX_CAP: usize = 1024;
+
+/// The outbox kind of a document's edits (TODO-bus B5.3).
+pub(crate) const DOC: &str = "doc";
+
+/// How often a room asks the other servers again after a loss: a reply too
+/// big to relay is itself a loss, and must not become a loop.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(5);
+
+fn doc_topic(key: &DocKey) -> String {
+    format!("{DOC}:{}:{}", key.0, key.1)
+}
+
+fn parse_doc_topic(topic: &str) -> Option<DocKey> {
+    let rest = topic.strip_prefix(DOC)?.strip_prefix(':')?;
+    let (stream, key) = rest.split_once(':')?;
+    let stream = uuid::Uuid::parse_str(stream).ok()?;
+    Some((StreamId(stream), key.to_owned()))
+}
 
 /// A room's key: the stream and the row's key, as a topic spells it.
 pub type DocKey = (StreamId, String);
@@ -202,6 +241,8 @@ pub struct DocRooms {
     next_seat: AtomicU64,
     max_doc_bytes: usize,
     debounce: Duration,
+    /// This server's outbox, when there are others (TODO-bus B5.3).
+    outbox: Mutex<Option<Arc<LiveOutbox>>>,
     me: Weak<DocRooms>,
 }
 
@@ -213,8 +254,23 @@ impl DocRooms {
             next_seat: AtomicU64::new(1),
             max_doc_bytes,
             debounce,
+            outbox: Mutex::new(None),
             me: me.clone(),
         })
+    }
+
+    /// Relay edits to the rooms for the same documents on the other servers,
+    /// and theirs to these (TODO-bus B5.3). Rooms opened from here on.
+    pub fn set_outbox(&self, outbox: Option<Arc<LiveOutbox>>) {
+        if let (Some(outbox), Some(me)) = (&outbox, self.me.upgrade()) {
+            let me: Arc<dyn OutboxHandler> = me;
+            outbox.register(DOC, Arc::downgrade(&me));
+        }
+        *lock(&self.outbox) = outbox;
+    }
+
+    fn outbox(&self) -> Option<Arc<LiveOutbox>> {
+        lock(&self.outbox).clone()
     }
 
     /// Seat a member whose connection's inbox is `inbox` in the room for
@@ -237,6 +293,10 @@ impl DocRooms {
                 // on its own debounce until then.
                 Some(room) if room.target == *target => Arc::clone(room),
                 _ => {
+                    let outbox = self.outbox();
+                    let listening = outbox
+                        .as_ref()
+                        .map(|outbox| outbox.listen(&doc_topic(&target.room_key())));
                     let room = Arc::new_cyclic(|me| DocRoom {
                         target: target.clone(),
                         catalog: Arc::clone(catalog),
@@ -250,6 +310,9 @@ impl DocRooms {
                         max_doc_bytes: self.max_doc_bytes,
                         debounce: self.debounce,
                         rooms: self.me.clone(),
+                        outbox,
+                        _listening: listening,
+                        asked_at: Mutex::new(None),
                         me: me.clone(),
                     });
                     rooms.insert(target.room_key(), Arc::clone(&room));
@@ -262,7 +325,12 @@ impl DocRooms {
         // From here the seat leaves (and the room closes) when dropped, also
         // when the document fails to load.
         let seat = DocSeat { room, id };
+        let first = seat.room.doc.get().is_none();
         seat.room.loaded().await?;
+        if first {
+            // What the rooms open elsewhere have not persisted yet.
+            seat.room.ask_others();
+        }
         Ok(seat)
     }
 
@@ -328,6 +396,12 @@ pub struct DocRoom {
     max_doc_bytes: usize,
     debounce: Duration,
     rooms: Weak<DocRooms>,
+    /// The outbox its edits are relayed through, and its topic listened to
+    /// there while it is open (TODO-bus B5.3).
+    outbox: Option<Arc<LiveOutbox>>,
+    _listening: Option<Listening>,
+    /// When it last asked the other servers for what it lacks.
+    asked_at: Mutex<Option<Instant>>,
     /// This room, for the debounced persist it spawns. Not the registry's
     /// entry: a room replaced there still has members, and keeps persisting.
     me: Weak<DocRoom>,
@@ -452,7 +526,107 @@ impl DocRoom {
             .fetch_add(update.len() as u64, Ordering::Relaxed);
         self.version.fetch_add(1, Ordering::AcqRel);
         self.relay(from, &update);
+        self.push(json!({ "u": BASE64.encode(update.as_slice()) }));
         self.schedule();
+    }
+
+    /// Push `payload` to the rooms for this document on the other servers.
+    fn push(&self, payload: Json) {
+        if let Some(outbox) = &self.outbox {
+            outbox.push(&doc_topic(&self.target.room_key()), &payload);
+        }
+    }
+
+    /// Ask the rooms open elsewhere for what this one lacks.
+    fn ask_others(&self) {
+        let Some(outbox) = &self.outbox else {
+            return;
+        };
+        // Another server that opened the document moments ago may not have
+        // been heard announcing it yet: ask whenever there is another server.
+        if outbox.stats().peers == 0 {
+            return;
+        }
+        {
+            let mut asked = lock(&self.asked_at);
+            if asked.is_some_and(|at| at.elapsed() < ASK_AGAIN_AFTER) {
+                return;
+            }
+            *asked = Some(Instant::now());
+        }
+        if let Ok(doc) = self.doc() {
+            let sv = doc.state_vector();
+            drop(doc);
+            outbox.push_anyway(
+                &doc_topic(&self.target.room_key()),
+                &json!({ "sv": BASE64.encode(sv) }),
+            );
+        }
+    }
+
+    /// Apply an edit made in the room for this document on another server,
+    /// and hand it to every member here. Not persisted from here: the room
+    /// where it was made persists it.
+    fn apply_relayed(&self, update: &[u8]) {
+        let news = {
+            let Ok(doc) = self.doc() else {
+                return;
+            };
+            let before = doc.state_vector();
+            if let Err(e) = doc.apply(update) {
+                sc_log::log_verbose!(
+                    "live: an edit relayed for the document `{}` was not applied: {e}",
+                    self.target.key
+                );
+                return;
+            }
+            if doc.state_vector() == before {
+                return;
+            }
+            update.to_vec()
+        };
+        self.size_bound
+            .fetch_add(news.len() as u64, Ordering::Relaxed);
+        self.relay(None, &Arc::new(news));
+    }
+
+    /// Another server asks for what its copy (`sv`) lacks: answer with the
+    /// difference, when there is one.
+    fn answer(&self, sv: &[u8]) {
+        let diff = match self.doc() {
+            Ok(doc) => {
+                let mine = doc.state_vector();
+                if mine == sv {
+                    return;
+                }
+                match doc.diff(sv) {
+                    Ok(diff) => diff,
+                    Err(_) => return,
+                }
+            }
+            Err(_) => return,
+        };
+        // It asked, so it listens, announced or not yet.
+        if let Some(outbox) = &self.outbox {
+            outbox.push_anyway(
+                &doc_topic(&self.target.room_key()),
+                &json!({ "u": BASE64.encode(diff) }),
+            );
+        }
+    }
+
+    /// Edits relayed here may have been lost: merge the stored document, tell
+    /// the members what was new, and ask the other servers again.
+    async fn catch_up(&self) -> Result<()> {
+        if self.doc.get().is_none() {
+            return Ok(());
+        }
+        let stored = self.read_stored().await?;
+        if let Some(bytes) = stored.filter(|b| !b.is_empty()) {
+            self.apply_relayed(&bytes);
+        }
+        self.ask_others();
+        Ok(())
     }
 
     /// Hand `update` to every member but `from`.
@@ -600,6 +774,50 @@ impl DocRoom {
     }
 }
 
+impl OutboxHandler for DocRooms {
+    fn relayed(&self, element: &Relayed) {
+        let Some(key) = parse_doc_topic(&element.topic) else {
+            return;
+        };
+        let Some(room) = self.get(&key) else {
+            return;
+        };
+        let bytes = |field: &str| {
+            element.payload[field]
+                .as_str()
+                .and_then(|b| BASE64.decode(b).ok())
+        };
+        if let Some(update) = bytes("u") {
+            room.apply_relayed(&update);
+        } else if let Some(sv) = bytes("sv") {
+            room.answer(&sv);
+        }
+    }
+
+    fn lost(&self, topic: Option<&str>) {
+        let rooms: Vec<Arc<DocRoom>> = match topic.and_then(parse_doc_topic) {
+            Some(key) => self.get(&key).into_iter().collect(),
+            None if topic.is_none() => lock(&self.rooms).values().cloned().collect(),
+            None => Vec::new(),
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        for room in rooms {
+            handle.spawn(async move {
+                if let Err(e) = room.catch_up().await {
+                    sc_log::log_warn!(
+                        "re-reading the document `{}` of stream `{}` after a lost relay failed: {}",
+                        room.target.key,
+                        room.target.stream_name,
+                        sc_error::format_chain(&e)
+                    );
+                }
+            });
+        }
+    }
+}
+
 /// A membership of a document room. Dropping it leaves; the last to leave
 /// closes the room, persisting what changed.
 pub struct DocSeat {
@@ -710,6 +928,13 @@ mod tests {
         let twos = taken.iter().filter(|(s, _)| *s == 2).count();
         assert!(twos >= 1, "seat 2 keeps its own updates");
         assert!(inbox.is_empty());
+    }
+
+    #[test]
+    fn a_document_s_topic_reads_back() {
+        let key: DocKey = (StreamId(uuid::Uuid::new_v4()), "a:b".to_owned());
+        assert_eq!(parse_doc_topic(&doc_topic(&key)), Some(key));
+        assert_eq!(parse_doc_topic("changes:insert:t"), None);
     }
 
     #[test]

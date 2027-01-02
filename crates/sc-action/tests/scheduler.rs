@@ -379,3 +379,152 @@ async fn a_trigger_that_is_not_periodic_is_never_the_schedulers_business() -> Re
     assert_eq!(h.counter.count("on_demand"), 0);
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Two nodes on one database (TODO-bus B3.2): the lease per trigger.
+// ---------------------------------------------------------------------------
+
+/// Two schedulers, each on a catalog of its own over one database, with
+/// leases installed: two servers. They share one counter, so a count is of
+/// runs on either node.
+struct TwoNodes {
+    a: Harness,
+    b_scheduler: Arc<Scheduler>,
+    b_dispatcher: Arc<TriggerDispatcher>,
+    b_catalog: Arc<Catalog>,
+}
+
+async fn two_nodes(db: &TestDb) -> Result<TwoNodes> {
+    let a = setup(db).await?;
+    db.on_teardown(a.catalog.teardown_hook());
+    a.catalog.install_leases().await?;
+    let driver = Arc::new(PgDriver::connect(&db.url()).await?);
+    let b_catalog = Arc::new(Catalog::init(driver as Arc<dyn DatabaseDriver>).await?);
+    db.on_teardown(b_catalog.teardown_hook());
+    b_catalog.install_leases().await?;
+    let b_dispatcher = Arc::new(TriggerDispatcher::new(Arc::clone(&a.registry)));
+    let b_scheduler = Arc::new(Scheduler::new(
+        Arc::clone(&b_catalog),
+        Arc::clone(&b_dispatcher),
+    ));
+    Ok(TwoNodes {
+        a,
+        b_scheduler,
+        b_dispatcher,
+        b_catalog,
+    })
+}
+
+impl TwoNodes {
+    /// Save `trigger` on node a, and have both nodes load the trigger set.
+    async fn add(&self, trigger: &Trigger) -> Result<()> {
+        self.a.add(trigger).await?;
+        self.b_dispatcher.reload(&self.b_catalog).await
+    }
+
+    /// Both nodes tick at `now`, at the same time, and their runs finish.
+    async fn tick_both(&self, now: DateTime<Utc>) -> (Vec<String>, Vec<String>) {
+        let fired = tokio::join!(self.a.scheduler.tick(now), self.b_scheduler.tick(now));
+        self.a.scheduler.wait_until_idle().await;
+        self.b_scheduler.wait_until_idle().await;
+        fired
+    }
+}
+
+#[tokio::test]
+async fn two_schedulers_on_one_database_fire_a_due_trigger_once() -> Result<()> {
+    let db = TestDb::new().await?;
+    let n = two_nodes(&db).await?;
+    n.add(&Trigger::new("report", EventKind::Often, "count"))
+        .await?;
+    let start = at("2026-07-25T10:00:00Z");
+    // Both seed their clocks, then both find it due at +5, over and over.
+    n.tick_both(start).await;
+    for period in 1..=4 {
+        let (a, b) = n.tick_both(start + Duration::minutes(5 * period)).await;
+        assert_eq!(a.len() + b.len(), 1, "period {period}: a {a:?}, b {b:?}");
+    }
+    assert_eq!(n.a.counter.count("report"), 4, "once per period, not twice");
+    assert_eq!(
+        n.a.stored_last_run("report").await?,
+        Some(start + Duration::minutes(20))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_overdue_trigger_fires_once_when_both_nodes_start() -> Result<()> {
+    let db = TestDb::new().await?;
+    let n = two_nodes(&db).await?;
+    let trigger = Trigger::new("nightly", EventKind::Daily, "count")
+        .timing(ATTR_HOUR, 2)
+        .timing(ATTR_MINUTE, 0);
+    n.add(&trigger).await?;
+    let stored = load_trigger_by_name(&n.a.catalog, "nightly")
+        .await?
+        .unwrap();
+    // It last ran two days ago: both servers come up and find it overdue.
+    let now = at("2026-07-25T10:00:00Z");
+    record_trigger_run(&n.a.catalog, stored.id, now - Duration::days(2)).await?;
+    n.a.dispatcher.reload(&n.a.catalog).await?;
+    n.b_dispatcher.reload(&n.b_catalog).await?;
+    let (a, b) = n.tick_both(now).await;
+    assert_eq!(a.len() + b.len(), 1, "a {a:?}, b {b:?}");
+    assert_eq!(n.a.counter.count("nightly"), 1);
+    // A node that ticks a minute later, with the stale clock it seeded,
+    // reads the stored run again and stands down.
+    let (a, b) = n.tick_both(now + Duration::minutes(1)).await;
+    assert!(a.is_empty() && b.is_empty(), "a {a:?}, b {b:?}");
+    assert_eq!(n.a.counter.count("nightly"), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_slow_run_on_one_node_is_not_started_by_the_other() -> Result<()> {
+    let db = TestDb::new().await?;
+    let n = two_nodes(&db).await?;
+    n.add(&Trigger::new("slow", EventKind::Often, "count"))
+        .await?;
+    let start = at("2026-07-25T10:00:00Z");
+    n.tick_both(start).await;
+    n.a.counter.slow(600);
+    // a starts it; b, at the same occurrence and at the next two, finds the
+    // lease held.
+    assert_eq!(
+        n.a.scheduler.tick(start + Duration::minutes(5)).await,
+        vec!["slow".to_owned()]
+    );
+    for minutes in [5, 10, 15] {
+        assert!(
+            n.b_scheduler
+                .tick(start + Duration::minutes(minutes))
+                .await
+                .is_empty(),
+            "b started a run a was still running at +{minutes}"
+        );
+    }
+    n.a.scheduler.wait_until_idle().await;
+    n.b_scheduler.wait_until_idle().await;
+    assert_eq!(n.a.counter.count("slow"), 1);
+    Ok(())
+}
+
+/// Without leases installed the scheduler is a single server's: it fires
+/// whatever another scheduler on the database is doing.
+#[tokio::test]
+async fn without_leases_a_scheduler_fires_as_a_single_server_does() -> Result<()> {
+    let db = TestDb::new().await?;
+    let h = setup(&db).await?;
+    db.on_teardown(h.catalog.teardown_hook());
+    assert!(h.catalog.leases().is_none());
+    h.add(&Trigger::new("report", EventKind::Often, "count"))
+        .await?;
+    let start = at("2026-07-25T10:00:00Z");
+    h.tick(start).await;
+    assert_eq!(
+        h.tick(start + Duration::minutes(5)).await,
+        vec!["report".to_owned()]
+    );
+    assert_eq!(h.counter.count("report"), 1);
+    Ok(())
+}

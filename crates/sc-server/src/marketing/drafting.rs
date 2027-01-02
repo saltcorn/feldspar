@@ -63,7 +63,34 @@ pub(crate) async fn start(apps: &Arc<AppMounts>, brief: &Brief) -> Result<bool> 
 }
 
 /// Build `brief` and say on its row how it went.
+///
+/// With several servers on one database the build holds a lease ([`briefs::build_lease`]) while it
+/// runs, so another server starting meanwhile leaves it building (TODO-bus B3.4). The brief was
+/// moved to building by this node already, so the lease only marks it as alive: a claim that fails
+/// does not stop the build.
 async fn build(apps: &Arc<AppMounts>, brief: &Brief) -> Result<()> {
+    let catalog = catalog_of(apps)?;
+    let Some(leases) = catalog.leases() else {
+        return build_held(apps, brief).await;
+    };
+    let name = briefs::build_lease(brief.id);
+    if let Err(e) = leases.claim(&name, briefs::BUILD_LEASE_TTL).await {
+        crate::router::log_failure("claiming a brief's build lease", &e);
+    }
+    let built = leases
+        .keep(
+            &name,
+            briefs::BUILD_LEASE_TTL,
+            Box::pin(build_held(apps, brief)),
+        )
+        .await;
+    if let Err(e) = leases.release(&name).await {
+        crate::router::log_failure("releasing a brief's build lease", &e);
+    }
+    built
+}
+
+async fn build_held(apps: &Arc<AppMounts>, brief: &Brief) -> Result<()> {
     let catalog = catalog_of(apps)?;
     let marketing = Marketing::of(catalog);
     let lock = marketing.draft_lock(brief.id);

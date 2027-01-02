@@ -37,6 +37,26 @@
 //! whose action throws every time must not retry every minute for ever, and the
 //! failure is reported where every other server-side failure goes.
 //!
+//! ## Several nodes on one database
+//!
+//! The clocks above are in memory, so without more each node would fire every
+//! periodic trigger. With leases installed on the catalog (TODO-bus B3.2,
+//! `sc_catalog::Catalog::leases`) a due trigger is fired only by the node that
+//! claims its lease, `trigger:<id>` in `_fd_leases`. Having claimed it, the
+//! node reads the stored `last_run_at` again and stands down if another node
+//! has just run it. The lease is renewed while the action runs and released
+//! once the run is recorded, so "skip it if it is still running" holds across
+//! nodes too.
+//!
+//! **A node that dies during a run:** its lease expires ([`LEASE_TTL`]) and,
+//! because `last_run_at` is written only after a run, the trigger is overdue
+//! and another node runs it again — what a restart of a single server does.
+//! A run cut off is run again rather than skipped; an action that must not run
+//! twice must be idempotent, as it must be already for a restart.
+//!
+//! Without leases (a test, a catalog on its own) every due trigger fires here,
+//! as on a single server.
+//!
 //! ## Catching up exactly once
 //!
 //! `last_run_at` is persisted, so a server that was down over a daily trigger's
@@ -56,6 +76,17 @@ use crate::dispatch::TriggerDispatcher;
 use crate::schedule::Schedule;
 use crate::store::record_trigger_run;
 use crate::trigger::Trigger;
+
+/// How long a periodic trigger's lease lasts unrenewed (TODO-bus B3.2). It is
+/// renewed every half of it while the action runs; a node that dies mid-run
+/// frees it this long after its last renewal.
+pub const LEASE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The lease a periodic trigger's run holds: by id, so a rename between two
+/// nodes' ticks is still one lease.
+fn lease_name(trigger: &Trigger) -> String {
+    format!("trigger:{}", trigger.id.0)
+}
 
 /// How often the task loop wakes: on the minute, because that is the finest
 /// resolution any schedule has.
@@ -152,10 +183,83 @@ impl Scheduler {
             if !self.claim(trigger, schedule, now) {
                 continue;
             }
+            let leases = self.catalog.leases();
+            if let Some(leases) = &leases
+                && !self
+                    .claim_across_nodes(leases, trigger, schedule, now)
+                    .await
+            {
+                continue;
+            }
             fired.push(trigger.name.clone());
-            self.spawn_run(trigger.clone(), now);
+            self.spawn_run(trigger.clone(), now, leases);
         }
         fired
+    }
+
+    /// With leases installed (TODO-bus B3.2): take `trigger`'s lease, then read
+    /// its stored `last_run_at` again, because another node may have run it
+    /// since this process last looked. True when this node is to fire it, and
+    /// then holds the lease; false when another node holds it or has just run
+    /// it, and then this process's clock is put right and the trigger is no
+    /// longer marked running here.
+    ///
+    /// A database error is a trigger not fired this tick: the next tick asks
+    /// again, and firing without the lease could fire it twice.
+    async fn claim_across_nodes(
+        &self,
+        leases: &sc_catalog::sc_bus::Leases,
+        trigger: &Trigger,
+        schedule: Schedule,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let name = lease_name(trigger);
+        let stand_down = |last_run: Option<DateTime<Utc>>| {
+            if let Some(clock) = self.lock().get_mut(&trigger.name) {
+                clock.running = false;
+                if let Some(at) = last_run {
+                    clock.last_run = clock.last_run.max(at);
+                }
+            }
+        };
+        match leases.claim(&name, LEASE_TTL).await {
+            Ok(true) => {}
+            Ok(false) => {
+                // Another node is running it now.
+                stand_down(None);
+                return false;
+            }
+            Err(e) => {
+                eprintln!(
+                    "feldspar: periodic trigger `{}`: its lease could not be claimed: {e}",
+                    trigger.name
+                );
+                stand_down(None);
+                return false;
+            }
+        }
+        let stored = match crate::store::load_trigger(&self.catalog, trigger.id).await {
+            Ok(Some(stored)) => stored.last_run_at,
+            Ok(None) => None,
+            Err(e) => {
+                eprintln!(
+                    "feldspar: periodic trigger `{}`: its last run could not be read: {e}",
+                    trigger.name
+                );
+                let _ = leases.release(&name).await;
+                stand_down(None);
+                return false;
+            }
+        };
+        if let Some(stored) = stored
+            && !schedule.is_due(now, stored)
+        {
+            // Another node has run it since this process seeded its clock.
+            let _ = leases.release(&name).await;
+            stand_down(Some(stored));
+            return false;
+        }
+        true
     }
 
     /// The triggers this scheduler currently has a run in flight for.
@@ -234,7 +338,12 @@ impl Scheduler {
         clippy::disallowed_methods,
         reason = "tokio::spawn: a background loop for the life of the process, at no caller's behalf, so it must not inherit the starting task's scope"
     )]
-    fn spawn_run(&self, trigger: Trigger, at: DateTime<Utc>) {
+    fn spawn_run(
+        &self,
+        trigger: Trigger,
+        at: DateTime<Utc>,
+        leases: Option<Arc<sc_catalog::sc_bus::Leases>>,
+    ) {
         let catalog = Arc::clone(&self.catalog);
         let dispatcher = Arc::clone(&self.dispatcher);
         let clocks = Arc::clone(&self.clocks);
@@ -242,14 +351,19 @@ impl Scheduler {
             // Nobody asked for this run, so there is no caller: the event's user
             // is null and its role is public, which is what a formula in the
             // action will see.
-            let outcome = dispatcher
-                .run_trigger(
-                    &catalog,
-                    &trigger.name,
-                    Json::Null,
-                    Authority::system("scheduled trigger"),
-                )
-                .await;
+            let run = dispatcher.run_trigger(
+                &catalog,
+                &trigger.name,
+                Json::Null,
+                Authority::system("scheduled trigger"),
+            );
+            // The lease claimed in `tick` is renewed while the action runs, so
+            // a slow run is not started again by another node.
+            let lease = lease_name(&trigger);
+            let outcome = match &leases {
+                Some(leases) => leases.keep(&lease, LEASE_TTL, run).await,
+                None => run.await,
+            };
             if let Err(e) = outcome {
                 eprintln!(
                     "feldspar: scheduled trigger `{}`: {}",
@@ -266,6 +380,17 @@ impl Scheduler {
                      may run again after a restart: {}",
                     trigger.name,
                     sc_error::format_chain(&e)
+                );
+            }
+            // Released only once the run is recorded, so a node that claims it
+            // next reads this run's time and does not fire it again.
+            if let Some(leases) = &leases
+                && let Err(e) = leases.release(&lease).await
+            {
+                eprintln!(
+                    "feldspar: scheduled trigger `{}`: releasing its lease failed ({e}); \
+                     it expires instead",
+                    trigger.name
                 );
             }
             // In-memory last, and unconditionally: whatever the database did, this

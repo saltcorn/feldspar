@@ -301,8 +301,14 @@ pub struct Environment {
     /// database (TODO-bus B0.4) — `"auto"` (the default: `NOTIFY` with the
     /// polled table behind it on PostgreSQL, the polled table on SQLite),
     /// `"notify"`, `"poll"` (PostgreSQL behind a pooler that cannot `LISTEN`)
-    /// or `"off"` (a change made elsewhere arrives at the next re-read).
+    /// or `"off"` (a change made elsewhere arrives at the next re-read),
+    /// or `"redis"` (TODO-bus B6.1: Redis with the table behind it, at
+    /// `redis_url`).
     pub bus: Option<String>,
+    /// `redis_url`: where `bus = "redis"` finds Redis,
+    /// `redis://[[user]:password@]host[:port][/db]`. A secret: never logged,
+    /// nor shown in `/health/ready`. Read only when `bus = "redis"`.
+    pub redis_url: Option<sc_error::Secret<String>>,
     /// The CmdStan Stan models use — `--cmdstan` (Stan TODO §20). Unset, the
     /// server takes `$CMDSTAN`, else the newest `~/.cmdstan/cmdstan-*`.
     ///

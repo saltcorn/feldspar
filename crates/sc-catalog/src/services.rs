@@ -61,6 +61,13 @@ pub struct Services {
     /// The message bus (TODO-bus): how this process tells the others on its
     /// database that something changed, and hears that they did.
     pub(crate) bus: Option<Arc<sc_bus::Bus>>,
+    /// The leases this process takes (TODO-bus B3): which node runs a job
+    /// that must run once. `None` is a process that runs every job itself, as
+    /// a single server always did.
+    pub(crate) leases: Option<Arc<sc_bus::Leases>>,
+    /// This server's outbox to the others (TODO-bus B5): the live pushes a
+    /// subscriber on another node must see. Only `serve` has one.
+    pub(crate) live_outbox: Option<Arc<sc_bus::LiveOutbox>>,
     /// Values of crates above this one, keyed by their type.
     pub(crate) extensions: Extensions,
 }

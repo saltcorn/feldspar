@@ -41,7 +41,7 @@
 
 use sc_types::Role;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -269,6 +269,12 @@ pub struct RunningStream {
     history: Mutex<History>,
     ring_capacity: usize,
     rate: Mutex<RateWindow>,
+    /// Whether this server fires the stream's triggers (TODO-bus B3.5): it
+    /// does unless another server on the database holds the stream's lease.
+    /// Live subscribers get the elements either way.
+    fires_triggers: AtomicBool,
+    /// When this server last claimed or renewed the stream's lease.
+    lease_checked_at: Mutex<Option<DateTime<Utc>>>,
 }
 
 /// What a running stream remembers of its own elements — both halves of it,
@@ -325,7 +331,30 @@ impl RunningStream {
             }),
             ring_capacity,
             rate: Mutex::new(RateWindow::new(rate_cap)),
+            fires_triggers: AtomicBool::new(true),
+            lease_checked_at: Mutex::new(None),
         }
+    }
+
+    /// Whether this server fires the stream's triggers: `false` while another
+    /// server on the database holds the stream's lease (TODO-bus B3.5).
+    pub fn fires_triggers(&self) -> bool {
+        self.fires_triggers.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_fires_triggers(&self, fires: bool, checked_at: Option<DateTime<Utc>>) {
+        self.fires_triggers.store(fires, Ordering::Relaxed);
+        *self
+            .lease_checked_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = checked_at;
+    }
+
+    pub(crate) fn lease_checked_at(&self) -> Option<DateTime<Utc>> {
+        *self
+            .lease_checked_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Its stable id — the `_fd_streams` primary key, and the supervisor's map
@@ -684,6 +713,58 @@ impl RunningStream {
             topic: None,
         });
         Ok(())
+    }
+
+    /// Hand this server's subscribers an element another node published or
+    /// wrote (TODO-bus B5.2): stamped, counted and broadcast as any element,
+    /// but **not** handed to the stream's triggers, which fired on the node
+    /// where it started. Not decoded again: the other node checked it against
+    /// the element type. Refused for a stream that is not running here.
+    pub fn publish_relayed(&self, element: Element) -> Result<()> {
+        let running = match self.sink.lock() {
+            Ok(guard) => guard.is_some(),
+            Err(poisoned) => poisoned.into_inner().is_some(),
+        };
+        if !running {
+            return Err(Error::invalid(format!(
+                "stream `{}` is not running on this server ({})",
+                self.name(),
+                self.status().as_str()
+            )));
+        }
+        let _ = self.publish(element, Utc::now());
+        Ok(())
+    }
+
+    /// [`publish_relayed`](RunningStream::publish_relayed) for a value
+    /// published on another node: decoded against this node's element type
+    /// (a value that no longer matches, because the stream was edited between
+    /// the two, is counted `malformed` and dropped).
+    pub fn relay_value(
+        &self,
+        topic: Option<String>,
+        value: Json,
+        source: Option<Json>,
+    ) -> Result<()> {
+        let value = match &self.element_type {
+            Some(element_type) => match element_type.decode(RawPayload::Json(value)) {
+                Ok(value) => value,
+                Err(e) => {
+                    self.count_malformed();
+                    return Err(Error::invalid(format!(
+                        "stream `{}`: a value relayed from another server does not match its \
+                         element type: {e}",
+                        self.name()
+                    )));
+                }
+            },
+            None => value,
+        };
+        self.publish_relayed(Element {
+            value,
+            source,
+            topic,
+        })
     }
 
     /// Set the status, and what the supervisor should do about it next.

@@ -255,7 +255,8 @@ export function moduleStatus(module: Module): {
   if (module.issues.length > 0) return { label: "Loaded with issues", tone: "yellow" };
   // A service that is not running is the one thing on a loaded module that can
   // go wrong after it loaded (TODO-imap M5.2), so it wins over the counts.
-  if (module.services.some((service) => service.state !== "running")) {
+  const idle = (state: string) => state !== "running" && state !== "standby";
+  if (module.services.some((service) => idle(service.state))) {
     return { label: "A service is not running", tone: "yellow" };
   }
   const parts: string[] = [];
@@ -341,6 +342,10 @@ export function serviceState(
         tone: "yellow",
         detail: service.last_error ? `it failed: ${service.last_error}` : restarts,
       };
+    case "standby":
+      // Another server on the database runs it; this one takes over if that
+      // one stops (TODO-bus B3.4).
+      return { label: t("On another server"), tone: "green", detail: null };
     default:
       return { label: t("Stopped"), tone: "red", detail: service.last_error ?? null };
   }

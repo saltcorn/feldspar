@@ -196,6 +196,12 @@ pub async fn publish_scheduled_pages(apps: &Arc<AppMounts>) -> Result<Option<Dat
     publishing::publish_due(apps).await
 }
 
+/// The lease the node publishing the scheduled pages holds (TODO-bus B3.4).
+const PUBLISH_LEASE: &str = "marketing-scheduled-pages";
+
+/// How long that lease lasts unrenewed; renewed every half of it while pages are published.
+const PUBLISH_LEASE_TTL: Duration = Duration::from_secs(120);
+
 /// The longest the scheduler sleeps.
 const SCHEDULER_SLEEP: Duration = Duration::from_secs(60);
 
@@ -213,9 +219,19 @@ pub(crate) fn spawn_marketing(apps: Arc<AppMounts>) {
                         continue;
                     };
                     let marketing = Marketing::of(&catalog);
+                    // As the server starts too: what fell due while it was down. With several
+                    // servers on one database, the one holding the lease publishes (TODO-bus
+                    // B3.4), reading the briefs once it holds it, so a page is published once;
+                    // the others look again in a minute.
+                    let published = catalog
+                        .with_lease(
+                            PUBLISH_LEASE,
+                            PUBLISH_LEASE_TTL,
+                            Box::pin(publish_scheduled_pages(&apps)),
+                        )
+                        .await;
                     drop(catalog);
-                    // As the server starts too: what fell due while it was down.
-                    let next = match publish_scheduled_pages(&apps).await {
+                    let next = match published.and_then(|held| held.unwrap_or(Ok(None))) {
                         Ok(next) => next,
                         Err(e) => {
                             log_failure("publishing the scheduled pages", &e);

@@ -34,7 +34,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration, Utc};
 use sc_action::TriggerDispatcher;
 use sc_agent::run_store::{
-    COL_CREATED_AT, COL_KIND, COL_STATE, COL_SUBJECT, RUNS_TABLE, run_from_row,
+    COL_CLAIMED_BY, COL_CREATED_AT, COL_ERROR, COL_ID, COL_KIND, COL_LEASE_UNTIL, COL_STATE,
+    COL_SUBJECT, COL_UPDATED_AT, COL_WAKE_AT, RUNS_TABLE, run_from_row,
 };
 use sc_agent::{Run, RunId, RunKind, RunState, require_run, save_run};
 use sc_catalog::Catalog;
@@ -137,7 +138,18 @@ pub async fn cancel_run(
         )));
     }
     mark_aborted(&mut run, reason, clock.now());
-    save_run(catalog, &run).await?;
+    // Only the ending is written, and only onto a run still live: a server
+    // driving it (this one or another) may have recorded a step since it was
+    // read, and that record stays; the driver's own write then finds the run
+    // stopped and goes no further (TODO-bus B4.4).
+    if !write_aborted(catalog, &run).await? {
+        let stored = require_workflow_run(catalog, id).await?;
+        return Err(Error::invalid(format!(
+            "run {id} has already stopped ({}), so there is nothing to cancel",
+            stored.state
+        )));
+    }
+    let run = require_workflow_run(catalog, id).await?;
     sc_log::log_info!(
         "workflow `{}` run {id}: cancelled{}",
         run.subject,
@@ -147,6 +159,42 @@ pub async fn cancel_run(
         }
     );
     Ok(run)
+}
+
+/// Write a cancelled run's ending — its state, error, wake-up and lease —
+/// onto the stored row if that is still running or waiting; whether it was.
+async fn write_aborted(catalog: &Catalog, run: &Run) -> Result<bool> {
+    use sc_query::{Assignment, Expr, InSet, Projection, Statement, Update, Value};
+    let text = |v: Option<&str>| match v {
+        Some(v) => Expr::Lit(Value::Text(v.to_owned())),
+        None => Expr::Lit(Value::Null),
+    };
+    let mut update = Update::new(
+        RUNS_TABLE,
+        vec![
+            Assignment::new(COL_STATE, text(Some(run.state.as_str()))),
+            Assignment::new(COL_ERROR, text(run.error.as_deref())),
+            Assignment::new(COL_WAKE_AT, Expr::Lit(Value::Null)),
+            Assignment::new(COL_LEASE_UNTIL, Expr::Lit(Value::Null)),
+            Assignment::new(COL_CLAIMED_BY, Expr::Lit(Value::Null)),
+            Assignment::new(COL_UPDATED_AT, Expr::Lit(Value::Timestamp(run.updated_at))),
+        ],
+    )
+    .filter(Expr::col(COL_ID).eq(Expr::lit(run.id.0)).and(Expr::In {
+        e: Box::new(Expr::col(COL_STATE)),
+        set: InSet::List(vec![
+            Expr::lit(RunState::Running.as_str()),
+            Expr::lit(RunState::Waiting.as_str()),
+        ]),
+    }));
+    update.returning = vec![Projection::expr(Expr::col(COL_ID))];
+    let rows: Vec<sc_db::Row> = catalog
+        .primary(crate::INTERNAL_TABLES)
+        .query(&Statement::from(update))
+        .await?
+        .try_collect()
+        .await?;
+    Ok(!rows.is_empty())
 }
 
 /// Run a failed run's failing step again, and carry on from there (§10.3, phase

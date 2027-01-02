@@ -85,6 +85,19 @@ pub const SERVICE_EVENTS: &str = "module-services";
 /// abandoned.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
+/// How long a service's lease lasts unrenewed (TODO-bus B3.4). With several
+/// servers on one database a service runs on one of them, the holder of
+/// [`service_lease`]; it renews the lease every half of this while the service
+/// runs, and a server waiting in [`ServiceState::Standby`] looks again as
+/// often. So a service whose server stops is running again elsewhere within
+/// about this long.
+pub const SERVICE_LEASE_TTL: Duration = Duration::from_secs(60);
+
+/// The lease of one module's service.
+pub fn service_lease(module: &str, service: &str) -> String {
+    format!("module-service:{module}:{service}")
+}
+
 /// How a failed service is restarted: after `first`, doubling up to `max`, and
 /// from `first` again once a run has lasted `reset_after`.
 #[derive(Debug, Clone, Copy)]
@@ -118,6 +131,9 @@ pub enum ServiceState {
     Restarting,
     /// It was stopped, or stopped by itself.
     Stopped,
+    /// Another server on the database runs it (TODO-bus B3.4): this one
+    /// waits, and takes over when that server stops renewing its lease.
+    Standby,
 }
 
 /// One service, as the module card shows it.
@@ -164,6 +180,9 @@ struct Shared {
     /// server: a service then has no `ctx.agents` or `ctx.apps`.
     server: RwLock<Option<Arc<dyn crate::server_asks::ServerAsks>>>,
     backoff: Backoff,
+    /// How long a service's lease lasts unrenewed: [`SERVICE_LEASE_TTL`], or a
+    /// test's shorter one ([`ServiceSupervisor::set_lease_ttl`]).
+    lease_ttl: std::sync::Mutex<Duration>,
     statuses: RwLock<BTreeMap<(String, String), ServiceStatus>>,
     router: Arc<ChangeRouter>,
 }
@@ -200,6 +219,7 @@ impl ServiceSupervisor {
                 dispatcher: RwLock::new(None),
                 server: RwLock::new(None),
                 backoff,
+                lease_ttl: std::sync::Mutex::new(SERVICE_LEASE_TTL),
                 statuses: RwLock::new(BTreeMap::new()),
                 router,
             }),
@@ -215,6 +235,17 @@ impl ServiceSupervisor {
     }
 
     /// Give `ctx.runTrigger` a dispatcher to run triggers through.
+    /// Set how long a service's lease lasts unrenewed, in place of
+    /// [`SERVICE_LEASE_TTL`]: a test's, so a standby server takes over in
+    /// moments. Applies to services started after it.
+    pub fn set_lease_ttl(&self, ttl: Duration) {
+        *self
+            .shared
+            .lease_ttl
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = ttl;
+    }
+
     pub fn set_dispatcher(&self, dispatcher: Arc<TriggerDispatcher>) {
         if let Ok(mut guard) = self.shared.dispatcher.write() {
             *guard = Some(dispatcher);
@@ -367,13 +398,57 @@ async fn supervise(
 ) {
     let backoff = shared.backoff;
     let mut delay = backoff.first;
+    let leases = shared.catalog.leases();
+    let lease = service_lease(&module, &service);
+    let ttl = *shared.lease_ttl.lock().unwrap_or_else(|e| e.into_inner());
     loop {
+        // Several servers on one database: one runs the service, the others
+        // stand by (TODO-bus B3.4). A claim that errors is taken as lost, and
+        // tried again after the same wait.
+        if let Some(leases) = &leases {
+            let held = match leases.claim(&lease, ttl).await {
+                Ok(held) => held,
+                Err(e) => {
+                    sc_log::log_error!(
+                        "feldspar: could not claim the lease of module `{module}`'s service \
+                         `{service}`: {}",
+                        sc_error::format_chain(&e)
+                    );
+                    false
+                }
+            };
+            if !held {
+                shared.update_status(&module, &service, |s| s.state = ServiceState::Standby);
+                tokio::select! {
+                    () = tokio::time::sleep(ttl / 2) => continue,
+                    _ = &mut stop => {
+                        shared.update_status(&module, &service, |s| s.state = ServiceState::Stopped);
+                        return;
+                    }
+                }
+            }
+        }
         shared.update_status(&module, &service, |s| s.state = ServiceState::Running);
         let began = Instant::now();
-        let ended = run_once(
+        let run = run_once(
             &shared, &module, &service, &tables, &areas, grants, &mut stop,
-        )
-        .await;
+        );
+        let ended = match &leases {
+            None => run.await,
+            Some(leases) => {
+                let ended = leases.keep(&lease, ttl, Box::pin(run)).await;
+                // Given up after every run, so that while this server waits out
+                // a failure's backoff another may run the service.
+                if let Err(e) = leases.release(&lease).await {
+                    sc_log::log_error!(
+                        "feldspar: could not release the lease of module `{module}`'s service \
+                         `{service}`: {}",
+                        sc_error::format_chain(&e)
+                    );
+                }
+                ended
+            }
+        };
         shared.router.forget(&module, &service);
         let error = match ended {
             Ended::Asked | Ended::ByItself => {

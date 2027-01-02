@@ -30,6 +30,10 @@
 //! ([`BACKUP_SCHEDULE_STATUS`](sc_config::BACKUP_SCHEDULE_STATUS)) free of
 //! lost updates, since this task is its only writer.
 //!
+//! With several servers on one database, the one that holds the lease
+//! [`LEASE_NAME`] runs the backups and the others skip the tick; the holder
+//! reads the stored status after claiming it, so a backup is written once.
+//!
 //! The rules, each a pure function tested against instants rather than waited
 //! for:
 //!
@@ -69,6 +73,20 @@ const FILE_PREFIX: &str = "feldspar-backup-";
 const FILE_SUFFIX: &str = ".zip";
 /// The time format between them: sorts chronologically as text.
 const FILE_TIME: &str = "%Y-%m-%d-%H%M%S";
+
+/// The lease the backup scheduler holds while it runs (TODO-bus B3.3).
+///
+/// One for the scheduler rather than one per schedule: the schedules' status
+/// is one stored value, written whole by the scheduler after its backups
+/// ([`BACKUP_SCHEDULE_STATUS`](sc_config::BACKUP_SCHEDULE_STATUS)), so two
+/// nodes each running one schedule would each write back the other's old
+/// status. One holder keeps it the one writer, and the backups one after
+/// another, across nodes as within one.
+pub const LEASE_NAME: &str = "backup-scheduler";
+
+/// How long the lease lasts unrenewed; it is renewed every half of it while a
+/// backup runs.
+pub const LEASE_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// How long a failed run waits before it is tried again.
 const RETRY_AFTER: Duration = Duration::hours(1);
@@ -673,7 +691,25 @@ impl BackupScheduler {
         // backup included, which would otherwise leave every later tick
         // finding the scheduler busy for ever.
         let _busy = Busy(&self.busy);
-        self.run_due(now).await
+        // Several servers on one database (TODO-bus B3.3): the node that holds
+        // the lease runs the backups, and it reads the schedules' stored
+        // status only once it holds it (`run_due`), so a backup another node
+        // has just written is not written again. Without leases installed
+        // this runs as a single server always has.
+        match self
+            .catalog
+            // Boxed: a full backup's future is large, and the lease's keeper
+            // wraps it in another.
+            .with_lease(LEASE_NAME, LEASE_TTL, Box::pin(self.run_due(now)))
+            .await
+        {
+            Ok(Some(ran)) => ran,
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                eprintln!("feldspar: the backup scheduler could not claim its lease: {e}");
+                Vec::new()
+            }
+        }
     }
 
     async fn run_due(&self, now: DateTime<Utc>) -> Vec<Uuid> {

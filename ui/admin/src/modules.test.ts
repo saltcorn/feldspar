@@ -762,6 +762,12 @@ describe("a module's services (TODO-imap M5.2)", () => {
     const failing = module_({ services: [service({ state: "restarting" })] });
     expect(moduleStatus(failing)).toEqual({ label: "A service is not running", tone: "yellow" });
   });
+
+  it("shows a service another server runs as fine, not stopped (TODO-bus B3.4)", () => {
+    const standby = service({ state: "standby" });
+    expect(serviceState(standby)).toEqual({ label: "On another server", tone: "green", detail: null });
+    expect(moduleStatus(module_({ services: [standby] })).tone).toBe("green");
+  });
 });
 
 describe("a module's own permission request", () => {

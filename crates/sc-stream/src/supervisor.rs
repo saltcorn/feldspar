@@ -52,13 +52,22 @@
 //! description must not drop a broker session — and a `SIGHUP`, which reloads
 //! everything, must not drop all of them.
 //!
-//! ## One process, one subscription
+//! ## Several servers, one firing
 //!
-//! Two servers against one database both subscribe, so a stream trigger fires
-//! twice. That is real, it is §6's, and it is not a bug to be discovered:
-//! `sc-bus` does not exist, and until it does a flow is process-local. MQTT's
-//! own shared subscriptions (`$share/`) are the escape hatch an admin has
-//! today.
+//! Every server on a database subscribes to each stream, so every one hands
+//! the elements to its own live subscribers. A stream whose elements come from
+//! outside (a broker, a polled URL) is seen by all of them, so its triggers
+//! are fired only by the server holding its lease, [`stream_lease`]
+//! (TODO-bus B3.5). The lease is claimed as the stream connects and renewed
+//! by [`tick`](StreamSupervisor::tick) every half of its life; when its holder
+//! stops, another server takes it at its next renewal, so no more than about
+//! [`STREAM_LEASE_TTL`] of elements go without triggers. A stream whose
+//! elements start inside a server
+//! ([`elements_start_here`](crate::StreamProvider::elements_start_here)) fires
+//! on that server, with no lease. Without leases installed (a test, one
+//! server) every stream fires its triggers. A source that allows a single
+//! connection still needs MQTT's shared subscriptions (`$share/`) or one
+//! server.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, RwLock};
@@ -75,6 +84,14 @@ use crate::registry::StreamRegistry;
 use crate::running::{RunningStream, StreamStatus};
 use crate::store::list_streams;
 use crate::stream::{Stream, StreamId};
+
+/// How long a stream's trigger lease lasts unrenewed (TODO-bus B3.5).
+pub const STREAM_LEASE_TTL: Duration = Duration::from_secs(30);
+
+/// The lease whose holder fires a stream's triggers.
+pub fn stream_lease(id: StreamId) -> String {
+    format!("stream:{}", id.0)
+}
 
 /// What a [`StreamConsumer`] did with an element (§7).
 ///
@@ -181,6 +198,9 @@ pub struct StreamSupervisor {
     observer: RwLock<Option<Arc<dyn StreamObserver>>>,
     config: StreamConfig,
     running: Mutex<BTreeMap<StreamId, Arc<RunningStream>>>,
+    /// The leases of several servers on one database, and how long a stream's
+    /// lasts ([`set_leases`](StreamSupervisor::set_leases)).
+    leases: RwLock<Option<(Arc<sc_catalog::sc_bus::Leases>, Duration)>>,
 }
 
 /// A dropped supervisor stops what it ran.
@@ -208,7 +228,49 @@ impl StreamSupervisor {
             observer: RwLock::new(None),
             config,
             running: Mutex::new(BTreeMap::new()),
+            leases: RwLock::new(None),
         }
+    }
+
+    /// Fire each outside stream's triggers only while this server holds its
+    /// lease, lasting `ttl` unrenewed (TODO-bus B3.5) — a server's
+    /// [`STREAM_LEASE_TTL`], a test's shorter one. `None`: every stream fires.
+    /// Applies from each stream's next connect or renewal.
+    pub fn set_leases(&self, leases: Option<Arc<sc_catalog::sc_bus::Leases>>, ttl: Duration) {
+        if let Ok(mut guard) = self.leases.write() {
+            *guard = leases.map(|leases| (leases, ttl));
+        }
+    }
+
+    fn leases(&self) -> Option<(Arc<sc_catalog::sc_bus::Leases>, Duration)> {
+        match self.leases.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Claim, or renew, the lease whose holder fires `running`'s triggers,
+    /// and record whether this server now fires them.
+    async fn claim_triggers(&self, running: &RunningStream, now: DateTime<Utc>) {
+        let outside = running
+            .provider()
+            .is_some_and(|provider| !provider.elements_start_here());
+        let Some((leases, ttl)) = self.leases().filter(|_| outside) else {
+            running.set_fires_triggers(true, None);
+            return;
+        };
+        let fires = match leases.claim(&stream_lease(running.id()), ttl).await {
+            Ok(held) => held,
+            Err(e) => {
+                eprintln!(
+                    "feldspar: could not claim the trigger lease of stream `{}`: {}",
+                    running.name(),
+                    sc_error::format_chain(&e)
+                );
+                false
+            }
+        };
+        running.set_fires_triggers(fires, Some(now));
     }
 
     /// The numbers this supervisor was built with.
@@ -509,12 +571,25 @@ impl StreamSupervisor {
     /// place `Utc::now()` is read.
     pub async fn tick(&self, now: DateTime<Utc>) -> Vec<String> {
         let mut reconnected = Vec::new();
+        let renew_every = self.leases().map(|(_, ttl)| {
+            chrono::Duration::from_std(ttl / 2).unwrap_or(chrono::Duration::zero())
+        });
         for running in self.streams() {
             // A stream whose provider could not be resolved is not retried:
             // nothing about waiting makes a missing module arrive. A reload or
             // a module change is what fixes it.
             if running.provider().is_none() {
                 continue;
+            }
+            // The trigger lease, renewed — or taken over — every half of its
+            // life (TODO-bus B3.5).
+            if let Some(every) = renew_every
+                && !matches!(running.status(), StreamStatus::Stopped)
+                && running
+                    .lease_checked_at()
+                    .is_some_and(|at| at + every <= now)
+            {
+                self.claim_triggers(&running, now).await;
             }
             match running.status() {
                 StreamStatus::Running { .. } | StreamStatus::Starting => {
@@ -575,6 +650,9 @@ impl StreamSupervisor {
         let attempts_so_far = running.attempt();
         let failing_since = running.failing_since(now);
         running.set_status(StreamStatus::Starting, None);
+        // Before the first element can arrive: whether this server fires the
+        // stream's triggers (TODO-bus B3.5).
+        self.claim_triggers(running, now).await;
         let configuration = running.configuration();
         let sink: Arc<dyn StreamSink> = Arc::new(Tap {
             running: Arc::clone(running),
@@ -711,6 +789,11 @@ impl StreamSink for Tap {
             // and a log line each is the second outage.
             return;
         };
+        // Broadcast to this server's live subscribers already; the triggers
+        // are the lease holder's (TODO-bus B3.5).
+        if !self.running.fires_triggers() {
+            return;
+        }
         if let Some(consumer) = &self.consumer
             && consumer.consume(&envelope) == Delivery::Dropped
         {

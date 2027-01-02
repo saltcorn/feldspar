@@ -6,9 +6,18 @@
 //! another machine for a quarter of an hour: a restart of the server in between
 //! must not lose it. A local build runs as a task of the server
 //! (`sc_server::target_builds`), which writes its row as it starts
-//! ([`start_local_build_job`]: `running`, no host, no lease, so no host claims it
-//! and no lease expires) and ends it with [`finish_build_job`]. A restart ends
-//! the task, so the bootstrap ends its row as failed.
+//! ([`start_local_build_job`]: `running` with no host, so no host claims it) and
+//! ends it with [`finish_build_job`].
+//!
+//! Several servers may share the database (TODO-bus B5.6), so a server that
+//! starts cannot end every local build it finds running: another server may be
+//! building it. A local build holds a short **lease** on its row instead, which
+//! the server building it renews ([`renew_local_build_job`], every
+//! [`LOCAL_RENEW_SECONDS`]); a restart, or a server gone, stops the renewing, and
+//! the row fails when it is next read, within [`LOCAL_LEASE_SECONDS`]. The same
+//! renewal is how a build cancelled **on another server** stops: the row has
+//! ended, the renewal says so, and the building server aborts it. Only a row
+//! written before local builds had leases is ended by the bootstrap.
 //!
 //! A job is `queued` until an agent that builds its target claims it, then
 //! `running` on that host until the agent sends the artifact (`succeeded`) or
@@ -83,9 +92,18 @@ fn build_job_fields() -> Vec<DataField> {
 /// What a local build's row says when a restart cut it off.
 pub const CUT_OFF_BY_RESTART: &str = "the server restarted while this built";
 
-/// Ensure the build job table exists, and end the local builds a restart cut
-/// off: their task is gone with the old process. Idempotent, like every
-/// bootstrap.
+/// How long a local build's lease lasts unrenewed: how soon after its server
+/// stops the build reads as failed.
+pub const LOCAL_LEASE_SECONDS: i64 = 15;
+
+/// How often the server building a local build renews its lease, and notices
+/// one cancelled on another server.
+pub const LOCAL_RENEW_SECONDS: u64 = 5;
+
+/// Ensure the build job table exists, and end the local builds that a restart
+/// of a version before leases cut off (they have no lease to run out; one with a
+/// lease is another server's, or ends when its lease does). Idempotent, like
+/// every bootstrap.
 pub async fn bootstrap_build_jobs(catalog: &Catalog) -> Result<()> {
     catalog
         .bootstrap_table(BUILD_JOBS_TABLE, &build_job_fields())
@@ -101,7 +119,8 @@ pub async fn bootstrap_build_jobs(catalog: &Catalog) -> Result<()> {
     .filter(
         Expr::col(COL_STATE)
             .eq(Expr::lit(JobState::Running.as_str().to_owned()))
-            .and(Expr::unary(sc_query::UnOp::IsNull, Expr::col(COL_HOST))),
+            .and(Expr::unary(sc_query::UnOp::IsNull, Expr::col(COL_HOST)))
+            .and(Expr::unary(sc_query::UnOp::IsNull, Expr::col(COL_LEASE))),
     );
     rows(catalog, Statement::from(update)).await?;
     Ok(())
@@ -288,8 +307,9 @@ pub async fn recent_build_jobs(catalog: &Catalog, limit: u64) -> Result<Vec<Buil
 }
 
 /// Record that a build of `job.target` started on this server, as row `id`,
-/// which [`finish_build_job`] ends. `running` from the start, with no host and
-/// no lease: no build host claims it, and no lease runs out.
+/// which [`finish_build_job`] ends. `running` from the start, with no host (no
+/// build host claims it) and a lease of [`LOCAL_LEASE_SECONDS`], which the
+/// server renews with [`renew_local_build_job`] while it builds.
 pub async fn start_local_build_job(catalog: &Catalog, id: Uuid, job: QueuedJob<'_>) -> Result<()> {
     let now = Utc::now().trunc_subsecs(6);
     let columns = [
@@ -302,6 +322,7 @@ pub async fn start_local_build_job(catalog: &Catalog, id: Uuid, job: QueuedJob<'
         COL_STATE,
         COL_CREATED_AT,
         COL_STARTED_AT,
+        COL_LEASE,
     ];
     let insert = Insert::row(
         BUILD_JOBS_TABLE,
@@ -316,10 +337,32 @@ pub async fn start_local_build_job(catalog: &Catalog, id: Uuid, job: QueuedJob<'
             Expr::Lit(Value::Text(JobState::Running.as_str().to_owned())),
             Expr::Lit(Value::Timestamp(now)),
             Expr::Lit(Value::Timestamp(now)),
+            Expr::Lit(Value::Timestamp(local_lease_from(now))),
         ],
     );
     rows(catalog, Statement::from(insert)).await?;
     Ok(())
+}
+
+/// Renew the lease of local build `id`, which this server is building: true
+/// while the row is still `running`, false once it has ended — cancelled, on
+/// this server or on another, or given up because the lease ran out — and the
+/// build should stop.
+pub async fn renew_local_build_job(catalog: &Catalog, id: Uuid) -> Result<bool> {
+    let running = Expr::col(COL_ID)
+        .eq(Expr::lit(id))
+        .and(Expr::col(COL_STATE).eq(Expr::lit(JobState::Running.as_str().to_owned())));
+    let update = Update::new(
+        BUILD_JOBS_TABLE,
+        vec![set(
+            COL_LEASE,
+            Value::Timestamp(local_lease_from(Utc::now())),
+        )],
+    )
+    .filter(running.clone());
+    rows(catalog, Statement::from(update)).await?;
+    let select = Select::from(Source::table(BUILD_JOBS_TABLE)).filter(running);
+    Ok(!jobs(catalog, select).await?.is_empty())
 }
 
 /// Hand `host` the oldest queued job for one of its targets, marked `running`
@@ -508,7 +551,8 @@ pub async fn cancel_build_job(catalog: &Catalog, application: Uuid, target: &str
 }
 
 /// Fail every job no build host will finish, so none stays open forever:
-/// - a running job whose lease has run out: its build host stopped answering;
+/// - a running job whose lease has run out: its build host stopped answering,
+///   or, for a local build, the server building it stopped;
 /// - a queued job no online host builds: the host it was queued for went
 ///   offline, or was removed, before it took the job.
 ///
@@ -519,6 +563,17 @@ pub async fn expire_leases(catalog: &Catalog) -> Result<()> {
     let now = Utc::now();
     for job in jobs(catalog, select).await? {
         if job.lease_until.is_none_or(|until| until > now) {
+            continue;
+        }
+        if job.host.is_none() {
+            // A local build whose server stopped renewing it: restarted, or
+            // gone.
+            finish_build_job(
+                catalog,
+                job.id,
+                JobOutcome::Failed(CUT_OFF_BY_RESTART.to_owned()),
+            )
+            .await?;
             continue;
         }
         let host = job.host_name.as_deref().unwrap_or("the build host");
@@ -665,6 +720,10 @@ fn set(column: &str, value: Value) -> Assignment {
 
 fn lease_from(now: DateTime<Utc>) -> DateTime<Utc> {
     now + Duration::seconds(LEASE_SECONDS)
+}
+
+fn local_lease_from(now: DateTime<Utc>) -> DateTime<Utc> {
+    now + Duration::seconds(LOCAL_LEASE_SECONDS)
 }
 
 async fn jobs(catalog: &Catalog, select: Select) -> Result<Vec<BuildJob>> {

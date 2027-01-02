@@ -271,8 +271,9 @@ fn module_schema() -> TypeSchema {
         // (TODO-payments P4.1): read only, by its services and webhooks.
         StructField::new("reads", TypeSchema::array(TypeSchema::text())),
         // The services it runs in the background (TODO-imap M5), each with its
-        // state: `running`, `restarting` (after a failure, with `last_error`)
-        // or `stopped`.
+        // state: `running`, `restarting` (after a failure, with `last_error`),
+        // `stopped`, or `standby` (another server on the database runs it,
+        // TODO-bus B3.4).
         StructField::new(
             "services",
             TypeSchema::array(TypeSchema::struct_of([

@@ -121,6 +121,18 @@ async fn install_bus(catalog: &Catalog, db: &DbConfig) -> Result<()> {
         .install_bus(db.serving().bus()?)
         .await
         .context("ensuring the bus table exists")?;
+    // The leases that make a job run once across nodes (TODO-bus B3): a
+    // single server wins every one of them.
+    catalog
+        .install_leases()
+        .await
+        .context("ensuring the leases table exists")?;
+    // The tables the servers relay live pushes through (TODO-bus B5.1); only
+    // `serve` starts an outbox on them.
+    catalog
+        .ensure_live_outbox_tables()
+        .await
+        .context("ensuring the live outbox tables exist")?;
     Ok(())
 }
 

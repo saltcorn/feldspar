@@ -1105,6 +1105,7 @@
   "Restart": "Neu starten",
   "Restart the server?": "Server neu starten?",
   "Restarting": "Neustart läuft",
+  "On another server": "Auf einem anderen Server",
   "Restarting… this page reloads when the server is back.": "Neustart … diese Seite lädt neu, sobald der Server wieder da ist.",
   "Restore": "Wiederherstellen",
   "Restore a Feldspar or Saltcorn v1.x backup file to this instance.": "Eine Feldspar- oder Saltcorn-v1.x-Sicherungsdatei in dieser Instanz wiederherstellen.",
@@ -2354,5 +2355,7 @@
   "File downloaded": "Datei heruntergeladen",
   "Admin screens": "Admin-Oberfläche",
   "Read by an agent": "Von einem Agenten gelesen",
-  "Synced to a device": "Mit einem Gerät synchronisiert"
+  "Synced to a device": "Mit einem Gerät synchronisiert",
+  "On server {server}": "Auf Server {server}",
+  "The status, the counts and the history are this server's; the elements arrive from every server.": "Status, Zählungen und Verlauf sind die dieses Servers; die Elemente kommen von jedem Server."
 }

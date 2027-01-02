@@ -557,6 +557,34 @@ async fn boot_fails_every_fit_that_was_running_when_the_server_died() -> Result<
     Ok(())
 }
 
+/// Several servers on one database (TODO-bus B3.4): a fit still running on
+/// another server holds its lease, and a server booting meanwhile leaves it
+/// fitting; once that lease has lapsed, the fit is one a restart cut off.
+#[tokio::test]
+async fn boot_leaves_a_fit_another_server_is_running() -> Result<()> {
+    let db = TestDb::new().await?;
+    let cat = setup(&db).await?;
+    cat.install_leases().await?;
+    let reg = registry()?;
+    let model = house_prices();
+    save_model(&cat, &reg, &model, None).await?;
+    let running = ModelInstance::starting(model.id).name("elsewhere");
+    save_model_instance(&cat, &running).await?;
+
+    let driver = Arc::new(PgDriver::from_pool(db.pool().clone())) as Arc<dyn DatabaseDriver>;
+    let other = sc_catalog::sc_bus::Leases::new(driver, "the other server");
+    let ttl = std::time::Duration::from_millis(300);
+    assert!(other.claim(&sc_model::fit_lease(running.id), ttl).await?);
+    assert_eq!(reap_fitting_instances(&cat).await?, 0);
+    let all = list_model_instances(&cat, model.id).await?;
+    assert_eq!(all[0].status, FitStatus::Fitting);
+
+    // The other server stops renewing it.
+    tokio::time::sleep(ttl * 2).await;
+    assert_eq!(reap_fitting_instances(&cat).await?, 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn deleting_a_model_takes_its_instances_with_it() -> Result<()> {
     let db = TestDb::new().await?;

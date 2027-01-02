@@ -703,3 +703,84 @@ async fn a_stream_whose_provider_was_uninstalled_becomes_failed_with_the_sentenc
         StreamStatus::Running { .. }
     ));
 }
+
+// ---------------------------------------------------------- TODO-bus B3.5
+
+/// Two servers on one database subscribed to one outside stream: each sees
+/// every element and broadcasts it, but only the holder of the stream's lease
+/// hands them to its triggers. When it stops, the other takes over.
+#[tokio::test]
+async fn of_two_servers_on_one_stream_only_the_lease_holder_fires_its_triggers() {
+    use sc_db::DatabaseDriver;
+    let db = sc_test_harness::TestDb::new()
+        .await
+        .expect("a test database");
+    let driver =
+        Arc::new(sc_db_postgres::PgDriver::from_pool(db.pool().clone())) as Arc<dyn DatabaseDriver>;
+    sc_catalog::sc_bus::ensure_leases_table(driver.as_ref())
+        .await
+        .expect("the leases table");
+    let ttl = Duration::from_millis(400);
+    let node = |holder: &str| {
+        let (supervisor, _) = supervisor(
+            ScriptedProvider::new("scripted", ElementType::text())
+                .elements([RawPayload::bytes(b"tick".to_vec())])
+                .every(Duration::from_millis(20))
+                .repeating(),
+            plain(),
+        );
+        let consumer = Arc::new(Consumer::default());
+        supervisor.set_consumer(Arc::clone(&consumer) as Arc<_>);
+        let leases = sc_catalog::sc_bus::Leases::new(Arc::clone(&driver), holder);
+        supervisor.set_leases(Some(Arc::new(leases)), ttl);
+        (supervisor, consumer)
+    };
+    let (a, fired_a) = node("a");
+    let (b, fired_b) = node("b");
+    let stream = row("meter");
+    let on_a = a
+        .start_at(stream.clone(), Utc::now())
+        .await
+        .expect("starts on a");
+    let on_b = b.start_at(stream, Utc::now()).await.expect("starts on b");
+
+    // Longer than the lease, renewed as a server's task loop renews it.
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        a.tick(Utc::now()).await;
+        b.tick(Utc::now()).await;
+    }
+    assert!(on_a.counters().elements > 0 && on_b.counters().elements > 0);
+    assert!(on_a.fires_triggers() && !on_b.fires_triggers());
+    assert!(!fired_a.taken().is_empty());
+    assert!(fired_b.taken().is_empty(), "b fired a's triggers");
+
+    // a stops without a word: its lease lapses and b takes it.
+    a.shutdown();
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        b.tick(Utc::now()).await;
+        if !fired_b.taken().is_empty() {
+            break;
+        }
+    }
+    assert!(on_b.fires_triggers());
+    assert!(!fired_b.taken().is_empty(), "b did not take over");
+}
+
+/// Without leases installed (one server, a test) every stream fires its
+/// triggers, as before there were several servers.
+#[tokio::test]
+async fn without_leases_every_stream_fires() {
+    let (supervisor, _) = supervisor(
+        ScriptedProvider::new("scripted", ElementType::text())
+            .elements([RawPayload::bytes(b"warm".to_vec())]),
+        plain(),
+    );
+    let consumer = Arc::new(Consumer::default());
+    supervisor.set_consumer(Arc::clone(&consumer) as Arc<_>);
+    let running = supervisor.start_at(row("boiler"), at(0)).await.unwrap();
+    settle().await;
+    assert!(running.fires_triggers());
+    assert_eq!(consumer.taken().len(), 1);
+}

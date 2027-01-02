@@ -18,6 +18,11 @@
 //! and ended through `start_with`'s `finished`, so its outcome outlives a
 //! restart (which ends the build itself, and the bootstrap its row).
 //!
+//! With several servers, a build runs on the server that was asked, and its row
+//! is how the others see it (the status route falls back to the row) and cancel
+//! it: [`keep_local_build`] renews the row's lease while it builds and returns
+//! once the row has ended, which stops the build (TODO-bus B5.6).
+//!
 //! A running build can be cancelled: its task is aborted, and dropping the
 //! build's process kills its whole process group, Gradle included. A server
 //! stopped with Ctrl-C or `systemctl stop` takes its builds with it — the
@@ -254,6 +259,24 @@ fn failed_now(job: NewJob<'_>, error: &str) -> TargetJob {
         finished_at: Some(now),
         artifact: None,
         error: Some(error.to_owned()),
+    }
+}
+
+/// Renew local build `row`'s lease every [`sc_app::LOCAL_RENEW_SECONDS`] while
+/// it builds, returning once the row has ended — cancelled, here or on another
+/// server — so the caller stops the build. A renewal that fails (the database
+/// away for a moment) is logged and tried again; the build goes on.
+pub(crate) async fn keep_local_build(catalog: &sc_catalog::Catalog, row: uuid::Uuid) {
+    let every = std::time::Duration::from_secs(sc_app::LOCAL_RENEW_SECONDS);
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        match sc_app::renew_local_build_job(catalog, row).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => sc_log::log_warn!("build {row}: renewing its lease failed: {e}"),
+        }
     }
 }
 

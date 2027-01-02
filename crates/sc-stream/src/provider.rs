@@ -356,6 +356,20 @@ pub trait StreamProvider: Send + Sync {
         false
     }
 
+    /// Whether this provider's elements start inside the server that
+    /// delivers them — Saltcorn's own `internal`, `table_changes` and
+    /// `document` — rather than come from outside it (TODO-bus B3.5).
+    ///
+    /// With several servers on one database, every server subscribes to an
+    /// outside source (a broker, a polled URL) and sees every element, so only
+    /// the holder of the stream's lease fires its triggers. An element that
+    /// starts inside a server is seen by that server only, so it fires its
+    /// triggers there, with no lease. `false` by default: a module's provider
+    /// connects to something outside.
+    fn elements_start_here(&self) -> bool {
+        false
+    }
+
     /// Everything this provider is, as the picker and the module seam see it.
     fn kind(&self) -> StreamProviderKind {
         StreamProviderKind {

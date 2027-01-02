@@ -2560,16 +2560,23 @@ high-cardinality and/or change constantly.
 
 **As built (TODO-bus).** The bus is `sc_bus::Bus`, installed by `serve` with
 `Catalog::install_bus` as a field of `Services` (so `Catalog::teardown` drops it), and chosen by
-`bus = "auto" | "notify" | "poll" | "off"` in `feldspar.toml`: `NOTIFY` on channel
+`bus = "auto" | "notify" | "poll" | "redis" | "off"` in `feldspar.toml`: `NOTIFY` on channel
 `feldspar_bus` plus the `_fd_bus` table on PostgreSQL, the table alone on SQLite or behind a
-pooler. A message is a **hint**: published after commit, at most 1 KiB, ids only (topic,
+pooler, or Redis publish/subscribe (`redis_url`, a secret; channel `feldspar_bus:<id>`, the id
+made once per database in `_fd_database_id`) with the table still behind it. `auto` never picks
+Redis. A message is a **hint**: published after commit, at most 1 KiB, ids only (topic,
 version, origin, payload), delivered at most once. The database holds the state; a subscriber
 that may have missed something gets a `Resync` and re-reads everything, and also re-reads on a
 backstop timer, so a lost message costs latency and never correctness. Topics: `sessions`,
-`config`, `catalog` (`{kind: table|trigger|app, id}`), `wakeups`. `Catalog::announce`
+`config`, `catalog` (`{kind: table|trigger|app, id}`), `wakeups`, and `live` (the live outbox has
+rows, and the node list changed; §14.10). `Catalog::announce`
 publishes; `sc_server::BusListener` subscribes and applies. A schema hint is sent by
 `notify_schema_changed`, which every catalog write path calls; a raw `create_table` below it
-sends none. The CLI publishes through a short-lived bus and flushes it before exiting.
+sends none. The CLI publishes through a short-lived bus of the same setting and flushes it
+before exiting. Each server records its driver in `_fd_nodes.bus`; `sc_bus::hearing` says whether
+two drivers hear each other at once, through the table only, or not at all, and a server warns
+once for another on a driver it does not hear at once (`/health/ready` lists them under
+`bus.others`). Running several servers is in OPERATIONS.md §8.7–§8.8.
 
 ### 8.2 Table
 
@@ -3484,9 +3491,32 @@ erDiagram
   }
   BUS["_fd_bus"] {
     int seq PK "identity (AUTOINCREMENT on SQLite); the poll driver's cursor"
-    text topic "sessions | config | catalog | wakeups"
+    text topic "sessions | config | catalog | wakeups | live"
     text payload "the hint as JSON, at most 1 KiB; ids only"
     int created_at "ms since the epoch; rows past the retention are deleted"
+  }
+  LEASES["_fd_leases"] {
+    text name PK "the job: trigger:<id>, backup-scheduler, stream:<id>, ..."
+    text holder "the server holding it"
+    int lease_until "ms since the epoch, by the database's clock"
+  }
+  NODES["_fd_nodes"] {
+    text id PK "a server's bus origin"
+    text topics "the outbox topics it listens to, as JSON"
+    text bus "its bus driver; null for a server of an older release"
+    int started_at "ms since the epoch"
+    int last_seen "its heartbeat; gone 30 s after the last"
+  }
+  OUTBOX["_fd_live_outbox"] {
+    int seq PK "identity (AUTOINCREMENT on SQLite); each reader's cursor"
+    text topic "changes:, publish:, doc:, presence:, chat: ..."
+    text payload "the element as JSON; null for a loss marker"
+    text origin "the server that wrote it"
+    int created_at "ms since the epoch; kept five minutes"
+  }
+  DATABASEID["_fd_database_id"] {
+    text key PK "one row, key `database`"
+    text id "names the Redis channel, feldspar_bus:<id>"
   }
   ACME["_fd_acme_cache"] {
     text key PK "digest of domains + CA directory URL"
@@ -5240,12 +5270,21 @@ never wakes, so a note only ever moves the instant earlier and only the database
 move it later. A run another process started is invisible until the scan's **trust window** (five
 minutes) ends, which is the floor under how wrong a quiet process can be with no bus to tell it.
 With the bus (TODO-bus B2.2) a run row written anywhere publishes `wakeups`, and every other
-server notes it at once; the window has not been grown yet, because a server with `bus = "off"`
-still relies on it.
+server notes it at once. So while a bus that reaches the other servers is connected the window is
+an hour (`BUS_RESCAN_SECONDS`); it is five minutes with `bus = "off"`, or while the bus is down.
+A resync forgets the cache and wakes the engine at once (`RunWakeups::changed`).
+
+**Several servers.** The queue stays in the database and the bus only wakes it, so every driver
+(`NOTIFY`, the polled table, Redis) looks the same to the engine. Servers woken by one hint read
+the same oldest runs, so a claim reads twice its batch and stops once it holds what it can start:
+one that loses the race for some carries on down the list. A server starts every run it claims.
+A cancel on any server stops the run on the one driving it, because a step is written back only
+onto a run still `running` or `waiting`; otherwise the step's rows are rolled back and the drive
+stops (`Advanced::Stopped`).
 
 `WorkQueue` — *claim what is due*, *renew a lease*, *wake me when something might be* — is the
-seam `sc-bus` will implement (a `NOTIFY`, a Redis subscription). Behind it today is a poll and a
-sleep, and **nothing above the seam knows which it is talking to**; the engine's tests drive it
+seam: behind it is a poll and a sleep that a bus hint or a resync cuts short, and **nothing above
+the seam knows which it is talking to**; the engine's tests drive it
 over an in-memory queue to keep that true. `WorkflowEngineTask` is the one tokio task that
 advances runs nobody is waiting for, started by `serve` and only by `serve` (as the scheduler is,
 and for the same reason: a build tool or an admin script must not begin advancing runs because it
@@ -14211,6 +14250,34 @@ send `lagged`; a fan-out that falls behind its broadcast channel tells every sub
 much it lost. The last subscription out removes the fan-out, so a stream nobody watches costs
 nothing beyond what it cost before.
 
+#### Several servers (TODO-bus B5)
+
+A socket belongs to one server, and so does everything it is sent; what happens on another server
+reaches it through the **live outbox** (`sc_bus::LiveOutbox`): a row in `_fd_live_outbox` per
+push, and a `live` hint on the bus. Each server heartbeats `_fd_nodes` (every 10 s, gone after
+30 s) with the outbox topics it listens to and its bus driver, and writes a push only when another
+live server listens to that topic, so a single server writes nothing. A lost row, a full queue
+or an element over 256 KiB is a loss, handled like a lagged subscriber.
+
+- `changes:{op}:{table}` and `publish:{stream}`: a write or a publish is relayed after commit.
+  The **receiving** server hands it to its own running stream (`publish_relayed`: broadcast only,
+  no triggers), so ownership, filters and `insert`/`enter`/`leave` are decided where the socket
+  is; the old image travels with the row. A stream's trigger fires once, on the writer.
+- `doc:{stream}:{key}`: each edit applied in a room is relayed to the rooms for the same document
+  elsewhere, which apply it without persisting (the room where it was made persists). An opening
+  room sends its state vector and is answered with what it lacks; after a loss it merges the
+  stored document and asks again.
+- `presence:{stream}:{topic}`: each server pushes its own members of a room, whole (at most four
+  times a second, and every heartbeat); a room's list is the sum, and a server's part lapses
+  with the node time-to-live.
+- `chat:{run}` and `chatctl:{run}`: an admin chat turn kept running without its socket is
+  followed and stopped from another server.
+- Observe counts as a subscriber, so it sees every server's elements; its `ready` names the
+  server it is on, whose status and counters it shows.
+
+The terminal and language-server sockets are processes on the socket's server and are not
+relayed.
+
 #### Limits
 
 `LiveLimits` is configuration with survivable defaults, set on `AppMounts::with_live_limits`:
@@ -17905,11 +17972,29 @@ Postgres LISTEN/NOTIFY (simple, reuses the primary DB), and redis/kafka (scale-o
 carries cache invalidation, the durable-workflow queue, real-time chat, real-time
 collaboration, and server-driven UI pushes.
 
-*As built (TODO-bus B0–B2):* the in-process, `NOTIFY`, polled-table (`_fd_bus`) and
-`notify+poll` drivers, carrying cache invalidation only — sessions, config (including the
-operator's application switches), catalog and workflow wakeups — as described in §8.1. The
-workflow queue, chat, collaboration and UI pushes between nodes, jobs that run once, and a Redis
-driver are planned in TODO-bus B3–B6. A Kafka driver is not planned.
+*As built (TODO-bus B0–B6):* the in-process, `NOTIFY`, polled-table (`_fd_bus`), `notify+poll`,
+`redis` and `redis+poll` drivers (`bus = "redis"` is the last: Redis for speed, the table behind
+it, so losing Redis costs latency and never a hint). The bus carries **hints only**; what it
+hints at is in the database:
+
+- cache invalidation — sessions, config (including the operator's application switches), catalog
+  and workflow wakeups (§8.1);
+- **jobs that run once** take a lease in `_fd_leases` (`sc_bus::Leases`), not a message: periodic
+  triggers, automated backups, scheduled pages and the trigger of an external stream run on one
+  server, and another takes over when its lease lapses (a cleanup that is one `DELETE` needs
+  none);
+- the **workflow queue** is the runs table, claimed with a lease; the bus only wakes the engines
+  (§10.3);
+- **pushes between servers** — `table_changes` and internal streams, collaborative documents,
+  presence, admin chat turns and Observe — go through the live outbox (`_fd_live_outbox`, with
+  the node list `_fd_nodes`), written only when another server listens to the topic, with a
+  `live` hint on the bus (§14.10).
+
+The outbox stayed a table: measured (TODO-bus B5.1), it costs about 1 µs a push with no peer and
+relays 2,000 elements within 80 ms, so the Redis stream the plan allowed for (B6.3) was not
+built. A Kafka driver is not planned. What is still one server's is on its own disk — local file
+stores, installed modules, the IDE's terminal and language server, local builds (TODO-bus B7);
+OPERATIONS.md §8.8 says how to run several servers around that.
 
 **Testing (principle 4).** Integration tests run against a **real Postgres** that is
 reinitialised before each test. MVP test targets: table creation, field creation,
