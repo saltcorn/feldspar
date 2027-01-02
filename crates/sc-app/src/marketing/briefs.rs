@@ -919,11 +919,32 @@ pub async fn record_live(catalog: &Catalog, brief: &Brief, by: Option<Uuid>) -> 
     Ok(())
 }
 
+/// The lease a node holds while it builds `brief`'s page (TODO-bus B3.4), so that another node
+/// starting up does not take the build for one a restart cut off.
+pub fn build_lease(brief: Uuid) -> String {
+    format!("marketing-build:{brief}")
+}
+
+/// How long a build's lease lasts unrenewed; it is renewed every half of it while the build runs.
+pub const BUILD_LEASE_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Builds that a restart cut off go back to received: how many. Run once, as the server starts.
+///
+/// With several servers on one database, a build whose lease ([`build_lease`]) another node still
+/// holds is that node's and is left building; one whose holder stopped renewing it was cut off.
 pub async fn reset_building(catalog: &Catalog) -> Result<usize> {
     let mut reset = 0;
+    let leases = catalog.leases();
     for brief in list_briefs(catalog, None).await? {
         if brief.status == BriefStatus::Building {
+            if let Some(leases) = &leases
+                && leases
+                    .holder_of(&build_lease(brief.id))
+                    .await?
+                    .is_some_and(|held| held.live)
+            {
+                continue;
+            }
             let step = Step {
                 reason: Some("The server was restarted while the page was built.".to_owned()),
                 ..Step::default()

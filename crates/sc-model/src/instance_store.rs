@@ -615,12 +615,32 @@ pub async fn reap_fitting_instances(catalog: &Catalog) -> Result<usize> {
         .iter()
         .map(instance_from_row)
         .collect::<Result<_>>()?;
-    let count = stranded.len();
+    let leases = catalog.leases();
+    let mut count = 0;
     for instance in stranded {
+        // Another server's fit, still running there (TODO-bus B3.4).
+        if let Some(leases) = &leases
+            && leases
+                .holder_of(&fit_lease(instance.id))
+                .await?
+                .is_some_and(|held| held.live)
+        {
+            continue;
+        }
         save_model_instance(catalog, &instance.failed(RESTARTED)).await?;
+        count += 1;
     }
     Ok(count)
 }
+
+/// The lease a server holds while it fits `instance` (TODO-bus B3.4), so that another server
+/// starting meanwhile does not reap the fit as one a restart cut off.
+pub fn fit_lease(instance: InstanceId) -> String {
+    format!("model-fit:{}", instance.0)
+}
+
+/// How long a fit's lease lasts unrenewed; it is renewed every half of it while the fit runs.
+pub const FIT_LEASE_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The row's columns, in the order [`instance_values`] produces them.
 fn instance_columns() -> Vec<String> {

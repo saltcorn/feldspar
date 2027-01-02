@@ -2,8 +2,8 @@
 
 This document translates the vision in [GOALS.md](./GOALS.md) into a concrete technical
 design: the project (workspace/crate) structure, the major data structures, and the
-software architecture. It is a living document and is expected to change as the design is
-validated against the MVP.
+software architecture. It is a living document: the system is in production, and a section is
+brought up to date as what it describes is built. What is still to do is in the `TODO*.md` files.
 
 The project is named **Saltcorn Feldspar** — Saltcorn is the company and the lineage this
 design draws on; Feldspar names this rewrite. The shipped artifact is a single binary
@@ -110,7 +110,7 @@ feldspar/
 │  ├─ sc-catalog/                 # 4. Catalog, Table, Field, TableProvider trait, cache
 │  ├─ sc-config/                  # 5. `_fd_config`: declared settings, validation, ACME cache
 │  ├─ sc-auth/                    # 5. User, Role, authz (ACL/RLS), sessions, OAuth2 provider
-│  ├─ sc-files/                   # 5. FileStore trait, drivers (local, S3, git), xattr metadata
+│  ├─ sc-files/                   # 5. FileStore trait, drivers (local, git), xattr metadata
 │  ├─ sc-dataset/                 # 5. Datasets (§14.4): a base and an ordered list of
 │  │                              #    operations, compiled into one sc-query statement; the
 │  │                              #    stage shapes and grain, reading a stage, the snapshot a
@@ -215,7 +215,6 @@ feldspar/
 │  │                              #    preview), the failed-step screenshot store, the agent
 │  │                              #    policy and the agent tools the copilot and the MCP
 │  │                              #    server share
-│  ├─ sc-copilot/                 # 9. copilot agent + AppConstructor stages
 │  ├─ sc-backup/                  # 9. backup and restore (the zip, automated backups, S3 and
 │  │                              #    SFTP destinations, Saltcorn 1 import) and the entity JSON
 │  │                              #    codecs the admin API and a backup share; a restore writes
@@ -441,8 +440,7 @@ Four things the graph is worth reading for:
   `sc-error`). That is the deliberate cut described below: the formula language knows the query
   AST it compiles into and nothing about tables.
 
-Crates planned in the tree above but **not yet created**:
-`sc-fieldview`, `sc-copilot`. `sc-test-harness`
+One crate planned in the tree above is **not yet created**: `sc-fieldview`. `sc-test-harness`
 (under `tests/`) is a dev-dependency of most crates and depends only on `sc-config-file` and
 `sc-error`; it is left out of the graph because a dev-only edge is not part of the layering.
 
@@ -518,7 +516,7 @@ through a single Rust shim per adapter.
           ┌──────────────────────▼────────────────────────▼──────────────────────┐
           │                       Core services                                    │
           │  sc-workflow · sc-agent · sc-action · sc-model · sc-viewpattern        │
-          │  sc-stan · sc-stream · sc-fieldview · sc-copilot · sc-files             │
+          │  sc-stan · sc-stream · sc-fieldview · sc-files                          │
           └──────────────────────┬────────────────────────────────────────────────┘
                                  │
                     ┌────────────▼─────────────┐        ┌──────────────────────┐
@@ -1346,8 +1344,8 @@ pub struct User {
   other session rows, restamps the one that made the change (when it goes on), drops this
   node's cached copies and tells the live sockets. A handler hands one on with
   `HandlerResponse::credentials_changed` (`SessionAction::CredentialsChanged`).
-- **Device recognition** ("Google-level"): remember known devices, email the user on a
-  new-device login.
+- **Device recognition** ("Google-level"), *not built yet*: remember known devices, email the
+  user on a new-device login.
 - **OpenID Connect identity provider** (TODO IP1): an application can let other services sign
   people in with its users. The storage is `sc_auth::oidc` and `sc_auth::oidc_keys`; the HTTP
   half is `sc_server::oidc`. The tutorial is
@@ -2562,16 +2560,23 @@ high-cardinality and/or change constantly.
 
 **As built (TODO-bus).** The bus is `sc_bus::Bus`, installed by `serve` with
 `Catalog::install_bus` as a field of `Services` (so `Catalog::teardown` drops it), and chosen by
-`bus = "auto" | "notify" | "poll" | "off"` in `feldspar.toml`: `NOTIFY` on channel
+`bus = "auto" | "notify" | "poll" | "redis" | "off"` in `feldspar.toml`: `NOTIFY` on channel
 `feldspar_bus` plus the `_fd_bus` table on PostgreSQL, the table alone on SQLite or behind a
-pooler. A message is a **hint**: published after commit, at most 1 KiB, ids only (topic,
+pooler, or Redis publish/subscribe (`redis_url`, a secret; channel `feldspar_bus:<id>`, the id
+made once per database in `_fd_database_id`) with the table still behind it. `auto` never picks
+Redis. A message is a **hint**: published after commit, at most 1 KiB, ids only (topic,
 version, origin, payload), delivered at most once. The database holds the state; a subscriber
 that may have missed something gets a `Resync` and re-reads everything, and also re-reads on a
 backstop timer, so a lost message costs latency and never correctness. Topics: `sessions`,
-`config`, `catalog` (`{kind: table|trigger|app, id}`), `wakeups`. `Catalog::announce`
+`config`, `catalog` (`{kind: table|trigger|app, id}`), `wakeups`, and `live` (the live outbox has
+rows, and the node list changed; §14.10). `Catalog::announce`
 publishes; `sc_server::BusListener` subscribes and applies. A schema hint is sent by
 `notify_schema_changed`, which every catalog write path calls; a raw `create_table` below it
-sends none. The CLI publishes through a short-lived bus and flushes it before exiting.
+sends none. The CLI publishes through a short-lived bus of the same setting and flushes it
+before exiting. Each server records its driver in `_fd_nodes.bus`; `sc_bus::hearing` says whether
+two drivers hear each other at once, through the table only, or not at all, and a server warns
+once for another on a driver it does not hear at once (`/health/ready` lists them under
+`bus.others`). Running several servers is in OPERATIONS.md §8.7–§8.8.
 
 ### 8.2 Table
 
@@ -3486,9 +3491,32 @@ erDiagram
   }
   BUS["_fd_bus"] {
     int seq PK "identity (AUTOINCREMENT on SQLite); the poll driver's cursor"
-    text topic "sessions | config | catalog | wakeups"
+    text topic "sessions | config | catalog | wakeups | live"
     text payload "the hint as JSON, at most 1 KiB; ids only"
     int created_at "ms since the epoch; rows past the retention are deleted"
+  }
+  LEASES["_fd_leases"] {
+    text name PK "the job: trigger:<id>, backup-scheduler, stream:<id>, ..."
+    text holder "the server holding it"
+    int lease_until "ms since the epoch, by the database's clock"
+  }
+  NODES["_fd_nodes"] {
+    text id PK "a server's bus origin"
+    text topics "the outbox topics it listens to, as JSON"
+    text bus "its bus driver; null for a server of an older release"
+    int started_at "ms since the epoch"
+    int last_seen "its heartbeat; gone 30 s after the last"
+  }
+  OUTBOX["_fd_live_outbox"] {
+    int seq PK "identity (AUTOINCREMENT on SQLite); each reader's cursor"
+    text topic "changes:, publish:, doc:, presence:, chat: ..."
+    text payload "the element as JSON; null for a loss marker"
+    text origin "the server that wrote it"
+    int created_at "ms since the epoch; kept five minutes"
+  }
+  DATABASEID["_fd_database_id"] {
+    text key PK "one row, key `database`"
+    text id "names the Redis channel, feldspar_bus:<id>"
   }
   ACME["_fd_acme_cache"] {
     text key PK "digest of domains + CA directory URL"
@@ -4789,7 +4817,7 @@ are `Selection`s of an ordinary select plan, so a joined read is **one** stateme
 through `ownership::join_guard` like every other path, and needed no host operation of its own.
 
 **What is not implemented is fatal on call, naming itself.** Schema editing (`Table.create`,
-`field.alter_sql_type`), row history, offline sync, stored-calculated recomputation, CSV and
+`field.alter_sql_type`), v1's offline-sync methods, stored-calculated recomputation, CSV and
 JSON import/export and v1's view-builder helpers are reachable as properties and throw when
 called, from **one list** in `v1_api.js` — a list that refuses at build time to hold a name
 that is also implemented, so the two can never disagree. The same rule runs through the
@@ -5242,12 +5270,21 @@ never wakes, so a note only ever moves the instant earlier and only the database
 move it later. A run another process started is invisible until the scan's **trust window** (five
 minutes) ends, which is the floor under how wrong a quiet process can be with no bus to tell it.
 With the bus (TODO-bus B2.2) a run row written anywhere publishes `wakeups`, and every other
-server notes it at once; the window has not been grown yet, because a server with `bus = "off"`
-still relies on it.
+server notes it at once. So while a bus that reaches the other servers is connected the window is
+an hour (`BUS_RESCAN_SECONDS`); it is five minutes with `bus = "off"`, or while the bus is down.
+A resync forgets the cache and wakes the engine at once (`RunWakeups::changed`).
+
+**Several servers.** The queue stays in the database and the bus only wakes it, so every driver
+(`NOTIFY`, the polled table, Redis) looks the same to the engine. Servers woken by one hint read
+the same oldest runs, so a claim reads twice its batch and stops once it holds what it can start:
+one that loses the race for some carries on down the list. A server starts every run it claims.
+A cancel on any server stops the run on the one driving it, because a step is written back only
+onto a run still `running` or `waiting`; otherwise the step's rows are rolled back and the drive
+stops (`Advanced::Stopped`).
 
 `WorkQueue` — *claim what is due*, *renew a lease*, *wake me when something might be* — is the
-seam `sc-bus` will implement (a `NOTIFY`, a Redis subscription). Behind it today is a poll and a
-sleep, and **nothing above the seam knows which it is talking to**; the engine's tests drive it
+seam: behind it is a poll and a sleep that a bus hint or a resync cuts short, and **nothing above
+the seam knows which it is talking to**; the engine's tests drive it
 over an in-memory queue to keep that true. `WorkflowEngineTask` is the one tokio task that
 advances runs nobody is waiting for, started by `serve` and only by `serve` (as the scheduler is,
 and for the same reason: a build tool or an admin script must not begin advancing runs because it
@@ -5310,15 +5347,17 @@ three broken steps are three markers on three nodes. A workflow that fails stays
 and editable — editing it is the repair — and refuses to start a run.
 
 **Not built here**, and named so the gaps are the reader's rather than a surprise: the end-user
-presentation of a running workflow (v1's `WorkflowRoom` and its modal popups, which wait on §13's
-viewpatterns — today a suspended run is resumed from the admin UI or the API), a `SubWorkflow`
-step, parallel steps, and the copilot that *writes* workflows (§11.6).
+presentation of a running workflow (v1's `WorkflowRoom` and its modal popups: the Saltcorn UI
+viewpatterns leave `WorkflowRoom` out because it is realtime — today a suspended run is resumed
+from the admin UI or the API), a `SubWorkflow` step, parallel steps, and a copilot that *writes*
+workflows (§11.6: its trigger tool refuses to change a workflow's steps).
 
 ---
 
-## 11. Agents (`sc-llm`, `sc-agent`, `sc-agent-builtins`) and copilot (`sc-copilot`)
+## 11. Agents and copilot (`sc-llm`, `sc-agent`, `sc-agent-builtins`)
 
-*Designed for the sixth post-MVP milestone; §11.1–§11.5 are written for it, §11.6 is not.*
+*§11.1–§11.5 were written for the sixth post-MVP milestone. §11.6, the copilot and the App
+Constructor, was built after it.*
 
 An **agent** is a configured LLM loop: a provider and model, a system prompt, and a set of
 enabled **traits**. A trait is an elementary agent capability — most contribute one or more
@@ -6269,8 +6308,7 @@ edits what is already there — including, under its own grant, the access rules
 what it is granted to drop, and answers questions about the schema **without ever seeing a row**.
 Asked to "email the client when a matter closes" it writes the trigger that does it. Asked for "an
 endpoint that returns each author with their book count" it writes the SQL, and the database types
-the answer. Views are still nobody's tool; §11.6's copilot is the rest of that story, and this is
-where it will stand.
+the answer. The application tools came later (§11.6). Views are still nobody's tool.
 
 Nine tools, in three parts. `describe_schema` reads: every non-system table with its label, description, role
 floors, ownership-formula **source** (not merely a boolean — a tool that may write a formula and
@@ -6806,16 +6844,27 @@ action returns a value (§10.1), and a caller who wants the deltas is a chat cli
 
 ### 11.6 Copilot & AppConstructor
 
-*Not this milestone — but the first of it now exists.* The copilot is an agent composed of
-**app-building** traits, which is why §11.2's `AgentTrait` is the extension point and not a
-closed set. `admin_copilot` (§11.3) is the first of those traits and the proof of the shape:
-tables and fields are now something an agent creates, edits and drops, under grants an admin
-ticks. What is still ahead of the copilot is the rest of the set — **triggers**, **views** and
-**applications** as traits — plus the staging that turns a set of traits into a copilot. Two
-front-ends, as in v1: a plain chat interface, and the
-staged **AppConstructor** (describe → clarify → research → requirements → plan → execute → user
-feedback → self-heal). For users who prefer an external coding agent, the copilot can emit a
-`SKILL.md` describing the app.
+The copilot is not a crate of its own. It is the `admin_copilot` trait (§11.3) in
+`sc-agent-builtins`: any agent carrying it, used by an administrator, can build applications
+under the grants the admin ticks. Its tools are the ones the administration MCP server offers
+(§13.6), from one implementation, so an external coding agent and the built-in copilot can do
+the same things:
+
+- **schema:** describe and edit tables and fields;
+- **triggers:** describe, save and delete them, and describe an action's settings;
+- **applications:** create an application and its file store, describe and update it, and edit
+  its streams, translations, custom SQL queries and code libraries;
+- **reference:** the code API and the documentation.
+
+Two tools are the copilot's own: `delegate_to_coding_agent`, which hands the code to an agent with
+a `coding` trait, and `publish_application`, which builds the result (§13.6).
+
+Saltcorn 1's two front-ends are both here: a plain chat with such an agent, and the staged
+**App Constructor** (below). For users who prefer an external coding agent, `sc-app` writes a
+`SKILL.md` beside the generated client; it describes the application and the MCP tools (§13.6).
+
+**Not built:** tools for views, and for a workflow's steps. `save_trigger` refuses to change the
+action of a trigger that is a workflow.
 
 #### The App Constructor
 
@@ -10926,9 +10975,9 @@ pub trait FileStore: Send + Sync {
 }
 ```
 
-Drivers: local directory, S3, git-recognised directory. **Access rules** are set per file
-and per directory; to access a file, a user must have rights to **every directory in its
-path** (path-cumulative authorization). Per-file metadata is xattrs, no DB rows (§9).
+Drivers: local directory and git-recognised directory; S3 is planned, not built. **Access rules**
+are set per file and per directory; to access a file, a user must have rights to **every directory
+in its path** (path-cumulative authorization). Per-file metadata is xattrs, no DB rows (§9).
 
 `local_path` is the deliberate exception to backend-agnosticism: `Ok(None)` means the backend has
 no on-disk path, and the two jobs that cannot work without one are a framework's **build step**
@@ -14201,6 +14250,34 @@ send `lagged`; a fan-out that falls behind its broadcast channel tells every sub
 much it lost. The last subscription out removes the fan-out, so a stream nobody watches costs
 nothing beyond what it cost before.
 
+#### Several servers (TODO-bus B5)
+
+A socket belongs to one server, and so does everything it is sent; what happens on another server
+reaches it through the **live outbox** (`sc_bus::LiveOutbox`): a row in `_fd_live_outbox` per
+push, and a `live` hint on the bus. Each server heartbeats `_fd_nodes` (every 10 s, gone after
+30 s) with the outbox topics it listens to and its bus driver, and writes a push only when another
+live server listens to that topic, so a single server writes nothing. A lost row, a full queue
+or an element over 256 KiB is a loss, handled like a lagged subscriber.
+
+- `changes:{op}:{table}` and `publish:{stream}`: a write or a publish is relayed after commit.
+  The **receiving** server hands it to its own running stream (`publish_relayed`: broadcast only,
+  no triggers), so ownership, filters and `insert`/`enter`/`leave` are decided where the socket
+  is; the old image travels with the row. A stream's trigger fires once, on the writer.
+- `doc:{stream}:{key}`: each edit applied in a room is relayed to the rooms for the same document
+  elsewhere, which apply it without persisting (the room where it was made persists). An opening
+  room sends its state vector and is answered with what it lacks; after a loss it merges the
+  stored document and asks again.
+- `presence:{stream}:{topic}`: each server pushes its own members of a room, whole (at most four
+  times a second, and every heartbeat); a room's list is the sum, and a server's part lapses
+  with the node time-to-live.
+- `chat:{run}` and `chatctl:{run}`: an admin chat turn kept running without its socket is
+  followed and stopped from another server.
+- Observe counts as a subscriber, so it sees every server's elements; its `ready` names the
+  server it is on, whose status and counters it shows.
+
+The terminal and language-server sockets are processes on the socket's server and are not
+relayed.
+
 #### Limits
 
 `LiveLimits` is configuration with survivable defaults, set on `AppMounts::with_live_limits`:
@@ -14547,12 +14624,15 @@ until `ready`, a publish without a join, `echo`) and type-checked (`typescript_t
 component using `usePresence` / `usePublish` against the scaffold's runtime). `tutorial_live.rs`
 part 4 walks the fourth part.
 
-### 14.11 Offline sync (planned, `TODO-offline-sync.md`)
+### 14.11 Offline sync
 
 Offline-first applications: a device keeps a local copy of an application's synced tables,
 reads and writes it whether or not it is online, and exchanges changes with the server when it
-can. Saltcorn 1 has an offline mode; this design keeps its field-wise conflict handling and
-replaces the rest.
+can. Saltcorn 1 has an offline mode; this design replaces it, and plans to keep only its
+field-wise conflict handling.
+
+Plan: [TODO-offline-sync.md](../TODO-offline-sync.md). Recording, pull, push, the client's copy
+and cleanup are built. What is not built is listed at the end of this section.
 
 **No sync columns in user tables.** Tables are introspected (§9), and existing databases must
 keep working, so sync adds nothing to a user table. What it needs is:
@@ -14618,10 +14698,16 @@ same transaction, so a retried upload skips what is done, and each change is han
 in order even when two uploads of one device overlap. A configuration error stops the upload
 rather than refusing the change, so the change is retried once the app is fixed.
 
-**Conflicts are merged field by field.** A field changed only on the device or only on the
-server keeps that change. A field changed on both sides keeps the server's value. "Changed on
-the server" means a log entry for that row at or above the watermark the device's change was
-based on. An update of a row deleted meanwhile loses to the delete.
+**Conflicts: the last upload wins, per field.** A device sends only the fields it changed, so a
+field changed only on the device or only on the server keeps that change. A field changed on both
+sides gets the device's value: the server does not check whether it changed since the device's
+last pull. A device's delete likewise removes a row that was changed on the server meanwhile. An
+update of a row deleted meanwhile is refused, as the row is not there.
+
+**Planned (S3.3): the server wins.** A field changed on both sides will keep the server's value,
+and a device's delete of a row changed on the server will be refused, which gives the device the
+row back. "Changed on the server" will mean a log entry for that row at or above the watermark
+the device's change was based on.
 
 **The client.** The generated client keeps the copy when it is created with `offline` (a
 storage), and its table objects then read and write the copy: `api.notes.list()` and the rest
@@ -14667,13 +14753,29 @@ retention period, by the one cleanup job sync shares with row history: an entry 
 once history is done with it too (§14.12). A device whose watermark is older than what is kept
 reloads its tables.
 
-### 14.12 Row history (planned, `TODO-history.md`)
+**Not built yet** (numbers from the plan):
+
+- the server-wins merge above (S3.3);
+- a large first pull in pages: a whole table is one answer (S2.4);
+- re-checking a row whose ownership depends on another table when that other table changes: it is
+  re-checked only when the row itself changes (S2.5);
+- a database identity in the watermark, so a device notices a restored database (S2.7);
+- a reset of a table on every device after a schema change that rewrites its rows, which fires no
+  row trigger (S2.8);
+- applying a pull on the device in one local transaction (S4.3);
+- an example app in React Native (S4.4) and a tutorial (S5.2).
+
+Sync is refused for a table with a composite primary key and for one in a connected database.
+
+### 14.12 Row history
 
 A table may keep its **history**: for every insert, update and delete, what the row was before,
 who changed it and when. This serves three purposes: **undo** (take back what one user action
 did), **audit** (who changed which field) and **restore** (get a deleted row back, or put a
 row back as it was). The survey of how other systems do it, and the reasons for each choice
-below, are in [ROW_HISTORY.md](ROW_HISTORY.md).
+below, are in [ROW_HISTORY.md](ROW_HISTORY.md). It is built; the plan, with what was left for
+later (redo, composite keys, excluded columns, connected databases), is
+[TODO-history.md](../TODO-history.md).
 
 Saltcorn 1 had a *versioned* switch that created a `{table}__history` shadow table, and the row
 layer wrote a full copy into it on every write. That design had four problems, and each one
@@ -17870,11 +17972,29 @@ Postgres LISTEN/NOTIFY (simple, reuses the primary DB), and redis/kafka (scale-o
 carries cache invalidation, the durable-workflow queue, real-time chat, real-time
 collaboration, and server-driven UI pushes.
 
-*As built (TODO-bus B0–B2):* the in-process, `NOTIFY`, polled-table (`_fd_bus`) and
-`notify+poll` drivers, carrying cache invalidation only — sessions, config (including the
-operator's application switches), catalog and workflow wakeups — as described in §8.1. The
-workflow queue, chat, collaboration and UI pushes between nodes, and a Redis driver, are
-TODO-bus B3.
+*As built (TODO-bus B0–B6):* the in-process, `NOTIFY`, polled-table (`_fd_bus`), `notify+poll`,
+`redis` and `redis+poll` drivers (`bus = "redis"` is the last: Redis for speed, the table behind
+it, so losing Redis costs latency and never a hint). The bus carries **hints only**; what it
+hints at is in the database:
+
+- cache invalidation — sessions, config (including the operator's application switches), catalog
+  and workflow wakeups (§8.1);
+- **jobs that run once** take a lease in `_fd_leases` (`sc_bus::Leases`), not a message: periodic
+  triggers, automated backups, scheduled pages and the trigger of an external stream run on one
+  server, and another takes over when its lease lapses (a cleanup that is one `DELETE` needs
+  none);
+- the **workflow queue** is the runs table, claimed with a lease; the bus only wakes the engines
+  (§10.3);
+- **pushes between servers** — `table_changes` and internal streams, collaborative documents,
+  presence, admin chat turns and Observe — go through the live outbox (`_fd_live_outbox`, with
+  the node list `_fd_nodes`), written only when another server listens to the topic, with a
+  `live` hint on the bus (§14.10).
+
+The outbox stayed a table: measured (TODO-bus B5.1), it costs about 1 µs a push with no peer and
+relays 2,000 elements within 80 ms, so the Redis stream the plan allowed for (B6.3) was not
+built. A Kafka driver is not planned. What is still one server's is on its own disk — local file
+stores, installed modules, the IDE's terminal and language server, local builds (TODO-bus B7);
+OPERATIONS.md §8.8 says how to run several servers around that.
 
 **Testing (principle 4).** Integration tests run against a **real Postgres** that is
 reinitialised before each test. MVP test targets: table creation, field creation,
@@ -18074,7 +18194,8 @@ dependency — both detailed in §13.5.
 **Security posture.** Strict CSP everywhere, satisfied structurally by the React UI bundles
 (no inline handlers) rather than a server markup model; framework-level XSS escaping in the
 React layer; structural SQL-injection safety in `sc-query`; per-CRUD authorization enforced
-at the query layer or via RLS; passwords argon2id; optional OAuth2 IdP; new-device detection.
+at the query layer or via RLS; passwords argon2id; optional OAuth2 IdP. New-device
+detection is planned (§7.2).
 
 **Response compression.** Every response the client accepts it for is compressed with brotli or
 gzip (`tower-http`'s `CompressionLayer`, just inside the request log in `build_router`). The
@@ -18471,24 +18592,30 @@ became *possible*.
 
 ---
 
-## 18. Open questions (from GOALS, unresolved)
+## 18. Open questions (from GOALS)
 
-These are deliberately not settled here; they need prototyping or a product decision:
+These needed prototyping or a product decision. The ones since settled are marked, and keep their
+numbers because the code refers to them:
 
 1. **Mixing frameworks.** Can a single application mix Saltcorn-v1 views/pages with code
    pages? The design leaves room (`Application.extra_frameworks`) but the default stance is
    one primary framework per app. *Decision pending.*
-2. **Email generation.** How v2 renders and sends email (v1 used MJML + nodemailer/Graph).
-   Likely an `Action` plus a transport abstraction, but the renderer story under the new CSP
-   markup model needs design.
-3. **Auth features** beyond new-device recognition (step-up auth, passkeys, etc.).
+2. **Email generation — RESOLVED: an action, templates and a transport seam.** The `send_email`
+   action (§10.1) renders its settings as `{{ }}` templates and sends through `sc-email`'s
+   `Mailer`, which is SMTP (`lettre`) or Microsoft Graph, as Settings → Email says. An HTML body
+   may be MJML, compiled in process with no Node sidecar. The CSP markup model does not come into
+   it: a message is rendered from a template, not from a page. *Not built*
+   ([TODO-post-mvp-10.md](TODO-post-mvp-10.md)): a button that runs such a trigger on one row
+   (phases 5 and 6), and a view as a message's body (left out of that plan).
+3. **Auth features.** The second factor is built (§7.2). New-device recognition (§7.2) is
+   planned, not built. Passkeys and anything further are undecided.
 4. **Formula language for table auth — RESOLVED: JavaScript.** The choice between JavaScript
    and CEL for ownership/ACL formulas is settled, and §7.3 is built on it. JavaScript wins
    because it is evaluated *two ways from one parse* — reified in a real V8 isolate and
    symbolically translated to a SQL predicate — and the reified engine being V8 means the
    parser must accept exactly what V8 accepts; one language, parsed once (via swc, Deno's
    parser family), beats maintaining two grammars. It also aligns with v1 compatibility,
-   calculated fields and the future JS code adapter (§15), which all want JavaScript anyway.
+   calculated fields and JavaScript code bodies (§10.1), which all want JavaScript anyway.
    CEL's sandboxing advantage is answered by bounding the language at lowering time (a single
    pure expression; assignment, `new`, `this`, function/class expressions and a long list of
    constructs refused by name) and running the reified path in a no-extensions, no-ops
@@ -18508,9 +18635,3 @@ These are deliberately not settled here; they need prototyping or a product deci
    listeners over `data-` attributes in `viewable_fields.ts`, the patterns and `@saltcorn/markup`
    — after which the framework's policy becomes the strict one. It is mechanical and large, and
    it is testable against the golden HTML the Saltcorn UI milestone committed.
-
----
-
-*Next steps: stand up the `sc-error` → `sc-query` → `sc-db-postgres` → `sc-catalog` →
-`sc-auth` → `sc-server` → `sc-cli` spine with the integration-test harness, then build the
-MVP feature list in §17 against it.*

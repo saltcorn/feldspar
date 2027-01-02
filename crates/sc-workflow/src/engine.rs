@@ -161,10 +161,19 @@ impl WorkflowEngineTask {
                 return Vec::new();
             }
         };
-        let mut advanced = Vec::with_capacity(claimed.len());
-        for mut run in claimed {
+        // Every claimed run starts now, each with its own lease kept
+        // (TODO-bus B4.5). Driven one after another, a run at the back of the
+        // batch would sit claimed while those before it ran, and its lease —
+        // renewed only once it starts — could run out and let another server
+        // take it while this one still meant to run it.
+        let driven = futures::future::join_all(claimed.into_iter().map(|mut run| async move {
             let id = run.id;
-            match self.advance_claimed(&mut run).await {
+            (id, self.advance_claimed(&mut run).await)
+        }))
+        .await;
+        let mut advanced = Vec::with_capacity(driven.len());
+        for (id, outcome) in driven {
+            match outcome {
                 Ok(_) => advanced.push(id),
                 Err(e) => {
                     sc_log::log_error!("workflow run {id}: could not be advanced: {e}");

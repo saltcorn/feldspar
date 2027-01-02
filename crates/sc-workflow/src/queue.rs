@@ -85,6 +85,12 @@ pub const DEFAULT_BATCH: usize = 8;
 /// make even that unnecessary.
 pub const DEFAULT_RESCAN_SECONDS: i64 = 300;
 
+/// The trust window while a bus that reaches the other processes on this
+/// database is connected (TODO-bus B4.3): their new runs arrive as `wakeups`
+/// hints, and a lost one is a resync, which forgets the cache. What is left
+/// for the window is a hint lost with no resync to say so, so it can be long.
+pub const BUS_RESCAN_SECONDS: i64 = 3600;
+
 /// Where the engine gets runnable runs from, and how it says it is working on
 /// one.
 ///
@@ -150,6 +156,22 @@ impl DatabaseQueue {
         self
     }
 
+    /// How long a scan is trusted now: [`BUS_RESCAN_SECONDS`] while a bus that
+    /// reaches other processes is connected and no other window was set with
+    /// [`with_rescan`](DatabaseQueue::with_rescan); otherwise the one set.
+    pub fn trust_window(&self) -> Duration {
+        let shared = self.catalog.bus().is_some_and(|bus| {
+            let status = bus.status();
+            status.connected && status.driver != "in-process"
+        });
+        let long = Duration::seconds(BUS_RESCAN_SECONDS);
+        if shared && self.rescan == Duration::seconds(DEFAULT_RESCAN_SECONDS) {
+            long
+        } else {
+            self.rescan
+        }
+    }
+
     /// The runs that want the engine at `now` and that nothing is working on.
     ///
     /// Ordered by `wake_at`, so the run that has been waiting longest goes first
@@ -210,13 +232,16 @@ impl WorkQueue for DatabaseQueue {
         let wakeups = self.catalog.run_wakeups();
         // The whole point: a poll on a deployment where nothing is due does no
         // database work at all.
-        if !wakeups.due_by(now, self.rescan) {
+        if !wakeups.due_by(now, self.trust_window()) {
             return Ok(Vec::new());
         }
         // Taken before the query, so a run written while it is in flight is not
         // overwritten by an answer that could not have seen it.
         let scan = wakeups.begin_scan();
-        let due = self.due(now, limit).await?;
+        // Twice the batch: every server woken by the same hint reads the same
+        // oldest runs, and one that loses the race for some of them carries on
+        // down the list rather than coming away with nothing (TODO-bus B4.5).
+        let due = self.due(now, limit.saturating_mul(2)).await?;
         if due.is_empty() {
             // Nothing was due after all — the cache was stale, or this is the
             // first poll since boot. One more query says when to bother next,
@@ -229,6 +254,9 @@ impl WorkQueue for DatabaseQueue {
         // must not do is go quiet — there may be more due runs than the batch.
         let mut claimed = Vec::new();
         for run in due {
+            if claimed.len() >= limit {
+                break;
+            }
             // The compare-and-set: the same predicate that made the run look
             // claimable, re-checked by the database at the moment of the write.
             // A second node that got there first has put a lease in the future,
@@ -290,7 +318,13 @@ impl WorkQueue for DatabaseQueue {
     }
 
     async fn wake(&self) {
-        tokio::time::sleep(self.poll).await;
+        // A poll, or sooner: a run due now was noted (a bus hint from another
+        // server, one written here), or a resync forgot the cache (TODO-bus
+        // B4.2).
+        tokio::select! {
+            () = tokio::time::sleep(self.poll) => {}
+            () = self.catalog.run_wakeups().changed() => {}
+        }
     }
 
     fn node(&self) -> &str {

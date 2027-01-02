@@ -70,7 +70,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use sc_action::{ActionContext, Event, EventBindings, Trigger, TriggerDispatcher};
-use sc_agent::{Run, note_wakeup, run_update};
+use sc_agent::{Run, RunState, note_wakeup, run_update};
 use sc_catalog::{Catalog, SharedTx};
 use sc_error::{Error, Result};
 use sc_expr::{Formula, Operation};
@@ -103,6 +103,10 @@ pub enum Advanced {
         /// Why.
         error: String,
     },
+    /// Somebody else stopped the run while this pass worked on it — it was
+    /// cancelled, on this server or another (TODO-bus B4.4). Nothing this pass
+    /// did was kept, and the run in hand is the stored one again.
+    Stopped,
 }
 
 impl Advanced {
@@ -430,7 +434,7 @@ impl<'a> Driver<'a> {
             // out.
             release(run);
         }
-        match step_failed {
+        let written = match step_failed {
             // The step failed. Whatever it wrote is undone **first** — half a
             // step is not a step — and the failure is then recorded on its own,
             // because a record that rolled back with the failure would leave a
@@ -443,16 +447,40 @@ impl<'a> Driver<'a> {
                         run.id
                     );
                 }
-                self.write(run, &traces).await?;
+                self.write(run, &traces).await?
             }
             // The step succeeded: its rows, the advance and the trace rows commit
             // together, once (decision 6). Including when the run stops here
             // anyway because the *program* is inconsistent — the step's work is
             // still the step's work.
             false => {
-                self.write_on(run, &traces, &tx).await?;
-                tx.commit().await?;
+                let written = self.write_on(run, &traces, &tx).await?;
+                if written || !was_live {
+                    tx.commit().await?;
+                } else if let Err(e) = tx.rollback().await {
+                    sc_log::log_error!(
+                        "workflow `{}` run {}: rolling back a step of a stopped run: {e}",
+                        run.subject,
+                        run.id
+                    );
+                }
+                written
             }
+        };
+        // The row was no longer live when this pass wrote it: the run was
+        // cancelled while the step ran, here or on another server (TODO-bus
+        // B4.4). The cancel wins — the step's rows are not kept, and the run in
+        // hand becomes the stored one, so a caller driving it stops.
+        if !written && was_live {
+            sc_log::log_info!(
+                "workflow `{}` run {}: stopped elsewhere while a step ran; not carrying on",
+                run.subject,
+                run.id
+            );
+            if let Some(stored) = sc_agent::load_run(self.catalog, run.id).await? {
+                *run = stored;
+            }
+            return Ok(Advanced::Stopped);
         }
 
         if let Advanced::Failed { step, error } = &advanced
@@ -605,7 +633,7 @@ impl<'a> Driver<'a> {
     /// What a **failed** step's advance takes, after its own transaction has been
     /// rolled back — the failure has to be recorded even though everything the
     /// step did is being undone.
-    async fn write(&self, run: &Run, traces: &[RunTrace]) -> Result<()> {
+    async fn write(&self, run: &Run, traces: &[RunTrace]) -> Result<bool> {
         let tx = SharedTx::begin_primary(self.catalog)?;
         let written = self.write_on(run, traces, &tx).await;
         tx.finish(written).await
@@ -619,14 +647,38 @@ impl<'a> Driver<'a> {
     /// that it took it are one commit, so a reader never sees a trace row for an
     /// advance that did not happen, an advance whose writes were lost, or a run
     /// half way through a step.
-    async fn write_on(&self, run: &Run, traces: &[RunTrace], tx: &SharedTx) -> Result<()> {
+    ///
+    /// The row is written only while it is still live (running or waiting), so
+    /// a run cancelled while the step ran stays cancelled (TODO-bus B4.4);
+    /// answers whether it was written.
+    async fn write_on(&self, run: &Run, traces: &[RunTrace], tx: &SharedTx) -> Result<bool> {
+        let mut update = run_update(run);
+        update.filter = Some(
+            sc_query::Expr::col(sc_agent::run_store::COL_ID)
+                .eq(sc_query::Expr::lit(run.id.0))
+                .and(sc_query::Expr::In {
+                    e: Box::new(sc_query::Expr::col(sc_agent::run_store::COL_STATE)),
+                    set: sc_query::InSet::List(vec![
+                        sc_query::Expr::lit(RunState::Running.as_str()),
+                        sc_query::Expr::lit(RunState::Waiting.as_str()),
+                    ]),
+                }),
+        );
+        update.returning = vec![sc_query::Projection::expr(sc_query::Expr::col(
+            sc_agent::run_store::COL_ID,
+        ))];
         // No caller context: these are the engine's own `_fd_*` tables, which
         // carry no policies (§9) and are not reachable by an application's rows.
-        tx.run(
-            sc_catalog::Unchecked::system("workflow: record run state"),
-            &sc_query::Statement::from(run_update(run)),
-        )
-        .await?;
+        let written = !tx
+            .run(
+                sc_catalog::Unchecked::system("workflow: record run state"),
+                &sc_query::Statement::from(update),
+            )
+            .await?
+            .is_empty();
+        if !written {
+            return Ok(false);
+        }
         for trace in traces {
             tx.run(
                 sc_catalog::Unchecked::system("workflow: record run state"),
@@ -634,7 +686,7 @@ impl<'a> Driver<'a> {
             )
             .await?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// A failed run is a **record**, not a lost report (§10.3, phase 3.6).
@@ -708,6 +760,12 @@ pub async fn start_run(
             run.id
         );
     }
+    // Claimed by this inline drive before the row is written: saving it notes a
+    // run due now, which wakes the engine task at once (TODO-bus B4.2), and an
+    // unleased row would be claimed and driven a second time beside this one.
+    // The driver lets go of the claim when the run stops.
+    run.lease_until = Some(clock.now() + chrono::Duration::seconds(crate::INLINE_LEASE_SECONDS));
+    run.claimed_by = Some("inline-start".to_owned());
     sc_agent::save_run(catalog, &run).await?;
     sc_log::log_info!(
         "workflow `{}`: started run {} on version {}",
@@ -722,7 +780,7 @@ pub async fn start_run(
     if let Err(e) = driver.drive(&mut run).await {
         sc_log::log_error!("workflow `{}` run {}: {e}", trigger.name, run.id);
         run.error = Some(e.to_string());
-        run.state = sc_agent::RunState::Failed;
+        run.state = RunState::Failed;
         release(&mut run);
         sc_agent::save_run(catalog, &run).await?;
     }
@@ -772,6 +830,7 @@ fn label(advanced: &Advanced) -> String {
         Advanced::Suspended { until: None } => "suspended, waiting for a person".to_owned(),
         Advanced::Finished => "finished".to_owned(),
         Advanced::Failed { step, .. } => format!("failed at step `{step}`"),
+        Advanced::Stopped => "stopped elsewhere".to_owned(),
     }
 }
 

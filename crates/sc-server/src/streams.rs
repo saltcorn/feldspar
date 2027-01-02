@@ -31,13 +31,13 @@
 //! asks the live trigger set first, and a stream nobody triggers on spawns no
 //! task at all.
 //!
-//! ## One process, one subscription
+//! ## Several servers, one firing
 //!
-//! Two servers against one database both subscribe, so a stream trigger fires
-//! twice. That is `sc-stream`'s §6 limitation, said out loud again here because
-//! this module is where it becomes visible: the duplicate is two *firings*, and
-//! a trigger that inserts a row inserts two. `sc-bus` does not exist, and until
-//! it does a flow is process-local.
+//! Two servers against one database both subscribe, and both broadcast to
+//! their own live subscribers, but a stream from outside hands its elements to
+//! this bridge only on the server holding the stream's lease (TODO-bus B3.5),
+//! so a trigger that inserts a row inserts one. An element that starts inside
+//! a server (`internal`, `table_changes`) fires on that server.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -262,6 +262,11 @@ pub async fn install_streams_with(
             Arc::clone(catalog),
             Arc::clone(dispatcher),
         )));
+    // Several servers on one database: an outside stream's triggers fire on
+    // the one holding its lease (TODO-bus B3.5).
+    services
+        .supervisor
+        .set_leases(catalog.leases(), sc_stream::STREAM_LEASE_TTL);
     // Start what is stored. A failure here is the *listing* failing — a stream
     // that will not subscribe is held and `failed`, not an error — so it is
     // worth failing the boot for: it means the table cannot be read.

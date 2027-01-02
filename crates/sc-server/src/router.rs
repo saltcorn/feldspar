@@ -271,6 +271,8 @@ pub fn build_router_with_apps(
         }
         // `live.document` in a code body loads and persists through it (L5.5).
         hub.set_catalog(catalog);
+        // What is written or published on the other servers (TODO-bus B5.2).
+        hub.set_outbox(catalog.live_outbox());
         catalog.set_live_host(hub.clone() as Arc<dyn sc_expr::LiveHost>)?;
         catalog.add_table_events(
             sc_catalog::LIVE_EVENTS,
@@ -649,8 +651,15 @@ pub(crate) async fn health_ready(
         };
         // The message bus (TODO-bus B0.4): which driver, whether it is
         // connected, when it last delivered.
-        if let Some(bus) = state.apps.catalog().and_then(|c| c.bus()) {
+        if let Some(catalog) = state.apps.catalog()
+            && let Some(bus) = catalog.bus()
+        {
             body["bus"] = serde_json::to_value(bus.status()).unwrap_or_default();
+            // The other live servers, with their buses (TODO-bus B6.2): one on
+            // a different setting is heard late, or not at all.
+            if let Some(outbox) = catalog.live_outbox() {
+                body["bus"]["others"] = serde_json::to_value(outbox.others()).unwrap_or_default();
+            }
         }
     }
     if let Err(e) = &database {
@@ -1082,6 +1091,12 @@ pub(crate) async fn stream_observe(
         Arc::clone(state.apps.live().hub()),
         sc_stream::StreamId(id),
         admin.watch(state.sessions.clone()),
+        state.apps.catalog().and_then(|catalog| {
+            catalog
+                .live_outbox()
+                .and(catalog.leases())
+                .map(|leases| leases.holder().to_owned())
+        }),
     )
     .await
 }

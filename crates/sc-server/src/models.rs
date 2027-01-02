@@ -265,10 +265,32 @@ impl ModelServices {
             let fit = fit_model_with(&catalog, &registry, source.as_ref(), &model, id, cap, &ctx);
             // The fit and its row's upkeep, side by side on one task: the
             // upkeep never finishes, so this is over when the fit is.
-            let finished = tokio::select! {
-                finished = fit => finished,
-                () = keep_row(&catalog, id, &progress, &cancel, PROGRESS_INTERVAL) => {
-                    unreachable!("the upkeep of a fit's row never finishes")
+            let fit = async {
+                tokio::select! {
+                    finished = fit => finished,
+                    () = keep_row(&catalog, id, &progress, &cancel, PROGRESS_INTERVAL) => {
+                        unreachable!("the upkeep of a fit's row never finishes")
+                    }
+                }
+            };
+            // With several servers on one database, a lease marks the fit as
+            // running here, so a server starting meanwhile does not reap it
+            // (TODO-bus B3.4). The row says `fitting` already; a claim that
+            // fails does not stop the fit.
+            let finished = match catalog.leases() {
+                None => fit.await,
+                Some(leases) => {
+                    let name = sc_model::fit_lease(id);
+                    if let Err(e) = leases.claim(&name, sc_model::FIT_LEASE_TTL).await {
+                        eprintln!("feldspar: could not claim a fit's lease: {e}");
+                    }
+                    let finished = leases
+                        .keep(&name, sc_model::FIT_LEASE_TTL, Box::pin(fit))
+                        .await;
+                    if let Err(e) = leases.release(&name).await {
+                        eprintln!("feldspar: could not release a fit's lease: {e}");
+                    }
+                    finished
                 }
             };
             let finished = match finished {

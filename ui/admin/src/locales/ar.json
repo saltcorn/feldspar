@@ -1117,6 +1117,7 @@
   "Restart": "إعادة التشغيل",
   "Restart the server?": "إعادة تشغيل الخادم؟",
   "Restarting": "جارٍ إعادة التشغيل",
+  "On another server": "على خادم آخر",
   "Restarting… this page reloads when the server is back.": "جارٍ إعادة التشغيل… ستُعاد تحميل هذه الصفحة عند عودة الخادم.",
   "Restore": "استعادة",
   "Restore a Feldspar or Saltcorn v1.x backup file to this instance.": "استعد ملف نسخة احتياطية من Feldspar أو Saltcorn v1.x إلى هذا المثيل.",
@@ -2428,5 +2429,7 @@
   "File downloaded": "نُزِّل الملف",
   "Admin screens": "شاشات الإدارة",
   "Read by an agent": "قرأها وكيل",
-  "Synced to a device": "زُومِن إلى جهاز"
+  "Synced to a device": "زُومِن إلى جهاز",
+  "On server {server}": "على الخادم {server}",
+  "The status, the counts and the history are this server's; the elements arrive from every server.": "الحالة والعدّادات والسجل خاصة بهذا الخادم؛ أما العناصر فتصل من كل الخوادم."
 }

@@ -529,6 +529,10 @@ export type ObserveFrame =
        * than live arrivals — "since this server started", and there is no
        * more history than that (§4). */
       replayed: number;
+      /** The server this socket is on, when several share the database: the
+       * status, counters and replay are its own (TODO-bus B5.6). Absent or
+       * null on a single server, and from an older one. */
+      server?: string | null;
     }
   | { type: "element"; envelope: unknown }
   | { type: "lagged"; dropped: number }
@@ -624,6 +628,8 @@ export type ObserveState = {
   lagged: number;
   /** Whether the `ready` frame has arrived. */
   ready: boolean;
+  /** The server the screen is connected to, with several servers. */
+  server: string | null;
   /** Who is on each topic now, or `null` for a stream without presence. */
   presence: PresenceTopic[] | null;
   /** A note the screen shows instead of the tail — a closed socket, mostly. */
@@ -640,6 +646,7 @@ export function emptyObserve(): ObserveState {
     replayed: 0,
     lagged: 0,
     ready: false,
+    server: null,
     presence: null,
     error: null,
   };
@@ -663,6 +670,7 @@ export function applyFrame(
         status: readStatus(frame.status),
         counters: readCounters(frame.counters),
         replayed: frame.replayed,
+        server: typeof frame.server === "string" ? frame.server : null,
       };
     case "status":
       return {

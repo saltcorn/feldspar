@@ -1102,6 +1102,7 @@
   "Restart": "重启",
   "Restart the server?": "重启服务器？",
   "Restarting": "正在重启",
+  "On another server": "在另一台服务器上",
   "Restarting… this page reloads when the server is back.": "正在重启……服务器恢复后此页面将重新加载。",
   "Restore": "还原",
   "Restore a Feldspar or Saltcorn v1.x backup file to this instance.": "将 Feldspar 或 Saltcorn v1.x 备份文件恢复到此实例。",
@@ -2298,5 +2299,7 @@
   "File downloaded": "已下载文件",
   "Admin screens": "管理界面",
   "Read by an agent": "由智能体读取",
-  "Synced to a device": "已同步到设备"
+  "Synced to a device": "已同步到设备",
+  "On server {server}": "在服务器 {server} 上",
+  "The status, the counts and the history are this server's; the elements arrive from every server.": "状态、计数和历史记录属于此服务器；元素来自所有服务器。"
 }

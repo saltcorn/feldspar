@@ -13,8 +13,13 @@
 //!
 //! The client sends, as JSON text frames:
 //!
-//! - `{"type":"start","agent":"librarian","run":"<uuid>"?}` — which agent this
-//!   socket is talking to, optionally continuing an existing run.
+//! - `{"type":"start","agent":"librarian","run":"<uuid>"?,"keep_running":bool?}`
+//!   — which agent this socket is talking to, optionally continuing an
+//!   existing run. With `keep_running`, a turn started on this socket keeps
+//!   running when the socket closes, to be rejoined (TODO-bus B5.5); without
+//!   it, closing the socket stops the turn, as it always has. A `start` naming
+//!   a run whose turn is still running — on this server or another — rejoins
+//!   it: see "Rejoining" below.
 //! - `{"type":"message","text":"…","controls":{…}?,"attachments":[…]?}` —
 //!   one user turn, with the values of the composer's controls
 //!   (TODO-agent-skills AS6.4) and the files attached to it, each
@@ -44,6 +49,11 @@
 //!   — `conclusion` is present when the loop concluded, `budget` names the
 //!   budget an `over_budget` run ran out of, and `reason` says why a `stuck`
 //!   run was stopped.
+//! - `{"type":"rejoined","run":"<uuid>","elsewhere":bool}` — after a `start`
+//!   on a run whose turn is running: the turn's events follow, up to its
+//!   `done`, and `abort` stops it. A rejoiner on the same server may first be
+//!   sent `{"type":"replay_trimmed"}`: the turn was too long to replay whole,
+//!   and its start is on the run's row.
 //! - `{"type":"error","message":"…"}`
 //! - `{"type":"compaction","step":n,"elided":n,"before_tokens":n,"after_tokens":n,
 //!   "summary":"…"?}` — the loop compacted the context before model call `step`
@@ -74,10 +84,22 @@
 //! or no longer names an admin, closes the socket with the reason, a turn
 //! that is running included.
 //!
+//! ## Rejoining
+//!
+//! A turn runs in a task of its own, and its events go through
+//! [`crate::live_turns`]. A `start` naming a run whose turn is running on this
+//! server is sent `rejoined`, then the turn's events from its beginning, then
+//! each as it comes. One running on another server (with the live outbox) is
+//! followed from the moment of the `start`: what came before is on the run's
+//! row, which `getRun` reads. Either way `abort` stops it; a rejoiner leaving
+//! does not (only the socket that started a turn without `keep_running`
+//! stops it by leaving). A turn whose server stops being heard from ends the
+//! follow with a `done` read from the row.
+//!
 //! ## Aborting
 //!
-//! The turn is driven inside a `select!` against the socket's own receiver, so a
-//! stop is read while the model is still streaming. Dropping the drive future
+//! The socket reads its receiver while the turn runs, so a stop is read while
+//! the model is still streaming, and signals the turn's task. Dropping the drive future
 //! drops the provider stream with it, and what the run had already done is on the
 //! row — every step wrote one (§11.2) — so the transcript the history shows after
 //! a stop is the transcript up to the stop.
@@ -98,11 +120,12 @@ use sc_expr::JsEvaluator;
 use sc_llm::{LlmDelta, ToolCall};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
 use crate::admin_session::{AdminWatch, Revalidated};
 use crate::agents::AgentServices;
+use crate::live_turns::{LiveTurn, RemoteFollow, Stop};
 
 /// The route the admin UI opens its chat socket on.
 pub const AGENT_CHAT_ROUTE: &str = "/admin/agent-chat";
@@ -134,6 +157,9 @@ enum ClientMessage {
         /// An existing run to carry on, or `None` for a fresh conversation.
         #[serde(default)]
         run: Option<Uuid>,
+        /// Whether a turn keeps running when the socket closes.
+        #[serde(default)]
+        keep_running: bool,
     },
     /// One user turn: what the person typed, or their answer to the question
     /// the run is waiting on.
@@ -170,6 +196,35 @@ struct ChatContext {
     caller: RunCaller,
     /// The admin session the socket was opened on, watched (#42).
     session: AdminWatch,
+}
+
+impl ChatContext {
+    /// What a turn's task owns.
+    fn job(&self, agent: Option<String>) -> TurnJob {
+        TurnJob {
+            catalog: Arc::clone(&self.catalog),
+            services: self.services.clone(),
+            evaluator: self.evaluator.clone(),
+            triggers: self.triggers.clone(),
+            caller: self.caller.clone(),
+            agent,
+        }
+    }
+
+    /// The turn of `run` still running, here or on another server, to follow.
+    fn rejoin(&self, run: Uuid) -> Option<Following> {
+        let turns = self.services.turns();
+        if let Some(turn) = turns.local(run) {
+            return Some(Following::Here {
+                events: turn.follow(),
+                stop: turn.stopper().clone(),
+                task: None,
+            });
+        }
+        turns
+            .remote(run, self.catalog.live_outbox())
+            .map(Following::Elsewhere)
+    }
 }
 
 /// Serve one chat socket for the administrator whose session `session`
@@ -252,6 +307,7 @@ async fn chat(socket: WebSocket, mut ctx: ChatContext) {
     let mut agent_name: Option<String> = None;
     let mut run: Option<Run> = None;
     let mut closing: Option<String> = None;
+    let mut keep_running = false;
 
     loop {
         let message = tokio::select! {
@@ -304,25 +360,23 @@ async fn chat(socket: WebSocket, mut ctx: ChatContext) {
         }
 
         match client {
-            ClientMessage::Start { agent, run: run_id } => {
-                match start(&ctx, &agent, run_id).await {
-                    Ok((existing, controls)) => {
-                        // Only an agent with controls has anything to say here,
-                        // so a plain chat's frames are as they were.
-                        if !controls.is_empty() {
-                            send(&tx, json!({ "type": "controls", "controls": controls }));
-                        }
-                        if let Some(request) = existing
-                            .as_ref()
-                            .and_then(|r| r.agent_loop().ok())
-                            .and_then(|state| state.pending_request().cloned())
-                        {
-                            send(&tx, json!({ "type": "awaiting", "request": request }));
-                        }
-                        agent_name = Some(agent);
-                        run = existing;
+            ClientMessage::Start {
+                agent,
+                run: run_id,
+                keep_running: keep,
+            } => {
+                let mut socket = SocketState {
+                    agent: &mut agent_name,
+                    run: &mut run,
+                    keep_running: &mut keep_running,
+                };
+                match on_start(&ctx, agent, run_id, keep, &mut socket, &tx, &mut receiver).await {
+                    Ended::Ok => {}
+                    Ended::Disconnected => break,
+                    Ended::SessionLost(reason) => {
+                        closing = Some(reason);
+                        break;
                     }
-                    Err(e) => send(&tx, error_event(sc_error::format_causes(&e))),
                 }
             }
             // Nothing is running: a stop that races the end of a turn is the
@@ -344,40 +398,27 @@ async fn chat(socket: WebSocket, mut ctx: ChatContext) {
                     }),
                     controls,
                 };
-                match turn(
+                let following = spawn_turn(&ctx, agent_name.clone(), run.take(), input);
+                let (ended, back) = follow(
                     &ctx,
-                    agent_name.as_deref(),
-                    &mut run,
-                    input,
+                    following,
+                    Uuid::nil(),
                     &tx,
                     &mut receiver,
+                    keep_running,
                 )
-                .await
-                {
-                    Ok(Ended::Ok) => {}
+                .await;
+                run = back;
+                match ended {
+                    Ended::Ok => {}
                     // The socket went away mid-turn. The run is on its row,
-                    // written after every step, so nothing is lost by stopping.
-                    Ok(Ended::Disconnected) => break,
+                    // written after every step, so nothing is lost by stopping
+                    // (or, with `keep_running`, the turn goes on without it).
+                    Ended::Disconnected => break,
                     // The session went mid-turn; the run was stopped with it.
-                    Ok(Ended::SessionLost(reason)) => {
+                    Ended::SessionLost(reason) => {
                         closing = Some(reason);
                         break;
-                    }
-                    Err(e) => {
-                        // Everything that can go wrong before or around the loop
-                        // — an agent that is not usable, a provider that
-                        // refuses — is an event in the transcript, followed by
-                        // the `done` that releases the composer.
-                        send(&tx, error_event(sc_error::format_causes(&e)));
-                        send(
-                            &tx,
-                            json!({
-                                "type": "done",
-                                "run": run.as_ref().map(|r| r.id.0.to_string()),
-                                "state": "failed",
-                                "answer": "",
-                            }),
-                        );
                     }
                 }
             }
@@ -395,6 +436,70 @@ async fn chat(socket: WebSocket, mut ctx: ChatContext) {
             })))
             .await;
     }
+}
+
+/// What a `start` changes on the socket.
+struct SocketState<'a> {
+    agent: &'a mut Option<String>,
+    run: &'a mut Option<Run>,
+    keep_running: &'a mut bool,
+}
+
+/// Bind the socket to `agent` and maybe a run of it, following that run's
+/// turn if it is still running.
+async fn on_start(
+    ctx: &ChatContext,
+    agent: String,
+    run_id: Option<Uuid>,
+    keep: bool,
+    socket: &mut SocketState<'_>,
+    tx: &UnboundedSender<Json>,
+    receiver: &mut SplitStream<WebSocket>,
+) -> Ended {
+    let existing = match start(ctx, &agent, run_id).await {
+        Ok((existing, controls)) => {
+            // Only an agent with controls has anything to say here,
+            // so a plain chat's frames are as they were.
+            if !controls.is_empty() {
+                send(tx, json!({ "type": "controls", "controls": controls }));
+            }
+            *socket.agent = Some(agent);
+            *socket.keep_running = keep;
+            existing
+        }
+        Err(e) => {
+            send(tx, error_event(sc_error::format_causes(&e)));
+            return Ended::Ok;
+        }
+    };
+    // A turn of this run still running: follow it to its end.
+    let live = existing
+        .as_ref()
+        .filter(|r| r.state == sc_agent::RunState::Running)
+        .and_then(|r| ctx.rejoin(r.id.0).map(|f| (r.id.0, f)));
+    if let Some((id, following)) = live {
+        send(
+            tx,
+            json!({
+                "type": "rejoined",
+                "run": id.to_string(),
+                "elsewhere": matches!(following, Following::Elsewhere(_)),
+            }),
+        );
+        // A rejoiner leaving does not stop the turn.
+        let (ended, back) = follow(ctx, following, id, tx, receiver, true).await;
+        *socket.run = back;
+        return ended;
+    }
+    if let Some(request) = existing
+        .as_ref()
+        .and_then(|r| r.agent_loop().ok())
+        .and_then(|state| state.pending_request().cloned())
+    {
+        send(tx, json!({ "type": "awaiting", "request": request }));
+    }
+    *socket.run = existing;
+    Ended::Ok
 }
 
 /// Bind the socket to an agent, resolving the run it is to continue.
@@ -474,16 +579,231 @@ enum Ended {
     SessionLost(String),
 }
 
-/// Run one user turn, streaming it, watching for a stop.
-async fn turn(
+/// What a turn's task owns: the socket's context as the turn starts.
+struct TurnJob {
+    catalog: Arc<Catalog>,
+    services: AgentServices,
+    evaluator: Option<Arc<dyn JsEvaluator>>,
+    triggers: Option<Arc<TriggerDispatcher>>,
+    caller: RunCaller,
+    agent: Option<String>,
+}
+
+/// A turn a socket is following.
+enum Following {
+    /// Running on this server: its events, how to stop it, and — for the
+    /// socket that started it — the task, which hands the run back.
+    Here {
+        events: UnboundedReceiver<Json>,
+        stop: Stop,
+        task: Option<tokio::task::JoinHandle<Option<Run>>>,
+    },
+    /// Running on another server.
+    Elsewhere(RemoteFollow),
+}
+
+impl Following {
+    async fn next(&mut self) -> Option<Json> {
+        match self {
+            Following::Here { events, .. } => events.recv().await,
+            Following::Elsewhere(remote) => remote.events.recv().await,
+        }
+    }
+
+    fn stop(&self) {
+        match self {
+            Following::Here { stop, .. } => stop.stop(),
+            Following::Elsewhere(remote) => remote.stop(),
+        }
+    }
+
+    fn gone_elsewhere(&self) -> bool {
+        matches!(self, Following::Elsewhere(remote) if !remote.live())
+    }
+}
+
+/// How often a follower of another server's turn checks that server is still
+/// heard from.
+const LIVENESS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Hand the socket a turn's events up to its `done`, reading the socket for a
+/// stop meanwhile; `keep_running` says whether the socket closing leaves the
+/// turn running. Answers with how it ended and the run as it now stands.
+async fn follow(
     ctx: &ChatContext,
-    agent_name: Option<&str>,
-    run_slot: &mut Option<Run>,
-    input: TurnInput,
+    mut following: Following,
+    run: Uuid,
     tx: &UnboundedSender<Json>,
     receiver: &mut SplitStream<WebSocket>,
-) -> Result<Ended> {
-    let name = agent_name.ok_or_else(|| {
+    keep_running: bool,
+) -> (Ended, Option<Run>) {
+    let mut liveness = tokio::time::interval(LIVENESS_CHECK);
+    liveness.tick().await;
+    let ended = loop {
+        tokio::select! {
+            event = following.next() => match event {
+                Some(event) => {
+                    let done = event["type"] == json!("done");
+                    send(tx, event);
+                    if done {
+                        break Ended::Ok;
+                    }
+                }
+                // The turn is over without a `done` (its task failed).
+                None => break Ended::Ok,
+            },
+            incoming = receiver.next() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    match serde_json::from_str::<ClientMessage>(&text) {
+                        Ok(ClientMessage::Abort) => following.stop(),
+                        // A message that arrived while the agent is
+                        // answering is refused rather than queued: splicing
+                        // it into a history the model is already answering
+                        // is how a question gets answered before it was
+                        // asked (`AgentLoop::push_user` refuses it too).
+                        Ok(_) => send(tx, error_event(
+                            "the agent is still answering; wait for it to finish or press stop",
+                        )),
+                        Err(e) => send(tx, error_event(format!("unreadable message: {e}"))),
+                    }
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => {
+                    if !keep_running {
+                        following.stop();
+                    }
+                    break Ended::Disconnected;
+                }
+            },
+            reason = ctx.session.lost() => {
+                // Stopped as a disconnect is: the tools ran as somebody who
+                // is no longer signed in as an admin.
+                following.stop();
+                break Ended::SessionLost(reason);
+            },
+            _ = liveness.tick(), if matches!(following, Following::Elsewhere(_)) => {
+                if following.gone_elsewhere() {
+                    break Ended::Ok;
+                }
+            }
+        }
+    };
+    let gone = following.gone_elsewhere();
+    let back = match following {
+        // The socket that started the turn gets its run back from the task
+        // (after the stop, if it asked for one), unless it left the turn
+        // running.
+        Following::Here {
+            task: Some(task), ..
+        } => {
+            if keep_running && matches!(ended, Ended::Disconnected) {
+                None
+            } else {
+                task.await.ok().flatten()
+            }
+        }
+        // A rejoiner reads the run as the turn left it.
+        _ => sc_agent::require_run(&ctx.catalog, sc_agent::RunId(run))
+            .await
+            .ok(),
+    };
+    // Another server's turn whose server went quiet: the row says how it
+    // stands, and that is the ending the person is shown.
+    if gone
+        && matches!(ended, Ended::Ok)
+        && let Some(stored) = &back
+    {
+        send(
+            tx,
+            json!({
+                "type": "done",
+                "run": stored.id.0.to_string(),
+                "state": stored.state.as_str(),
+                "answer": "",
+            }),
+        );
+    }
+    (ended, back)
+}
+
+/// Where a turn's events go: to the client that started it until the run
+/// exists, then through the [`LiveTurn`], to every follower.
+struct Sink {
+    first: UnboundedSender<Json>,
+    turn: std::sync::OnceLock<Arc<LiveTurn>>,
+}
+
+impl Sink {
+    fn send(&self, event: Json) {
+        match self.turn.get() {
+            Some(turn) => turn.send(event),
+            None => send(&self.first, event),
+        }
+    }
+}
+
+/// Start a turn in a task of its own, followed by the socket that started it.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "unbounded: the synchronous run observer sends the turn's events, which its step and token limits bound"
+)]
+fn spawn_turn(
+    ctx: &ChatContext,
+    agent: Option<String>,
+    run: Option<Run>,
+    input: TurnInput,
+) -> Following {
+    let (first, events) = unbounded_channel();
+    let stop = Stop::default();
+    let task = sc_catalog::spawn_scoped(run_turn(ctx.job(agent), run, input, first, stop.clone()));
+    Following::Here {
+        events,
+        stop,
+        task: Some(task),
+    }
+}
+
+/// One turn's task: run it, and hand back the run for the socket's next turn.
+async fn run_turn(
+    job: TurnJob,
+    mut slot: Option<Run>,
+    input: TurnInput,
+    first: UnboundedSender<Json>,
+    stop: Stop,
+) -> Option<Run> {
+    let observer = SocketObserver {
+        sink: Sink {
+            first,
+            turn: std::sync::OnceLock::new(),
+        },
+    };
+    if let Err(e) = turn(&job, &mut slot, input, &observer, &stop).await {
+        // Everything that can go wrong before or around the loop — an agent
+        // that is not usable, a provider that refuses — is an event in the
+        // transcript, followed by the `done` that releases the composer.
+        observer.sink.send(error_event(sc_error::format_causes(&e)));
+        observer.sink.send(json!({
+            "type": "done",
+            "run": slot.as_ref().map(|r| r.id.0.to_string()),
+            "state": "failed",
+            "answer": "",
+        }));
+    }
+    if let Some(turn) = observer.sink.turn.get() {
+        job.services.turns().end(turn);
+    }
+    slot
+}
+
+/// Run one user turn, streaming it, until it ends or is stopped.
+async fn turn(
+    job: &TurnJob,
+    run_slot: &mut Option<Run>,
+    input: TurnInput,
+    observer: &SocketObserver,
+    stop: &Stop,
+) -> Result<()> {
+    let name = job.agent.as_deref().ok_or_else(|| {
         Error::invalid("no agent has been chosen for this chat; send `start` first")
     })?;
 
@@ -491,30 +811,29 @@ async fn turn(
     // conversations exist, so a trait added between two messages is offered on
     // the second — and an agent that stopped validating stops answering, with
     // the reason the admin can act on.
-    let registry = ctx.services.registry();
-    let agents = Agents::load(&ctx.catalog, &registry).await?;
+    let registry = job.services.registry();
+    let agents = Agents::load(&job.catalog, &registry).await?;
     let agent = agents.require(name)?;
-    may_chat(&ctx.caller, agent)?;
+    may_chat(&job.caller, agent)?;
 
-    let executor = ctx
+    let executor = job
         .services
         .providers()
-        .connect(&ctx.catalog, agent, ModelRole::Executor)
+        .connect(&job.catalog, agent, ModelRole::Executor)
         .await?;
     let mut input = input;
     let attachments = input.checked_attachments()?;
-    let observer = SocketObserver { tx: tx.clone() };
-    let mut runner = Runner::new(&ctx.catalog, &registry, agent, executor, ctx.caller.clone())
-        .observing(&observer)
+    let mut runner = Runner::new(&job.catalog, &registry, agent, executor, job.caller.clone())
+        .observing(observer)
         // The same connector this turn's own provider came from, so the agent's
         // roles can be connected and an agent with a `subagent` trait can start the
         // sub-agent's run — which needs the sub-agent's provider and model, not
         // this one's (§11.3).
-        .with_connector(ctx.services.providers());
-    if let Some(evaluator) = &ctx.evaluator {
+        .with_connector(job.services.providers());
+    if let Some(evaluator) = &job.evaluator {
         runner = runner.with_evaluator(evaluator);
     }
-    if let Some(triggers) = &ctx.triggers {
+    if let Some(triggers) = &job.triggers {
         runner = runner.with_triggers(triggers);
     }
 
@@ -556,92 +875,66 @@ async fn turn(
             let mut state = run.agent_loop()?;
             state.set_controls(input.controls);
             run.record(&state);
-            save_run(&ctx.catalog, &run).await?;
+            save_run(&job.catalog, &run).await?;
             run
         }
     };
 
+    // From here the turn can be rejoined, and stopped, from elsewhere.
+    let live = job.services.turns().begin(
+        run.id.0,
+        job.catalog.live_outbox(),
+        stop.clone(),
+        observer.sink.first.clone(),
+    );
+    let _ = observer.sink.turn.set(live);
+
     let ending = {
         let driving = runner.drive(&mut run);
         tokio::pin!(driving);
-        loop {
-            tokio::select! {
-                outcome = &mut driving => break Turn::Finished(outcome),
-                incoming = receiver.next() => match incoming {
-                    Some(Ok(Message::Text(text))) => {
-                        match serde_json::from_str::<ClientMessage>(&text) {
-                            Ok(ClientMessage::Abort) => break Turn::Aborted,
-                            // A message that arrived while the agent is
-                            // answering is refused rather than queued: splicing
-                            // it into a history the model is already answering
-                            // is how a question gets answered before it was
-                            // asked (`AgentLoop::push_user` refuses it too).
-                            Ok(_) => send(tx, error_event(
-                                "the agent is still answering; wait for it to finish or press stop",
-                            )),
-                            Err(e) => send(tx, error_event(format!("unreadable message: {e}"))),
-                        }
-                    }
-                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
-                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break Turn::Disconnected,
-                },
-                reason = ctx.session.lost() => break Turn::SessionLost(reason),
-            }
+        tokio::select! {
+            outcome = &mut driving => Some(outcome),
+            () = stop.requested() => None,
         }
     };
 
-    let ended = match ending {
-        Turn::Finished(Ok(conclusion)) => {
-            send(tx, done_event(&run, &conclusion));
-            Ended::Ok
+    let outcome = match ending {
+        Some(Ok(conclusion)) => {
+            observer.sink.send(done_event(&run, &conclusion));
+            Ok(())
         }
-        Turn::Finished(Err(e)) => {
+        Some(Err(e)) => {
             // The driver has already written the failure and its reason to the
             // row; what is left is telling the person watching, in the
             // provider's own words.
-            send(tx, error_event(sc_error::format_causes(&e)));
-            send(
-                tx,
-                json!({
+            observer.sink.send(error_event(sc_error::format_causes(&e)));
+            observer.sink.send(json!({
+                "type": "done",
+                "run": run.id.0.to_string(),
+                "state": run.state.as_str(),
+                "answer": "",
+            }));
+            Ok(())
+        }
+        // A stop: pressed, the starting socket gone without `keep_running`,
+        // or its session ended. Nothing will advance this run after it — the
+        // drive future has gone — so leaving it `running` would be a row that
+        // says "still going" for ever in the history.
+        None => match stop_run(&job.catalog, &mut run).await {
+            Ok(()) => {
+                observer.sink.send(json!({
                     "type": "done",
                     "run": run.id.0.to_string(),
                     "state": run.state.as_str(),
                     "answer": "",
-                }),
-            );
-            Ended::Ok
-        }
-        Turn::Aborted => {
-            stop(ctx, &mut run).await?;
-            send(
-                tx,
-                json!({
-                    "type": "done",
-                    "run": run.id.0.to_string(),
-                    "state": run.state.as_str(),
-                    "answer": "",
-                }),
-            );
-            Ended::Ok
-        }
-        Turn::Disconnected => {
-            // The same ending, without anyone to tell. Nothing will advance this
-            // run — the drive future has gone with the connection, and nothing
-            // resumes a chat run yet — so leaving it `running` would be a row
-            // that says "still going" for ever in the history.
-            stop(ctx, &mut run).await?;
-            Ended::Disconnected
-        }
-        Turn::SessionLost(reason) => {
-            // Stopped as a disconnect is: the tools ran as somebody who is no
-            // longer signed in as an admin.
-            stop(ctx, &mut run).await?;
-            Ended::SessionLost(reason)
-        }
+                }));
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
     };
-
     *run_slot = Some(run);
-    Ok(ended)
+    outcome
 }
 
 /// End `run` where it stands, and write it.
@@ -652,8 +945,8 @@ async fn turn(
 ///
 /// A session the run delegated to is stopped with it: its drive was inside
 /// the one that was just dropped.
-async fn stop(ctx: &ChatContext, run: &mut Run) -> Result<()> {
-    abort_run(&ctx.catalog, run).await
+async fn stop_run(catalog: &Catalog, run: &mut Run) -> Result<()> {
+    abort_run(catalog, run).await
 }
 
 /// The `done` event for a turn the loop concluded.
@@ -683,14 +976,6 @@ pub(crate) fn done_event(run: &Run, conclusion: &Conclusion) -> Json {
     };
     event["conclusion"] = json!(name);
     event
-}
-
-/// What ended the `select!` above.
-enum Turn {
-    Finished(Result<Conclusion>),
-    Aborted,
-    Disconnected,
-    SessionLost(String),
 }
 
 /// Whether `caller` may chat with `agent`.
@@ -752,15 +1037,15 @@ fn send(tx: &UnboundedSender<Json>, event: Json) {
 /// It watches and does not steer: every method returns nothing, so a transcript
 /// is a record of what happened rather than something the transport shaped.
 struct SocketObserver {
-    tx: UnboundedSender<Json>,
+    sink: Sink,
 }
 
 impl RunObserver for SocketObserver {
     fn on_delta(&self, delta: &LlmDelta) {
         match delta {
-            LlmDelta::Text(text) => send(&self.tx, json!({"type": "text", "delta": text})),
+            LlmDelta::Text(text) => self.sink.send(json!({"type": "text", "delta": text})),
             LlmDelta::Reasoning(text) => {
-                send(&self.tx, json!({"type": "reasoning", "delta": text}));
+                self.sink.send(json!({"type": "reasoning", "delta": text}));
             }
             // Not emitted here. The same call arrives at `on_tool_call` an
             // instant later, when the loop is about to run it, and emitting both
@@ -776,28 +1061,25 @@ impl RunObserver for SocketObserver {
     }
 
     fn on_tool_call(&self, call: &ToolCall) {
-        send(
-            &self.tx,
-            json!({
-                "type": "tool_call",
-                "id": call.id,
-                "name": call.name,
-                "arguments": call.arguments,
-            }),
-        );
+        self.sink.send(json!({
+            "type": "tool_call",
+            "id": call.id,
+            "name": call.name,
+            "arguments": call.arguments,
+        }));
     }
 
     fn on_compaction(&self, compaction: &sc_agent::Compaction) {
-        send(&self.tx, compaction_event(compaction));
+        self.sink.send(compaction_event(compaction));
     }
 
     fn on_tool_result(&self, outcome: &sc_agent::ToolOutcome) {
-        send(&self.tx, tool_result_event(outcome));
+        self.sink.send(tool_result_event(outcome));
     }
 
     // What the final answer showed (a spoken answer, AS11.2).
     fn on_display(&self, parts: &[sc_agent::DisplayRef]) {
-        send(&self.tx, json!({"type": "display", "display": parts}));
+        self.sink.send(json!({"type": "display", "display": parts}));
     }
 }
 
@@ -979,7 +1261,9 @@ mod tests {
     fn the_client_messages_parse_as_the_protocol_documents_them() {
         let start: ClientMessage =
             serde_json::from_str(r#"{"type":"start","agent":"librarian"}"#).expect("start");
-        assert!(matches!(start, ClientMessage::Start { agent, run: None } if agent == "librarian"));
+        assert!(
+            matches!(start, ClientMessage::Start { agent, run: None, keep_running: false } if agent == "librarian")
+        );
         let resumed: ClientMessage = serde_json::from_str(
             r#"{"type":"start","agent":"a","run":"00000000-0000-0000-0000-000000000001"}"#,
         )

@@ -82,14 +82,18 @@ pub async fn ensure_table(db: &dyn DatabaseDriver) -> Result<()> {
     Ok(())
 }
 
-async fn run(db: &dyn DatabaseDriver, sql: &str, binds: Vec<Value>) -> Result<Vec<sc_db::Row>> {
+pub(crate) async fn run(
+    db: &dyn DatabaseDriver,
+    sql: &str,
+    binds: Vec<Value>,
+) -> Result<Vec<sc_db::Row>> {
     db.query(&Statement::raw(TrustedSql::composed(sql.to_owned()), binds))
         .await?
         .try_collect()
         .await
 }
 
-fn placeholder(sqlite: bool, n: usize) -> String {
+pub(crate) fn placeholder(sqlite: bool, n: usize) -> String {
     if sqlite {
         format!("?{n}")
     } else {

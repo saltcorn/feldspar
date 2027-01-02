@@ -90,7 +90,7 @@ pub use docroom::{DocInbox, DocKey, DocNews, DocRefusal, DocRoom, DocRooms, DocS
 pub use filter::{LikeRules, RowFilter};
 pub use hub::{
     Attached, ChangeWatch, CloseReason, CloseSignal, Connection, ConnectionId, ConnectionInfo,
-    Delivery, LiveHub, Seat, Touch, Watch, topic_of,
+    Delivery, LiveHub, Observing, Seat, Touch, Watch, topic_of,
 };
 pub use limits::{LiveLimits, RateLimit};
 pub use presence::{Member, PresenceEvent, PresenceNews, RoomKey};

@@ -31,9 +31,23 @@
 //! reading) drops that room's diffs and marks the room for a **resync**: the
 //! connection is handed the whole list again as a `presence` frame, so a list
 //! is either patched in order or rebuilt, never silently wrong.
+//!
+//! ## Several servers
+//!
+//! With an outbox (TODO-bus B5.4), a room's list is the sum over the servers.
+//! Each server pushes **its own** members of each room it has members in, as
+//! a whole list, when they change (batched: at most four times a second) and
+//! again every heartbeat, on `presence:{stream}:{topic}`. A server that
+//! receives a list works out who joined, left or changed state against the
+//! previous list from that server and tells its members, as for a local
+//! change. A server's list not renewed for the node time-to-live is dropped,
+//! and its members leave: a killed server disappears from the list. Only
+//! members' connections ever see them, as on one server: a server keeps
+//! another's list of a room only while it has members in it itself.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use sc_stream::StreamId;
 use serde_json::{Map, Value as Json};
@@ -159,6 +173,13 @@ impl PresenceInbox {
     }
 }
 
+/// Another server's members of one room, as it last pushed them.
+struct Remote {
+    /// By connection tag, each as [`Member::to_json`].
+    members: BTreeMap<String, Json>,
+    seen: Instant,
+}
+
 struct Seated {
     member: Member,
     /// How many of the connection's subscriptions are on this topic.
@@ -170,6 +191,10 @@ struct Seated {
 #[derive(Default)]
 pub(crate) struct Rooms {
     rooms: HashMap<RoomKey, BTreeMap<ConnectionId, Seated>>,
+    /// The other servers' members, by room and server (TODO-bus B5.4).
+    remote: HashMap<RoomKey, BTreeMap<String, Remote>>,
+    /// Rooms whose own members changed since they were last pushed.
+    dirty: BTreeSet<RoomKey>,
 }
 
 impl Rooms {
@@ -189,6 +214,7 @@ impl Rooms {
         match seated.get_mut(&connection) {
             Some(already) => already.seats += 1,
             None => {
+                self.dirty.insert(room.clone());
                 let joined = member.to_json();
                 for other in seated.values() {
                     other
@@ -205,7 +231,9 @@ impl Rooms {
                 );
             }
         }
-        Self::listed(seated)
+        let mut listed = Self::listed(seated);
+        listed.extend(self.remote_members(room));
+        listed
     }
 
     /// One of `connection`'s subscriptions left `room`; the last one out takes
@@ -222,6 +250,7 @@ impl Rooms {
             return;
         }
         if let Some(gone) = seated.remove(&connection) {
+            self.dirty.insert(room.clone());
             for other in seated.values() {
                 other
                     .inbox
@@ -230,6 +259,8 @@ impl Rooms {
         }
         if seated.is_empty() {
             self.rooms.remove(room);
+            // Nobody here to tell about the other servers' members.
+            self.remote.remove(room);
         }
     }
 
@@ -245,6 +276,7 @@ impl Rooms {
             return;
         }
         entry.member.state = state.clone();
+        self.dirty.insert(room.clone());
         let tag = entry.member.connection.clone();
         for (id, other) in seated.iter() {
             if *id != connection {
@@ -261,7 +293,98 @@ impl Rooms {
 
     /// The members of `room` as they stand.
     pub(crate) fn members(&self, room: &RoomKey) -> Vec<Json> {
+        let mut listed = self.rooms.get(room).map(Self::listed).unwrap_or_default();
+        listed.extend(self.remote_members(room));
+        listed
+    }
+
+    fn remote_members(&self, room: &RoomKey) -> Vec<Json> {
+        self.remote
+            .get(room)
+            .into_iter()
+            .flat_map(|servers| servers.values())
+            .flat_map(|remote| remote.members.values().cloned())
+            .collect()
+    }
+
+    /// The rooms this server has members in.
+    pub(crate) fn local_rooms(&self) -> Vec<RoomKey> {
+        self.rooms.keys().cloned().collect()
+    }
+
+    /// This server's own members of `room`, to push to the others.
+    pub(crate) fn own_members(&self, room: &RoomKey) -> Vec<Json> {
         self.rooms.get(room).map(Self::listed).unwrap_or_default()
+    }
+
+    /// The rooms whose own members changed since this was last asked.
+    pub(crate) fn take_dirty(&mut self) -> Vec<RoomKey> {
+        std::mem::take(&mut self.dirty).into_iter().collect()
+    }
+
+    /// Push every room again (a heartbeat, or another server asked).
+    pub(crate) fn mark_dirty(&mut self, room: Option<&RoomKey>) {
+        match room {
+            Some(room) if self.rooms.contains_key(room) => {
+                self.dirty.insert(room.clone());
+            }
+            Some(_) => {}
+            None => self.dirty.extend(self.rooms.keys().cloned()),
+        }
+    }
+
+    /// The server `server`'s members of `room` are `members` now: tell this
+    /// server's members who joined, left or changed state.
+    pub(crate) fn remote_list(&mut self, room: &RoomKey, server: &str, members: Vec<Json>) {
+        let Some(seated) = self.rooms.get(room) else {
+            return;
+        };
+        let now: BTreeMap<String, Json> = members
+            .into_iter()
+            .filter_map(|member| {
+                let tag = member["connection"].as_str()?.to_owned();
+                Some((tag, member))
+            })
+            .collect();
+        let servers = self.remote.entry(room.clone()).or_default();
+        let before = servers
+            .remove(server)
+            .map(|remote| remote.members)
+            .unwrap_or_default();
+        let events = changes(&before, &now);
+        if !now.is_empty() {
+            servers.insert(
+                server.to_owned(),
+                Remote {
+                    members: now,
+                    seen: Instant::now(),
+                },
+            );
+        }
+        if servers.is_empty() {
+            self.remote.remove(room);
+        }
+        for event in events {
+            for other in seated.values() {
+                other.inbox.push(room, event.clone());
+            }
+        }
+    }
+
+    /// Drop the lists of servers not heard from for `ttl`, or of `server`
+    /// now: their members leave.
+    pub(crate) fn expire(&mut self, ttl: Duration, server: Option<&str>) {
+        let mut gone: Vec<(RoomKey, String)> = Vec::new();
+        for (room, servers) in &self.remote {
+            for (id, remote) in servers {
+                if server == Some(id.as_str()) || remote.seen.elapsed() > ttl {
+                    gone.push((room.clone(), id.clone()));
+                }
+            }
+        }
+        for (room, id) in gone {
+            self.remote_list(&room, &id, Vec::new());
+        }
     }
 
     /// Every room of `stream`, by topic, with its members.
@@ -270,7 +393,11 @@ impl Rooms {
             .rooms
             .iter()
             .filter(|((id, _), _)| *id == stream)
-            .map(|((_, topic), seated)| (topic.clone(), Self::listed(seated)))
+            .map(|(room, seated)| {
+                let mut listed = Self::listed(seated);
+                listed.extend(self.remote_members(room));
+                (room.1.clone(), listed)
+            })
             .collect();
         found.sort_by(|a, b| a.0.cmp(&b.0));
         found
@@ -279,6 +406,27 @@ impl Rooms {
     fn listed(seated: &BTreeMap<ConnectionId, Seated>) -> Vec<Json> {
         seated.values().map(|s| s.member.to_json()).collect()
     }
+}
+
+/// What turns list `before` into list `after`, by connection tag.
+fn changes(before: &BTreeMap<String, Json>, after: &BTreeMap<String, Json>) -> Vec<PresenceEvent> {
+    let mut events = Vec::new();
+    for tag in before.keys() {
+        if !after.contains_key(tag) {
+            events.push(PresenceEvent::Left(tag.clone()));
+        }
+    }
+    for (tag, member) in after {
+        match before.get(tag) {
+            None => events.push(PresenceEvent::Joined(member.clone())),
+            Some(old) if old["state"] != member["state"] => events.push(PresenceEvent::Updated {
+                connection: tag.clone(),
+                state: member["state"].clone(),
+            }),
+            Some(_) => {}
+        }
+    }
+    events
 }
 
 #[cfg(test)]

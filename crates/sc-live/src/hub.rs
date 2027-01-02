@@ -136,6 +136,8 @@ use crate::presence::{Member, PresenceInbox, PresenceNews, RoomKey, Rooms};
 use crate::protocol::{ErrorCode, FrameError};
 use crate::topic::TopicIndex;
 
+mod relay;
+
 /// A connection's id within this process.
 pub type ConnectionId = u64;
 
@@ -209,6 +211,9 @@ pub struct LiveHub {
     /// The catalog, for a server-side document edit (`live.document`) — weak,
     /// because the catalog holds the hub as its live host.
     catalog: RwLock<Weak<Catalog>>,
+    /// The outbox to the other nodes, and the topics listened to on it
+    /// (TODO-bus B5.2).
+    relay: Mutex<relay::Relay>,
     /// Itself, for a task that outlives the call that spawned it.
     me: Weak<LiveHub>,
 }
@@ -257,6 +262,7 @@ impl LiveHub {
             rooms: Mutex::new(Rooms::default()),
             docs: DocRooms::new(limits.max_doc_bytes, limits.doc_persist_debounce),
             catalog: RwLock::new(Weak::new()),
+            relay: Mutex::new(relay::Relay::default()),
             me: me.clone(),
         })
     }
@@ -336,13 +342,17 @@ impl LiveHub {
         seat.text()
     }
 
-    /// The running stream called `name`, or the refusal a publisher sees.
-    fn running(&self, name: &str) -> Result<Arc<RunningStream>> {
-        let supervisor = match self.streams.read() {
+    /// The running streams, once they are handed over.
+    fn supervisor(&self) -> Option<Arc<StreamSupervisor>> {
+        match self.streams.read() {
             Ok(guard) => guard.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
-        };
-        let supervisor = supervisor.ok_or_else(|| {
+        }
+    }
+
+    /// The running stream called `name`, or the refusal a publisher sees.
+    fn running(&self, name: &str) -> Result<Arc<RunningStream>> {
+        let supervisor = self.supervisor().ok_or_else(|| {
             Error::config("this server runs no streams, so there is nothing to publish to")
         })?;
         // The supervisor holds what it has started, so a stream that was
@@ -370,7 +380,11 @@ impl LiveHub {
         topic: Option<String>,
         value: Json,
     ) -> Result<Option<String>> {
-        self.running(stream)?.publish_value(topic, value)
+        let running = self.running(stream)?;
+        let published = running.publish_value(topic, value.clone())?;
+        // And on the other nodes with a subscriber on it (TODO-bus B5.2).
+        self.relay_publish(&running, published.as_deref(), &value, None);
+        Ok(published)
     }
 
     /// How the stream called `stream` is split into topics, for a publisher —
@@ -420,6 +434,7 @@ impl LiveHub {
         lock(&self.changes)
             .get(table)
             .is_some_and(|entries| entries.iter().any(|entry| entry.ops.contains(&op)))
+            || self.changes_wanted_elsewhere(table, op)
     }
 
     /// The running `table_changes` streams `op` on `table` is handed to.
@@ -443,6 +458,45 @@ impl LiveHub {
             return None;
         }
         let settings = ChangeSettings::from_config(&running.configuration()).ok()?;
+        let watch = self.add_change_entry(running, settings);
+        self.sync_listens();
+        Some(watch)
+    }
+
+    /// Count an admin's Observe screen on `running` as a subscriber, for as
+    /// long as the returned [`Observing`] is held: this server is handed the
+    /// writes it carries (as [`watch_changes`](LiveHub::watch_changes) does)
+    /// and, with several servers, the values published to it on the others
+    /// (TODO-bus B5.6), so the screen shows every element, wherever it began.
+    pub fn observe(self: &Arc<Self>, running: &Arc<RunningStream>) -> Observing {
+        let changes = self.watch_changes(running);
+        *lock(&self.relay).observed.entry(running.id()).or_insert(0) += 1;
+        self.sync_listens();
+        Observing {
+            hub: Arc::clone(self),
+            stream: running.id(),
+            _changes: changes,
+        }
+    }
+
+    fn unobserve(&self, stream: StreamId) {
+        {
+            let mut relay = lock(&self.relay);
+            if let Some(count) = relay.observed.get_mut(&stream) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    relay.observed.remove(&stream);
+                }
+            }
+        }
+        self.sync_listens();
+    }
+
+    fn add_change_entry(
+        self: &Arc<Self>,
+        running: &Arc<RunningStream>,
+        settings: ChangeSettings,
+    ) -> ChangeWatch {
         let mut changes = lock(&self.changes);
         let entries = changes.entry(settings.table.clone()).or_default();
         match entries
@@ -456,14 +510,19 @@ impl LiveHub {
                 subscribers: 1,
             }),
         }
-        Some(ChangeWatch {
+        ChangeWatch {
             hub: Arc::clone(self),
             running: Arc::clone(running),
             table: settings.table,
-        })
+        }
     }
 
     fn unwatch_changes(&self, table: &str, running: &Arc<RunningStream>) {
+        self.remove_change_entry(table, running);
+        self.sync_listens();
+    }
+
+    fn remove_change_entry(&self, table: &str, running: &Arc<RunningStream>) {
         let mut changes = lock(&self.changes);
         let Some(entries) = changes.get_mut(table) else {
             return;
@@ -494,10 +553,24 @@ impl LiveHub {
                 keys,
             });
         }
-        for running in self.change_streams(table, op) {
+        // The streams a subscriber here wants — and, when a subscriber on
+        // another node wants the write, every stream here that carries it, so
+        // its triggers fire once, on the node where the row was written, as
+        // on a single server (TODO-bus B5.2).
+        let elsewhere = self.changes_wanted_elsewhere(table, op);
+        let streams = if elsewhere {
+            self.writer_streams(table, op)
+        } else {
+            self.change_streams(table, op)
+        };
+        for running in streams {
             // A stream stopped between the write and its commit has nobody to
             // tell; its subscriptions are moved by the socket's status pass.
             let _ = running.publish_change(change.clone());
+        }
+        // And to the other nodes with a subscriber on it.
+        if elsewhere {
+            self.relay_change(table, op, change);
         }
     }
 
@@ -662,6 +735,8 @@ impl LiveHub {
         };
         fanout.members.fetch_add(1, Ordering::Relaxed);
         *fanouts.subscribers.entry(id).or_insert(0) += 1;
+        drop(fanouts);
+        self.sync_listens();
         fanout
     }
 
@@ -684,6 +759,8 @@ impl LiveHub {
         {
             fanouts.current.remove(&id);
         }
+        drop(fanouts);
+        self.sync_listens();
     }
 }
 
@@ -884,6 +961,28 @@ impl Drop for ChangeWatch {
     }
 }
 
+/// An Observe screen counted as a subscriber ([`LiveHub::observe`]); dropped,
+/// it stops counting.
+pub struct Observing {
+    hub: Arc<LiveHub>,
+    stream: StreamId,
+    _changes: Option<ChangeWatch>,
+}
+
+impl Drop for Observing {
+    fn drop(&mut self) {
+        self.hub.unobserve(self.stream);
+    }
+}
+
+impl std::fmt::Debug for Observing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Observing")
+            .field("stream", &self.stream)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for ChangeWatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChangeWatch")
@@ -926,7 +1025,10 @@ impl Connection {
             "user": self.info.user.map(|id| id.hyphenated().to_string()),
             "connection": self.tag,
         });
-        running.publish_value_from(topic, value, Some(source))
+        let published = running.publish_value_from(topic, value.clone(), Some(source.clone()))?;
+        self.hub
+            .relay_publish(running, published.as_deref(), &value, Some(&source));
+        Ok(published)
     }
 
     /// Take a seat in `room` as `user_id` showing `fields` (L4.3), and get the
@@ -1237,6 +1339,9 @@ enum Command {
     },
     /// Take a subscription out.
     Remove { key: Key },
+    /// Elements relayed from another node may have been lost: tell every
+    /// subscription it lagged (TODO-bus B5.2).
+    Lost,
 }
 
 /// Where one subscription's elements go: its connection's queue.
@@ -1389,6 +1494,11 @@ async fn route(
                 }
                 Some(Command::Remove { key }) => {
                     index.remove(&key);
+                }
+                Some(Command::Lost) => {
+                    for (_, sink) in index.all() {
+                        sink.lag(1);
+                    }
                 }
             },
             received = elements.recv(), if flowing => match received {

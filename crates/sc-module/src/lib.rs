@@ -151,7 +151,10 @@ pub use routes::{
 };
 pub use schema::{MODULE_SCHEMA_EDIT, ModuleSchema};
 pub use server_asks::ServerAsks;
-pub use services::{Backoff, SERVICE_EVENTS, ServiceState, ServiceStatus, ServiceSupervisor};
+pub use services::{
+    Backoff, SERVICE_EVENTS, SERVICE_LEASE_TTL, ServiceState, ServiceStatus, ServiceSupervisor,
+    service_lease,
+};
 pub use spec::config_fields_to_form_fields;
 pub use store::{
     COL_LANGUAGE, COL_PERMISSIONS, MODULES_TABLE, bootstrap_modules, delete_module, list_modules,

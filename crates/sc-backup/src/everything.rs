@@ -57,6 +57,19 @@ pub const EXCLUDED_TABLES: &[(&str, &str)] = &[
     ),
     ("_fd_uploads", "uploads that had not finished"),
     ("_fd_bus", "messages between the processes running now"),
+    (
+        sc_catalog::sc_bus::LEASES_TABLE,
+        "which server runs each job that must run once, now",
+    ),
+    (sc_catalog::sc_bus::NODES_TABLE, "the servers running now"),
+    (
+        sc_catalog::sc_bus::OUTBOX_TABLE,
+        "pushes between the servers running now, kept for minutes",
+    ),
+    (
+        sc_catalog::sc_bus::DATABASE_ID_TABLE,
+        "names this database's Redis channel; a copy makes its own, so it does not share it",
+    ),
     ("_fd_sync_lock", "which process is deploying now"),
     (
         sc_db::TX_SETTINGS_TABLE,

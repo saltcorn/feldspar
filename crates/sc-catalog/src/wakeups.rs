@@ -38,8 +38,12 @@
 //! [`note`] at once (TODO-bus B2.2); without one (`bus = "off"`, a lost
 //! message), the trust window ([`due_by`](RunWakeups::due_by)'s `trust_for`)
 //! puts a floor under how long a quiet process can stay wrong: one query per
-//! window instead of one per poll. The window has not grown with the bus,
-//! because `bus = "off"` still leans on it.
+//! window instead of one per poll. A note of a run due now, and a forget (what
+//! a resync does), also wake a waiting engine at once
+//! ([`changed`](RunWakeups::changed), TODO-bus B4.2). The window is longer
+//! while a bus that reaches other processes is connected (`sc-workflow`'s
+//! `DatabaseQueue`, TODO-bus B4.3) and back to five minutes with `bus = "off"`
+//! or while the bus is down.
 //!
 //! [`queue`]: https://docs.rs/sc-workflow
 //! [`note`]: RunWakeups::note
@@ -56,6 +60,9 @@ use chrono::{DateTime, Duration, Utc};
 #[derive(Debug, Default)]
 pub struct RunWakeups {
     state: RwLock<Wakeups>,
+    /// Told when something already due is noted, or the cache is forgotten:
+    /// what lets a waiting engine look again at once (TODO-bus B4.2).
+    changed: tokio::sync::Notify,
 }
 
 #[derive(Debug, Default)]
@@ -91,6 +98,11 @@ impl RunWakeups {
                 state.earliest = Some(at);
             }
         }
+        // A run due now should not wait for the next poll; one due later is
+        // found by the poll that comes before it.
+        if at <= Utc::now() {
+            self.changed.notify_one();
+        }
     }
 
     /// Forget everything: the next question goes to the database.
@@ -103,6 +115,14 @@ impl RunWakeups {
             state.scanned_at = None;
             state.earliest = None;
         }
+        self.changed.notify_one();
+    }
+
+    /// Wait until a run due now is [`note`](RunWakeups::note)d or the cache is
+    /// [`forget`](RunWakeups::forget)ten — a bus hint, a resync. One that came
+    /// while nobody waited is kept for the next wait, so it is never lost.
+    pub async fn changed(&self) {
+        self.changed.notified().await;
     }
 
     /// Take the generation a scan is about to read the database at.

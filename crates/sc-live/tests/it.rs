@@ -18,3 +18,5 @@ mod hub;
 mod publish;
 #[path = "readers.rs"]
 mod readers;
+#[path = "two_nodes.rs"]
+mod two_nodes;

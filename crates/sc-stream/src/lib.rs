@@ -56,11 +56,11 @@
 //!
 //! ## The one limitation, said out loud
 //!
-//! **One process, one subscription.** Two servers against one database both
-//! subscribe, so a stream trigger fires twice. That is real and it is not a bug
-//! to be discovered: `sc-bus` does not exist, and until it does a flow is
-//! process-local. MQTT's own shared subscriptions (`$share/`) are the escape
-//! hatch an admin has today.
+//! **One subscription per server.** Two servers against one database both
+//! subscribe, and each hands the elements to its own live subscribers; a
+//! stream's triggers fire on the one holding the stream's lease (TODO-bus
+//! B3.5, [`StreamSupervisor`]). A source that allows one connection at a time
+//! still needs MQTT's shared subscriptions (`$share/`) or a single server.
 //!
 //! [`FormField`]: sc_types::FormField
 //! [`subscribe`]: StreamProvider::subscribe
@@ -117,5 +117,8 @@ pub use store::{
 };
 pub use stream::{ATTR_ENABLED, Stream, StreamId};
 pub use subscription::{Stop, Subscription};
-pub use supervisor::{Delivery, StreamConfig, StreamConsumer, StreamSupervisor, backoff_delay};
+pub use supervisor::{
+    Delivery, STREAM_LEASE_TTL, StreamConfig, StreamConsumer, StreamSupervisor, backoff_delay,
+    stream_lease,
+};
 pub use validate::{check_stream, check_stream_name, validate_stream};

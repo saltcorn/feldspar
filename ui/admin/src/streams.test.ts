@@ -380,6 +380,23 @@ describe("the observe socket", () => {
     expect(state.replayed).toBe(2);
   });
 
+  it("names the server the screen is on, only when `ready` says", () => {
+    const ready: ObserveFrame = {
+      type: "ready",
+      stream: "boiler",
+      element_type: jsonType,
+      status: null,
+      counters: {},
+      replayed: 0,
+    };
+    // A single server, and an older one, say nothing.
+    expect(applyFrame(emptyObserve(), ready).server).toBeNull();
+    expect(applyFrame(emptyObserve(), { ...ready, server: null }).server).toBeNull();
+    expect(applyFrame(emptyObserve(), { ...ready, server: "web-2:41:ab12cd34" }).server).toBe(
+      "web-2:41:ab12cd34",
+    );
+  });
+
   it("puts the newest element first and keeps the replay labelled", () => {
     let state = applyFrame(emptyObserve(), {
       type: "ready",

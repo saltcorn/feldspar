@@ -200,8 +200,13 @@ impl Serving<'_> {
 
     /// The file's `bus` setting (TODO-bus B0.4); unset is `auto`.
     pub fn bus(&self) -> Result<sc_bus::BusSetting> {
-        sc_bus::BusSetting::parse(self.section.and_then(|s| s.bus.as_deref()))
-            .map_err(|e| Error::config(format!("reading `bus` in the configuration file: {e}")))
+        sc_bus::BusSetting::parse(
+            self.section.and_then(|s| s.bus.as_deref()),
+            self.section
+                .and_then(|s| s.redis_url.as_ref())
+                .map(sc_error::Secret::expose_str),
+        )
+        .map_err(|e| Error::config(format!("reading `bus` in the configuration file: {e}")))
     }
 
     /// Whether the file says the browser runs with its sandbox.
@@ -1210,6 +1215,39 @@ database = "saltcorn_test"
         let source = cfg.source().expect("a source");
         assert!(source.contains("staging"), "{source}");
         assert!(!cfg.target().contains("staging-pw"), "{}", cfg.target());
+    }
+
+    #[test]
+    fn the_redis_bus_reads_redis_url_and_never_repeats_it() {
+        let file = Fixture::new(
+            "redis",
+            r#"
+[environments.one]
+host = "localhost"
+bus = "redis"
+redis_url = "redis://:cache-pw@cache.internal:6380"
+
+[environments.two]
+host = "localhost"
+bus = "redis"
+
+[environments.three]
+host = "localhost"
+bus = "redis"
+redis_url = "rediss://:cache-pw@cache.internal"
+"#,
+        );
+        let setting = |name: &str| {
+            let (cfg, _) = DbConfig::extract(["--environment", name, "--config", file.path()])
+                .expect("extract");
+            cfg.serving().bus()
+        };
+        assert_eq!(setting("one").expect("redis").as_str(), "redis");
+        assert!(!format!("{:?}", setting("one")).contains("cache-pw"));
+        let missing = setting("two").unwrap_err().to_string();
+        assert!(missing.contains("redis_url"), "{missing}");
+        let tls = setting("three").unwrap_err().to_string();
+        assert!(tls.contains("not supported") && !tls.contains("cache-pw"), "{tls}");
     }
 
     #[test]

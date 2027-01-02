@@ -23,6 +23,11 @@
 //!    "counters":{…},"replayed":n}` — once, first. `element_type` is null for a
 //!   stream whose provider could not be resolved, which is a stream the screen
 //!   can still show the status of.
+//!   `server` names the server this socket is on, when several may share the
+//!   database (a live outbox is installed): the status, the counters and the
+//!   replay are that server's own, while the elements are every server's
+//!   (TODO-bus B5.6) — published or written on another, they are relayed
+//!   here for as long as the screen is open. Null on a single server.
 //! - `{"type":"element","envelope":{…}}` — per element, the §4 envelope
 //!   unchanged. It is a wire contract: the same JSON a trigger's `only_if`
 //!   reads and an application's generated client is typed from.
@@ -111,6 +116,7 @@ pub(crate) async fn stream_observe_upgrade(
     hub: Arc<sc_live::LiveHub>,
     id: StreamId,
     session: crate::admin_session::AdminWatch,
+    server: Option<String>,
 ) -> axum::response::Response {
     let Some(supervisor) = supervisor else {
         let reason = "this server has no stream support installed, so there is nothing to observe";
@@ -130,7 +136,7 @@ pub(crate) async fn stream_observe_upgrade(
     // Open only while the admin session lasts (#42's class).
     // The admin only watches: nothing the browser says is more than a close.
     crate::ws::upgrade(ws, crate::ws::LISTEN_ONLY, move |socket| {
-        session.guard(observe(socket, running, hub))
+        session.guard(observe(socket, running, hub, server))
     })
 }
 
@@ -240,13 +246,16 @@ pub(crate) async fn observe(
     socket: WebSocket,
     running: Arc<RunningStream>,
     hub: Arc<sc_live::LiveHub>,
+    server: Option<String>,
 ) {
     use futures::{SinkExt, StreamExt};
 
     let (mut sender, mut receiver) = socket.split();
 
-    // A `table_changes` stream is handed writes only while somebody watches it.
-    let _watch = hub.watch_changes(&running);
+    // A `table_changes` stream is handed writes only while somebody watches it;
+    // and with several servers, the screen asks the others for what is
+    // published or written there (TODO-bus B5.6).
+    let _watch = hub.observe(&running);
 
     // Replay and subscription in one step, under the ring's lock: taking them
     // separately would either lose every element published in between or show
@@ -257,7 +266,12 @@ pub(crate) async fn observe(
 
     if sender
         .send(Message::text(
-            ready_frame(&running, replay.len()).to_string(),
+            {
+                let mut ready = ready_frame(&running, replay.len());
+                ready["server"] = server.map_or(Json::Null, Json::String);
+                ready
+            }
+            .to_string(),
         ))
         .await
         .is_err()

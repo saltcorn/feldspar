@@ -44,6 +44,8 @@ sc-log.workspace = true
 async-trait.workspace = true
 # The engine is one task: the queue's poll, the lease renewal and the shutdown.
 tokio = { workspace = true, features = ["time", "rt", "macros"] }
+# The runs one tick claims are driven together (TODO-bus B4.5).
+futures.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
 uuid.workspace = true

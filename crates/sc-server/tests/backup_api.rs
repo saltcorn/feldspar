@@ -5445,3 +5445,54 @@ async fn the_pdf_sealing_key_travels_with_the_settings() -> sc_error::Result<()>
     );
     Ok(())
 }
+
+/// Two servers on one database, each with its own backup scheduler and leases
+/// installed (TODO-bus B3.3), ticking at the same minute: one backup is
+/// written, not two, and the status the list reads is the one run's. A minute
+/// later neither finds it due again.
+#[tokio::test]
+async fn two_servers_on_one_database_write_one_automated_backup() -> sc_error::Result<()> {
+    let mut server = setup().await?;
+    furnish(&mut server).await?;
+    let dest = temp_dir().join("shared-nightly");
+    ok(
+        &mut server,
+        "POST",
+        "/api/backup/schedules",
+        Some(with_include(json!({
+            "destination": local(&dest),
+            "frequency": "daily",
+            "retention_days": 7,
+        }))),
+    )
+    .await;
+    server.catalog.install_leases().await?;
+    let driver = Arc::new(sc_db_postgres::PgDriver::connect(&server.db.url()).await?);
+    let other = Arc::new(Catalog::init(driver as Arc<dyn sc_db::DatabaseDriver>).await?);
+    server.db.on_teardown(other.teardown_hook());
+    other.install_leases().await?;
+
+    let a = sc_backup::BackupScheduler::new(server.catalog.clone());
+    let b = sc_backup::BackupScheduler::new(other.clone());
+    let now = chrono::Utc::now();
+    let (ran_a, ran_b) = tokio::join!(Box::pin(a.tick(now)), Box::pin(b.tick(now)));
+    assert_eq!(ran_a.len() + ran_b.len(), 1, "a {ran_a:?}, b {ran_b:?}");
+    let backups: Vec<_> = std::fs::read_dir(&dest)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".zip"))
+        .collect();
+    assert_eq!(backups.len(), 1, "one backup written");
+
+    let later = now + chrono::Duration::minutes(1);
+    let (ran_a, ran_b) = tokio::join!(Box::pin(a.tick(later)), Box::pin(b.tick(later)));
+    assert!(
+        ran_a.is_empty() && ran_b.is_empty(),
+        "a {ran_a:?}, b {ran_b:?}"
+    );
+    let list = ok(&mut server, "GET", "/api/backup/schedules", None).await;
+    let entry = &list.as_array().unwrap()[0];
+    assert_eq!(entry["last_error"], Value::Null, "{entry}");
+    assert!(entry["last_success_at"].is_string(), "{entry}");
+    Ok(())
+}

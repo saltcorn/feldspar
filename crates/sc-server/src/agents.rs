@@ -43,6 +43,8 @@ pub struct AgentServices {
     base: Arc<AgentRegistry>,
     registry: LiveRegistry,
     providers: Arc<dyn ProviderConnector>,
+    /// The chat turns running here, to rejoin and stop (TODO-bus B5.5).
+    turns: crate::live_turns::LiveTurns,
 }
 
 impl AgentServices {
@@ -52,6 +54,7 @@ impl AgentServices {
             base: Arc::clone(&registry),
             registry: LiveRegistry::new(registry),
             providers: Arc::new(StoredProviders),
+            turns: crate::live_turns::LiveTurns::default(),
         }
     }
 
@@ -96,6 +99,11 @@ impl AgentServices {
         }
         self.registry.set(Arc::new(registry));
         problems
+    }
+
+    /// The chat turns running on this server.
+    pub(crate) fn turns(&self) -> &crate::live_turns::LiveTurns {
+        &self.turns
     }
 
     /// How this server connects an agent's provider.

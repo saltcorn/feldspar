@@ -19,6 +19,8 @@ mod queue_seam;
 mod step_transaction;
 #[path = "suspension.rs"]
 mod suspension;
+#[path = "two_nodes.rs"]
+mod two_nodes;
 #[path = "versions_store.rs"]
 mod versions_store;
 #[path = "wakeup_cache.rs"]

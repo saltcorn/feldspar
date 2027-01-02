@@ -259,6 +259,86 @@ mod deno {
         let _ = std::fs::remove_dir_all(installer.root());
     }
 
+    /// Two servers on one database with leases installed (TODO-bus B3.4): the
+    /// service runs on one of them, the other stands by — and takes over when
+    /// the first stops it.
+    #[tokio::test]
+    async fn a_service_runs_on_one_server_and_the_other_takes_over() {
+        skip_without!(have_npm(), "npm is not on the PATH");
+        let db = TestDb::new().await.unwrap();
+        let a = catalog(&db).await;
+        db.on_teardown(a.teardown_hook());
+        a.install_leases().await.unwrap();
+        let (installer_a, host_a, names) =
+            installed("module-services-lease-a", &["service-module"]).await;
+        let (installer_b, host_b, _) =
+            installed("module-services-lease-b", &["service-module"]).await;
+        save_module(&a, &Module::new(&names[0], ModuleSource::Local, &names[0]))
+            .await
+            .unwrap();
+        let set_a = ModuleSet::load(
+            &a,
+            &host_a,
+            &installer_a,
+            &surfaces(),
+            &mut ActionRegistry::new(),
+        )
+        .await
+        .unwrap();
+        // The second server, started once the first has made the module's
+        // tables (a running one hears of them on the bus).
+        let b = catalog(&db).await;
+        db.on_teardown(b.teardown_hook());
+        b.install_leases().await.unwrap();
+        let set_b = ModuleSet::load(
+            &b,
+            &host_b,
+            &installer_b,
+            &surfaces(),
+            &mut ActionRegistry::new(),
+        )
+        .await
+        .unwrap();
+        let sets = [set_a, set_b];
+        let ttl = Duration::from_millis(400);
+        let on_a = ServiceSupervisor::new(&a, &host_a, Backoff::default()).unwrap();
+        let on_b = ServiceSupervisor::new(&b, &host_b, Backoff::default()).unwrap();
+        on_a.set_lease_ttl(ttl);
+        on_b.set_lease_ttl(ttl);
+        on_a.start(&sets[0]).await;
+        let rows = until(&db, "two ticks", |rows| rows.len() >= 2).await;
+        let first = rows[0].1.clone();
+        on_b.start(&sets[1]).await;
+
+        // Well past the lease's life: b is standing by, a's run renews it, and
+        // every tick is a's.
+        tokio::time::sleep(ttl * 3).await;
+        assert_eq!(on_b.statuses_of(MODULE)[0].state, ServiceState::Standby);
+        assert_eq!(on_a.statuses_of(MODULE)[0].state, ServiceState::Running);
+        assert!(
+            ticks(&db)
+                .await
+                .iter()
+                .all(|(_, instance, _)| *instance == first),
+            "only one server ran the service"
+        );
+
+        // a stops it: b takes over.
+        on_a.stop_all().await;
+        until(&db, "ticks from the other server", |rows| {
+            rows.iter()
+                .any(|(n, instance, _)| *n > 0 && *instance != first)
+        })
+        .await;
+        assert_eq!(on_b.statuses_of(MODULE)[0].state, ServiceState::Running);
+
+        on_b.stop_all().await;
+        host_a.shutdown().await;
+        host_b.shutdown().await;
+        let _ = std::fs::remove_dir_all(installer_a.root());
+        let _ = std::fs::remove_dir_all(installer_b.root());
+    }
+
     /// `stop_all` — what a server does before every module reload — calls the
     /// service's `stop` and waits for it.
     #[tokio::test]

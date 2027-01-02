@@ -78,6 +78,7 @@ mod handlers;
 mod html_page;
 mod i18n;
 mod live;
+mod live_turns;
 mod llm_usage_cleanup;
 mod marketing;
 mod module_agents;

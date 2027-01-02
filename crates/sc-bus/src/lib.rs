@@ -38,8 +38,23 @@
 //!   after each reconnect.
 //! - [`DualDriver`]: `NOTIFY` with the table behind it, which `auto` picks on
 //!   PostgreSQL: published to both, duplicates removed by message id.
+//! - [`RedisDualDriver`]: Redis publish/subscribe with the table behind it,
+//!   `bus = "redis"` (B6.1). [`RedisDriver`] is Redis alone.
 //!
 //! [`choose`] picks one from the `bus` setting ([`BusSetting`]).
+//!
+//! # Leases
+//!
+//! A job that must run once across nodes (a periodic trigger, a backup) is
+//! not decided by a message, which can be lost, but by a lease in the
+//! database: [`Leases`], over `_fd_leases`. See the `lease` module's docs
+//! (TODO-bus §4).
+//!
+//! # Pushes between nodes
+//!
+//! A live push is content, not a hint, so it goes through a table:
+//! [`LiveOutbox`], over `_fd_live_outbox` and the node list `_fd_nodes`, with a
+//! hint on [`topics::LIVE`]. See the `outbox` module's docs (TODO-bus §5).
 //!
 //! A driver's background work (polling, listening) starts with the first
 //! [`subscribe`](Bus::subscribe), so a command-line process that only
@@ -61,14 +76,26 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 mod choose;
+mod lease;
 mod memory;
 mod notify;
+mod outbox;
 mod poll;
+mod redis;
 
-pub use choose::{BusSetting, choose};
+pub use choose::{BusSetting, Hearing, choose, hearing};
+pub use lease::{LEASES_TABLE, LeaseHolder, Leases, ensure_leases_table, holder_id};
 pub use memory::InProcess;
 pub use notify::{CHANNEL, DualDriver, NotifyDriver};
+pub use outbox::{
+    Listening, LiveOutbox, NODES_TABLE, NodeInfo, OUTBOX_TABLE, OtherNode, OutboxHandler,
+    OutboxSettings, OutboxStats, Relayed, ensure_outbox_tables,
+};
 pub use poll::{BUS_TABLE, PollDriver, ensure_table};
+pub use redis::{
+    DATABASE_ID_TABLE, REDIS_CHANNEL_PREFIX, RedisDriver, RedisDualDriver, RedisUrl,
+    database_channel,
+};
 
 /// The most a message may weigh, as JSON: 1 KiB (TODO-bus §1).
 pub const MAX_MESSAGE_BYTES: usize = 1024;
@@ -85,6 +112,9 @@ pub mod topics {
     pub const CATALOG: &str = "catalog";
     /// A workflow run is due: `{"run": id}`.
     pub const WAKEUPS: &str = "wakeups";
+    /// The live outbox (B5): `{"seq": n}`, rows written up to `n`; or
+    /// `{"nodes": id}`, a node changed the topics it listens to.
+    pub const LIVE: &str = "live";
 }
 
 /// This process's id: the `origin` of every message it publishes.
@@ -175,7 +205,8 @@ pub enum Delivery {
 /// (TODO-bus B0.4).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BusStatus {
-    /// The driver's name: `in-process`, `poll`, `notify` or `notify+poll`.
+    /// The driver's name: `in-process`, `poll`, `notify`, `notify+poll`,
+    /// `redis` or `redis+poll`.
     pub driver: &'static str,
     /// Whether its background work is connected: `false` while a listening
     /// connection is down or the table cannot be read, and before anything

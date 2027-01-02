@@ -6,6 +6,11 @@
 //! retention is `access_records_retention_days`, or a table's own `keep_days`.
 //! The pass also reads the instance switch again, so a change made with
 //! `feldspar set-cfg` (or by another server) applies within the hour.
+//!
+//! With several servers on one database every one runs this pass, with no lease
+//! (TODO-bus B3.4): each prune is one `DELETE` of rows past a cut-off, which two
+//! servers may run at once and the second finds nothing to do; and the switch
+//! it reads again is this server's own copy, which every server must refresh.
 
 use std::sync::Arc;
 

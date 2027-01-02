@@ -211,6 +211,11 @@ export function StreamObserve({ streamId }: { streamId: string }) {
                 count: formatCount(state.counters.elements),
               })}
             </span>
+            {state.server !== null && (
+              <span className="text-muted" title={t("The status, the counts and the history are this server's; the elements arrive from every server.")}>
+                {t("On server {server}", { server: state.server })}
+              </span>
+            )}
             {notes.length > 0 && <span className="text-warning">{notes.join(" · ")}</span>}
           </div>
         </div>

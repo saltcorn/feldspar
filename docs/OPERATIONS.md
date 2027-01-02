@@ -777,6 +777,7 @@ https_port     = 8443                 # only when TLS is not on the default 443
 secure_cookies = true
 browser        = "/usr/bin/chromium"  # view_app's browser; unset searches PATH
 bus            = "auto"               # how servers on one database hear of each other's changes (§8.7)
+# redis_url    = "redis://:secret@10.0.0.5:6379"   # only with bus = "redis" (§8.7); a secret, never logged
 
 # This host's CmdStan and the Stan ceilings (§9) — each mirrors a `serve` flag.
 cmdstan            = "/var/lib/feldspar/.cmdstan/cmdstan-2.40.0"
@@ -2388,13 +2389,62 @@ Choose it per environment with `bus` in `feldspar.toml`:
 | `auto` (the default) | `notify+poll` on PostgreSQL, `poll` on SQLite |
 | `notify` | PostgreSQL `LISTEN`/`NOTIFY` on channel `feldspar_bus` — delivery in milliseconds; one extra connection per server, named `feldspar-bus` in `pg_stat_activity` |
 | `poll` | the `_fd_bus` table, read once a second — for a pooler in transaction mode (PgBouncer) that cannot `LISTEN` |
+| `redis` | Redis publish/subscribe at `redis_url`, with the `_fd_bus` table behind it (`redis+poll`) — delivery in milliseconds, and no `LISTEN` connection to the database. Never picked by `auto` |
 | `off` | nothing between servers: each sees another's change on its backstop timer, as a single server always did |
 
 A single server behaves the same with any setting. The startup log names the
 driver (`feldspar: message bus: notify+poll (bus = "auto")`), and the admin
 details of `/health/ready` give the driver, whether it is connected and the last
-message seen. Each time a server had to resync — a reconnect, a gap — is a
+message seen, and under `bus.others` every other live server with its driver and
+whether the two hear each other `at_once`, only `through_the_table` (within a
+second) or `not` at all. Each time a server had to resync — a reconnect, a gap — is a
 `bus_resync` security event (docs/SECURITY_EVENTS.md).
+
+**Give every server and the command line the same `bus`.** The CLI publishes
+through the driver its environment names, so a `feldspar user end-sessions` run
+from a laptop reaches the servers only if the laptop's `bus` matches theirs. A
+server that sees another on a different driver says so once in its log, naming
+the other server, and `/health/ready` shows it. `poll` and `notify` do not hear
+each other; `redis` and `auto` hear each other through the table, a second late.
+
+#### When Redis is worth having
+
+The default, `notify+poll`, needs nothing besides PostgreSQL, and is enough for
+most installations. Use `bus = "redis"` when:
+
+- **the servers reach PostgreSQL through a pooler in transaction mode**
+  (PgBouncer), which cannot hold a `LISTEN`. There `auto` would fall back to
+  `poll`: a second's delay on every logout and setting. Redis gives milliseconds
+  again;
+- **there are many servers**, or many writes, and `NOTIFY`'s cost starts to show:
+  PostgreSQL takes a lock at commit for each transaction that notifies, and keeps
+  one listening connection per server;
+- **you already run Redis** and would rather the database did less.
+
+It is not worth adding Redis for two or three servers that connect to PostgreSQL
+directly.
+
+```toml
+[environments.production]
+url       = "postgres://feldspar:secret@db.internal:5432/feldspar"
+bus       = "redis"
+redis_url = "redis://:redis-password@10.0.0.5:6379"   # or redis://user:password@host:port/db
+```
+
+- `redis_url` is read as a secret: it is not logged, not shown in `/health/ready`,
+  and an error about it does not repeat it. A missing or malformed `redis_url`
+  with `bus = "redis"` stops the process at start with a message.
+- Only plain `redis://` over TCP. `rediss://` (TLS) and Unix sockets are refused
+  with a message: keep Redis on a private network, or reach it through a TLS
+  tunnel (stunnel, a service mesh) listening on a local port.
+- Redis holds nothing that must survive: every hint is written to `_fd_bus`
+  too, and the servers read the table once a second. Losing Redis costs speed,
+  never a change: the servers log it once and reconnect (100 ms, growing to 5 s).
+  Persistence and replication of the Redis server do not matter to Feldspar.
+- The channel is `feldspar_bus:<id>`, with an id made once for each database (in
+  the table `_fd_database_id`), so several installations can share one Redis.
+  A copy of a database restored elsewhere keeps the id; the two then hear each
+  other's hints, which only makes each re-read a little more often.
 
 What travels: a logout or ended sessions (refused on every server within a
 second), a setting written by the admin UI, the CLI or MCP, a table, trigger or
@@ -2419,6 +2469,68 @@ switched off or read-only, or which route is switched off.
 Each is idempotent and emits a security event (`app_switch_changed`,
 `sessions_revoked`). None of them reaches the admin interface, so an operator
 cannot lock themselves out with one.
+
+### 8.8 Running several servers
+
+Several `feldspar serve` processes on one database, behind a load balancer,
+serve the same applications and the same admin interface. Each request can go to
+any of them; **sessions need no stickiness**, because a session is a row in the
+database and a logout reaches every server within a second (§8.7).
+
+**Each server needs:**
+
+- the same `feldspar.toml` environment: the database, `base_domain`, `bus` (and
+  `redis_url`), `secure_cookies`;
+- **the same `secrets.key`.** Secret fields are encrypted with the key in the
+  data directory (§8.2, "Secret fields"), and it is not in the database. Start
+  the first server, write a Secret value (or restore a backup), then copy its
+  `secrets.key` to the data directory of each other server before starting it.
+  Two servers that each made their own key cannot read each other's values;
+- the same release. Upgrade them together: the first to start migrates the
+  database (§3.1), and an older server must not keep writing to it.
+
+**The load balancer** sends `/health/ready` checks to each server (from the
+balancer's address it answers only `200` or `503`), and must pass WebSockets
+through (the `Upgrade` and `Connection` headers, and an idle timeout long
+enough for a socket that is quiet for minutes), since live updates, presence,
+Observe and the admin chat use them. A socket stays on the server it opened on;
+when it reconnects elsewhere the page resubscribes there. The balancer should
+pass the visitor's address on as the server expects (§8.2, "Visitor addresses
+and locations"). TLS can end at the balancer or on each server.
+
+**What is shared**, because it is in the database:
+
+- sessions, users, settings, tables, views, triggers and applications — a change
+  on one server is heard by the others and re-read (§8.7);
+- jobs that must run once — scheduled triggers, automated backups, scheduled
+  pages — take a lease in the database, so one server runs each, and another
+  takes over within a minute when that server stops;
+- the workflow queue: a run started on one server may be run by another;
+- live updates: a row written or a value published on one server reaches the
+  pages open on every server;
+- an admin chat turn can be rejoined, or stopped, from any server; a target
+  build can be cancelled from any server.
+
+**What is not shared**, because it is on one server's disk:
+
+- **file stores on the local disk** (and the git clones of git-backed stores).
+  A file uploaded through one server is only on that server. Until stores on
+  object storage exist, put the store directories (and `SC_DATA_DIR`'s
+  clones) on a shared file system that every server mounts at the same path, or
+  send the traffic that touches them to one server;
+- **installed modules**: install a module on every server, with the same
+  `--modules-dir`, and restart them;
+- **the IDE's terminal, its language server, and local target builds** run as
+  processes on the server that started them, and work on that server's copy of
+  the application's files;
+- CmdStan and the Stan compile cache, the Python virtual environment and the
+  headless browser are per server; install them on each that needs them.
+
+**Sticky sessions are needed only for those.** Where you use the IDE or local
+builds, send the admin host (the admin subdomain, or whatever host serves the
+IDE) to one server, or make the balancer sticky for it. An application whose
+files are in a local-disk store needs the same for its own host, unless the
+store is on a shared file system. Every other application can go to any server.
 
 ## 9. Bayesian models with Stan
 

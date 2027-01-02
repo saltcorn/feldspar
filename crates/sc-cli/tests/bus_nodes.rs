@@ -73,7 +73,7 @@ async fn pair(setting: BusSetting) -> Result<(TestDb, Node, Node)> {
     // allows came over the bus.
     let a = node(
         &db,
-        setting,
+        setting.clone(),
         chrono::Duration::minutes(10),
         Duration::from_secs(600),
     )
@@ -127,7 +127,7 @@ async fn refused_on(node: &Node, token: &str, within: Duration) -> bool {
 /// B1.1: a logout, and ending a user's sessions, on one node is refused on the
 /// other at once, though the other holds the session in its cache.
 async fn sessions_end_everywhere(setting: BusSetting, within: Duration) -> Result<()> {
-    let (_db, a, b) = pair(setting).await?;
+    let (_db, a, b) = pair(setting.clone()).await?;
     let (_, token) = signed_in(&a, &b, "logout@example.com").await?;
     assert!(a.sessions.logout(&token).await?);
     assert!(
@@ -156,6 +156,20 @@ async fn a_logout_reaches_the_other_node_with_poll() -> Result<()> {
     sessions_end_everywhere(BusSetting::Poll, Duration::from_secs(2)).await
 }
 
+/// `bus = "redis"` (TODO-bus B6.1), when there is a Redis to test against:
+/// `$SC_TEST_REDIS` (`host:port`), else `127.0.0.1:6379`. Without one the test
+/// says so and passes.
+#[tokio::test]
+async fn a_logout_reaches_the_other_node_with_redis() -> Result<()> {
+    let address = std::env::var("SC_TEST_REDIS").unwrap_or_else(|_| "127.0.0.1:6379".into());
+    if tokio::net::TcpStream::connect(&address).await.is_err() {
+        eprintln!("skipped: no Redis at {address} (set SC_TEST_REDIS)");
+        return Ok(());
+    }
+    let url = sc_bus::RedisUrl::parse(&format!("redis://{address}"))?;
+    sessions_end_everywhere(BusSetting::Redis(url), Duration::from_secs(1)).await
+}
+
 /// With the bus off, the other node's cache is the bound: an entry is trusted
 /// for its freshness, then read again.
 #[tokio::test]
@@ -173,7 +187,7 @@ async fn with_the_bus_off_a_logout_reaches_the_other_node_within_the_cache_ttl()
 /// B1.4/B1.5: a switch set on one node (the command line's
 /// `sc_cli::respond::apply_switch`) is enforced on the other.
 async fn switches_reach_the_other_node(setting: BusSetting, within: Duration) -> Result<()> {
-    let (_db, a, b) = pair(setting).await?;
+    let (_db, a, b) = pair(setting.clone()).await?;
     let app = uuid::Uuid::new_v4();
     let command = sc_cli::respond::parse_route_switch(&[
         "disable".into(),
@@ -280,7 +294,7 @@ fn id_field() -> DataField {
 
 /// B2.1: a table and an application made on one node are served by the other.
 async fn the_catalog_reaches_the_other_node(setting: BusSetting) -> Result<()> {
-    let (_db, a, b) = pair(setting).await?;
+    let (_db, a, b) = pair(setting.clone()).await?;
     a.catalog.create_table("shipments", &[id_field()]).await?;
     a.catalog
         .notify_schema_changed(&SchemaChanged::TableCreated("shipments".into()))?;

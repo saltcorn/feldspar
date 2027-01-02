@@ -2,6 +2,147 @@
 
 Changes in reverse chronological order.
 
+## A Redis bus, and servers on different buses (TODO-bus B6)
+
+- **`bus = "redis"`.** With `redis_url = "redis://[[user]:password@]host[:port]"` in the same
+  environment of the configuration file, the servers and the command line send their hints through
+  Redis publish/subscribe. The polled table stays behind it, so a hint lost while Redis is away
+  still arrives within a second. The channel is named after an id made once for each database,
+  so installations can share one Redis. `redis_url` is treated as a secret: it is never logged
+  or shown. `rediss://` (TLS) and Unix sockets are not supported; a wrong `redis_url` stops the
+  process at start with a message. `auto` never picks Redis.
+- **A server on a different bus is noticed.** Each server records its bus driver in the node
+  list. A server warns once for another server on a different driver, saying whether the two
+  hear each other through the table only or not at all. `/health/ready` lists the other live
+  servers under `bus.others`, with each one's driver and `hearing` (`at_once`,
+  `through_the_table` or `not`). A server of an older release shows a null bus.
+- A `--everything` backup leaves out the node list, the leases, the live outbox and the database's
+  Redis channel id, which describe the servers running now. Restoring such a backup into a new
+  instance that a server had already started on no longer fails with "it has rows in
+  `_fd_nodes`", and a restored copy makes its own channel id.
+- **Docs: running several servers.** OPERATIONS.md §8.8 covers what each server needs (the
+  same environment, the same `secrets.key`, the same release), the load balancer, what the
+  servers share and what stays on one server's disk, and when sticky sessions are needed. §8.7
+  says when Redis is worth having. TECHNICAL_DESIGN §8.1, §10.3, §14.10 and §16 describe the
+  bus, the leases, the queue and the live outbox as built.
+
+## Several servers on one database: live pushes (TODO-bus B5)
+
+- **Observe shows every server's elements, and says which server it is on.** An open Observe
+  screen now asks the other servers for the values published and the rows written on them. Its
+  `ready` frame carries `server`, the server's name when several may share the database (null on
+  one). The screen shows "On server …" beside the status and counts, which are that server's own.
+- **Target builds with several servers.** A local build renews a 15-second lease on its
+  `_fd_build_jobs` row while it builds. A server that starts no longer ends the builds other
+  servers are running: only rows written before this change are ended at startup. A build whose
+  server stopped renewing fails within 15 s of being read. Cancelling a build on any server now
+  stops it on the server building it, within 5 s.
+- **An admin chat turn can outlive its socket and be rejoined, from any server.** A turn now runs in
+  a task of its own. `start` with `"keep_running": true` leaves the turn running when the socket
+  closes (without it, closing the socket stops the turn, as before). A `start` naming a run whose
+  turn is still running rejoins it: `{"type":"rejoined","run":…,"elsewhere":…}`, then the turn's
+  events up to its `done` — from its beginning on the same server, from the moment of joining on
+  another (the rest is on the run's row) — and `abort` stops it wherever it runs. Application
+  agents' SSE is unchanged.
+- Presence rooms span the servers: each server pushes its own members of a room through the live
+  outbox (batched to four times a second, and again every heartbeat), and a room's list is the sum.
+  A server that stops renewing its members — because it was killed — drops out of the lists after
+  the node time-to-live, and the others hear its members leave.
+- **Live updates reach the pages on every server.** A row written on one server reaches a
+  `table_changes` subscription on another, and a value published to an internal stream (the
+  `publish` action, `live.publish`, a page's publish) reaches its subscribers on every server. The
+  server that holds the socket decides what each subscriber is sent, with the same code as for a
+  local element: ownership, filters, `insert`/`enter`/`leave` against the old image, and the echo
+  rule. A stream trigger fires once, on the server where the row was written or the value
+  published. A relayed element fires nothing.
+- **The live outbox** (`_fd_live_outbox`, `_fd_nodes`, `sc_bus::LiveOutbox`). A server writes an
+  element there only when another server has a subscriber for its topic, and hints the row's
+  sequence on the bus topic `live`. Each server announces itself and the topics it listens to in
+  `_fd_nodes` every 10 s; one not seen for 30 s is no longer written for. The other servers read
+  past their last sequence on the hint, and every second as a backstop. Rows are kept for five
+  minutes. A server that finds rows gone before it read them, an element too big to relay
+  (256 KiB), or a full queue tells the subscribers concerned they lagged, as a subscriber that
+  falls behind is told, so the page reloads. Every command makes both tables; only `serve` starts
+  an outbox. One that cannot start leaves a single server's live updates and logs a warning.
+- **Collaborative documents open on two servers** see each other's edits as they are typed,
+  not when the other server persists. A room that opens asks the rooms open elsewhere for the
+  edits they have not persisted yet. After a lost relay a room merges the stored document and
+  asks again. The room where an edit was made persists it, so a relayed edit is not written
+  twice.
+- **A single server writes no outbox rows**, and a write nobody on any server is subscribed to is
+  still not observed.
+- Measured cost (`the_cost_of_a_push`, local Postgres): about 1 µs per element with no other
+  server listening. With one listening, about 3.3 µs to queue, and about 2,000 elements written
+  in 50 ms in batches of up to 500, all read on the other server within 80 ms. That is well
+  inside the database's budget, so the outbox stays in the database (B6.3 is not needed).
+- Tests: on PostgreSQL and SQLite, a single server writes nothing; a push reaches the node
+  listening to its topic and only that topic; a lost hint is made good by the poll; rows pruned
+  before a node read them, or an element too big to relay, make its subscribers reload; two
+  servers relay a row and a publish, a subscriber who may not read the row is sent nothing, and
+  the stream trigger fires once.
+
+## Several servers on one database: the workflow queue (TODO-bus B4)
+
+- **Cancelling a workflow run stops it**, even while a step is running, on this server or
+  another. Before this, the server driving the run wrote each step back over the cancel and
+  carried on. The step that was in flight finishes, its rows are not kept, and the run stays
+  cancelled. A cancel no longer overwrites a step recorded after it read the run.
+- The engine looks for work **at once** after a bus resync, or after a hint of a run due now,
+  instead of at its next poll.
+- A workflow run started by a trigger or the API is claimed (`claimed_by = "inline-start"`)
+  before its row is written. Its first pass is driven where it started, and the engine no longer
+  takes the same run and drives its steps a second time beside it. Once the engine woke at once
+  for a run due now, this had become a race the engine won.
+- While a bus that reaches the other servers is connected, the engine trusts its "nothing is due"
+  cache for an hour instead of five minutes. It goes back to five minutes with `bus = "off"` or
+  while the bus is down.
+- Several servers woken together share the due runs instead of racing for the same ones: a claim
+  that loses a race moves on down the list. A server starts every run it claims, so a run
+  waiting at the back of a batch can no longer lose its lease to another server.
+- Two-server tests: each step of many runs runs once; a dead server's run is finished by the
+  other after its lease; a form answered on one server resumes a run the other started.
+
+## Several servers on one database: jobs that run once (TODO-bus B3)
+
+- **Leases** (`_fd_leases`, `sc_bus::Leases`): a named job is held by one node at a time, claimed,
+  renewed while the work lasts and released after it. Expiry is the database's clock, so a node
+  whose clock is wrong changes nothing. Every boot makes the table and installs them on the catalog
+  after the bus (`Catalog::install_leases`, `Catalog::with_lease`).
+- **A periodic trigger fires once**, not once per server. The scheduler claims `trigger:<id>`
+  before a run and reads `last_run_at` again, so a node that ticks after another ran it stands
+  down; a slow run is not started by another node either. A node that dies during a run lets its
+  lease lapse, and the run starts again, as after a restart.
+- **The automated backups run on one server**: the one holding `backup-scheduler`, which reads the
+  schedules' status after claiming it, so a backup is written once.
+- **Scheduled marketing pages are published once**, and the change-log cleanup runs on one server
+  at a time.
+- **A server that starts no longer cuts off another's work.** A marketing build and a model fit
+  hold a lease while they run, and the boot reset leaves what another live server is doing.
+- **A module's service runs on one server.** The others show it as "On another server" (state
+  `standby` in the admin API) and take over within about a minute when that server stops.
+- **A stream trigger fires once per element**, not once per server. Every server still subscribes
+  and feeds its own live subscribers; the triggers of a stream from outside (MQTT, polling, a
+  module's) are fired by the server holding the stream's lease, and another takes over within
+  30 s when it stops. Elements that start inside a server (`internal`, `table_changes`,
+  `document`) fire on that server, as before.
+- Written down in `TODO-bus.md`: the timers that need no lease (the LLM usage, access-record and
+  call pruning, the upload sweep) and the ones that are per node (previews).
+
+## The technical design says what is built
+
+- **§14.11 (offline sync) and §14.12 (row history) are no longer headed "planned".** §14.11 lists
+  what is still to do.
+- **§14.11 described a conflict merge that does not exist.** It said the server's value wins when
+  both sides changed a field. In the code the device's value is written and a device's delete is
+  not checked, so the section now says that, with the server-wins merge (S3.3) as the plan.
+- **§11.6 describes the copilot as it is**: the `admin_copilot` trait and its tools, not a
+  `sc-copilot` crate. That crate is gone from the crate tree and the layer diagram.
+- **§18.2 (email) is marked resolved**, with what is left out.
+- An S3 file store and new-device recognition are marked as not built.
+- The closing "next steps", which described starting the MVP, are removed.
+- **`TODO-bus.md` plans full multi-node operation** in place of its short "Later" list: jobs that run
+  once (B3), the workflow queue (B4), pushes between nodes (B5) and a Redis driver (B6).
+
 ## The whole test suite after the PDF work
 
 - **A `--everything` restore makes `_fd_pdf_seal_keys`** before it reads the rows, so a restored

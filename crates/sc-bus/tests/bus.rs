@@ -347,9 +347,19 @@ async fn auto_picks_poll_on_sqlite_and_notify_on_postgres() {
     );
     assert_eq!(choose(pg, BusSetting::Poll).unwrap().driver_name(), "poll");
 
-    assert_eq!(BusSetting::parse(None).unwrap(), BusSetting::Auto);
-    assert_eq!(BusSetting::parse(Some("poll")).unwrap(), BusSetting::Poll);
-    assert!(BusSetting::parse(Some("redis")).is_err());
+    assert_eq!(BusSetting::parse(None, None).unwrap(), BusSetting::Auto);
+    assert_eq!(
+        BusSetting::parse(Some("poll"), None).unwrap(),
+        BusSetting::Poll
+    );
+    assert!(BusSetting::parse(Some("redis"), None).is_err());
+    assert!(BusSetting::parse(Some("kafka"), None).is_err());
+    assert_eq!(
+        BusSetting::parse(Some("redis"), Some("redis://cache"))
+            .unwrap()
+            .as_str(),
+        "redis"
+    );
 }
 
 #[tokio::test]

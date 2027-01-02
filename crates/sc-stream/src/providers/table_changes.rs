@@ -194,6 +194,11 @@ impl StreamProvider for TableChanges {
         TABLE_CHANGES
     }
 
+    /// Its elements start in this server (TODO-bus B3.5).
+    fn elements_start_here(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> &str {
         "Table changes"
     }

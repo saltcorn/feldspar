@@ -252,14 +252,22 @@ pub(super) fn register(reg: &mut HandlerRegistry, state: &HandlerState) {
                         if let Err(e) = sc_app::start_local_build_job(&catalog, row, queued).await {
                             sc_log::log_error!("the build of `{name}` could not be recorded: {e}");
                         }
-                        let report = sc_app::build_application_target(
+                        let building = sc_app::build_application_target(
                             &catalog,
                             &app,
                             &spec,
                             &log_path,
                             triggers.as_ref(),
-                        )
-                        .await?;
+                        );
+                        // Its lease renewed while it builds; a row ended
+                        // meanwhile, cancelled on another server, stops it
+                        // (dropping the build kills its process group).
+                        let report = tokio::select! {
+                            report = building => report?,
+                            () = crate::target_builds::keep_local_build(&catalog, row) => {
+                                return Err(sc_error::Error::msg(sc_app::CANCELLED));
+                            }
+                        };
                         Ok(crate::target_builds::TargetArtifact {
                             path: report.artifact,
                             size: report.size,
